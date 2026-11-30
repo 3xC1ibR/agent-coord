@@ -20,9 +20,12 @@ python3 scripts/check_specifications.py --output build/specification-checks.json
 produce. Configurations that document a known counterexample are expected to
 fail with a named property. An unexpected pass fails the run as an unexpected
 violation does, because either means the specification and the code have
-diverged. The largest configuration explores 9.2 million distinct states in
-about 22 seconds on four threads and 1.6 GB of memory; `--workers` bounds the
-threads.
+diverged. `--workers` bounds the search threads. Nineteen configurations
+finish in about a minute together; the largest of them explores 9.2 million
+distinct states in 22 seconds on four threads with 1.6 GB of memory. The two
+marked `slow` (`ProviderTransport.cfg` and `ProviderTransport.zero-retention.cfg`,
+7 and 10 million states with a liveness property) take 2 and 6 minutes and
+3.4 GB; `--skip-slow` omits them.
 
 Line references in the specifications were confirmed against the revision that
 last changed each `.tla` file. After changing a modelled function, rerun the
