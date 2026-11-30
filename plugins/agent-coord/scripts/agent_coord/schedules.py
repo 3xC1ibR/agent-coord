@@ -10,6 +10,7 @@ import threading
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .message_delivery import SCHEDULED_PROMPT_LABEL
 from .store import CoordinationError
 from .schedule_recurrence import next_occurrence, validate_recurrence
 from .thread_mentions import thread_mentions
@@ -435,7 +436,8 @@ class ScheduledPrompts:
                 if self.stopped.is_set() or self.sessions.closed:
                     raise CoordinationError("Ribbon Field stopped before this prompt could start.")
                 sending = True
-                result = self.sessions.send(thread_id, {"message": item["message"], "mentions": item["mentions"]}, start_only=True, preserve_text=True)
+                result = self.sessions.send(thread_id, {"message": item["message"], "mentions": item["mentions"]}, start_only=True,
+                                            preserve_text=True, provenance_label=SCHEDULED_PROMPT_LABEL)
             # Also supports providers that return before emitting turn/started.
             with self.store._connection() as db:
                 db.execute("""UPDATE scheduled_prompts SET state = 'running', turn_id = ?, updated_at = ?,

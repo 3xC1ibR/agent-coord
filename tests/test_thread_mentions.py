@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'plugins/agent-coord/scripts'))
 from agent_coord.codex_app_server import BrowserSessions
 from agent_coord.store import CoordinationStore, CoordinationError
+from agent_coord.message_delivery import SCHEDULED_PROMPT_LABEL
 from agent_coord.thread_mentions import thread_mentions
 from test_codex_app_server import FakeCodex
 from test_browser_providers import claude_factory
@@ -29,7 +30,10 @@ class ThreadMentionTests(unittest.TestCase):
                      {'start':21,'end':31,'text':'@Same name','session_id':self.second}]
     def create(self, **values): return self.sessions.create(values)['session']['thread_id']
     def starts(self): return [p for m,p in self.sessions.rpc.calls if m=='turn/start']
-    def payload(self, text):
+    def payload(self, text, label=None):
+        if label:
+            # Scheduled prompts end with their provenance label, after the references.
+            self.assertTrue(text.endswith('\n\n' + label)); text = text[:-len('\n\n' + label)]
         original, mapping = text.split('\n\n[Selected thread references; positions are UTF-16 offsets in the user text above]\n')
         self.assertEqual(original,self.text); self.assertEqual(json.loads(mapping),self.refs)
     def test_codex_start_and_steer_keep_exact_ids_after_rename_without_recipient_effects(self):
@@ -83,7 +87,7 @@ class ThreadMentionTests(unittest.TestCase):
         self.assertEqual(reload.list()[0]['mentions'],self.refs)
         self.sessions.update(self.first,{'name':'Renamed before schedule'})
         self.now+=60;reload.process_once()
-        self.payload(self.starts()[-1]['input'][0]['text'])
+        self.payload(self.starts()[-1]['input'][0]['text'], SCHEDULED_PROMPT_LABEL)
         self.assertEqual(self.store.threads.get(self.second)['attention'],'archived')
         body['id']=str(uuid.uuid4());body['run_at']=self.now+60
         item=reload.create(body)

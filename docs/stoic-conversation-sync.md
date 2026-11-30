@@ -31,6 +31,17 @@ Uploads run outside provider and database locks, and failed uploads remain
 queued for the next completed turn. No polling daemon is used. An off command
 does not wait for an in-flight network request.
 
+Uploads declare their provenance. Every turn carries
+`"provenance": {"client": "ribbon_field"}`; a coordination delivery also carries
+`"author": "agent"` and `"origin": "coordination_delivery"`, so Stoic keeps it out
+of the person's semantic memory. Prompts that Ribbon Field submits on behalf of
+software end with a label line: scheduled prompts with
+`[Automatic Agent Coord scheduled prompt — not a human message]`, and messages a
+supervising agent submits through session control with
+`[Automatic Agent Coord agent message — not a human message]`. The label follows
+the verbatim message and any thread references, so leading skill or opt-in
+invocations are unchanged. Codex and Claude Code sync hooks see the same label.
+
 Only user text and the final assistant text are imported. Tool traces,
 injected coordination/skill instructions, failed or interrupted turns, and
 images are excluded. Image-only prompts are not imported. The existing Codex

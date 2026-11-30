@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 from agent_coord.codex_app_server import BrowserSessions
+from agent_coord.message_delivery import SCHEDULED_PROMPT_LABEL, label_automatic_prompt
 from agent_coord.store import CoordinationError, CoordinationStore
 from agent_coord.ui import make_ui_server
 from agent_coord.app_control import AppControlWorker
@@ -87,7 +88,8 @@ class ScheduledPromptTests(unittest.TestCase):
         self.assertEqual(len(self.sessions.rpc.threads), 1)
         start = self.starts()[-1]
         self.assertEqual(start["threadId"], thread_id)
-        self.assertEqual(start["input"], [{"type": "text", "text": message}])
+        # The message text is delivered verbatim, followed by the provenance label.
+        self.assertEqual(start["input"], [{"type": "text", "text": message + "\n\n" + SCHEDULED_PROMPT_LABEL}])
         self.assertEqual(start["effort"], "high")
         self.assertEqual(start["approvalPolicy"], "never")
         self.assertEqual(start["sandboxPolicy"], {"type": "dangerFullAccess"})
@@ -118,7 +120,7 @@ class ScheduledPromptTests(unittest.TestCase):
         self.complete_turn(thread_id)
         self.schedules.process_once()
         self.assertEqual(self.item(saved["result"])["state"], "running")
-        self.assertEqual(self.starts()[-1]["input"][0]["text"], "Follow up")
+        self.assertEqual(self.starts()[-1]["input"][0]["text"], label_automatic_prompt("Follow up", SCHEDULED_PROMPT_LABEL))
         with self.assertRaisesRegex(CoordinationError, "different app request"):
             schedule_prompt({**args, "message": "Different"}, store=self.store)
 
@@ -370,7 +372,8 @@ class ScheduledPromptTests(unittest.TestCase):
         self.assertEqual(self.item(item)["thread_id"], thread_id)
         history = self.sessions.read(thread_id)["thread"]["turns"]
         self.assertEqual(len(history), 2)
-        self.assertEqual(history[-1]["items"][0]["content"], [{"type": "text", "text": "continue"}])
+        self.assertEqual(history[-1]["items"][0]["content"],
+                         [{"type": "text", "text": label_automatic_prompt("continue", SCHEDULED_PROMPT_LABEL)}])
         self.sessions.claude.connections[thread_id].callback({"type": "result", "subtype": "success"})
         self.assertEqual(self.item(item)["state"], "completed")
 
@@ -389,7 +392,8 @@ class ScheduledPromptTests(unittest.TestCase):
         self.assertEqual(start["cwd"], str(self.root))
         self.assertEqual(start["approvalPolicy"], "never")
         self.assertEqual(start["sandboxPolicy"], {"type": "dangerFullAccess"})
-        self.assertEqual(start["input"][0]["text"], item["message"])
+        self.assertEqual(start["input"][0]["text"], label_automatic_prompt(item["message"], SCHEDULED_PROMPT_LABEL))
+        self.assertTrue(start["input"][0]["text"].endswith("\n\n" + SCHEDULED_PROMPT_LABEL))
         self.schedules.process_once()
         self.assertEqual(len(self.starts()), 1)
 
@@ -530,7 +534,8 @@ class ScheduledPromptTests(unittest.TestCase):
             thread_id = item["thread_id"]
             connection = self.sessions.antigravity.connections[thread_id]
             prompts = [params["prompt"] for method, params in connection.calls if method == "session/prompt"]
-            self.assertEqual([prompt[-1]["text"] for prompt in prompts], [item["message"]])
+            self.assertEqual([prompt[-1]["text"] for prompt in prompts],
+                             [label_automatic_prompt(item["message"], SCHEDULED_PROMPT_LABEL)])
             self.assertEqual([t["id"] for t in self.sessions.history_snapshot(thread_id)["turns"]], [item["turn_id"]])
 
     def test_failed_and_interrupted_turns_show_failed(self):

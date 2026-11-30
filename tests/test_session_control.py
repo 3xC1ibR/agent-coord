@@ -6,6 +6,7 @@ import unittest
 from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex
 from agent_coord import supervision
 from agent_coord.app_control import AppControl, AppControlWorker
+from agent_coord.message_delivery import AGENT_MESSAGE_LABEL, label_automatic_prompt
 from agent_coord.session_control import SessionControl
 from agent_coord.store import CoordinationError
 
@@ -64,6 +65,14 @@ class InteractiveControlTests(unittest.TestCase):
             len([m for m, p in self.sessions.rpc.calls if m == "turn/steer"]), calls
         )
         self.assertEqual(len(self.sessions.rpc.threads[self.tid]["turns"]), 1)
+
+    def test_supervisor_submissions_are_labeled_as_agent_messages(self):
+        self.assertEqual(self.command("submit", "label", message="Check progress")["status"], "completed")
+        start = [p for m, p in self.sessions.rpc.calls if m == "turn/start"][-1]
+        text = start["input"][-1]["text"]
+        self.assertTrue(text.startswith("Check progress"))
+        self.assertTrue(text.endswith("\n\n" + AGENT_MESSAGE_LABEL))
+        self.assertEqual(label_automatic_prompt(text, AGENT_MESSAGE_LABEL), text)
 
     def test_stale_command_never_targets_newer_turn(self):
         self.command("submit", "start")

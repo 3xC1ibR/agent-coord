@@ -36,7 +36,7 @@ from .transcript_store import migrate_if_needed
 from .browser_persistence import BrowserPersistence
 from .thread_usage import codex_totals
 from .app_agent_failures import notify_agent_failure
-from .message_delivery import MessageDelivery
+from .message_delivery import MessageDelivery, label_automatic_prompt
 from .browser_wake import BrowserInboxWake
 from .message_timeline import message_timeline
 from .timeline_clock import preserve_timing, restore_timing, set_time, seconds
@@ -3308,14 +3308,14 @@ class BrowserSessions:
 
     def send(self, thread_id: str, body: dict, *, start_only: bool = False, automatic: bool = False,
              preserve_text: bool = False, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
-             coordination_delivery=None, accepted_input=None) -> dict:
+             coordination_delivery=None, accepted_input=None, provenance_label: str | None = None) -> dict:
         with self._thread_lock(thread_id):
             submission = {"started": False}
             try:
                 return self._send(thread_id, body, start_only=start_only, automatic=automatic,
                                   preserve_text=preserve_text, literal=literal, submission=submission, recovery=recovery,
                                   completed_turn_id=completed_turn_id, coordination_delivery=coordination_delivery,
-                                  accepted_input=accepted_input)
+                                  accepted_input=accepted_input, provenance_label=provenance_label)
             except BrowserBusyError:
                 raise
             except Exception as exc:
@@ -3340,7 +3340,7 @@ class BrowserSessions:
 
     def _send(self, thread_id: str, body: dict, *, start_only: bool, automatic: bool,
               preserve_text: bool, submission: dict, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
-              coordination_delivery=None, accepted_input=None) -> dict:
+              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None) -> dict:
         # A new user turn must not overtake deferred completion/disconnect
         # bookkeeping and then be overwritten by that older state.
         if "quiet" in body and not isinstance(body["quiet"], bool):
@@ -3499,7 +3499,11 @@ class BrowserSessions:
                     raise BrowserBusyError("The turn is starting. Wait a moment before steering.")
                 if not turn_id:
                     self.active[thread_id] = None
-            inputs = ([{"type": "text", "text": provider_message(message, mentions)}] if message else [])
+            text = provider_message(message, mentions)
+            if provenance_label:
+                # The provider text ends with the label, after any references.
+                text = label_automatic_prompt(text, provenance_label)
+            inputs = ([{"type": "text", "text": text}] if message else [])
             inputs.extend({"type": "image", "url": image["url"]} for image in images)
             dispatch_context = self.dispatch.prepare_context(thread_id)
             if dispatch_context:

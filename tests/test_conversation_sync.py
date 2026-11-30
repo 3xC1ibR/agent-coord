@@ -88,6 +88,18 @@ class ConversationSyncTests(unittest.TestCase):
         self.sync.begin("session", "peer", "/stoic off", allow_consent=False)
         self.assertTrue(self.state()["enabled"])
 
+    def test_uploads_declare_ribbon_field_and_agent_authorship_of_deliveries(self):
+        self.stage()
+        self.sync.begin("session", "delivery", "[Automatic Agent Coord message delivery — not a human message]",
+                        allow_consent=False, origin="coordination_delivery")
+        self.sync.finish("session", completed("delivery"), background=False)
+        self.sync.flush("session")
+        typed, delivered = self.remote[("session", "turn")], self.remote[("session", "delivery")]
+        self.assertNotIn("author", typed)
+        self.assertEqual(typed["provenance"], {"client": "ribbon_field"})
+        self.assertEqual(delivered["author"], "agent")
+        self.assertEqual(delivered["provenance"], {"client": "ribbon_field", "origin": "coordination_delivery"})
+
     def test_completed_turn_and_resume_use_stable_ids_and_only_final_reply(self):
         self.stage()
         self.sync = ConversationSync(self.sync.root)

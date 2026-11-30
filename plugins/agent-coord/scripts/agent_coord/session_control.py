@@ -11,6 +11,7 @@ import json
 import time
 
 from . import supervision
+from .message_delivery import AGENT_MESSAGE_LABEL
 from .store import CoordinationError
 
 
@@ -429,7 +430,8 @@ def execute(worker, request, payload):
                 body = {"message": payload["message"]}
                 if expected is not None:
                     body["expectedTurnId"] = expected
-                result = sessions.send(tid, body, start_only=expected is None)
+                result = sessions.send(tid, body, start_only=expected is None,
+                                       provenance_label=AGENT_MESSAGE_LABEL)
             else:
                 sessions.inbox_wake.pause(
                     tid,
