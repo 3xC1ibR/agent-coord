@@ -1,6 +1,23 @@
 [
   {"specification": "ScheduledPrompts.tla", "config": "ScheduledPrompts.cfg", "expect": {"status": "ok"}},
-  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPromptsLiveness.cfg", "liveness": true, "expect": {"status": "ok"}},
-  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPromptsBaseline.cfg", "expect": {"status": "invariant", "name": "ReviewMeansUncertain"}},
-  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPromptsOpen.cfg", "expect": {"status": "invariant", "name": "OutcomeIsOwnTurn"}}
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPrompts.liveness.cfg", "expect": {"status": "ok"}},
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPrompts.baseline.cfg", "expect": {"status": "invariant", "name": "ReviewMeansUncertain"}},
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPrompts.open.cfg", "expect": {"status": "invariant", "name": "OutcomeIsOwnTurn"}},
+  {"specification": "InboxWake.tla", "config": "InboxWake.cfg", "expect": {"status": "ok"}},
+  {"specification": "InboxWake.tla", "config": "InboxWake.baseline.cfg", "expect": {"status": "invariant", "name": "NoSilentBlock"}},
+  {"specification": "InboxWake.tla", "config": "InboxWake.open.cfg", "expect": {"status": "liveness"}},
+  {"specification": "InboxWake.tla", "config": "InboxWake.repaired.cfg", "expect": {"status": "ok"}},
+  {"specification": "InboxWake.tla", "config": "InboxWake.mutation.cfg", "expect": {"status": "invariant", "name": "AtMostOncePrompt"}},
+  {"specification": "ProviderTransport.tla", "config": "ProviderTransport.cfg", "slow": true, "expect": {"status": "ok"}},
+  {"specification": "ProviderTransport.tla", "config": "ProviderTransport.zero-retention.cfg", "slow": true, "expect": {"status": "ok"}},
+  {"specification": "ProviderTransport.tla", "config": "ProviderTransport.discarded-failure.cfg", "expect": {"status": "liveness"}},
+  {"specification": "ProviderTransport.tla", "config": "ProviderTransport.reused-rowid.cfg", "expect": {"status": "invariant", "name": "RetainedUntilReconciled"}},
+  {"specification": "ProviderTransport.tla", "config": "ProviderTransport.unbounded-request-delay.cfg", "expect": {"status": "invariant", "name": "AtMostOnce"}},
+  {"specification": "ProviderTransport.tla", "config": "ProviderTransport.without-exclusion.cfg", "expect": {"status": "invariant", "name": "RetainedUntilReconciled"}},
+  {"specification": "RuntimeHandover.tla", "config": "RuntimeHandover.cfg", "expect": {"status": "ok"}},
+  {"specification": "RuntimeHandover.tla", "config": "RuntimeHandover.mutation.cfg", "expect": {"status": "invariant", "name": "NothingAdmittedAfterFreeze"}},
+  {"specification": "RuntimeHandover.tla", "config": "RuntimeHandover.durability.cfg", "expect": {"status": "invariant", "name": "NoAcknowledgedWriteLost"}},
+  {"specification": "RuntimeHandover.tla", "config": "RuntimeHandover.durability-commit.cfg", "expect": {"status": "invariant", "name": "NoAcknowledgedWriteLost"}},
+  {"specification": "RuntimeHandover.tla", "config": "RuntimeHandover.durability-restart.cfg", "expect": {"status": "invariant", "name": "NoAcknowledgedWriteLost"}},
+  {"specification": "RuntimeHandover.tla", "config": "RuntimeHandover.repaired.cfg", "expect": {"status": "ok"}}
 ]

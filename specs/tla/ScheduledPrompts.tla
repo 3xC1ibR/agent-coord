@@ -477,7 +477,7 @@ ReviewMeansUncertain ==
 CompletedMeansSubmitted ==
   \A s \in Schedules : (w.s # s /\ st[s] = "completed") => uncertain[s][occ[s]]
 
-\* The stricter attribution rule, which does not hold (ScheduledPromptsOpen.cfg):
+\* The stricter attribution rule, which does not hold (ScheduledPrompts.open.cfg):
 \* a completed schedule names the turn its own prompt started, and that turn
 \* completed.
 OutcomeIsOwnTurn ==

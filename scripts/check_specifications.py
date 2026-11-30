@@ -25,8 +25,9 @@ SPECIFICATIONS = Path(__file__).resolve().parents[1] / "specs/tla"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--workers", type=int, default=2, help="search threads for safety checks (default 2)")
+    parser.add_argument("--workers", type=int, default=2, help="search threads (default 2); liveness is checked on one")
     parser.add_argument("--only", help="run configurations whose name contains this text")
+    parser.add_argument("--skip-slow", action="store_true", help="omit configurations that take minutes")
     parser.add_argument("--output", type=Path, help="write the results as JSON")
     arguments = parser.parse_args()
     checker = os.environ.get("EVERYSTATE") or shutil.which("everystate")
@@ -35,9 +36,9 @@ def main() -> int:
         return 2
     results, failed = [], False
     for check in json.loads((SPECIFICATIONS / "checks.json").read_text()):
-        if arguments.only and arguments.only not in check["config"]:
+        if (arguments.only and arguments.only not in check["config"]) or (arguments.skip_slow and check.get("slow")):
             continue
-        command = [checker, "-json", "-workers", str(1 if check.get("liveness") else arguments.workers),
+        command = [checker, "-json", "-workers", str(arguments.workers),
                    "-config", check["config"], check["specification"]]
         started = time.monotonic()
         completed = subprocess.run(command, cwd=SPECIFICATIONS, capture_output=True, text=True)
@@ -50,7 +51,7 @@ def main() -> int:
                         "name": verdict.get("name"), "generated": verdict.get("generated"),
                         "distinct": verdict.get("distinct"), "depth": verdict.get("depth"),
                         "seconds": round(time.monotonic() - started, 2), "matches": matches})
-        found = verdict.get("status") + (f" {verdict['name']}" if verdict.get("name") else "")
+        found = str(verdict.get("status")) + (f" {verdict['name']}" if verdict.get("name") else "")
         print(f"{'ok  ' if matches else 'FAIL'} {check['config']}: {found}, "
               f"{verdict.get('distinct')} distinct states, {results[-1]['seconds']} s")
         if not matches:

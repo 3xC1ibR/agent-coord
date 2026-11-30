@@ -161,7 +161,7 @@ class ScheduleModelCheckTests(unittest.TestCase):
         """ClaimDue, DispatchRead, DispatchClaim, NativeStart, Persist, Finish,
         Persist, DispatchSend (Started), DispatchBind.
 
-        Open counterexample (specs/tla/ScheduledPromptsOpen.cfg). While a
+        Open counterexample (specs/tla/ScheduledPrompts.open.cfg). While a
         schedule is "starting" and has no turn, ScheduledPrompts.event binds
         the next turn that starts in the conversation, whoever started it. A
         provider turn that starts and ends between the claim and the send is
@@ -280,7 +280,7 @@ class ScheduleModelCheckTests(unittest.TestCase):
         trace.write_text("".join(json.dumps(observation) + "\n" for observation in observations))
         result = subprocess.run(
             [EVERYSTATE, "conform", "-hidden", "3", "-trace", str(trace),
-             "-config", str(SPECIFICATIONS / "ScheduledPromptsLiveness.cfg"), str(SPECIFICATIONS / "ScheduledPrompts.tla")],
+             "-config", str(SPECIFICATIONS / "ScheduledPrompts.liveness.cfg"), str(SPECIFICATIONS / "ScheduledPrompts.tla")],
             capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + trace.read_text())
         if os.environ.get("SCHEDULE_TRACE"):

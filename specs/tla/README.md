@@ -43,11 +43,11 @@ occurrence.
 |---|---|---|
 | `SentAtMostOnce` | The prompt of one occurrence crosses the provider boundary at most once, across retries, crashes and handovers. | Holds |
 | `OneBoundSchedule` | At most one schedule of a conversation is starting or running. | Holds |
-| `ReviewMeansUncertain` | A schedule is parked for review only when its delivery cannot be ruled out. | Violated before this revision (`ScheduledPromptsBaseline.cfg`); holds now |
+| `ReviewMeansUncertain` | A schedule is parked for review only when its delivery cannot be ruled out. | Violated before this revision (`ScheduledPrompts.baseline.cfg`); holds now |
 | `CompletedMeansSubmitted` | An occurrence that was provably not submitted is never recorded as completed. | Violated before this revision; holds now |
 | `CancelledIsFinal` | A cancelled schedule never changes state again. | Holds |
-| `Settles`, `Recurs`, `Rests` | Every occurrence the worker picks up is eventually settled, a finished occurrence of a recurrence is advanced, and no schedule stays in flight forever. | Hold (`ScheduledPromptsLiveness.cfg`, one recurring schedule) |
-| `OutcomeIsOwnTurn` | A completed schedule names the turn its own prompt started. | Open counterexample (`ScheduledPromptsOpen.cfg`) |
+| `Settles`, `Recurs`, `Rests` | Every occurrence the worker picks up is eventually settled, a finished occurrence of a recurrence is advanced, and no schedule stays in flight forever. | Hold (`ScheduledPrompts.liveness.cfg`, one recurring schedule) |
+| `OutcomeIsOwnTurn` | A completed schedule names the turn its own prompt started. | Open counterexample (`ScheduledPrompts.open.cfg`) |
 
 `RefusalPolicy = "review"` reproduces the earlier behaviour: a send that the
 provider transport refused before accepting it was parked for review as a
@@ -76,3 +76,103 @@ once, and the wall-clock rules for missed occurrences.
 
 Regression tests: `tests/test_model_check_schedules.py`. Its last test records
 the real scheduler's transitions and checks them with `everystate conform`.
+
+## Inbox wake
+
+`InboxWake.tla` models `browser_wake.py`: the claim, submission and release of
+an automatic inbox wake for one conversation, delivery receipts, a person's
+own message, deliberate stops, recovery operations and a runtime crash.
+
+Bounds: two messages, one crash, one message from a person, one recovery
+operation and one failed database write.
+
+| Property | Meaning | Result |
+|---|---|---|
+| `AtMostOncePrompt` | The body of a message reaches the model at most once. | Holds; fails when receipts are ignored (`InboxWake.mutation.cfg`) |
+| `NoWakeWhileStopped` | No wake is submitted while a deliberate stop is in force. | Holds |
+| `NoWakeIntoLiveTurn` | No wake is submitted into a live provider turn. | Holds |
+| `SentWasPrompted` | An attempt is recorded as sent only if the provider was prompted. | Holds |
+| `NoSilentBlock` | The inbox is never blocked by a dispatch that nothing can finish while showing no pause. | Violated before this revision by a failed prepare step (`InboxWake.baseline.cfg`) |
+| `AbandonedIsTransient`, `NoLostWake` | Every abandoned dispatch is eventually settled, and a waiting message is eventually claimed, delivered or shown as paused. | Open counterexample (`InboxWake.open.cfg`) |
+
+`_claim` commits `dispatching = 1` before the provider request, and only the
+dispatch's own `finally` clears it. A dispatch that never reaches that release
+leaves the conversation skipped by every later wake, absent from the paused
+list and refused by both recovery operations, until a person sends a message
+there. This revision releases the claim when a step between the claim and the
+provider request fails. Still open: the runtime exits inside `_dispatch`, or
+the release itself does not commit. `InboxWake.repaired.cfg` shows that
+recording the claiming runtime and settling claims whose owner provably exited
+closes both; that repair adds a column and is not part of this revision.
+
+Regression tests: `tests/test_model_check_inbox_wake.py`.
+
+## Provider transport receipts
+
+`ProviderTransport.tla` models `provider_transport.py` and
+`coordinator_projection.py`: one coordinator, one transport owner and one
+provider channel, with lost acknowledgements, recovery deliveries, coordinator
+restarts and receipt retirement.
+
+Bounds: two commands, two filler receipts, two timeouts, one coordinator
+restart, two maintenance passes and two retirement batches.
+
+| Property | Meaning | Result |
+|---|---|---|
+| `AtMostOnce` | The bytes of one command reach the provider at most once. | Holds, given `TailCoversInflight` |
+| `WrittenIsTrue` | "Written" is recorded only for a command whose bytes reached the provider. | Holds |
+| `RetainedUntilReconciled` | The owner keeps a receipt while the coordinator still lists the command as pending. | Violated before this revision with `retain_count = 0` (`ProviderTransport.reused-rowid.cfg`); holds now; fails without the pending exclusion (`ProviderTransport.without-exclusion.cfg`) |
+| `UncertainStaysForReview` | An uncertain outcome is never retired and never replayed. | Holds |
+| `RowidsAreOrdered` | Receipt rowids are unique and never exceed the high-water mark. | Holds |
+| `EventuallyReconciled` | Every pending command eventually has a recorded outcome. | Violated before this revision (`ProviderTransport.discarded-failure.cfg`) |
+
+Two counterexamples were real and are corrected in this revision. A recovery
+pass cleared a delivery failure raised during that pass, so the failed command
+stayed pending until an unrelated failure or a restart. With `retain_count = 0`,
+SQLite reused the rowid of a retired newest receipt, so a later command could
+be retired while pending and written twice; production retains 2000 receipts
+and was not exposed.
+
+`TailCoversInflight` is an assumption, not a result: a request still queued at
+the owner is assumed to finish before 2000 newer receipts are retired. Without
+it `AtMostOnce` fails (`ProviderTransport.unbounded-request-delay.cfg`). A
+request waits at most 5 seconds for the channel lock, so the assumption holds
+in practice.
+
+Regression tests: `tests/test_model_check_provider_transport.py`.
+
+## Runtime handover
+
+`RuntimeHandover.tla` models the blue/green coordinator handover in
+`desktop_runtime.py` and `runtime_update.py`: the source coordinator, the warm
+candidate, the supervisor, `update.json`, the live database and its rollback
+snapshot.
+
+Bounds: three requests, two updates and two crashes.
+
+| Property | Meaning | Result |
+|---|---|---|
+| `AtMostOneAdmitting` | At most one coordinator admits work at any time. | Holds |
+| `NothingAdmittedAfterFreeze` | The source admits nothing once it has frozen for cutover. | Holds; fails without the admission pause (`RuntimeHandover.mutation.cfg`) |
+| `EventuallySettled` | After any failure the runtime settles with one coordinator admitting, a review hold or a clean stop. | Holds |
+| `NoAcknowledgedWriteLost` | A write the runtime acknowledged survives whatever the update does next. | Three open counterexamples |
+
+The rollback snapshot is taken before the candidate is prepared, while the
+source still admits work. Restoring it discards writes acknowledged since:
+
+1. `RuntimeHandover.durability.cfg`: the candidate fails to become ready.
+   Everything accepted while it warmed is gone after the rollback.
+2. `RuntimeHandover.durability-commit.cfg`: the candidate reopens admission
+   before the supervisor accepts its acknowledgement, then misses the
+   20-second deadline and is rolled back.
+3. `RuntimeHandover.durability-restart.cfg`: a coordinator killed after the
+   candidate reported prepared leaves the update record at `trial`; the next
+   bootstrap restores the old snapshot.
+
+`RuntimeHandover.repaired.cfg` enables three changes in the model that close
+all three. They are not made in the code: closing admission before the
+snapshot conflicts with the warm-standby design, so the rollback contract has
+to be decided first.
+
+Regression tests: `tests/test_model_check_runtime_handover.py`, which run real
+runtime processes in a temporary directory.
