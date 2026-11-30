@@ -199,6 +199,10 @@ class CoordinatorProjection:
         self.channels = {}
         self.error = None
         self.delivery_error = None
+        # A recovery pass reads its pending rows once. A delivery that fails
+        # afterwards must keep reconciliation scheduled for the next pass.
+        self._delivery_failure_lock = threading.Lock()
+        self._delivery_failures = 0
         self.unloaded_observation = None
         self.restored_completions = deque()
         self.in_event = threading.local()
@@ -884,7 +888,7 @@ class CoordinatorProjection:
                 self.command_delivered.set()
             raise
         except Exception:
-            self.delivery_error = (
+            self._report_delivery_failure(
                 "Provider command acknowledgement was lost; its retained outcome is being reconciled."
             )
             raise
@@ -893,9 +897,15 @@ class CoordinatorProjection:
             rejection = ProviderLaunchRejected if operation == "open" else ProviderCommandRejected
             raise rejection(detail["error"])
         if state != "written":
-            self.delivery_error = "Provider delivery is uncertain; the command will not be replayed."
-            raise TransportError(self.delivery_error)
+            message = "Provider delivery is uncertain; the command will not be replayed."
+            self._report_delivery_failure(message)
+            raise TransportError(message)
         return detail
+
+    def _report_delivery_failure(self, message):
+        with self._delivery_failure_lock:
+            self._delivery_failures += 1
+            self.delivery_error = message
 
     def _unstarted_channels(self):
         try:
@@ -940,6 +950,8 @@ class CoordinatorProjection:
 
     def recover_commands(self, *, operations=None):
         repair_launches = operations == {"open"}
+        with self._delivery_failure_lock:
+            observed_failures = self._delivery_failures
         with self.store.reading(), self.store._connection() as db:
             pending = db.execute(
                 """SELECT command_id,channel,operation,outcome,result_json,
@@ -984,11 +996,15 @@ class CoordinatorProjection:
             uncertain = db.execute(
                 "SELECT 1 FROM coordinator_commands WHERE outcome IN ('uncertain','writing') LIMIT 1"
             ).fetchone()
-        self.delivery_error = (
-            "A retained provider command has uncertain delivery; review its outcome before sending again."
-            if uncertain
-            else None
-        )
+        with self._delivery_failure_lock:
+            if uncertain:
+                self.delivery_error = (
+                    "A retained provider command has uncertain delivery; review its outcome before sending again."
+                )
+            elif self._delivery_failures == observed_failures:
+                self.delivery_error = None
+            # Otherwise a delivery failed after this pass read its pending
+            # rows. Its command is still pending; the next pass reconciles it.
 
     def close_channel(self, channel):
         if getattr(self.sessions, "transport_handover", False):
