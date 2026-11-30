@@ -16,8 +16,9 @@ class FileMentionTests(thread_tests.ThreadMentionTests):
         self.refs = [{'start':7,'end':24,'text':'@docs/same name.md','kind':'file',
                       'root':str(self.root),'path':'docs/same name.md'}]
         self.refs[0]['end'] = 7 + len(self.refs[0]['text'])
-    def payload(self, text):
+    def payload(self, text, label=None):
         import json
+        text = self.unlabeled(text, label)
         original, mapping = text.split('\n\n[Selected workspace and thread references; positions are UTF-16 offsets in the user text above]\n')
         self.assertEqual(original,self.text);self.assertEqual(json.loads(mapping),self.refs)
     # Inherited provider/queue/schedule tests intentionally exercise the exact same paths for files.

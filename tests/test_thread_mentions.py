@@ -30,10 +30,12 @@ class ThreadMentionTests(unittest.TestCase):
                      {'start':21,'end':31,'text':'@Same name','session_id':self.second}]
     def create(self, **values): return self.sessions.create(values)['session']['thread_id']
     def starts(self): return [p for m,p in self.sessions.rpc.calls if m=='turn/start']
+    def unlabeled(self, text, label):
+        # Scheduled prompts end with their provenance label, after the references.
+        if not label: return text
+        self.assertTrue(text.endswith('\n\n' + label)); return text[:-len('\n\n' + label)]
     def payload(self, text, label=None):
-        if label:
-            # Scheduled prompts end with their provenance label, after the references.
-            self.assertTrue(text.endswith('\n\n' + label)); text = text[:-len('\n\n' + label)]
+        text = self.unlabeled(text, label)
         original, mapping = text.split('\n\n[Selected thread references; positions are UTF-16 offsets in the user text above]\n')
         self.assertEqual(original,self.text); self.assertEqual(json.loads(mapping),self.refs)
     def test_codex_start_and_steer_keep_exact_ids_after_rename_without_recipient_effects(self):
