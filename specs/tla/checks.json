@@ -1,0 +1,6 @@
+[
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPrompts.cfg", "expect": {"status": "ok"}},
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPromptsLiveness.cfg", "liveness": true, "expect": {"status": "ok"}},
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPromptsBaseline.cfg", "expect": {"status": "invariant", "name": "ReviewMeansUncertain"}},
+  {"specification": "ScheduledPrompts.tla", "config": "ScheduledPromptsOpen.cfg", "expect": {"status": "invariant", "name": "OutcomeIsOwnTurn"}}
+]
