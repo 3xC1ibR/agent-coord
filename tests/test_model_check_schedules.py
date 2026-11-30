@@ -183,6 +183,41 @@ class ScheduleModelCheckTests(unittest.TestCase):
         self.assertEqual(delivered["state"], "running")
         self.assertNotEqual(delivered["turn_id"], "provider-turn")
 
+    @unittest.expectedFailure
+    def test_recurring_schedule_can_be_edited_while_its_run_is_in_progress(self):
+        """ClaimDue, DispatchRead, DispatchClaim, DispatchSend (Started),
+        DispatchBind, then Edit, which the model enables only for a schedule
+        that is scheduled, missed, waiting or paused.
+
+        Open. ScheduledPrompts.change rejects an edit while the row is
+        starting or running, although pause and cancel are accepted then and
+        apply to later occurrences. An agent that is woken only by its own
+        recurring schedule is always inside that run when it acts, so it can
+        never change the schedule's prompt or cadence.
+
+        Not fixed here because the remedy is a product decision: an edit made
+        during a run would apply from the next occurrence (store the new
+        prompt, recurrence and anchor, keep the run's state, run_at and turn),
+        and the meaning of removing the recurrence during a run must be chosen.
+        """
+        thread_id = self.existing_thread()
+        item = self.schedules.create(self.target_body(thread_id, recurrence=RECURRENCE))
+        self.now = item["run_at"]
+        self.schedules.process_once()
+        running = self.item(item)
+        self.assertEqual(running["state"], "running")
+        edited = self.schedules.change(item["id"], {
+            **self.target_body(thread_id, message="Check less often", run_at=self.now + 3600,
+                               recurrence={"frequency": "interval", "minutes": 60}),
+            "id": item["id"], "action": "edit", "version": running["version"]})
+        self.assertEqual((edited["state"], edited["turn_id"]), ("running", running["turn_id"]))
+        turn = self.sessions.rpc.threads[thread_id]["turns"][-1]
+        self.finish_provider_turn(thread_id, turn)
+        self.schedules.process_once()
+        following = self.item(item)
+        self.assertEqual((following["state"], following["message"], following["run_at"]),
+                         ("scheduled", "Check less often", item["run_at"] + 3600))
+
     def observe(self, item):
         """Record the model's variables after every schedule transition and
         every provider turn event of the real scheduler."""

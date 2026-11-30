@@ -66,6 +66,11 @@ outcome. The prompt is still delivered once. Binding only from the reply to
 the scheduler's own `turn/start` closes this, at the cost that an uncertain
 send whose turn did start no longer settles on its own.
 
+Also open, and not a race: `Edit` is enabled only for a schedule that is scheduled,
+missed, waiting or paused, as in `ScheduledPrompts.change`. Pause and cancel are
+accepted during a run; an edit is not. An agent woken only by its own recurring
+schedule is always inside that run, so it can never edit the schedule.
+
 Not modelled: schedules that create a new conversation, two runtimes alive at
 once, and the wall-clock rules for missed occurrences.
 
