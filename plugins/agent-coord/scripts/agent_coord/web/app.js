@@ -403,7 +403,7 @@ function renderFolders() {
   let context;
   try { context = sessionContext(); } catch { /* Keep unavailable filters visible until the user changes them. */ }
   state.folderPicker.render(context, !state.folders.selected);
-  state.projectTabs?.render(state.viewThreads || []);
+  state.projectTabs?.render((state.viewThreads || state.sessions || []).filter(t => !state.pendingCloses?.has(t.thread_id)));
   document.body.classList.toggle("no-project", !state.folders.selected);
 }
 function relativeTime(timestamp) {
@@ -772,6 +772,8 @@ function renderList() {
   renderClosedToggle();
   const badgeThreads = (state.viewThreads || state.sessions).filter(t => !state.pendingCloses?.has(t.thread_id));
   savedViews?.render(savedViews?.workspaceThreads ? badgeThreads : threadsInProject(badgeThreads));
+  // Project tabs follow the layout and the List's 24-hour window, as the group tabs do.
+  state.projectTabs?.render(badgeThreads);
   if (conversationSearch?.update()) {
     if ($("atlas-overview")) $("atlas-overview").hidden = true;
     if ($("working-set-overview")) $("working-set-overview").hidden = true;
@@ -4940,7 +4942,8 @@ async function boot() {
   }
   state.folderPicker = new FolderPicker({document, folders: state.folders, api, desktop, remote: state.config.remote,
     onError: showError, onOpened: switchProject});
-  state.projectTabs = new ProjectTabs({document, folders: state.folders, onSwitch: switchProject, onError: showError});
+  state.projectTabs = new ProjectTabs({document, folders: state.folders, onSwitch: switchProject, onError: showError,
+    getLayout: () => state.overviewLayout.mode});
   savedViews = new SavedViews({document, api, storage: windowStorage, preferences,
     getLayout: () => state.overviewLayout.mode,
     onRefresh: refreshList,

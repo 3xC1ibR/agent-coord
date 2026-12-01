@@ -98,8 +98,8 @@ class WorkingFolders {
 }
 
 class ProjectTabs {
-  constructor({document, folders, onSwitch, onError, canSwitch = () => true}) {
-    Object.assign(this, {doc: document, folders, onSwitch, onError, canSwitch});
+  constructor({document, folders, onSwitch, onError, canSwitch = () => true, getLayout}) {
+    Object.assign(this, {doc: document, folders, onSwitch, onError, canSwitch, getLayout});
     this.setupHeader();
     this.bindMobilePicker();
     document.addEventListener("keydown", event => {
@@ -146,14 +146,19 @@ class ProjectTabs {
     if (active) await this.onSwitch();
     this.render();
   }
-  renderMobilePicker(threads) {
+  // A project's badge counts what its overview shows under Attention: the rule its
+  // group tabs use for the current layout (List, Focus or Atlas).
+  counts(threads, cwd) {
+    return threadViews.badges(threads.filter(t => inProject(t, cwd)), {}, {layout: this.getLayout?.(), workspace: cwd});
+  }
+  renderMobilePicker(threads, counted = new Map()) {
     const picker = this.doc.getElementById("mobile-project");
     if (!picker) return;
     picker.replaceChildren();
     let selectedCounts = {};
     for (const project of this.folders.projects) {
       const option = this.doc.createElement("option"), selected = project.cwd === this.folders.selected?.cwd;
-      const counts = threadViews.badges(threads.filter(t => inProject(t, project.cwd)), {});
+      const counts = counted.get(project.cwd) || this.counts(threads, project.cwd);
       if (selected) selectedCounts = counts;
       option.value = project.cwd;
       option.textContent = (project.cwd.split("/").filter(Boolean).pop() || "/") + (selected ? "" :
@@ -190,11 +195,12 @@ class ProjectTabs {
   render(threads = this.threads || []) {
     this.threads = threads;
     const tabs = this.doc.getElementById("view-tabs");
-    const signature = JSON.stringify([this.folders.projects, this.folders.selected?.cwd,
-      threads.map(t => [t.thread_id, t.project_cwd, t.cwd, t.orchestration_workspaces, t.workspace_cwds, t.attention, t.needs_attention, t.attention_reason, t.snoozed, t.response_state, t.unread, t.unread_result, t.unhandled_response])]);
+    // The counts are the cache key: the List rule also depends on pins, supervision and the time.
+    const counted = new Map(this.folders.projects.map(project => [project.cwd, this.counts(threads, project.cwd)]));
+    const signature = JSON.stringify([this.folders.projects, this.folders.selected?.cwd, [...counted]]);
     if (signature === this.signature) return;
     this.signature = signature;
-    this.renderMobilePicker(threads);
+    this.renderMobilePicker(threads, counted);
     const focused = tabs.contains(this.doc.activeElement) ? this.doc.activeElement?.dataset.projectCwd : null;
     tabs.replaceChildren();
     for (const project of this.folders.projects) {
@@ -210,7 +216,7 @@ class ProjectTabs {
       icon.setAttribute("aria-hidden", "true");
       icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2h6a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>';
       tab.append(icon, label);
-      const counts = threadViews.badges(threads.filter(t => inProject(t, project.cwd)), {});
+      const counts = counted.get(project.cwd);
       if (counts.attention) {
         const badge = this.doc.createElement("span"); badge.className = "view-attention"; badge.textContent = String(counts.attention); tab.append(badge);
       }
