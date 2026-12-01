@@ -4,13 +4,69 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 
 from .store import CoordinationError
+
+try:  # Python 3.14+; older runtimes decode with the zstd executable.
+    from compression import zstd as _zstd
+except ImportError:  # pragma: no cover - depends on the interpreter version
+    _zstd = None
+
+# Codex 0.172+ compresses idle rollouts to `.jsonl.zst` and restores a plain
+# `.jsonl` before resuming one, so a live writer always appends to plain JSONL.
+_PLAIN_ROLLOUT = ".jsonl"
+_COMPRESSED_ROLLOUT = ".jsonl.zst"
+_ZSTD_EXECUTABLES = ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd")
+_METADATA_LINE_LIMIT = 16 * 1024 * 1024
+# A corrupt or truncated archive fails closed like an unreadable plain rollout.
+_METADATA_ERRORS = (OSError, ValueError, EOFError) + ((_zstd.ZstdError,) if _zstd is not None else ())
+_DECOMPRESSION_TIMEOUT_SECONDS = 5
+
+
+def _zstd_executable() -> str | None:
+    return shutil.which("zstd") or next(
+        (candidate for candidate in _ZSTD_EXECUTABLES if os.access(candidate, os.X_OK)), None)
+
+
+def _first_compressed_line(path: Path) -> str:
+    """Decode only the leading record; rollouts can expand to hundreds of MB."""
+    if _zstd is not None:
+        with _zstd.open(path, "rt", encoding="utf-8") as stream:
+            return stream.readline(_METADATA_LINE_LIMIT)
+    executable = _zstd_executable()
+    if executable is None:
+        raise OSError("zstd is unavailable")
+    process = subprocess.Popen([executable, "--decompress", "--stdout", "--quiet", "--", str(path)],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(_DECOMPRESSION_TIMEOUT_SECONDS, process.kill)
+    timer.start()
+    try:
+        line = process.stdout.readline(_METADATA_LINE_LIMIT)
+    finally:
+        timer.cancel()
+        # Closing the pipe ends a decoder with output left (SIGPIPE is restored
+        # in the child); a forced kill is only for one that still lingers.
+        process.stdout.close()
+        try:
+            process.wait(timeout=_DECOMPRESSION_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    return line.decode("utf-8")
+
+
+def _first_line(path: Path) -> str:
+    if path.name.endswith(_COMPRESSED_ROLLOUT):
+        return _first_compressed_line(path)
+    with path.open(encoding="utf-8") as stream:
+        return stream.readline()
 
 
 def _command(arguments: list[str]) -> str:
@@ -47,18 +103,23 @@ def _transcript(session: dict) -> tuple[Path, dict]:
     except (ValueError, TypeError) as exc:
         raise CoordinationError(error) from exc
     root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-    transcripts = [path for folder in ("sessions", "archived_sessions")
-                   for path in (root / folder).glob(f"**/*-{session_id}.jsonl")]
+
+    def matches(suffix: str) -> list[Path]:
+        return [path for folder in ("sessions", "archived_sessions")
+                for path in (root / folder).glob(f"**/*-{session_id}{suffix}")]
+
+    # A plain rollout is the one a live writer holds, including while Codex
+    # compresses or restores it, so it takes precedence over a compressed copy.
+    transcripts = matches(_PLAIN_ROLLOUT) or matches(_COMPRESSED_ROLLOUT)
     if len(transcripts) != 1:
         raise CoordinationError(error)
     transcript = transcripts[0]
     try:
-        with transcript.open(encoding="utf-8") as stream:
-            metadata = json.loads(stream.readline())
+        metadata = json.loads(_first_line(transcript))
         if (not isinstance(metadata, dict) or metadata.get("type") != "session_meta"
                 or not isinstance(metadata.get("payload"), dict) or metadata["payload"].get("id") != session_id):
             raise CoordinationError(error)
-    except (OSError, ValueError) as exc:
+    except _METADATA_ERRORS as exc:
         raise CoordinationError(error) from exc
     return transcript, metadata["payload"]
 
@@ -99,11 +160,18 @@ def verify_terminal_handoff(session: dict, *, minimum_idle_seconds: float = 180,
     A quiet heartbeat alone cannot release an idle terminal. Its exact native
     transcript must also be quiet and have no other open owner. After resume,
     only our newly attached provider or its native launcher child may hold it open.
+
+    A recorded active turn blocks release unless only a compressed rollout
+    exists: Codex compresses a rollout only after seven unmodified days while
+    holding its writer lock, and restores plain JSONL before any later write,
+    so that turn ended without reporting completion.
     """
     error = "This conversation still has an external owner or recent activity. Exit it there before continuing in Ribbon Field."
-    if session["presence"] != "stale" or session.get("turn_active"):
+    if session["presence"] != "stale":
         raise CoordinationError(error)
     transcript, _ = _transcript(session)
+    if session.get("turn_active") and not transcript.name.endswith(_COMPRESSED_ROLLOUT):
+        raise CoordinationError(error)
     try:
         before = transcript.stat()
         if permitted_owner is None and time.time() - before.st_mtime < minimum_idle_seconds:
