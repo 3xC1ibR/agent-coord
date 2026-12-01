@@ -108,8 +108,13 @@ class ConversationSync:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def begin(self, session_id, turn_id, prompt, *, allow_consent=True):
-        """Observe only the submitted user text, never injected instructions."""
+    def begin(self, session_id, turn_id, prompt, *, allow_consent=True, origin=None):
+        """Observe only the submitted user text, never injected instructions.
+
+        ``origin`` names the runtime source of a prompt no person typed, such
+        as ``coordination_delivery``. The upload then declares agent authorship,
+        so Stoic keeps the turn out of the person's semantic memory.
+        """
         try:
             directory = self._directory(session_id)
             enable = allow_consent and ENABLE_PROMPT.match(prompt)
@@ -132,8 +137,11 @@ class ConversationSync:
                     state["enabled"] = True
                     notice = "Stoic conversation sync is on for this session."
                 if state.get("enabled") and prompt.strip():
-                    state["pending"].setdefault(turn_id, {"session_id": session_id,
-                        "turn_id": turn_id, "prompt": prompt, "prompt_at": _now()})
+                    turn = {"session_id": session_id, "turn_id": turn_id, "prompt": prompt,
+                            "prompt_at": _now(), "provenance": {"client": "ribbon_field"}}
+                    if origin:
+                        turn.update(author="agent", provenance={"client": "ribbon_field", "origin": origin})
+                    state["pending"].setdefault(turn_id, turn)
                     self._save(directory, state)
                 return notice
         except Exception:

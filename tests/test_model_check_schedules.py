@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import unittest
+
+from agent_coord.message_delivery import SCHEDULED_PROMPT_LABEL, label_automatic_prompt
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
@@ -70,7 +72,8 @@ class ScheduleModelCheckTests(unittest.TestCase):
         return patch.object(self.sessions, "_await_persistence", await_persistence)
 
     def scheduled_starts(self, message):
-        return [start for start in self.starts() if start["input"][-1]["text"] == message]
+        text = label_automatic_prompt(message, SCHEDULED_PROMPT_LABEL)
+        return [start for start in self.starts() if start["input"][-1]["text"] == text]
 
     def test_refused_send_does_not_stop_a_recurring_schedule_for_review(self):
         """ClaimDue, DispatchRead, DispatchClaim, DispatchSend (Refused), DispatchFailed.

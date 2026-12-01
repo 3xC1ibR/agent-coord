@@ -753,9 +753,10 @@ class AntigravityRPC:
                     prompt.append({"type": "image", "mimeType": header[5:].split(";")[0], "data": data})
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
                 {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
+            delivery = params.get("_coordination_delivery", False)
             notice = self.conversation_sync.begin(thread_id, turn["id"],
                 "\n".join(part["text"] for part in params["input"] if part["type"] == "text"),
-                allow_consent=not params.get("_coordination_delivery", False))
+                allow_consent=not delivery, origin="coordination_delivery" if delivery else None)
             if notice:
                 prompt.insert(0, {"type": "text", "text": notice})
             with self.lock:

@@ -15,6 +15,18 @@ MAX_MESSAGES = 8
 MAX_CHARS = 16000
 PAGE_CHARS = 8000
 DELIVERY_LABEL = "[Automatic Agent Coord message delivery — not a human message]"
+# Prompts that Ribbon Field submits for software, not for a person typing now,
+# end with one of these lines. Conversation sync clients use the label to keep
+# such turns out of the person's own record. A trailing line leaves leading
+# skill and opt-in invocations, such as "$stoic", in place.
+SCHEDULED_PROMPT_LABEL = "[Automatic Agent Coord scheduled prompt — not a human message]"
+AGENT_MESSAGE_LABEL = "[Automatic Agent Coord agent message — not a human message]"
+
+
+def label_automatic_prompt(message, label):
+    """Append the label once, after the verbatim message text."""
+    suffix = "\n\n" + label
+    return message if message.endswith(suffix) else message + suffix
 DELIVERY_GUIDANCE = ("Handle the coordination messages supplied here. "
                      "If their bodies are missing, retrieve them with agent-coord inbox --unread. "
                      "Delivery receipts are automatic. Reply only when reply_required=true.")
