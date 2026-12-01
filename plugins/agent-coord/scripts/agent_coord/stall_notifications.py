@@ -59,18 +59,21 @@ def initialize(db):
 
 
 # Completion and Stop are authoritative even if an observer's clear callback was lost.
-# A stall is live until its turn completes; a failure is live while that completion stays failed.
+# A stall is live until its turn completes. A failure is live while that completion stays
+# failed and the user has not dismissed it: Dismiss records the displayed completion as handled.
 _LIVE = '''i.resolved_at IS NULL AND t.turn_id=i.turn_id AND t.attention!='archived'
     AND (i.classification='failed_turn') = EXISTS (SELECT 1 FROM turn_completions c
-        WHERE c.thread_id=i.thread_id AND c.turn_key=t.turn_key AND (i.classification!='failed_turn' OR c.status='failed'))
+        WHERE c.thread_id=i.thread_id AND c.turn_key=t.turn_key
+        AND (i.classification!='failed_turn' OR c.status='failed' AND c.id>t.handled_completion_id))
     AND NOT EXISTS (SELECT 1 FROM turn_stop_requests s WHERE s.thread_id=i.thread_id AND s.turn_id=i.turn_id)'''
 
-# The current turn failed and automatic wakes are paused by something other than a deliberate Stop.
+# The current turn failed, the user has not dismissed that failure, and automatic wakes are
+# paused by something other than a deliberate Stop.
 _FAILED = '''SELECT t.thread_id, t.turn_id, c.completed_at AS failed_at, s.cwd FROM browser_inbox_wake w
     JOIN work_threads t ON t.thread_id=w.thread_id JOIN sessions s ON s.session_id=t.thread_id
     JOIN turn_completions c ON c.thread_id=t.thread_id AND c.turn_key=t.turn_key
     WHERE w.paused=1 AND COALESCE(w.pause_kind, 'unknown') NOT IN ('stop', 'released', 'supervisor')
-    AND c.status='failed' AND t.turn_id IS NOT NULL AND t.attention!='archived'
+    AND c.status='failed' AND c.id>t.handled_completion_id AND t.turn_id IS NOT NULL AND t.attention!='archived'
     AND NOT EXISTS (SELECT 1 FROM turn_stop_requests r WHERE r.thread_id=t.thread_id AND r.turn_id=t.turn_id)'''
 
 # Fold the inventory fields into its existing indexed base query. This also
@@ -313,8 +316,9 @@ def _saved_error(store, thread_id, turn_id):
 def record_failed_turn(store, thread_id, turn_id, *, detail=None):
     """Open, repeat or close the incident of a failed turn, and return a due alert or None.
 
-    The incident exists while the turn stays failed, wakes stay paused and the
-    agent still owns work. Its first alert is due ten minutes after the failure;
+    The incident exists while the turn stays failed, wakes stay paused, the
+    agent still owns work and the user has not dismissed the failure. Dismissal
+    is final for that turn: later queued work does not reopen it. Its first alert is due ten minutes after the failure;
     each later one follows a doubling of the unrecovered time, at least daily.
     The supervisor is told first and the user from the third alert, or at once
     when no supervisor is available. An agent whose supervisor has itself failed
@@ -334,7 +338,11 @@ def record_failed_turn(store, thread_id, turn_id, *, detail=None):
             incident = None
         failed = db.execute(_FAILED + ' AND t.thread_id=? AND t.turn_id=?', (thread_id, turn_id)).fetchone()
         work = _owned_work(db, tables, thread_id, failed['failed_at']) if failed else None
-        resolution = ('recovered' if not failed else 'no_agent_work' if not work['reasons'] else
+        dismissed = not failed and db.execute('''SELECT 1 FROM work_threads t JOIN turn_completions c
+            ON c.thread_id=t.thread_id AND c.turn_key=t.turn_key WHERE t.thread_id=? AND t.turn_id=?
+            AND c.status='failed' AND c.id<=t.handled_completion_id''', (thread_id, turn_id)).fetchone()
+        resolution = ('dismissed' if dismissed else 'recovered' if not failed else
+                      'no_agent_work' if not work['reasons'] else
                       'dormant' if now - work['demand_at'] > DORMANT_AFTER else None)
         if resolution:
             if incident:
@@ -374,7 +382,7 @@ def record_failed_turn(store, thread_id, turn_id, *, detail=None):
                 'guidance': 'This agent has not run since its turn failed, and its automatic wakes are paused, so queued '
                             'messages do not reach it. Inspect the failed turn and its tool outcomes. A supervisor queues '
                             'a fresh actionable continuation and runs the recovery command; the user sends a message in '
-                            'the conversation. Close the conversation or Stop it to end these alerts. Nothing was '
+                            'the conversation. Dismissing, stopping or closing the conversation ends these alerts. Nothing was '
                             'retried and no prompt was replayed. No reply is required.'}
         return _commit_alert(db, store, incident, body, now=now, deliver=available and not reported)
 
@@ -443,16 +451,8 @@ def apply_attention(thread, *, now, waiting=False):
         return
     classification = incident['classification']
     if classification == FAILED_TURN:
-        # The turn is over: report the unrecovered failure without presenting running-turn health.
-        if thread['attention'] == 'archived' or thread['snoozed'] or incident['last_user_alert_at'] is None:
-            return
-        action, count = 'Review the failed agent', thread.get('actionable_inbox_count', 0)
-        if count:
-            age = int(max(0, now - thread['oldest_actionable_at']))
-            action += f"; {count} queued request{'s' if count != 1 else ''}, oldest {age // 60} min"
-        thread.update(needs_attention=True, attention_reason='blocked', attention_key=f"stall:{incident['id']}",
-                      attention_since=incident['created_at'], attention_action=action,
-                      attention_owner_thread_id=thread['thread_id'], can_handle_response=False)
+        # The turn is over, and the failed result or the paused inbox already holds this
+        # conversation in Attention under a key the user can dismiss. Dismissal ends the incident.
         return
     state = ('waiting' if classification == 'waiting_for_approval' else
              'long_running_tool' if classification == 'long_running_tool' else 'stalled')

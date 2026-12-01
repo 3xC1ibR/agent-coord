@@ -56,6 +56,11 @@ class FailedTurnIncidentTests(unittest.TestCase):
     def scan(self):
         return stalls.process_failed_turns(self.store)
 
+    def dismiss(self, thread='lead'):
+        """The inbox Dismiss action: a handled receipt for the displayed failed completion."""
+        completion = self.store.threads.get(thread, history=False)['turn_completion']
+        self.store.threads.update(thread, handled=True, handled_checkpoint_id=0, handled_completion_id=completion['id'])
+
     def incidents(self):
         with self.store.reading(), self.store._connection() as db:
             return [dict(r) for r in db.execute('SELECT * FROM app_agent_stall_incidents ORDER BY id')]
@@ -182,8 +187,8 @@ class FailedTurnIncidentTests(unittest.TestCase):
         self.assertFalse(alerts['operator']['user_escalated'])
         self.assertIsNone(alerts['operator']['message_id'])
         self.assertEqual([n['thread_id'] for n in stalls.notifications(self.store)], ['lead'])
-        # A Stop on the supervisor ends its incident, so the agent no longer has one to wait for.
-        self.wake.pause('lead', 'Stopped by the user.', kind='stop')
+        # Dismissing the supervisor ends its incident, so the agent no longer has one to wait for.
+        self.dismiss('lead')
         self.at(1200, alive=('parent',))
         alerts = {alert['session_id']: alert for alert in self.scan()}
         self.assertEqual(list(alerts), ['operator'])
@@ -227,6 +232,7 @@ class FailedTurnIncidentTests(unittest.TestCase):
             with self.store._connection() as db:
                 db.execute("UPDATE turn_completions SET status='completed' WHERE thread_id='lead'")
         endings = {'new_turn': lambda: self.store.threads.start_turn('lead', turn_id='continuation'),
+                   'dismissed': self.dismiss,
                    'stop': lambda: self.store.threads.request_stop('lead', 'scheduled'),
                    'user_stop_pause': lambda: self.wake.pause('lead', 'Stopped.', kind='stop'),
                    'closed': lambda: self.store.threads.update('lead', attention='archived'),
@@ -254,6 +260,37 @@ class FailedTurnIncidentTests(unittest.TestCase):
                 self.assertIsNotNone(self.incidents()[0]['resolved_at'])
                 self.assertEqual(self.scan(), [])
 
+    def test_dismissal_is_final_for_the_turn_and_a_later_failure_alerts_again(self):
+        self.fail_turn()
+        self.queue()
+        self.at(300)
+        self.dismiss()  # Dismissed before the first alert was due: no incident is ever opened.
+        self.at(600)
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.incidents(), [])
+        self.setUp()
+        self.fail_turn()
+        self.queue()
+        self.at(600)
+        self.assertEqual(len(self.scan()), 1)
+        self.dismiss()
+        self.assertEqual(stalls.notifications(self.store, include_claimed=True), [])
+        self.assertIsNone(self.store.threads.get('lead', history=False)['stall_incident'])
+        self.queue()  # Work queued after the dismissal does not reopen it.
+        self.at(86400)
+        self.assertEqual(self.scan(), [])
+        self.assertEqual([incident['resolution'] for incident in self.incidents()], ['dismissed'])
+        self.assertEqual(self.scan(), [])
+        # The wake stays paused and the queue intact: dismissal neither resumes nor delivers.
+        self.assertEqual(len(self.store.inbox('lead', mark_delivered=False)), 2)
+        # A later failed turn is a new incident.
+        self.wake.resume('lead')
+        self.failed_at = self.now
+        self.fail_turn(turn='second')
+        self.at(600)
+        again = self.scan()
+        self.assertEqual([(alert['turn_id'], alert['sequence']) for alert in again], [('second', 1)])
+
     def test_restart_keeps_the_schedule_without_a_catch_up_burst(self):
         self.fail_turn()
         self.queue()
@@ -277,11 +314,11 @@ class FailedTurnIncidentTests(unittest.TestCase):
         self.assertEqual(thread['stall_incident']['classification'], 'failed_turn')
         self.assertEqual(thread['turn_completion']['status'], 'failed')
         self.assertTrue(notification_policy.decide(thread)['needs_user'])
-        thread.update(needs_attention=False, snoozed=False)
+        # The failed result or paused inbox owns the Attention row and its dismissible key.
+        thread.update(needs_attention=True, snoozed=False, attention_key='wake:lead:10000.0', can_handle_response=True)
+        before = dict(thread)
         stalls.apply_attention(thread, now=self.now)
-        self.assertEqual((thread['needs_attention'], thread['attention_reason'], thread['attention_action']),
-                         (True, 'blocked', 'Review the failed agent; 1 queued request, oldest 10 min'))
-        self.assertNotIn('turn_health', thread)
+        self.assertEqual(thread, before)
         key = 'stall:' + str(alert['id'])
         self.assertTrue(stalls.claim_notification(self.store, key))
         self.assertFalse(stalls.claim_notification(self.store, key))
@@ -380,13 +417,43 @@ class FailedTurnRuntimeTests(unittest.TestCase):
                          [(lead, 'Agent turn failed', 1)])
         thread = self.sessions.work_thread(lead, history=False)
         self.assertEqual(thread['stall_incident']['detail'], 'Claude Code disconnected before accepting the message.')
-        self.assertTrue(thread['needs_attention'])
-        self.assertEqual(thread['attention_action'], 'Review the failed agent; 1 queued request, oldest 10 min')
-        # The user's next message is the one-step recovery and ends the incident.
+        # The row keeps the paused inbox's key, which the inbox Dismiss action acknowledges.
+        self.assertTrue(thread['needs_attention'] and thread['can_handle_response'])
+        self.assertTrue(thread['attention_key'].startswith('wake:'))
+        return lead, thread
+
+    def stalled(self):
+        return [n for n in self.sessions.approval_notifications() if n['status'] == 'stalled']
+
+    def test_user_message_recovers_the_agent_and_ends_the_incident(self):
+        lead, _ = self.test_failed_user_created_lead_reaches_the_user_with_its_recorded_error()
         self.sessions.send(lead, {'message': 'Continue.'})
         self.tick(601)
-        self.assertEqual([n for n in self.sessions.approval_notifications() if n['status'] == 'stalled'], [])
+        self.assertEqual(self.stalled(), [])
         self.assertIsNone(self.sessions.work_thread(lead, history=False)['stall_incident'])
+
+    def test_inbox_dismiss_ends_the_incident_without_resuming_the_agent(self):
+        lead, thread = self.test_failed_user_created_lead_reaches_the_user_with_its_recorded_error()
+        self.sessions.update_work_thread(lead, {
+            'handled': True, 'handled_checkpoint_id': thread['checkpoint']['id'] if thread['checkpoint'] else 0,
+            'handled_completion_id': thread['turn_completion']['id'], 'handled_attention_key': thread['attention_key']})
+        self.assertEqual(self.stalled(), [])
+        dismissed = self.sessions.work_thread(lead, history=False)
+        self.assertIsNone(dismissed['stall_incident'])
+        self.assertFalse(dismissed['needs_attention'])
+        self.assertTrue(dismissed['wake_paused'])
+        self.tick(86400)
+        self.assertEqual(self.stalled(), [])
+        self.assertFalse(self.sessions.work_thread(lead, history=False)['needs_attention'])
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual([row[0] for row in db.execute('SELECT resolution FROM app_agent_stall_incidents')], ['dismissed'])
+
+    def test_closing_the_conversation_ends_the_incident(self):
+        lead, _ = self.test_failed_user_created_lead_reaches_the_user_with_its_recorded_error()
+        self.sessions.update_work_thread(lead, {'attention': 'archived'})
+        self.assertEqual(self.stalled(), [])
+        self.tick(86400)
+        self.assertEqual(self.stalled(), [])
 
 
 if __name__ == '__main__':
