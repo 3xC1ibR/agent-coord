@@ -382,6 +382,47 @@ class AppControlTests(unittest.TestCase):
         self.cli(*args, "--subscribe", "Work")
         self.assertEqual(len(self.sessions.event_subscriptions.list("dispatcher")), 1)
 
+    def test_quiet_creation_marks_thread_quiet_before_initial_request_exists(self):
+        for client in ("codex", "claude"):
+            with self.subTest(client=client):
+                insert = self.store._insert_message
+                observed = []
+
+                def observe_quiet(db, **values):
+                    if values.get("thread_id", "").startswith("app-agent-request:"):
+                        row = db.execute("SELECT quiet FROM work_threads WHERE thread_id = ?",
+                                         (values["recipient_session_id"],)).fetchone()
+                        observed.append(bool(row["quiet"]))
+                    return insert(db, **values)
+
+                queued = self.cli("create", "--client", client, "--name", "Quiet worker", "--quiet",
+                                  "--wait", "0", "Do the work.")
+                with patch.object(self.store, "_insert_message", observe_quiet):
+                    self.worker.process_once()
+                child = self.control.status(queued["request_id"])["thread_id"]
+                self.assertEqual(observed, [True])
+                self.assertTrue(self.store.threads.get(child)["quiet"])
+        loud = self.create(name="Ordinary worker")
+        self.assertFalse(self.store.threads.get(loud)["quiet"])
+
+    def test_quiet_choice_is_validated_and_stable_across_retries(self):
+        for value in (None, 0, 1, "true", [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(CoordinationError, "quiet must be a boolean"):
+                self.request(quiet=value)
+        args = ("create", "--name", "Worker", "--request-id", "quiet-retry", "--wait", "0")
+        self.cli(*args, "--quiet", "Work")
+        self.cli(*args, "Work", expected=2)
+        self.cli(*args, "--quiet", "Work")
+        # An explicit false matches the legacy payload without a quiet field.
+        legacy = dict(cwd=str(self.root), client="codex", name="Deployment specialist",
+                      prompt="Explain the release process.", yolo=True)
+        self.control.request("create", "dispatcher", legacy, request_id="legacy-retry")
+        self.control.request("create", "dispatcher", {**legacy, "quiet": False}, request_id="legacy-retry")
+        self.worker.process_once()
+        self.worker.process_once()
+        self.assertTrue(self.store.threads.get(self.control.status("quiet-retry")["thread_id"])["quiet"])
+        self.assertFalse(self.store.threads.get(self.control.status("legacy-retry")["thread_id"])["quiet"])
+
     def test_initial_message_and_subscription_roll_back_together(self):
         request = self.request()
         register = self.worker.subscriptions.create_for_message

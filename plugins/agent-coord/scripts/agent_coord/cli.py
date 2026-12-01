@@ -255,6 +255,8 @@ def _parser() -> argparse.ArgumentParser:
     create_agent.add_argument("--reply-required", action=argparse.BooleanOptionalAction, default=False,
                               help="Require an explicit result reply in addition to any completion subscription (default: no explicit reply).")
     create_agent.add_argument("--interactive", action="store_true", help="Bind public progress to the creating controller before the initial request wakes.")
+    create_agent.add_argument("--quiet", action="store_true",
+                              help="Create the thread quiet: notify and request attention only for failures, stalls and requests that need the user.")
     create_agent.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=True,
                               help="Resume the creator when the initial request's turn ends (default: enabled).")
     create_agent.add_argument("prompt", help="Exact initial user request; use - to read stdin.")
@@ -916,7 +918,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                 if operation == "create":
                     prompt = read_input(100001) if arguments.prompt == "-" else arguments.prompt
                     payload.update(name=arguments.name, prompt=prompt, yolo=arguments.yolo,
-                                   reply_required=arguments.reply_required, subscribe=arguments.subscribe, interactive=arguments.interactive)
+                                   reply_required=arguments.reply_required, subscribe=arguments.subscribe, interactive=arguments.interactive,
+                                   quiet=arguments.quiet)
                     payload.update({key: getattr(arguments, key) for key in ("model", "effort", "mode") if getattr(arguments, key) is not None})
             receipt = control.request(operation, arguments.from_session, payload,
                                       thread_id=getattr(arguments, "session_id", None), request_id=arguments.request_id)

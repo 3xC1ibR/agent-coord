@@ -206,6 +206,12 @@ class AppControl:
             # Omitted and explicitly enabled subscriptions share a retry key.
             if payload.get("subscribe", True):
                 payload.pop("subscribe", None)
+            if not isinstance(payload.get("quiet", False), bool):
+                raise CoordinationError("Initial request quiet must be a boolean.")
+            # Omitted and explicitly disabled quiet share a retry key. The
+            # provider creation marks the thread quiet before the request exists.
+            if not payload.get("quiet", False):
+                payload.pop("quiet", None)
         identifier = request_id or str(uuid.uuid4())
         if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 160:
             raise CoordinationError("Request ID must contain 1–160 characters.")
@@ -220,6 +226,8 @@ class AppControl:
                     old_payload.pop("reply_required")
                 if operation == "create" and old_payload.get("subscribe") is True:
                     old_payload.pop("subscribe")
+                if operation == "create" and old_payload.get("quiet") is False:
+                    old_payload.pop("quiet")
                 # thread_id on create is filled in as soon as the provider replies.
                 if (previous["operation"] != operation or previous["sender_session_id"] != sender_session_id
                         or old_payload != payload or (operation != "move" and previous["cwd"] != cwd)

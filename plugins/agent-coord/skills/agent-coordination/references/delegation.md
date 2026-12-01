@@ -131,6 +131,12 @@ authorization for full machine access without approval prompts. Defaults do
 not inherit the dispatcher's YOLO mode. Creation does not bypass hook trust.
 Pass `-` as the prompt to read stdin without shell escaping.
 
+Add `--quiet` to create the thread quiet: it notifies and requests attention
+only for failures, stalls and requests that need the user. The app marks the
+thread quiet before its initial request is queued, so no turn runs loud. Use
+`thread update --no-quiet` to restore ordinary notifications later. The flag
+needs an updated running app backend as well as the CLI.
+
 Use `thread create --mode orchestration` for an agent created to contribute to
 an outcome you are coordinating and delivering. Omit `--mode` for dispatch or
 ordinary app-agent creation. The mode records creation intent independently of
