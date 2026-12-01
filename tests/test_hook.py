@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,34 @@ class HookTests(unittest.TestCase):
         for phantom in ("native-claude", "native-child"):
             with self.assertRaises(CoordinationError):
                 self.store.get_session(phantom)
+
+    def test_provider_started_from_a_codex_shell_belongs_to_that_thread(self):
+        # A Codex app shell exports CODEX_THREAD_ID and the app server's client
+        # variables, but no AGENT_COORD_SESSION_ID. A headless `claude -p` started
+        # there must not become a separate top-level thread mislabeled Codex.
+        (self.root / ".git").mkdir()
+        self.store.register(session_id="codex-parent", client="codex", cwd=str(self.root))
+        self.store.begin_work(session_id="codex-parent", scopes=["owned.md"])
+        shell = {"AGENT_COORD_CLIENT": "codex", "AGENT_COORD_APP_PROMPT": "1", "CODEX_THREAD_ID": "codex-parent"}
+        with patch.dict("os.environ", shell):
+            os.environ.pop("AGENT_COORD_SESSION_ID", None)
+            for event in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"):
+                self.assertEqual(handle(self.payload(event, session_id="claude-child", prompt="Read only."), self.store), {})
+            self.assertEqual(handle(self.payload("PreToolUse", session_id="claude-child", tool_name="Write",
+                                                 tool_input={"file_path": "owned.md"}), self.store), {})
+            denied = handle(self.payload("PreToolUse", session_id="claude-child", tool_name="Write",
+                                         tool_input={"file_path": "other.md"}), self.store)
+            self.assertIn("outside the declared scope", denied["hookSpecificOutput"]["permissionDecisionReason"])
+            # The Codex thread's own hooks carry its own identity and still register normally.
+            handle(self.payload("UserPromptSubmit", session_id="codex-parent", prompt="Continue."), self.store)
+        with self.assertRaises(CoordinationError):
+            self.store.get_session("claude-child")
+        self.assertEqual(self.store.get_session("codex-parent")["write_scope"], ["owned.md"])
+        # An unregistered shell owner is not evidence of a coordinated parent.
+        with patch.dict("os.environ", {"AGENT_COORD_CLIENT": "claude", "CODEX_THREAD_ID": "unregistered"}):
+            os.environ.pop("AGENT_COORD_SESSION_ID", None)
+            handle(self.payload("SessionStart", session_id="claude-solo"), self.store)
+        self.assertEqual(self.store.get_session("claude-solo")["client"], "claude")
 
     def test_ordinary_terminal_stop_and_end_capture_thread_usage_idempotently(self):
         handle(self.payload("SessionStart"), self.store)

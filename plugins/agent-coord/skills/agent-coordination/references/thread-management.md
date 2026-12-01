@@ -134,6 +134,21 @@ user chooses which threads to move, rename, or reassociate.
 <agent-coord> thread update --session-id <id> --no-repository
 ```
 
+When the user asks to place top-level threads that another agent started under
+that agent, resolve each parent from creation records (`thread supervision`)
+or the parent's transcript, then attach them in one call per parent:
+
+```bash
+<agent-coord> thread attach --parent <parent-id> --thread <id> --thread <id> \
+  --request-id <stable-id> --reason 'User asked to nest threads under their creator'
+```
+
+Attach records the parent as supervisor, so the thread nests in the app and the
+parent receives its alerts. It accepts threads with no supervisor, independent
+creations whose creator already supervises them, and user-supervised threads.
+It refuses closed threads and threads that another session supervises. Creator
+provenance never changes, and nothing is woken, resumed or stopped.
+
 Projects can span repositories. Associations do not move files or change the
 thread's actual working directory. Reuse existing project and repository IDs;
 `repository add --path <path>` registers a repository when needed.

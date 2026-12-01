@@ -160,6 +160,8 @@ class CliContextTests(unittest.TestCase):
         exports = self.root / "exports"
         exports.write_text("export UNRELATED=preserved\n")
         with patch.dict(os.environ, {"AGENT_COORD_CLIENT": "claude", "CLAUDE_ENV_FILE": str(exports)}):
+            # A top-level Claude session has no Codex shell identity; one started from a Codex shell is its tool call.
+            os.environ.pop("CODEX_THREAD_ID")
             result = handle({"hook_event_name": "SessionStart", "session_id": "claude-child", "cwd": str(self.root)}, self.store)
         self.assertIn("Run agent-coord checkpoint --json", result["hookSpecificOutput"]["additionalContext"])
         result = subprocess.run(["/bin/sh", "-c", '. "$1"; agent-coord status', "sh", str(exports)],
