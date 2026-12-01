@@ -74,6 +74,21 @@ def _prompt_arguments(command, directory, thread_id, instructions):
     return ["--append-system-prompt-file", str(path)]
 
 
+def _claude_chrome_default_enabled(environment) -> bool:
+    """Report the user's Claude in Chrome default; print mode needs an explicit --chrome.
+
+    Interactive Claude applies claudeInChromeDefaultEnabled itself. Read it per
+    launch because the user can toggle it with /chrome between launches.
+    """
+    directory = environment.get("CLAUDE_CONFIG_DIR")
+    path = Path(directory).expanduser() / ".claude.json" if directory else Path.home() / ".claude.json"
+    try:
+        with path.open(encoding="utf-8") as handle:
+            return json.load(handle).get("claudeInChromeDefaultEnabled") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 class ClaudeConnection:
     def __init__(self, store, callback, options, *, command=None):
         self.store = store
@@ -107,6 +122,10 @@ class ClaudeConnection:
             args += ["--model", options["model"]]
         if options.get("effort"):
             args += ["--effort", options["effort"]]
+        # The child inherits CLAUDE_CONFIG_DIR from os.environ. Capability
+        # probes never connect browser tools.
+        if not options.get("probe") and _claude_chrome_default_enabled(os.environ):
+            args += ["--chrome"]
         if options.get("developerInstructions"):
             args += _prompt_arguments(command, store.database_path.parent / "prompts",
                                       self.thread_id, options["developerInstructions"])

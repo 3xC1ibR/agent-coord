@@ -41,6 +41,12 @@ class ClaudeTransportTests(unittest.TestCase):
         self.store = CoordinationStore(self.root / "state.sqlite3")
         self.fixture = self.root / "cli.py"
         self.fixture.write_text(CLI)
+        # Isolate from the developer's ~/.claude.json Claude in Chrome setting.
+        self.claude_config = self.root / "claude-config"
+        self.claude_config.mkdir()
+        environment = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.claude_config)})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def connection(self, callback=lambda message: None, **options):
         connection = ClaudeConnection(self.store, callback,
@@ -173,6 +179,32 @@ class ClaudeTransportTests(unittest.TestCase):
     def test_model_probe_cannot_create_a_phantom_session_through_hooks(self):
         args = self.connection(probe=True).control("initialize")["args"]
         self.assertIn("--no-session-persistence", args)
+        self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"disableAllHooks": True})
+
+
+    def write_claude_config(self, content):
+        (self.claude_config / ".claude.json").write_text(content, encoding="utf-8")
+
+    def test_chrome_flag_follows_user_default(self):
+        self.write_claude_config(json.dumps({"claudeInChromeDefaultEnabled": True}))
+        for options in ({}, {"resume": True}):
+            with self.subTest(options=options):
+                self.assertIn("--chrome", self.connection(**options).control("initialize")["args"])
+
+    def test_chrome_flag_absent_when_disabled_missing_or_corrupt(self):
+        for content in (json.dumps({"claudeInChromeDefaultEnabled": False}), json.dumps({}),
+                        json.dumps({"claudeInChromeDefaultEnabled": "true"}), json.dumps([]), "{invalid", None):
+            with self.subTest(content=content):
+                if content is None:
+                    (self.claude_config / ".claude.json").unlink(missing_ok=True)
+                else:
+                    self.write_claude_config(content)
+                self.assertNotIn("--chrome", self.connection().control("initialize")["args"])
+
+    def test_probe_never_enables_chrome(self):
+        self.write_claude_config(json.dumps({"claudeInChromeDefaultEnabled": True}))
+        args = self.connection(probe=True).control("initialize")["args"]
+        self.assertNotIn("--chrome", args)
         self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"disableAllHooks": True})
 
 
