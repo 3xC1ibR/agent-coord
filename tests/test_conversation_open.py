@@ -107,6 +107,8 @@ class ConversationOpenTests(unittest.TestCase):
             blocking=True,
             kind="approval",
         )
+        # Another thread's ask belongs to the workspace list, not to this conversation's open payload.
+        self.store.asks.create(child, "Which schema version?", blocking=True, kind="decision")
         schedule = self.sessions.schedules.create(
             {
                 "id": str(uuid.uuid4()),
@@ -172,8 +174,7 @@ class ConversationOpenTests(unittest.TestCase):
         self.assertEqual(opened_cold_models["work_thread"]["thread_id"], parent)
         self.assertIn("close_when_done", opened_cold_models["work_thread"])
         self.assertEqual(opened_cold_models["close_when_done"], opened_cold_models["work_thread"]["close_when_done"])
-        self.assertEqual(len(opened_cold_models["asks"]), 1)
-        self.assertEqual(opened_cold_models["asks"][0]["session_id"], parent)
+        self.assertEqual([ask["session_id"] for ask in opened_cold_models["asks"]], [parent])
         self.assertEqual(opened_cold_models["agent_tree"]["root_thread_id"], parent)
         self.assertEqual(
             {item["thread_id"] for item in opened_cold_models["agent_tree"]["data"]},

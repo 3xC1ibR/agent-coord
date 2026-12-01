@@ -436,3 +436,23 @@ test("hydrate seeds a conversation's open strip and resolved side-panel history 
   assert.deepEqual(history.byClass("thread-asks-history-item").map(item => item.byTag("strong")[0].textContent),
     ["Approve the launch discount", "Which currency first?", "Read the old memo"]);
 });
+
+test("opening conversations never repeats another thread's asks in the toggle count", async () => {
+  // Backends before 2026-12-01 send every open ask, not only the opened conversation's.
+  const {ui, $, rows} = setup([decision, request, elsewhere], {resolved: []});
+  await ui.refresh();
+  assert.equal($("asks-toggle-count").textContent, "3");
+  for (let open = 0; open < 3; open += 1) {
+    await ui.hydrate({open: [decision, request, elsewhere], resolved: log}, {threadId: "thread-1"});
+    await ui.hydrate([decision, request, elsewhere], {threadId: "thread-2"});
+  }
+  assert.equal($("asks-toggle-count").textContent, "3");
+  assert.equal($("asks-count").textContent, "3");
+  assert.deepEqual(ui.items.map(ask => ask.id).sort(), [1, 2, 5]);
+  await ui.showThread("thread-1");
+  assert.deepEqual(rows("open").map(row => row.dataset.id), ["1", "2"]);
+  // A conversation's hydration still replaces that conversation's own asks.
+  await ui.hydrate([request, elsewhere], {threadId: "thread-1"});
+  assert.deepEqual(ui.items.map(ask => ask.id).sort(), [2, 5]);
+  assert.equal($("asks-toggle-count").textContent, "2");
+});

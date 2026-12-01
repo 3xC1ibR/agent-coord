@@ -520,8 +520,15 @@
       this.render();
     }
     hydrate(asks, {threadId = null, resolved = null} = {}) {
-      const items = Array.isArray(asks) ? asks : Array.isArray(asks?.open) ? asks.open : Array.isArray(asks?.data) ? asks.data : null;
-      const resolvedItems = Array.isArray(resolved) ? resolved : Array.isArray(asks?.resolved) ? asks.resolved : null;
+      let items = Array.isArray(asks) ? asks : Array.isArray(asks?.open) ? asks.open : Array.isArray(asks?.data) ? asks.data : null;
+      let resolvedItems = Array.isArray(resolved) ? resolved : Array.isArray(asks?.resolved) ? asks.resolved : null;
+      // A conversation's hydration replaces only that conversation's asks. Backends before 2026-12-01
+      // sent every open ask with each open, and merging those repeated other threads' asks in the count.
+      if (threadId) {
+        const own = item => item.session_id === threadId;
+        items = items?.filter(own) ?? null;
+        resolvedItems = resolvedItems?.filter(own) ?? null;
+      }
       if (items) {
         ++this.sequence;
         if (threadId) {
