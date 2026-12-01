@@ -345,7 +345,8 @@ class FailedTurnRuntimeTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        # A whole-second epoch keeps ages exact: a fractional one can make 600 s read as 599.99.
+        # A whole-second epoch keeps ages exact. SQLite before 3.52 renders JSON reals with 15
+        # significant digits, so the inventory can round a fractional queue time upward.
         self.now, self.epoch = 0, float(int(time.time()))
         self.store = CoordinationStore(self.root / 'state.sqlite3', clock=lambda: self.epoch + self.now)
         self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex, claude_factory=claude_factory)
