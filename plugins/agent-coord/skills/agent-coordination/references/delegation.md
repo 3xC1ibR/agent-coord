@@ -62,6 +62,16 @@ For a pending approval, route the original request to its authorized decision
 maker. For a silent turn, use the guarded supervisor controls when recovery is
 needed. Verify the outcome of the action you took.
 
+A failed turn raises the same kind of alert while the agent still owns work:
+queued requests, a pending scheduled prompt, open supervised agents, or a
+checkpoint naming an agent as the next actor. Its automatic wakes are paused,
+so queued messages do not reach it. The `app_agent_turn_failed` alert states
+the recorded error, the queued request count and a `recovery` command. Inspect
+the failed turn, queue a fresh continuation, then run that command. The alert
+repeats until the agent runs again, is stopped or is closed. An agent whose
+supervisor has itself failed waits for that supervisor's alert, which reaches
+the user.
+
 Give each Bash call a finite timeout appropriate to the command. The Claude
 Bash tool accepts `timeout` in milliseconds. For work that can outlast a tool
 call, use a managed job with `--timeout` in seconds and subscribe to its result.

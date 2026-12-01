@@ -416,6 +416,12 @@ class TurnWatchdog:
         except Exception:
             logging.getLogger(__name__).exception("Agent recovery deadline scan failed")
         try:
+            # A failed turn has no active turn to watch; its incident is found from saved state.
+            for alert in stall_notifications.process_failed_turns(self.store, s.cwd):
+                s._publish("browser/changed", {"threadId": alert["session_id"]})
+        except Exception:
+            logging.getLogger(__name__).exception("Failed turn incident scan failed")
+        try:
             from .workspace_roles import process as process_supervision
             if process_supervision(self.store, s.cwd):
                 s._publish("browser/changed", {})

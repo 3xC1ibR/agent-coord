@@ -1,7 +1,9 @@
-"""Durable, exact-turn stall incidents and recurring coordination/user alerts.
+"""Durable, exact-turn stall and failure incidents with recurring coordination/user alerts.
 
 This module records observations; it never probes providers, delivers provider
 input, cancels tools or infers completion from silence. Times are Unix seconds.
+A failed turn that still owns agent work is an incident of the same kind as a
+silent running turn: it alerts the supervisor, or the user when none is available.
 The writer transaction commits each alert, its inbox message and its audit
 receipt together. Notification transports retain their own delivery receipts.
 """
@@ -16,11 +18,16 @@ from .workspaces import matches_workspace
 
 CLASSIFICATIONS = {'stalled', 'unverified_tool', 'long_running_tool', 'waiting_for_approval'}
 MAX_INTERVAL = 2400
+FAILED_TURN = 'failed_turn'
+FAILURE_ALLOWANCE = 600  # The creator's recovery deadline in app_agent_failures uses the same ten minutes.
+MAX_FAILURE_INTERVAL = 86400
+DORMANT_AFTER = 7 * 86400
 NOTIFICATION_COPY = {
     'stalled': ('Agent needs progress review', 'No confirmed progress. Review the silent turn.'),
     'unverified_tool': ('Tool status unverified', 'Tool execution could not be verified. Review the outstanding tool.'),
     'long_running_tool': ('Tool still running', 'A tool is confirmed running. Review its progress.'),
     'waiting_for_approval': ('Approval still waiting', 'An approval remains unanswered. Review the pending approval.'),
+    FAILED_TURN: ('Agent turn failed', 'The agent has not run since its turn failed. Send it a message to resume.'),
 }
 
 
@@ -52,9 +59,19 @@ def initialize(db):
 
 
 # Completion and Stop are authoritative even if an observer's clear callback was lost.
+# A stall is live until its turn completes; a failure is live while that completion stays failed.
 _LIVE = '''i.resolved_at IS NULL AND t.turn_id=i.turn_id AND t.attention!='archived'
-    AND NOT EXISTS (SELECT 1 FROM turn_completions c WHERE c.thread_id=i.thread_id AND c.turn_key=t.turn_key)
+    AND (i.classification='failed_turn') = EXISTS (SELECT 1 FROM turn_completions c
+        WHERE c.thread_id=i.thread_id AND c.turn_key=t.turn_key AND (i.classification!='failed_turn' OR c.status='failed'))
     AND NOT EXISTS (SELECT 1 FROM turn_stop_requests s WHERE s.thread_id=i.thread_id AND s.turn_id=i.turn_id)'''
+
+# The current turn failed and automatic wakes are paused by something other than a deliberate Stop.
+_FAILED = '''SELECT t.thread_id, t.turn_id, c.completed_at AS failed_at, s.cwd FROM browser_inbox_wake w
+    JOIN work_threads t ON t.thread_id=w.thread_id JOIN sessions s ON s.session_id=t.thread_id
+    JOIN turn_completions c ON c.thread_id=t.thread_id AND c.turn_key=t.turn_key
+    WHERE w.paused=1 AND COALESCE(w.pause_kind, 'unknown') NOT IN ('stop', 'released', 'supervisor')
+    AND c.status='failed' AND t.turn_id IS NOT NULL AND t.attention!='archived'
+    AND NOT EXISTS (SELECT 1 FROM turn_stop_requests r WHERE r.thread_id=t.thread_id AND r.turn_id=t.turn_id)'''
 
 # Fold the inventory fields into its existing indexed base query. This also
 # keeps detail/list projections identical without another round trip per row.
@@ -90,15 +107,20 @@ def _suppress(db, incident_id, now):
 
 
 def clear_in_transaction(db, thread_id, turn_id, *, now, reason):
-    """Lifecycle integration: use the caller's connection, without schema creation."""
+    """Lifecycle integration: use the caller's connection, without schema creation.
+
+    Only a newer turn or a Stop closes a failed turn's incident. Completion,
+    progress and observer callbacks describe the stall that preceded it.
+    """
     if not turn_id or not _exists(db):
         return
+    scope = '' if reason in {'new_turn', 'stop'} else " AND classification!='failed_turn'"
     rows = db.execute('''SELECT id FROM app_agent_stall_incidents
-        WHERE thread_id=? AND turn_id=? AND resolved_at IS NULL''', (thread_id, turn_id)).fetchall()
+        WHERE thread_id=? AND turn_id=? AND resolved_at IS NULL''' + scope, (thread_id, turn_id)).fetchall()
     for row in rows:
         _suppress(db, row['id'], now)
     db.execute('''UPDATE app_agent_stall_incidents SET resolved_at=?, resolution=?
-        WHERE thread_id=? AND turn_id=? AND resolved_at IS NULL''', (now, reason, thread_id, turn_id))
+        WHERE thread_id=? AND turn_id=? AND resolved_at IS NULL''' + scope, (now, reason, thread_id, turn_id))
     db.execute('UPDATE app_agent_stall_progress SET closed=1 WHERE thread_id=? AND turn_id=?', (thread_id, turn_id))
 
 
@@ -162,6 +184,26 @@ def inbox_fields(db, thread_ids, now):
     return result
 
 
+def _commit_alert(db, store, incident, body, *, now, deliver):
+    """Commit one occurrence: its supervisor message, audit receipt and next due time."""
+    serialized = json.dumps(body, ensure_ascii=True)
+    _suppress(db, incident['id'], now)  # Keep one actionable reminder; retain every audit receipt.
+    message_id = None
+    if deliver:
+        message, _ = store._insert_message(db, sender_session_id=incident['thread_id'],
+            recipient_session_id=body['supervisor_id'], body=serialized, classification='action_required',
+            thread_id=f"app-agent-stall:{incident['id']}:{body['sequence']}", reply_required=False, now=now)
+        message_id = message['id']
+    alert_id = db.execute('''INSERT INTO app_agent_stall_alerts
+        (incident_id, sequence, created_at, supervisor_id, message_id, user_escalated, body_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)''', (incident['id'], body['sequence'], now, body['supervisor_id'], message_id,
+                                         int(body['user_escalated']), serialized)).lastrowid
+    db.execute('''UPDATE app_agent_stall_incidents SET alert_count=?, last_alert_at=?, next_alert_at=?,
+        last_user_alert_at=CASE WHEN ? THEN ? ELSE last_user_alert_at END WHERE id=?''',
+        (body['sequence'], now, body['next_alert_at'], body['user_escalated'], now, incident['id']))
+    return {'id': alert_id, 'message_id': message_id, 'created_at': now, **body}
+
+
 def record_stall(store, thread_id, turn_id, *, progress_at, detail, classification):
     """Record an observation and atomically return a due alert, or None.
 
@@ -223,27 +265,165 @@ def record_stall(store, thread_id, turn_id, *, progress_at, detail, classificati
                 'guidance': 'Review this exact turn and its last confirmed progress. Inspect outstanding tools or approvals, '
                             'then use the supported supervisor recovery controls if appropriate. Confirm termination before '
                             'transferring write scope. No tool or original prompt was replayed. No reply is required.'}
-        serialized = json.dumps(body, ensure_ascii=True)
-        _suppress(db, incident['id'], now)  # Keep one actionable reminder; retain every audit receipt.
-        message_id = None
-        if available:
-            message, _ = store._insert_message(db, sender_session_id=thread_id, recipient_session_id=supervisor_id,
-                body=serialized, classification='action_required',
-                thread_id=f"app-agent-stall:{incident['id']}:{sequence}", reply_required=False, now=now)
-            message_id = message['id']
-        alert_id = db.execute('''INSERT INTO app_agent_stall_alerts
-            (incident_id, sequence, created_at, supervisor_id, message_id, user_escalated, body_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?)''',
-            (incident['id'], sequence, now, supervisor_id, message_id, int(escalated), serialized)).lastrowid
-        db.execute('''UPDATE app_agent_stall_incidents SET alert_count=?, last_alert_at=?, next_alert_at=?,
-            last_user_alert_at=CASE WHEN ? THEN ? ELSE last_user_alert_at END WHERE id=?''',
-            (sequence, now, now + interval, escalated, now, incident['id']))
+        event = _commit_alert(db, store, incident, body, now=now, deliver=available)
         if 'browser_turn_health' in _tables(db):
             db.execute('''INSERT INTO browser_turn_health (thread_id, turn_id, alerted_at, detail)
                 VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, turn_id) DO UPDATE SET
                 alerted_at=COALESCE(alerted_at, excluded.alerted_at), detail=excluded.detail''',
                 (thread_id, turn_id, now, detail))
-        return {'id': alert_id, 'message_id': message_id, 'created_at': now, **body}
+        return event
+
+
+def _owned_work(db, tables, thread_id, failed_at):
+    """Saved signals that this agent is still expected to run, and their newest time.
+
+    Queued requests, pending scheduled prompts, open supervised agents and a
+    checkpoint naming an agent as the next actor. A failed agent that nothing
+    has addressed for DORMANT_AFTER stops alerting until new work arrives.
+    """
+    queued = db.execute('''SELECT COUNT(*) AS count, MAX(created_at) AS newest FROM messages
+        WHERE recipient_session_id=? AND classification='action_required'
+        AND delivered_at IS NULL AND suppressed_at IS NULL''', (thread_id,)).fetchone()
+    scheduled = db.execute('''SELECT COUNT(*) FROM scheduled_prompts WHERE target_thread_id=?
+        AND state IN ('scheduled', 'waiting', 'starting')''', (thread_id,)).fetchone()[0] if 'scheduled_prompts' in tables else 0
+    supervised = supervision.supervised_threads(db, thread_id)
+    active = db.execute('SELECT MAX(t.turn_started_at) FROM work_threads t JOIN json_each(?) j ON j.value=t.thread_id',
+                        (json.dumps(supervised),)).fetchone()[0] if supervised else None
+    checkpoint = db.execute('SELECT next_actor FROM thread_checkpoints WHERE thread_id=? ORDER BY id DESC LIMIT 1',
+                            (thread_id,)).fetchone()
+    reasons = [text for count, text in (
+        (queued['count'], f"{queued['count']} queued actionable request{'' if queued['count'] == 1 else 's'}"),
+        (scheduled, f"{scheduled} pending scheduled prompt{'' if scheduled == 1 else 's'}"),
+        (len(supervised), f"{len(supervised)} open supervised agent{'' if len(supervised) == 1 else 's'}"),
+        (checkpoint and checkpoint['next_actor'] == 'agent', 'its checkpoint names an agent as the next actor')) if count]
+    return {'reasons': reasons, 'demand_at': max(at for at in (failed_at, queued['newest'], active) if at is not None)}
+
+
+def _saved_error(store, thread_id, turn_id):
+    """The failed turn's recorded error, read from finalized transcript storage."""
+    try:
+        error = (store.transcripts.read_turn_full(thread_id, turn_id) or {}).get('error')
+    except Exception:
+        return None
+    if isinstance(error, dict):
+        error = error.get('message') or json.dumps(error, ensure_ascii=True)
+    return str(error)[:4000] if error else None
+
+
+def record_failed_turn(store, thread_id, turn_id, *, detail=None):
+    """Open, repeat or close the incident of a failed turn, and return a due alert or None.
+
+    The incident exists while the turn stays failed, wakes stay paused and the
+    agent still owns work. Its first alert is due ten minutes after the failure;
+    each later one follows a doubling of the unrecovered time, at least daily.
+    The supervisor is told first and the user from the third alert, or at once
+    when no supervisor is available. An agent whose supervisor has itself failed
+    waits for that supervisor's incident, which already reaches the user.
+    Nothing is retried and no prompt is replayed.
+    """
+    now = store.clock()
+    with store.database_operation('stall.failed_turn', priority='background'), store._connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        tables = _tables(db)
+        if not {'browser_inbox_wake', 'app_agent_stall_incidents'} <= tables:
+            return None
+        incident = db.execute('''SELECT * FROM app_agent_stall_incidents
+            WHERE thread_id=? AND turn_id=? AND resolved_at IS NULL''', (thread_id, turn_id)).fetchone()
+        if incident and incident['classification'] != FAILED_TURN:
+            clear_in_transaction(db, thread_id, turn_id, now=now, reason='finished')
+            incident = None
+        failed = db.execute(_FAILED + ' AND t.thread_id=? AND t.turn_id=?', (thread_id, turn_id)).fetchone()
+        work = _owned_work(db, tables, thread_id, failed['failed_at']) if failed else None
+        resolution = ('recovered' if not failed else 'no_agent_work' if not work['reasons'] else
+                      'dormant' if now - work['demand_at'] > DORMANT_AFTER else None)
+        if resolution:
+            if incident:
+                _suppress(db, incident['id'], now)
+                db.execute('UPDATE app_agent_stall_incidents SET resolved_at=?, resolution=? WHERE id=?',
+                           (now, resolution, incident['id']))
+            return None
+        failed_at = failed['failed_at']
+        if not incident:
+            identifier = db.execute('''INSERT INTO app_agent_stall_incidents
+                (thread_id, turn_id, progress_at, classification, detail, created_at, next_alert_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)''', (thread_id, turn_id, failed_at, FAILED_TURN,
+                (detail or 'The turn failed. Open the conversation for the recorded error.')[:4000],
+                now, failed_at + FAILURE_ALLOWANCE)).lastrowid
+            incident = db.execute('SELECT * FROM app_agent_stall_incidents WHERE id=?', (identifier,)).fetchone()
+        if now < incident['next_alert_at']:
+            return None
+        sequence = incident['alert_count'] + 1
+        supervisor_id, available = _supervisor(db, store, thread_id)
+        # The creator's own failure report and ten-minute reminder cover the first occurrence.
+        reported = bool(sequence == 1 and available and 'app_agent_followups' in tables and db.execute(
+            'SELECT 1 FROM app_agent_followups WHERE thread_id=? AND turn_id=? AND resolved_at IS NULL',
+            (thread_id, turn_id)).fetchone())
+        covered = bool(supervisor_id and not available and db.execute('''SELECT 1 FROM app_agent_stall_incidents i
+            JOIN work_threads t ON t.thread_id=i.thread_id WHERE i.thread_id=? AND i.classification='failed_turn'
+            AND ''' + _LIVE, (supervisor_id,)).fetchone())
+        escalated = not covered and (not available or sequence >= 3 or incident['last_user_alert_at'] is not None)
+        counts = inbox_fields(db, [thread_id], now)[thread_id]
+        body = {'event': 'app_agent_turn_failed', 'source': 'runtime', 'stage': 'failed_turn', 'session_id': thread_id,
+                'turn_id': turn_id, 'incident_id': incident['id'], 'sequence': sequence, 'failed_at': failed_at,
+                'unrecovered_seconds': max(0, now - failed_at), 'classification': FAILED_TURN,
+                'detail': incident['detail'], 'error': incident['detail'], 'agent_owned_work': work['reasons'],
+                'next_alert_at': now + min(MAX_FAILURE_INTERVAL, max(FAILURE_ALLOWANCE, now - failed_at)),
+                'supervisor_id': supervisor_id, 'supervisor_available': available, 'supervisor_failed': covered,
+                'user_escalated': escalated, 'url': '/#' + quote(thread_id, safe=''), **counts,
+                'recovery': f'agent-coord thread resume --session-id {thread_id} --expected-turn-id {turn_id}',
+                'guidance': 'This agent has not run since its turn failed, and its automatic wakes are paused, so queued '
+                            'messages do not reach it. Inspect the failed turn and its tool outcomes. A supervisor queues '
+                            'a fresh actionable continuation and runs the recovery command; the user sends a message in '
+                            'the conversation. Close the conversation or Stop it to end these alerts. Nothing was '
+                            'retried and no prompt was replayed. No reply is required.'}
+        return _commit_alert(db, store, incident, body, now=now, deliver=available and not reported)
+
+
+def process_failed_turns(store, cwd=None):
+    """Watchdog pass over failed, wake-paused turns; returns the alerts that became due.
+
+    Candidates are selected in one read scope. Each new, due or no longer
+    failed incident then commits in its own short write scope, which checks
+    the same conditions again.
+    """
+    now = store.clock()
+    with store.database_operation('stall.failed_turns', priority='background'), store.reading(), store._connection() as db:
+        tables = _tables(db)
+        if not {'browser_inbox_wake', 'app_agent_stall_incidents'} <= tables:
+            return []
+        known = {(row['thread_id'], row['turn_id']): row for row in db.execute('''SELECT i.thread_id, i.turn_id,
+            i.next_alert_at, s.cwd FROM app_agent_stall_incidents i JOIN sessions s ON s.session_id=i.thread_id
+            WHERE i.classification='failed_turn' AND i.resolved_at IS NULL''')}
+        pending = []
+        for row in db.execute(_FAILED).fetchall():
+            key = (row['thread_id'], row['turn_id'])
+            incident = known.pop(key, None)
+            if not matches_workspace(row['cwd'], cwd):
+                continue
+            if incident:
+                if incident['next_alert_at'] <= now:
+                    pending.append((key, False))
+                continue
+            work = _owned_work(db, tables, row['thread_id'], row['failed_at'])
+            if work['reasons'] and now - work['demand_at'] <= DORMANT_AFTER:
+                pending.append((key, True))
+        # A supervisor's incident is recorded before those of the agents it supervises, and an
+        # incident that ended since the last pass is closed first: an agent waits for its
+        # supervisor's incident exactly while that incident is open.
+        parents = {key[0]: supervision.effective_supervisor(db, key[0]) for key, _ in pending}
+
+        def depth(thread_id, seen=()):
+            parent = parents.get(thread_id)
+            return 0 if parent not in parents or parent in seen else 1 + depth(parent, seen + (thread_id,))
+        pending.sort(key=lambda item: depth(item[0][0]))
+        pending[:0] = [(key, False) for key, row in known.items() if matches_workspace(row['cwd'], cwd)]
+    alerts = []
+    for (thread_id, turn_id), opening in pending:
+        alert = record_failed_turn(store, thread_id, turn_id,
+                                   detail=_saved_error(store, thread_id, turn_id) if opening else None)
+        if alert:
+            alerts.append(alert)
+    return alerts
 
 
 def snapshot(store, thread_id, turn_id=None):
@@ -262,6 +442,18 @@ def apply_attention(thread, *, now, waiting=False):
     if not incident:
         return
     classification = incident['classification']
+    if classification == FAILED_TURN:
+        # The turn is over: report the unrecovered failure without presenting running-turn health.
+        if thread['attention'] == 'archived' or thread['snoozed'] or incident['last_user_alert_at'] is None:
+            return
+        action, count = 'Review the failed agent', thread.get('actionable_inbox_count', 0)
+        if count:
+            age = int(max(0, now - thread['oldest_actionable_at']))
+            action += f"; {count} queued request{'s' if count != 1 else ''}, oldest {age // 60} min"
+        thread.update(needs_attention=True, attention_reason='blocked', attention_key=f"stall:{incident['id']}",
+                      attention_since=incident['created_at'], attention_action=action,
+                      attention_owner_thread_id=thread['thread_id'], can_handle_response=False)
+        return
     state = ('waiting' if classification == 'waiting_for_approval' else
              'long_running_tool' if classification == 'long_running_tool' else 'stalled')
     thread['turn_health'] = {**(thread.get('turn_health') or {}), 'state': state,
