@@ -1,4 +1,8 @@
-"""Stop a terminal Codex only when its open transcript identifies the process."""
+"""Stop a terminal Codex only when its open transcript identifies the process.
+
+A terminal Claude Code is never signalled; its thread closes only after the
+process is proven gone.
+"""
 from __future__ import annotations
 
 import json
@@ -188,9 +192,122 @@ def verify_terminal_handoff(session: dict, *, minimum_idle_seconds: float = 180,
         raise CoordinationError(error)
 
 
+def _claude_home() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+
+
+def _process_start(pid: int) -> str:
+    """Return the process start time as Claude Code records it (UTC `lstart`)."""
+    return " ".join(_command(["env", "TZ=UTC", "ps", "-p", str(pid), "-o", "lstart="]).split())
+
+
+def _process_arguments() -> dict[int, str]:
+    processes = {}
+    for line in _command(["ps", "-ax", "-ww", "-o", "pid=,args="]).splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) == 2 and fields[0].isdigit():
+            processes[int(fields[0])] = fields[1]
+    return processes
+
+
+def _is_claude_command(arguments: str) -> bool:
+    words = arguments.split()[:2]
+    return bool(words) and (Path(words[0]).name == "claude" or any(
+        "claude-code" in word and word.endswith("cli.js") for word in words))
+
+
+def _claude_process_alive(pid: int, recorded_start) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    if not isinstance(recorded_start, str) or not recorded_start.strip():
+        return True  # Without a recorded start, PID reuse cannot be excluded.
+    started = _process_start(pid)
+    # An empty start means the process exited; a different one is a reused PID.
+    return bool(started) and started == " ".join(recorded_start.split())
+
+
+def _live_claude_owners(session_id: str) -> set[int]:
+    """Find any live Claude Code process attached to this conversation.
+
+    Claude Code does not hold its transcript open, so the open-file proof used
+    for Codex is unavailable. Claude Code registers each running process in
+    `<config>/sessions/<pid>.json` with its current session and start time; a
+    process started with the session in its arguments also counts as live.
+    """
+    error = "Cannot safely stop this session from the UI. Exit it in its terminal, then close this thread."
+    registry = _claude_home() / "sessions"
+    if not registry.is_dir():
+        raise CoordinationError(error)  # Absence of a live process cannot be proven.
+    owners = set()
+    for path in registry.glob("*.json"):
+        if not path.stem.isdigit():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None  # Unknown (e.g. partially written): live means unsafe.
+        if isinstance(record, dict) and record.get("sessionId") != session_id:
+            continue
+        pid = int(path.stem)
+        if _claude_process_alive(pid, record.get("procStart") if isinstance(record, dict) else None):
+            owners.add(pid)
+    owners.update(pid for pid, arguments in _process_arguments().items()
+                  if pid != os.getpid() and session_id in arguments and _is_claude_command(arguments))
+    return owners
+
+
+def verify_claude_orphan(session: dict, *, minimum_idle_seconds: float = 180) -> None:
+    """Prove that no Claude Code process still owns a terminal conversation.
+
+    The registration must be stale, no live registered or session-specific
+    Claude process may exist, and any transcript must be quiet and unchanged
+    across two process checks. A recorded active turn does not block release:
+    once its process is gone, that turn ended without reporting completion.
+    """
+    error = "Cannot safely stop this session from the UI. Exit it in its terminal, then close this thread."
+    if session["presence"] != "stale":
+        raise CoordinationError(error)
+    try:
+        session_id = str(uuid.UUID(session["session_id"]))
+    except (ValueError, TypeError) as exc:
+        raise CoordinationError(error) from exc
+    # Claude Code removes old transcripts on its own retention schedule, so a
+    # missing transcript is not evidence of live work.
+    transcripts = list((_claude_home() / "projects").glob(f"*/{session_id}.jsonl"))
+    if len(transcripts) > 1:
+        raise CoordinationError(error)
+
+    def fingerprint():
+        if not transcripts:
+            return None
+        status = transcripts[0].stat()
+        return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+
+    try:
+        before = fingerprint()
+        if before is not None and time.time() - before[3] / 1e9 < minimum_idle_seconds:
+            raise CoordinationError(error)
+        for _ in range(2):
+            if _live_claude_owners(session_id):
+                raise CoordinationError(error)
+        after = fingerprint()
+    except OSError as exc:
+        raise CoordinationError("Cannot verify the saved conversation. Retry after its terminal exits.") from exc
+    if before != after:
+        raise CoordinationError(error)
+
+
 def stop_terminal_session(session: dict, *, timeout: float = 5) -> None:
     """Never signal a shared app-server, shell, or a remembered/reused pane ID."""
     if session["presence"] == "offline":
+        return
+    if session["client"] == "claude":
+        # Only release an orphaned registration; a live Claude is never signalled.
+        verify_claude_orphan(session)
         return
     error = "Cannot safely stop this session from the UI. Exit it in its terminal, then close this thread."
     transcript, _ = _transcript(session)

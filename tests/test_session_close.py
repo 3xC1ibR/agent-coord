@@ -328,3 +328,127 @@ class CompressedRolloutCloseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaudeTerminalCloseTests(unittest.TestCase):
+    """Terminal Claude Code never holds its transcript open; prove its process is gone."""
+
+    session_id = "798eb173-1e70-4910-bf2d-a7900f0cf9c6"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.registry = self.root / "sessions"
+        self.registry.mkdir()
+        self.transcript = self.root / "projects/-opt-projects-example" / (self.session_id + ".jsonl")
+        self.transcript.parent.mkdir(parents=True)
+        self.transcript.write_text('{"type": "user"}\n')
+        os.utime(self.transcript, (1, 1))
+        self.session = {"session_id": self.session_id, "client": "claude", "presence": "stale", "turn_active": True}
+        self.addCleanup(patch.stopall)
+        patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.root)}).start()
+        self.kill = patch("agent_coord.session_close.os.kill", side_effect=ProcessLookupError()).start()
+        self.arguments = patch("agent_coord.session_close._process_arguments", return_value={}).start()
+        self.started = patch("agent_coord.session_close._process_start", return_value="").start()
+        self.owners = patch("agent_coord.session_close._owners").start()
+
+    def register(self, pid, session_id=None, started="Sun Nov 22 05:00:15 2026", text=None):
+        record = {"pid": pid, "sessionId": session_id or self.session_id, "procStart": started}
+        (self.registry / f"{pid}.json").write_text(text if text is not None else json.dumps(record))
+
+    def assertNeverSignalled(self):
+        self.assertNotIn(signal.SIGTERM, [call.args[1] for call in self.kill.call_args_list])
+        self.owners.assert_not_called()
+
+    def test_orphaned_session_with_active_turn_closes_without_signalling(self):
+        self.register(43210)  # Its process has exited (ProcessLookupError).
+        self.register(43211, session_id="0778d385-b952-418b-8dd4-028634bae06c")
+        stop_terminal_session(self.session)
+        self.assertEqual([call.args for call in self.kill.call_args_list], [(43210, 0), (43210, 0)])
+        self.assertNeverSignalled()
+
+    def test_session_whose_transcript_was_removed_closes_when_no_process_remains(self):
+        self.transcript.unlink()
+        stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_reused_pid_is_not_mistaken_for_the_registered_process(self):
+        self.kill.side_effect = None
+        self.started.return_value = "Tue Dec  1 21:07:39 2026"
+        self.register(43210)
+        stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_live_registered_process_keeps_the_ownership_guard(self):
+        self.kill.side_effect = None
+        for started, observed in [("Sun Nov 22 05:00:15 2026", "Sun Nov 22 05:00:15 2026"),
+                                  (None, ""), ("", "")]:
+            with self.subTest(started=started):
+                self.started.return_value = observed
+                self.register(43210, started=started)
+                with self.assertRaisesRegex(CoordinationError, "Exit it in its terminal"):
+                    stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_unreadable_registry_entry_for_a_live_process_fails_closed(self):
+        self.kill.side_effect = None
+        self.register(43210, text='{"pid": 43210, "sessi')
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_process_started_with_the_session_keeps_the_ownership_guard(self):
+        for arguments in ("claude --resume " + self.session_id,
+                          "/opt/homebrew/bin/claude --print --session-id " + self.session_id,
+                          "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -r " + self.session_id):
+            with self.subTest(arguments=arguments):
+                self.arguments.return_value = {43210: arguments}
+                with self.assertRaises(CoordinationError):
+                    stop_terminal_session(self.session)
+        # Agent Coord commands naming the session are not its owner.
+        self.arguments.return_value = {43210: "agent-coord thread close --session-id " + self.session_id,
+                                       43211: "claude --resume 0778d385-b952-418b-8dd4-028634bae06c"}
+        stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_recent_heartbeat_recent_writes_and_unknown_state_fail_closed(self):
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session({**self.session, "presence": "online"})
+        os.utime(self.transcript, None)
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session(self.session)
+        os.utime(self.transcript, (1, 1))
+        duplicate = self.root / "projects/-opt-projects-other" / self.transcript.name
+        duplicate.parent.mkdir()
+        duplicate.write_text("{}\n")
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session(self.session)
+        duplicate.unlink()
+        for path in self.registry.iterdir():
+            path.unlink()
+        self.registry.rmdir()  # A Claude Code without a process registry cannot prove exit.
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_transcript_written_during_verification_fails_closed(self):
+        def append_event():
+            with self.transcript.open("a") as stream:
+                stream.write("{}\n")
+            return {}
+        self.arguments.side_effect = append_event
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session(self.session)
+        self.assertNeverSignalled()
+
+    def test_process_start_matches_claude_code_utc_record(self):
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        patch.stopall()
+        recorded = session_close._process_start(process.pid)
+        self.assertRegex(recorded, r"^\w{3} \w{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$")
+        self.assertTrue(session_close._claude_process_alive(process.pid, recorded))
+        self.assertFalse(session_close._claude_process_alive(process.pid, "Thu Jan  1 00:00:00 1970"))
+        self.assertIn(process.pid, session_close._process_arguments())

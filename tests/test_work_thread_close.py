@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import threading
 import unittest
 from unittest.mock import patch
@@ -108,6 +109,44 @@ class WorkThreadCloseTests(unittest.TestCase):
         self.sessions.close_work_thread("terminal")
         self.assertEqual(self.sessions.work_thread("terminal")["attention"], "archived")
         self.assertEqual(self.sessions.rpc.calls, [])
+
+    def test_orphaned_terminal_claude_with_active_turn_closes_and_live_one_stays_guarded(self):
+        thread_id = "798eb173-1e70-4910-bf2d-a7900f0cf9c6"
+        config = self.root / "claude-config"
+        (config / "sessions").mkdir(parents=True)
+        transcript = config / "projects/-opt-projects-example" / (thread_id + ".jsonl")
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text('{"type": "user"}\n')
+        os.utime(transcript, (1, 1))
+        registration = config / "sessions/43210.json"
+        registration.write_text(json.dumps({"pid": 43210, "sessionId": thread_id, "procStart": "Sun Nov 22 05:00:15 2026"}))
+        self.store.register(session_id=thread_id, client="claude", cwd=str(self.root))
+        self.store.threads.start_turn(thread_id, turn_id="abandoned-turn", prompt="close this")
+        self.store.begin_work(session_id=thread_id, scopes=["build/**"])
+        self.store.touch(thread_id, turn_active=True)
+        with self.store._connection() as db:
+            db.execute("UPDATE sessions SET last_seen_at = ? WHERE session_id = ?",
+                       (self.store.clock() - 9 * 86400, thread_id))
+        with patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(config)}), \
+                patch("agent_coord.session_close._process_arguments", return_value={}), \
+                patch("agent_coord.session_close._process_start", return_value="Sun Nov 22 05:00:15 2026"), \
+                patch("agent_coord.session_close.os.kill") as kill:
+            with self.assertRaisesRegex(CoordinationError, "Exit it in its terminal"):
+                self.sessions.close_work_thread(thread_id)
+            self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "now")
+            self.assertTrue(self.store.get_session(thread_id)["turn_active"])
+            self.assertEqual(self.store.get_session(thread_id)["write_scope"], ["build/**"])
+            kill.side_effect = ProcessLookupError()  # The terminal Claude has exited.
+            closed = self.sessions.close_work_thread(thread_id)
+            self.sessions.close_work_thread(thread_id)
+        self.assertNotIn(signal.SIGTERM, [call.args[1] for call in kill.call_args_list])
+        self.assertEqual(closed["attention"], "archived")
+        session = self.store.get_session(thread_id)
+        self.assertFalse(session["turn_active"])
+        self.assertIsNotNone(session["ended_at"])
+        self.assertEqual(session["write_scope"], [])
+        self.assertEqual(self.sessions.rpc.calls, [])
+        self.assertEqual(transcript.read_text(), '{"type": "user"}\n')
 
     def test_external_codex_close_preserves_history_and_never_stops_shared_server(self):
         thread_id = "01a13b96-fe3e-7d40-bc68-9242bc3c4c99"
