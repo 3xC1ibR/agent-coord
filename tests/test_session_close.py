@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
+from agent_coord import session_close
 from agent_coord.session_close import (_is_terminal_codex, _is_owned_provider, is_external_codex_session,
                                        stop_terminal_session, verify_terminal_handoff)
 from agent_coord.store import CoordinationError
@@ -195,6 +197,133 @@ class TerminalCloseTests(unittest.TestCase):
                                        ("/bin/zsh", "ttys001", False)]:
             with self.subTest(command=command, tty=tty), patch("agent_coord.session_close._command", side_effect=[command, tty]):
                 self.assertEqual(_is_terminal_codex(43210), expected)
+
+
+def _compress(source: Path) -> Path:
+    """Reproduce Codex rollout compression: publish `.jsonl.zst`, remove the source."""
+    target = source.with_name(source.name + ".zst")
+    if session_close._zstd is not None:
+        target.write_bytes(session_close._zstd.compress(source.read_bytes()))
+    else:
+        subprocess.run([session_close._zstd_executable(), "--quiet", "-o", str(target), "--", str(source)],
+                       check=True, capture_output=True)
+    stat = source.stat()
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    source.unlink()
+    return target
+
+
+@unittest.skipIf(session_close._zstd is None and session_close._zstd_executable() is None,
+                 "zstd is unavailable")
+class CompressedRolloutCloseTests(unittest.TestCase):
+    """Codex 0.172+ stores idle rollouts as `.jsonl.zst` (production failure, 2026-12-01)."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.session = {"session_id": "01a184c8-6cbd-7ee3-bca6-f5442fa45c13", "client": "codex",
+                        "presence": "stale", "turn_active": False}
+        self.plain = self.root / "sessions/2026/10/28" / (
+            "rollout-2026-10-28T18-11-49-" + self.session["session_id"] + ".jsonl")
+        self.plain.parent.mkdir(parents=True)
+        self.addCleanup(patch.stopall)
+        patch.dict("os.environ", {"CODEX_HOME": str(self.root)}).start()
+        self.kill = patch("agent_coord.session_close.os.kill").start()
+        self.owners = patch("agent_coord.session_close._owners", return_value=set()).start()
+
+    def write(self, source: str, *, compress: bool = True) -> Path:
+        # A large leading record spans several zstd blocks, like real session_meta.
+        meta = {"type": "session_meta", "payload": {"id": self.session["session_id"], "source": source,
+                                                    "base_instructions": {"text": "x" * 300_000}}}
+        self.plain.write_text(json.dumps(meta) + "\n" + json.dumps({"type": "event_msg"}) + "\n")
+        os.utime(self.plain, (1, 1))
+        return _compress(self.plain) if compress else self.plain
+
+    def test_quiet_unowned_compressed_exec_rollout_closes_without_signalling(self):
+        compressed = self.write("exec")
+        stop_terminal_session(self.session)
+        self.assertEqual({call.args[0] for call in self.owners.call_args_list}, {compressed})
+        self.kill.assert_not_called()
+
+    def test_compressed_desktop_rollout_is_recognized_as_external(self):
+        self.write("vscode")
+        self.assertTrue(is_external_codex_session(self.session))
+        self.owners.assert_not_called()
+
+    def test_compressed_rollout_keeps_owner_and_activity_guards(self):
+        compressed = self.write("cli")
+        self.owners.return_value = {43210}
+        with patch("agent_coord.session_close._is_terminal_codex", return_value=False), \
+                self.assertRaises(CoordinationError):
+            stop_terminal_session(self.session)
+        self.owners.return_value = set()
+        with self.assertRaises(CoordinationError):
+            stop_terminal_session({**self.session, "presence": "online"})
+        os.utime(compressed, None)
+        with self.assertRaisesRegex(CoordinationError, "recent activity"):
+            stop_terminal_session(self.session)
+        self.kill.assert_not_called()
+
+    def test_turn_left_active_by_a_dead_writer_is_released_only_by_a_compressed_rollout(self):
+        # Codex compresses only cold rollouts whose writer lock is free.
+        session = {**self.session, "turn_active": True}
+        self.write("cli", compress=False)
+        with self.assertRaisesRegex(CoordinationError, "recent activity"):
+            stop_terminal_session(session)
+        _compress(self.plain)
+        stop_terminal_session(session)
+        self.owners.return_value = {43210}
+        with patch("agent_coord.session_close._is_terminal_codex", return_value=False), \
+                self.assertRaises(CoordinationError):
+            stop_terminal_session(session)
+        self.kill.assert_not_called()
+
+    def test_plain_rollout_takes_precedence_while_codex_restores_or_compresses(self):
+        self.write("vscode")
+        self.write("cli", compress=False)
+        self.assertFalse(is_external_codex_session(self.session))
+        stop_terminal_session(self.session)
+        self.assertEqual({call.args[0] for call in self.owners.call_args_list}, {self.plain})
+
+    def test_corrupt_mismatched_or_ambiguous_compressed_rollouts_fail_closed(self):
+        compressed = self.write("vscode")
+        duplicate = self.root / "archived_sessions" / compressed.name
+        duplicate.parent.mkdir()
+        duplicate.write_bytes(compressed.read_bytes())
+        self.assertFalse(is_external_codex_session(self.session))
+        with self.assertRaisesRegex(CoordinationError, "Cannot safely stop"):
+            stop_terminal_session(self.session)
+        duplicate.unlink()
+
+        compressed.write_bytes(compressed.read_bytes()[:64])
+        self.assertFalse(is_external_codex_session(self.session))
+        with self.assertRaisesRegex(CoordinationError, "Cannot safely stop"):
+            stop_terminal_session(self.session)
+
+        self.plain.write_text(json.dumps({"type": "session_meta", "payload": {"id": "another"}}) + "\n")
+        compressed.unlink()
+        _compress(self.plain)
+        with self.assertRaisesRegex(CoordinationError, "Cannot safely stop"):
+            stop_terminal_session(self.session)
+        self.kill.assert_not_called()
+
+    def test_without_any_zstd_decoder_compressed_rollouts_fail_closed(self):
+        self.write("vscode")
+        with patch("agent_coord.session_close._zstd", None), \
+                patch("agent_coord.session_close._zstd_executable", return_value=None):
+            self.assertFalse(is_external_codex_session(self.session))
+            with self.assertRaisesRegex(CoordinationError, "Cannot safely stop"):
+                stop_terminal_session(self.session)
+        self.kill.assert_not_called()
+
+    @unittest.skipIf(session_close._zstd_executable() is None, "zstd executable is unavailable")
+    def test_runtimes_before_python_3_14_decode_with_the_zstd_executable(self):
+        self.write("vscode")
+        with patch("agent_coord.session_close._zstd", None):
+            self.assertTrue(is_external_codex_session(self.session))
+            stop_terminal_session({**self.session, "client": "codex"})
+        self.kill.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -188,15 +188,25 @@
   --dispatcher-expanded-mobile-h: 240px;
   --native-titlebar-tab-height: 32px;
 
-  /* List overview column metrics */
+  /* List overview (inbox) row metrics; derived positions live in working-set.css */
   --tl-row: var(--control-md);
-  --tl-title: clamp(200px, 24vw, 360px);
-  --tl-label: 112px;
-  --tl-phase: 104px;
-  --tl-time: var(--hit-target);
-  --tl-mark: var(--dot-md);
+  --tl-row-pad: 6px;
+  --tl-line: 18px;
+  --tl-line-2: 18px;
+  --tl-line-gap: 0px;
+  --tl-gap: 10px;
+  --tl-mark: var(--icon-sm);
+  --tl-dot: var(--dot-md);
+  --tl-spin: 10px;
+  --tl-node: var(--dot-sm);
   --tl-logo: var(--icon-sm);
   --tl-indent: var(--space-7);
+  --tl-title: 256px;
+  --tl-title-gap: var(--space-4);
+  --tl-phase: 92px;
+  --tl-time: var(--space-8);
+  --tl-disclosure: var(--control-2xs);
+  --tl-disclosure-hit: var(--control-xs);
 
   /* Shadows, motion, and z-index layers */
   --shadow-sm: 0 2px 10px var(--shadow);

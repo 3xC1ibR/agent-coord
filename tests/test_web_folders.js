@@ -58,6 +58,41 @@ test("project dots identify the project needing action and update when only the 
   } finally { delete global.threadViews; }
 });
 
+test("a project tab badge counts its overview's Attention for the active layout", async () => {
+  global.threadViews = require("../plugins/agent-coord/scripts/agent_coord/web/views.js").threadViews;
+  try {
+    const folders = new WorkingFolders({storage: storage(), api});
+    await folders.open("/a"); folders.activate("/a");
+    const element = () => ({children: [], dataset: {}, attributes: {}, hidden: false,
+      append(...items) { this.children.push(...items); }, replaceChildren() { this.children = []; },
+      setAttribute(key, value) { this.attributes[key] = value; }, contains: () => false});
+    const controls = Object.fromEntries(["view-tabs", "mobile-project", "mobile-project-attention", "mobile-project-activity"].map(id => [id, element()]));
+    let layout = "list";
+    const tabs = Object.assign(Object.create(ProjectTabs.prototype), {folders, getLayout: () => layout,
+      doc: {getElementById: id => controls[id], createElement: element}});
+    const now = Date.now() / 1000, day = 86400;
+    const threads = [
+      // A live question is in Attention under every rule.
+      {thread_id: "question", project_cwd: "/a", attention: "now", status: "idle", response_state: "input", needs_attention: true,
+        open_ask: {id: 1, question: "Which release?"}, created_at: now - 3600},
+      // An undismissed result from three days ago has left the List's Attention.
+      {thread_id: "stale", project_cwd: "/a", attention: "now", status: "idle", response_state: "reply", needs_attention: true,
+        unhandled_response: true, unread_result: true, attention_since: now - 3 * day, turn_completion: {id: 4, completed_at: now - 3 * day}},
+      // An app agent's reply belongs to its supervisor's row.
+      {thread_id: "lead", project_cwd: "/a", attention: "now", status: "idle", response_state: "available", needs_attention: false, created_at: now - day},
+      {thread_id: "agent", project_cwd: "/a", supervisor_thread_id: "lead", attention: "now", status: "idle", response_state: "reply",
+        needs_attention: true, unhandled_response: true, unread_result: true, attention_since: now - 60, turn_completion: {id: 5, completed_at: now - 60}},
+    ];
+    const badge = () => controls["view-tabs"].children[0].children[0].children.find(child => child.className === "view-attention")?.textContent;
+    tabs.render(threads);
+    assert.equal(badge(), String(threadViews.badges(threads, {}, {layout: "list", workspace: "/a"}).attention));
+    assert.equal(badge(), "1");
+    assert.equal(controls["mobile-project-attention"].textContent, "1");
+    layout = "working-set"; tabs.render();
+    assert.equal(badge(), "3", "a layout change must invalidate the render cache");
+  } finally { delete global.threadViews; }
+});
+
 test("views allow cross-repo groups regardless of project.cwd and fall back to group cwd when no folder is open", () => {
   const crossOrg = {repositories: [rig, stoic], projects: [{id: "evaluation"}, {id: "rig-group", cwd: rig.root}]};
   const folder = {cwd: "/projects/stoic", repository: stoic};

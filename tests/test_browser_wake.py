@@ -526,6 +526,41 @@ class BrowserWakeTests(unittest.TestCase):
         self.assertEqual(view["checkpoint"]["summary"], "Coordinating work.")
         self.assertEqual([m["id"] for m in self.store.inbox(thread, mark_delivered=False)], [message["id"]])
 
+    def test_dismissing_a_failed_agent_acknowledges_its_paused_inbox_without_resuming_it(self):
+        thread = self.create()
+        self.sessions.send(thread, {"message": "Initial work"})
+        self.finish(thread, "failed")
+        message = self.message(thread)
+        view = self.sessions.work_thread(thread)
+        self.assertEqual((view["response_state"], view["wake_pause_kind"]), ("failed", "failure"))
+        self.assertTrue(view["needs_attention"])
+        self.assertTrue(view["can_handle_response"])
+        key = view["attention_key"]
+        self.assertTrue(key.startswith("wake:"))
+        receipt = {"handled": True, "handled_checkpoint_id": 0, "handled_completion_id": view["turn_completion"]["id"]}
+        # A pause that changed after it was displayed keeps the thread in Attention.
+        self.sessions.update_work_thread(thread, {**receipt, "handled_attention_key": key + "0"})
+        self.assertTrue(self.sessions.work_thread(thread)["needs_attention"])
+        self.sessions.update_work_thread(thread, {**receipt, "handled_attention_key": key})
+        listed = next(t for t in self.sessions.list_work_threads() if t["thread_id"] == thread)
+        for state in (self.sessions.work_thread(thread), listed):
+            self.assertFalse(state["needs_attention"])
+            self.assertNotEqual(state["response_state"], "failed")
+            self.assertFalse(state["can_handle_response"])
+            self.assertTrue(state["wake_paused"])
+        # Dismissal never resumes the inbox or delivers its queued request.
+        self.sessions.inbox_wake.process_once()
+        self.assertEqual(len(self.turns(thread)), 1)
+        self.assertEqual([m["id"] for m in self.store.inbox(thread, mark_delivered=False)], [message["id"]])
+        # A later pause is a new attention item.
+        self.sessions.inbox_wake.resume(thread)
+        self.store.clock = lambda: 2100000000.0
+        self.sessions.inbox_wake.pause(thread, "The turn stopped or failed. Send a message to continue.", kind="failure")
+        self.assertTrue(self.sessions.work_thread(thread)["needs_attention"])
+        self.assertTrue(self.sessions.work_thread(thread)["can_handle_response"])
+        with self.assertRaisesRegex(CoordinationError, "Handled markers require handled: true"):
+            self.sessions.update_work_thread(thread, {"handled_attention_key": key})
+
     def test_false_failure_reconciliation_waits_for_late_authoritative_completion(self):
         thread = self.create()
         self.sessions.send(thread, {"message": "Work"})

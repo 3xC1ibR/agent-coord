@@ -445,8 +445,36 @@ class ScheduledPrompts:
                     (result["turn"]["id"], self.store.clock(), item["id"], item["run_at"], self.owner))
             self._changed()
         except Exception as exc:
+            from .codex_app_server import BrowserBusyError, BrowserNotSubmittedError
+            if sending and isinstance(exc, (BrowserBusyError, BrowserNotSubmittedError)):
+                # Both errors prove that the provider accepted no input. Review
+                # is reserved for a delivery that may have started.
+                self._unsubmitted(item, "waiting" if target and isinstance(exc, BrowserBusyError) else "failed", str(exc))
+                return
             self._set_state(item["id"], "review" if sending else "failed", str(exc) + (
                 " Delivery may have started. Open the thread before retrying; this prompt will not be sent again." if sending else ""), run_at=item["run_at"])
+
+    def _unsubmitted(self, item, state, error):
+        """Settle a claimed run whose prompt provably never reached the provider.
+
+        A busy existing conversation returns to ``waiting``; any other refusal
+        fails the run, so a recurrence continues at its next time. A turn that
+        started in the conversation after the claim was bound to this run by
+        ``event``; neither that turn nor its outcome belongs to this prompt.
+        Only this worker advances its own runs, so ``run_at`` still names the
+        claimed run.
+        """
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, turn_id = NULL,
+                version = version + 1, updated_at = ? WHERE id = ? AND run_at = ? AND owner = ?
+                AND state IN ('starting', 'running', 'completed', 'failed')""",
+                (state, None if state == "waiting" else error + " The prompt was not sent.",
+                 self.store.clock(), item["id"], item["run_at"], self.owner)).rowcount
+            if changed:
+                db.execute("DELETE FROM scheduled_prompt_runs WHERE schedule_id = ? AND run_at = ?", (item["id"], item["run_at"]))
+                self._record_run(db, item["id"])
+        self._changed()
 
     def start(self):
         if self.worker is None:

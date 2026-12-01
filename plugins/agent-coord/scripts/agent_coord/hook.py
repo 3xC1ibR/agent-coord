@@ -221,6 +221,15 @@ def _hook_identity(store, payload):
     if parent or subagent_transcript or payload.get("parent_tool_use_id") or (agent and agent != "main"):
         transcript_owner = transcript.parent.parent.name if subagent_transcript else None
         return owner or parent or transcript_owner or native, True
+    if not owner:
+        # Codex exports only CODEX_THREAD_ID to its shell. A provider process an
+        # agent starts there (claude -p, codex exec) is a tool call of that thread,
+        # not a new thread. Launchers of independent agents remove this variable.
+        shell_owner = caller_environment().get("CODEX_THREAD_ID")
+        if shell_owner and native and shell_owner != native:
+            with store.reading(), store._connection() as db:
+                if db.execute("SELECT 1 FROM sessions WHERE session_id=?", (shell_owner,)).fetchone():
+                    return shell_owner, True
     if not owner or native == owner:
         return native, False
     if native is None and _client() in {"antigravity", "kimi", "muse"}:

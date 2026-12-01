@@ -527,6 +527,101 @@ def transfer(store, *, requester, from_session, to_session, thread_ids, request_
         return _result(db, row, replayed=False)
 
 
+def attach(store, *, parent, thread_ids, request_id, reason):
+    """User-requested: place threads another session started under that session.
+
+    Creator provenance never changes. A thread qualifies when nobody supervises
+    it (for example a provider process the parent started from its own shell),
+    when its creator already supervises it but an independent creation left it
+    at top level, or when the user supervises it. A thread that another session
+    supervises is refused; that is a supervision transfer. Closed threads are
+    refused, as for any supervisor change. Only a thread that gains a supervisor
+    must be idle. The audit records the user as the prior holder. The parent
+    receives one informational notice only for app conversations it now
+    supervises; nothing is woken, resumed or stopped.
+    """
+    for value, label in ((request_id, "Request ID"), (reason, "Reason")):
+        if not isinstance(value, str) or not value.strip() or len(value) > 2000 or "\0" in value:
+            raise CoordinationError(f"{label} must be nonempty text of at most 2000 characters.")
+    if (not isinstance(thread_ids, list) or not thread_ids or len(thread_ids) > MAX_SELECTION
+            or any(not isinstance(item, str) or not item for item in thread_ids) or len(set(thread_ids)) != len(thread_ids)):
+        raise CoordinationError(f"Select between 1 and {MAX_SELECTION} distinct threads.")
+    if parent in thread_ids:
+        raise CoordinationError("A parent cannot be one of the attached threads.")
+    with store._connection() as db:
+        ensure_schema(db)
+    with store._connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("SELECT * FROM supervision_transfers WHERE request_id = ?", (request_id,)).fetchone()
+        if previous is not None:
+            if (previous["mode"], previous["to_session_id"], sorted(json.loads(previous["thread_ids_json"]))) \
+                    != ("attachment", parent, sorted(thread_ids)):
+                raise CoordinationError(f"Request ID {request_id!r} was already used for a different change.")
+            return {"parent": parent, "attached_thread_ids": json.loads(previous["thread_ids_json"]),
+                    "already_attached_thread_ids": [], "transfer": _result(db, previous, replayed=True)}
+        _session(db, parent, "Parent", None)
+        if retired(db, parent):
+            raise CoordinationError("A closed or ended session cannot be a parent; reopen it first.")
+        prior, already, gaining = {}, [], []
+        for thread_id in thread_ids:
+            _session(db, thread_id, "Thread", None)
+            if _archived(db, thread_id):
+                raise CoordinationError(f"Thread {thread_id} is closed; reopen it before attaching it.")
+            record = _row(db, thread_id)
+            if record is not None and record["kind"] == SESSION:
+                if record["session"] == parent:
+                    already.append(thread_id)
+                    continue
+                raise CoordinationError(f"Thread {thread_id} is supervised by {record['session']}. "
+                                        "Use a supervision transfer for another session's agent.")
+            started_by = None if record is not None else creator(db, thread_id)
+            if started_by is not None and started_by != parent:
+                raise CoordinationError(f"Thread {thread_id} was started by {started_by}, which supervises it. "
+                                        "Use a supervision transfer for another session's agent.")
+            if descends_from(db, parent, {thread_id}):
+                raise CoordinationError(f"The parent descends from {thread_id}; attaching would create a cycle.")
+            prior[thread_id] = started_by
+            if started_by is None:
+                gaining.append(thread_id)
+        blocked = {thread_id: why for thread_id in gaining if (why := blocker(db, thread_id, None))}
+        if blocked:
+            detail = "; ".join(f"{thread_id}: {why}" for thread_id, why in blocked.items())
+            raise CoordinationError(f"Attachment refused until these threads are idle ({detail}). Nothing was changed.")
+        if not prior:
+            return {"parent": parent, "attached_thread_ids": [], "already_attached_thread_ids": already, "transfer": None}
+        attached = [thread_id for thread_id in thread_ids if thread_id in prior]
+        now, transfer_id = store.clock(), str(uuid.uuid4())
+        notices = []
+        informed = [thread_id for thread_id in gaining if is_browser_session(db, thread_id)]
+        if informed:
+            body = {"event": "supervision_attached", "transfer_id": transfer_id, "thread_ids": informed,
+                    "reason": reason, "guidance": "The user placed these existing agents under you; you now "
+                    "supervise them. Nothing was resumed. No reply is required."}
+            message, _ = store._insert_message(db, sender_session_id=parent, recipient_session_id=parent,
+                body=json.dumps(body, ensure_ascii=True), classification="informational",
+                thread_id=f"supervision-transfer:{transfer_id}:{parent}", reply_required=False, now=now)
+            notices.append(message["id"])
+        # Session columns are required; for the user they hold the nearest session.
+        db.execute("""INSERT INTO supervision_transfers (transfer_id, request_id, from_session_id, to_session_id,
+            requester_session_id, thread_ids_json, reason, mode, moved_subscriptions_json, notice_message_ids_json,
+            created_at, from_kind, to_kind, requester_kind, role_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (transfer_id, request_id, parent, parent, parent, json.dumps(attached), reason, "attachment",
+             "[]", json.dumps(notices), now, USER, SESSION, USER, None))
+        for thread_id in attached:
+            db.execute("INSERT INTO supervision_transfer_threads VALUES (?, ?, ?)",
+                       (transfer_id, thread_id, prior[thread_id] or parent))
+            db.execute("""INSERT INTO agent_supervisors (thread_id, supervisor_session_id, transfer_id, updated_at,
+                supervisor_kind, role_id) VALUES (?, ?, ?, ?, ?, NULL) ON CONFLICT(thread_id) DO UPDATE SET
+                supervisor_session_id = excluded.supervisor_session_id, transfer_id = excluded.transfer_id,
+                updated_at = excluded.updated_at, supervisor_kind = excluded.supervisor_kind, role_id = NULL""",
+                (thread_id, parent, transfer_id, now, SESSION))
+            if _exists(db, "supervision_pending_moves"):
+                db.execute("DELETE FROM supervision_pending_moves WHERE thread_id = ?", (thread_id,))
+        row = db.execute("SELECT * FROM supervision_transfers WHERE transfer_id = ?", (transfer_id,)).fetchone()
+        return {"parent": parent, "attached_thread_ids": attached, "already_attached_thread_ids": already,
+                "transfer": _result(db, row, replayed=False)}
+
+
 def _result(db, row, *, replayed):
     thread_ids = json.loads(row["thread_ids_json"])
     keys = row.keys()

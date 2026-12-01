@@ -23,6 +23,32 @@ def wake_fields(pause):
             "wake_pause_kind": pause.get("pause_kind"), "wake_message_id": pause.get("wake_message_id")}
 
 
+def wake_attention_key(thread_id, pause):
+    """Identity of one paused inbox as an attention item. A new pause has a new key."""
+    return f"wake:{thread_id}:{pause['paused_at'] or pause['error']}"
+
+
+def wake_acknowledged(thread_id, pause):
+    """True when the user dismissed this exact pause. The pause and its queued messages remain."""
+    pause = dict(pause)
+    return pause.get("acknowledged_key") is not None and pause["acknowledged_key"] == wake_attention_key(thread_id, pause)
+
+
+def acknowledge_wake(db, thread_id, key):
+    """Record a user's dismissal of the displayed paused inbox.
+
+    Dismissal neither resumes the inbox nor delivers its queued messages. A
+    pause that changed after it was displayed has another key and stays visible.
+    """
+    if not has_table(db, "browser_inbox_wake"):
+        return False
+    pause = db.execute("SELECT * FROM browser_inbox_wake WHERE thread_id = ? AND paused = 1", (thread_id,)).fetchone()
+    if pause is None or "acknowledged_key" not in pause.keys() or wake_attention_key(thread_id, pause) != key:
+        return False
+    db.execute("UPDATE browser_inbox_wake SET acknowledged_key = ? WHERE thread_id = ? AND paused = 1", (key, thread_id))
+    return True
+
+
 def has_table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
 

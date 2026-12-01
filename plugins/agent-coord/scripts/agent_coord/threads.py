@@ -494,7 +494,8 @@ class ThreadStore:
 
     def update(self, thread_id: str, *, title=None, domain=UNSET, attention=None, pinned=UNSET, quiet=UNSET, seen=False,
                seen_checkpoint_id=None, seen_completion_id=None, auto_handle=False, handled=False,
-               handled_checkpoint_id=None, handled_completion_id=None, repository_id=UNSET, project_id=UNSET,
+               handled_checkpoint_id=None, handled_completion_id=None, handled_attention_key=None,
+               repository_id=UNSET, project_id=UNSET,
                snoozed_until=UNSET, resume_snooze=UNSET, return_thread=True,
                _live_blocked=False, out_receipt: dict | None = None) -> dict | None:
         self.get(thread_id)
@@ -518,8 +519,12 @@ class ThreadStore:
             raise CoordinationError("Handled must be true or false.")
         if handled and (handled_checkpoint_id is None or handled_completion_id is None):
             raise CoordinationError("Handling requires the displayed checkpoint and completion IDs.")
-        if not handled and (handled_checkpoint_id is not None or handled_completion_id is not None):
+        if not handled and (handled_checkpoint_id is not None or handled_completion_id is not None
+                            or handled_attention_key is not None):
             raise CoordinationError("Handled markers require handled: true.")
+        if handled_attention_key is not None and (not isinstance(handled_attention_key, str)
+                                                  or not 0 < len(handled_attention_key) <= 512):
+            raise CoordinationError("The handled attention key must be the displayed attention key.")
         if snoozed_until is not UNSET or resume_snooze is not UNSET:
             if attention is not None or (snoozed_until is not UNSET and resume_snooze is not UNSET):
                 raise CoordinationError("Choose either snooze, resume, or a placement change.")
@@ -544,6 +549,10 @@ class ThreadStore:
                 # This receipt acknowledges the displayed result. It does not
                 # resolve its blocker, answer provider input, or resume work.
                 self._mark_receipts(db, thread_id, handled_checkpoint_id, handled_completion_id, kind="handled")
+                # A paused inbox has no result receipt; its displayed key is its receipt.
+                if handled_attention_key and handled_attention_key.startswith("wake:"):
+                    from .thread_inventory import acknowledge_wake
+                    acknowledge_wake(db, thread_id, handled_attention_key)
             if seen:
                 self._mark_seen(db, thread_id, seen_checkpoint_id, seen_completion_id)
                 if auto_handle and not _live_blocked and self._can_auto_handle(db, thread_id):

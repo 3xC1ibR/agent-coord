@@ -3081,10 +3081,10 @@ const WorkingSet = (() => {
         wrap.append(card);
         const links = el("div", "ws-card-links");
         if (t.pinned) links.append(el("span", "ws-pin", "Pinned"));
-        const livePrompt = t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+        const livePrompt2 = t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
         const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed";
-        const canDismiss = Boolean(onDismiss && (t.can_handle_response ?? (t.unhandled_response || t.response_state === "failed")) && !running(t) && t.attention !== "archived" && !livePrompt);
-        const canRead = Boolean(onRead && t.unread_result && !running(t) && t.attention !== "archived" && !livePrompt);
+        const canDismiss = Boolean(onDismiss && (t.can_handle_response ?? (t.unhandled_response || t.response_state === "failed")) && !running(t) && t.attention !== "archived" && !livePrompt2);
+        const canRead = Boolean(onRead && t.unread_result && !running(t) && t.attention !== "archived" && !livePrompt2);
         const showDismiss = canDismiss && (stickyReason || !canRead);
         const showRead = canRead && !showDismiss;
         if (showDismiss) {
@@ -3444,6 +3444,11 @@ const WorkingSet = (() => {
     if (!t.checkpoint_stale && checkpoint?.next_actor === "user" && checkpoint.next_action && (checkpoint.id || 0) > (t.handled_checkpoint_id || 0)) return "needs-you";
     return null;
   }
+  const livePrompt = (t) => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  function dismissible(t) {
+    const request = requestOf(t);
+    return !running(t) && t.attention !== "archived" && !livePrompt(t) && Boolean(t.can_handle_response ?? (t.unhandled_response || request === "failed" || request === "needs-you"));
+  }
   const interrupts = (request) => ["approval", "question", "reminder", "failed"].includes(request);
   const escalates = (t) => t.status === "stalled" || ["approval", "failed"].includes(requestOf(t));
   function unreadNow(t, request, now) {
@@ -3570,21 +3575,45 @@ const WorkingSet = (() => {
     };
     let host, source = [], options = {}, context = "", pageKey = ALL, signature = "";
     const expanded = /* @__PURE__ */ new Set(), shown = /* @__PURE__ */ new Set();
-    function row(t, data, depth = 0) {
+    const icon = (name) => {
+      const n = el("span", "tl-glyph tl-glyph-" + name);
+      n.setAttribute("aria-hidden", "true");
+      return n;
+    };
+    function row(t, data, depth = 0, { detail = false, rails = [] } = {}) {
       const agent = depth > 0;
       const time = now(), request = requestOf(t), place = placementOf(t, data.byId, time, data.workingRoots, false);
       const unread = !!(t.unread_result || request === "needs-you" && t.unread);
+      const stalled = !request && t.status === "stalled";
+      const label = request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
+      const children = data.agents.get(t.thread_id) || [], isOpen = children.length > 0 && expanded.has(t.thread_id);
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !!request && (interrupts(request) || unread));
+      li.classList.toggle("tl-request", !!request && (interrupts(request) || unread) || stalled);
       li.classList.toggle("tl-reply", unread && !request);
       li.classList.toggle("tl-working", running(t) || !agent && place === "working");
       li.classList.toggle("tl-agent", agent);
       li.classList.toggle("tl-failed", request === "failed");
+      li.classList.toggle("tl-detail", detail);
+      li.classList.toggle("tl-family-open", isOpen);
+      li.classList.toggle("tl-stalled", stalled);
       li.append(el("span", "tl-mark"));
+      rails.forEach((continues, level) => {
+        const own = level === rails.length - 1;
+        if (continues) {
+          const rail = el("span", own ? "tl-rail tl-continue" : "tl-rail");
+          rail.style.setProperty("--tl-level", String(level));
+          li.append(rail);
+        }
+        if (own) {
+          const branch = el("span", "tl-branch");
+          branch.style.setProperty("--tl-level", String(level));
+          li.append(branch);
+        }
+      });
       const logo = globalThis.providerLogo?.(t.client, PROVIDERS[t.client]) || el("span", "provider-logo");
       const mark = el("span", "tl-logo");
       mark.append(logo);
@@ -3594,15 +3623,15 @@ const WorkingSet = (() => {
       open.dataset.thread = t.thread_id;
       open.dataset.action = "open";
       open.title = supervisor ? t.title + " · App agent of " + supervisor.title : t.title;
-      li.append(open);
-      const summary = el("span", "tl-summary");
-      if (supervisor) summary.append(el("span", "tl-supervisor", "App agent of " + supervisor.title));
-      const children = data.agents.get(t.thread_id) || [];
+      const main = el("span", "tl-main"), head = el("span", "tl-head");
+      let disclosure = null;
+      head.append(open);
+      if (supervisor) head.append(el("span", "tl-supervisor", "App agent of " + supervisor.title));
       if (children.length) {
         const descendants = [...children];
         for (let i = 0; i < descendants.length; i++) descendants.push(...data.agents.get(descendants[i].thread_id) || []);
         const working = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
-        const failed = descendants.filter((c) => requestOf(c) === "failed").length, isOpen = expanded.has(t.thread_id);
+        const failed = descendants.filter((c) => requestOf(c) === "failed").length;
         const toggle = button("", "tl-agents", () => {
           isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id);
           paint();
@@ -3610,54 +3639,59 @@ const WorkingSet = (() => {
         toggle.dataset.thread = t.thread_id;
         toggle.dataset.action = "agents";
         toggle.setAttribute("aria-expanded", String(isOpen));
-        toggle.append(descendants.length + (descendants.length === 1 ? " agent" : " agents"));
+        toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
         if (working) toggle.append(" · " + working + " working");
-        if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + " need you"));
-        if (failed) toggle.append(" · ", el("span", "tl-warm", failed + " failed"));
+        if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
+        if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
-        summary.append(toggle);
+        disclosure = toggle;
       }
-      if (request) summary.append(el("span", "tl-inline-label", REQUEST_LABELS[request]));
+      const summary = el("span", "tl-summary");
+      if (label) summary.append(el("span", "tl-label", label));
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      if (text && !plain(text).startsWith(plain(t.title).slice(0, 40))) summary.append(el("span", "tl-text", text));
-      li.append(summary);
-      li.append(el("span", "tl-label", request ? REQUEST_LABELS[request] : ""));
+      const shown2 = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
+      if (shown2) summary.append(el("span", "tl-text", shown2));
+      if (label || shown2) summary.title = [label, shown2].filter(Boolean).join(": ");
+      main.append(...[head, disclosure, summary].filter(Boolean));
+      li.classList.toggle("tl-related", !!(disclosure || supervisor));
+      li.append(main);
       li.append(el("span", "tl-phase", grouping.phaseLabel(t)));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1e3).toLocaleString();
       li.append(stamp);
       const actions = el("span", "tl-actions");
-      const livePrompt = t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
-      const canDismiss = Boolean(onDismiss && !running(t) && t.attention !== "archived" && !livePrompt && (t.can_handle_response ?? (t.unhandled_response || request === "failed" || request === "needs-you")));
-      const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt);
+      const canDismiss = Boolean(onDismiss && dismissible(t));
+      const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
       const showRead = canRead && !showDismiss;
       if (showDismiss) {
-        const dismiss = button("Dismiss", "tl-action", () => onDismiss(t), "Dismiss · " + t.title);
+        const dismiss = button("Dismiss", "tl-action tl-dismiss", () => onDismiss(t), "Dismiss · " + t.title);
         dismiss.dataset.thread = t.thread_id;
         dismiss.dataset.action = "dismiss";
         actions.append(dismiss);
       } else if (showRead) {
-        const read = button("Mark read", "tl-action", () => onRead(t), "Mark read · " + t.title);
+        const read = button("Mark read", "tl-action tl-read", () => onRead(t), "Mark read · " + t.title);
         read.dataset.thread = t.thread_id;
         read.dataset.action = "read";
         actions.append(read);
       }
+      if (onClose && t.attention !== "archived") {
+        const stops = ["running", "needs input"].includes(t.status);
+        const close = button(stops ? "Stop and close" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+        close.dataset.thread = t.thread_id;
+        close.dataset.action = "close";
+        actions.append(close);
+      }
       if (onMenu) {
-        const more = button("…", "tl-action tl-icon", (event) => onMenu(t, more, event), "Thread options · " + t.title);
+        const more = button("", "tl-action tl-options", (event) => onMenu(t, more, event), "Thread options · " + t.title);
+        more.append(icon("options"));
         more.dataset.thread = t.thread_id;
         more.dataset.action = "more";
         more.setAttribute("aria-haspopup", "menu");
         actions.append(more);
-      }
-      if (onClose && t.attention !== "archived") {
-        const close = button("×", "tl-action tl-icon", () => onClose(t), (["running", "needs input"].includes(t.status) ? "Stop and close " : "Close ") + t.title);
-        close.dataset.thread = t.thread_id;
-        close.dataset.action = "close";
-        actions.append(close);
       }
       li.append(actions);
       li.onclick = (event) => {
@@ -3677,9 +3711,12 @@ const WorkingSet = (() => {
         return node2;
       }
       const list = el("ul", "tl-rows"), all = name !== "idle" || shown.has(name);
-      const append = (t, depth = 0) => {
-        list.append(row(t, data, depth));
-        if (expanded.has(t.thread_id)) for (const child of data.agents.get(t.thread_id) || []) append(child, depth + 1);
+      const detail = name === "attention";
+      const append = (t, depth = 0, rails = []) => {
+        list.append(row(t, data, depth, { detail: detail && depth === 0, rails }));
+        if (!expanded.has(t.thread_id)) return;
+        const family = data.agents.get(t.thread_id) || [];
+        family.forEach((child, index) => append(child, depth + 1, [...rails, index < family.length - 1]));
       };
       for (const t of all ? items : items.slice(0, IDLE_CAP)) append(t);
       node2.append(list);
@@ -3708,14 +3745,17 @@ const WorkingSet = (() => {
         const blank = data.sections.empty;
         if (blank.length) {
           if (shown.has("empty")) parts.push(section(data, "empty", "Empty", blank, ""));
-          parts.push(button(
+          const fold = button(
             shown.has("empty") ? "Hide empty threads" : blank.length + (blank.length === 1 ? " empty thread" : " empty threads"),
-            "quiet tl-more",
+            "quiet tl-more tl-fold",
             () => {
               shown.has("empty") ? shown.delete("empty") : shown.add("empty");
               paint();
             }
-          ));
+          );
+          fold.setAttribute("aria-expanded", String(shown.has("empty")));
+          fold.append(icon("disclosure"));
+          parts.push(fold);
         }
       }
       const scrolled = [];
@@ -3750,7 +3790,7 @@ const WorkingSet = (() => {
       }
     };
   }
-  return { create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, escalates, parentOf };
+  return { create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, escalates, parentOf };
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;
 const threadOrganization = /* @__PURE__ */ (() => {
@@ -6495,8 +6535,8 @@ class WorkingFolders {
   }
 }
 class ProjectTabs {
-  constructor({ document: document2, folders, onSwitch, onError, canSwitch = () => true }) {
-    Object.assign(this, { doc: document2, folders, onSwitch, onError, canSwitch });
+  constructor({ document: document2, folders, onSwitch, onError, canSwitch = () => true, getLayout }) {
+    Object.assign(this, { doc: document2, folders, onSwitch, onError, canSwitch, getLayout });
     this.setupHeader();
     this.bindMobilePicker();
     document2.addEventListener("keydown", (event) => {
@@ -6545,14 +6585,19 @@ class ProjectTabs {
     if (active) await this.onSwitch();
     this.render();
   }
-  renderMobilePicker(threads) {
+  // A project's badge counts what its overview shows under Attention: the rule its
+  // group tabs use for the current layout (List, Focus or Atlas).
+  counts(threads, cwd) {
+    return threadViews.badges(threads.filter((t) => inProject(t, cwd)), {}, { layout: this.getLayout?.(), workspace: cwd });
+  }
+  renderMobilePicker(threads, counted = /* @__PURE__ */ new Map()) {
     const picker = this.doc.getElementById("mobile-project");
     if (!picker) return;
     picker.replaceChildren();
     let selectedCounts = {};
     for (const project of this.folders.projects) {
       const option = this.doc.createElement("option"), selected = project.cwd === this.folders.selected?.cwd;
-      const counts = threadViews.badges(threads.filter((t) => inProject(t, project.cwd)), {});
+      const counts = counted.get(project.cwd) || this.counts(threads, project.cwd);
       if (selected) selectedCounts = counts;
       option.value = project.cwd;
       option.textContent = (project.cwd.split("/").filter(Boolean).pop() || "/") + (selected ? "" : (counts.attention ? " · " + counts.attention + " need attention" : "") + (counts.active ? " · Working" : counts.completed ? " · New responses" : ""));
@@ -6590,14 +6635,11 @@ class ProjectTabs {
   render(threads = this.threads || []) {
     this.threads = threads;
     const tabs = this.doc.getElementById("view-tabs");
-    const signature = JSON.stringify([
-      this.folders.projects,
-      this.folders.selected?.cwd,
-      threads.map((t) => [t.thread_id, t.project_cwd, t.cwd, t.orchestration_workspaces, t.workspace_cwds, t.attention, t.needs_attention, t.attention_reason, t.snoozed, t.response_state, t.unread, t.unread_result, t.unhandled_response])
-    ]);
+    const counted = new Map(this.folders.projects.map((project) => [project.cwd, this.counts(threads, project.cwd)]));
+    const signature = JSON.stringify([this.folders.projects, this.folders.selected?.cwd, [...counted]]);
     if (signature === this.signature) return;
     this.signature = signature;
-    this.renderMobilePicker(threads);
+    this.renderMobilePicker(threads, counted);
     const focused = tabs.contains(this.doc.activeElement) ? this.doc.activeElement?.dataset.projectCwd : null;
     tabs.replaceChildren();
     for (const project of this.folders.projects) {
@@ -6621,7 +6663,7 @@ class ProjectTabs {
       icon.setAttribute("aria-hidden", "true");
       icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2h6a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>';
       tab.append(icon, label);
-      const counts = threadViews.badges(threads.filter((t) => inProject(t, project.cwd)), {});
+      const counts = counted.get(project.cwd);
       if (counts.attention) {
         const badge = this.doc.createElement("span");
         badge.className = "view-attention";
@@ -16223,7 +16265,7 @@ function renderFolders() {
   } catch {
   }
   state.folderPicker.render(context, !state.folders.selected);
-  state.projectTabs?.render(state.viewThreads || []);
+  state.projectTabs?.render((state.viewThreads || state.sessions || []).filter((t) => !state.pendingCloses?.has(t.thread_id)));
   document.body.classList.toggle("no-project", !state.folders.selected);
 }
 function relativeTime(timestamp) {
@@ -16328,8 +16370,10 @@ function reconcileAttentionSnapshot(thread, revision) {
 async function markThreadHandled(thread) {
   if (!thread.can_handle_response || state.updatingThreads.has(thread.thread_id)) return;
   const ticket = state.rollUp?.ticket(thread.thread_id);
+  const pause = thread.attention_key?.startsWith("wake:") ? { handled_attention_key: thread.attention_key } : {};
   if (await updateThreadAttention(thread, {
     handled: true,
+    ...pause,
     handled_checkpoint_id: thread.checkpoint?.id || 0,
     handled_completion_id: thread.turn_completion?.id || 0
   }) === false) return;
@@ -16591,8 +16635,9 @@ function threadMenuItems(thread, { inbox = false } = {}) {
   if (thread.attention === "later") items.unshift({ label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
   if (inbox && thread.attention !== "archived") {
     if (thread.unread_result || thread.unread) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
-    if (thread.can_handle_response && !["approval", "question"].includes(WorkingSet.requestOf(thread)))
+    if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
+    items.push({ label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
   }
   return items;
 }
@@ -16646,6 +16691,7 @@ function renderList() {
   renderClosedToggle();
   const badgeThreads = (state.viewThreads || state.sessions).filter((t) => !state.pendingCloses?.has(t.thread_id));
   savedViews?.render(savedViews?.workspaceThreads ? badgeThreads : threadsInProject(badgeThreads));
+  state.projectTabs?.render(badgeThreads);
   if (conversationSearch?.update()) {
     if ($("atlas-overview")) $("atlas-overview").hidden = true;
     if ($("working-set-overview")) $("working-set-overview").hidden = true;
@@ -21303,7 +21349,13 @@ async function boot() {
     onError: showError,
     onOpened: switchProject
   });
-  state.projectTabs = new ProjectTabs({ document, folders: state.folders, onSwitch: switchProject, onError: showError });
+  state.projectTabs = new ProjectTabs({
+    document,
+    folders: state.folders,
+    onSwitch: switchProject,
+    onError: showError,
+    getLayout: () => state.overviewLayout.mode
+  });
   savedViews = new SavedViews({
     document,
     api,

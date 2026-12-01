@@ -294,6 +294,11 @@ def _parser() -> argparse.ArgumentParser:
         supervision_change.add_argument("--reason", required=True, help="Why supervision moves; saved in the transfer audit and notices.")
     supervision_record = thread_commands.add_parser("supervision", help="Show an app agent's creator, current supervisor and supervision transfers.")
     supervision_record.add_argument("--thread", required=True, help="App agent thread.")
+    attach = thread_commands.add_parser("attach", help="User request: place top-level threads another session started under that session; never wakes or stops them.")
+    attach.add_argument("--parent", required=True, help="Session that started the threads.")
+    attach.add_argument("--thread", dest="thread_ids", action="append", required=True, help="Thread to place under the parent; repeat for each thread.")
+    attach.add_argument("--request-id", required=True, help="Idempotency key; repeating it returns the recorded change.")
+    attach.add_argument("--reason", required=True, help="Why the threads move; saved in the supervision audit.")
     permissions = settings.add_mutually_exclusive_group()
     permissions.add_argument("--yolo", dest="yolo", action="store_const", const=True, default=None)
     permissions.add_argument("--default-permissions", dest="yolo", action="store_const", const=False)
@@ -929,6 +934,10 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         if arguments.thread_command == "supervision":
             from . import supervision
             return supervision.history(store, arguments.thread)
+        if arguments.thread_command == "attach":
+            from . import supervision
+            return supervision.attach(store, parent=arguments.parent, thread_ids=arguments.thread_ids,
+                                      request_id=arguments.request_id, reason=arguments.reason)
         associations = {key: getattr(arguments, key) for key in ("repository_id", "project_id") if hasattr(arguments, key)}
         if arguments.thread_command == "list":
             return store.threads.list(archived=arguments.archived, cwd=arguments.cwd, **associations)

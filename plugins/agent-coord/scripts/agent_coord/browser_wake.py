@@ -42,7 +42,8 @@ class BrowserInboxWake:
             )""")
             db.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in db.execute("PRAGMA table_info(browser_inbox_wake)")}
-            for column in ("pause_kind", "recovery_turn_id", "reconciled_turn_id"):
+            # acknowledged_key: the attention key of the pause the user dismissed.
+            for column in ("pause_kind", "recovery_turn_id", "reconciled_turn_id", "acknowledged_key"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE browser_inbox_wake ADD COLUMN {column} TEXT")
             for column, definition in (("retry_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -678,16 +679,27 @@ class BrowserInboxWake:
                 return
             delivery = MessageDelivery(self.store)
             token = 'wake:' + str(uuid.uuid4())
-            batch = delivery.prepare(thread_id, token, message_ids=ids)
-            included = set(batch['ids']) if batch else set()
-            # A size bound can exclude messages claimed by count. Return only
-            # that overflow to the next wake; never strand it behind a sent claim.
-            with self.store._connection() as db:
-                db.executemany("DELETE FROM message_wake_attempts WHERE message_id=? AND outcome='claimed'",
-                               [(ident,) for ident in ids if ident not in included])
-                if not batch:
-                    db.execute("UPDATE browser_inbox_wake SET dispatching=0 WHERE thread_id=?", (thread_id,))
-                    return
+            try:
+                batch = delivery.prepare(thread_id, token, message_ids=ids)
+                included = set(batch['ids']) if batch else set()
+                # A size bound can exclude messages claimed by count. Return only
+                # that overflow to the next wake; never strand it behind a sent claim.
+                with self.store._connection() as db:
+                    db.executemany("DELETE FROM message_wake_attempts WHERE message_id=? AND outcome='claimed'",
+                                   [(ident,) for ident in ids if ident not in included])
+                    if not batch:
+                        db.execute("UPDATE browser_inbox_wake SET dispatching=0 WHERE thread_id=?", (thread_id,))
+                        return
+            except Exception as exc:
+                # Nothing has crossed the provider boundary. Release the whole
+                # claim, as for any failure proven to precede submission.
+                with self.store._connection() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.executemany("DELETE FROM message_wake_attempts WHERE message_id = ? AND outcome = 'claimed'",
+                                   [(message_id,) for message_id in ids])
+                    db.execute("UPDATE browser_inbox_wake SET dispatching = 0 WHERE thread_id = ?", (thread_id,))
+                self._not_submitted(thread_id, exc, ids[0])
+                return
             ids = batch['ids']
             try:
                 prompt = sessions.reviews.wake_prompt(thread_id, ids) if hasattr(sessions, "reviews") else None

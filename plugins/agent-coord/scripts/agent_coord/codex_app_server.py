@@ -26,7 +26,7 @@ from .permission_modes import (CLAUDE_MODES, codex_effective_mode, codex_modes, 
                                legacy_mode, requested_mode, selected_mode, selection, validate_mode)
 from .store import CoordinationError, CoordinationStore, _json_scopes
 from .browser_queue import BrowserMessageQueue
-from .thread_inventory import WAKE_PAUSES, has_table, wake_fields
+from .thread_inventory import WAKE_PAUSES, has_table, wake_acknowledged, wake_attention_key, wake_fields
 from .inventory_projection import entity_tag, list_card
 from .conversation_residency import Resident, releasable
 from .history_window import RECENT_TURNS, abridge_turn, recent_view
@@ -1969,13 +1969,17 @@ class BrowserSessions:
             if thread["status"] != "running":
                 thread["response_state"] = "input"
         # Stops wait for the user; a released Stop waits for its supervisor, not the user.
+        # Dismiss acknowledges the displayed pause without resuming it; the pause
+        # and its queued messages stay visible in the conversation.
         blocked_wake = bool(wake_pause and wake_pause["pause_kind"] not in {"stop", "released"} and wake_pause["pending_action"]
-                            and thread["attention"] != "archived" and not thread["snoozed"] and not running)
+                            and thread["attention"] != "archived" and not thread["snoozed"] and not running
+                            and not wake_acknowledged(thread_id, wake_pause))
         if blocked_wake:
             thread.update(needs_attention=True, attention_reason="blocked",
                           response_state="failed" if thread["response_state"] == "failed" else "action",
-                          attention_key=f"wake:{thread_id}:{wake_pause['paused_at'] or wake_pause['error']}",
-                          attention_since=wake_pause["paused_at"] or thread["updated_at"], can_handle_response=False)
+                          attention_key=wake_attention_key(thread_id, wake_pause),
+                          attention_since=wake_pause["paused_at"] or thread["updated_at"],
+                          can_handle_response=thread["status"] != "needs input")
         thread.update(wake_fields(wake_pause))
         thread["turn_health"] = health
         policy = notification_policy.decide(thread, waiting=bool(waiting) or blocked_on_ask or blocked_wake, owners=owners,
@@ -2108,8 +2112,8 @@ class BrowserSessions:
 
     def _update_work_thread(self, thread_id: str, body: dict, *, minimal_receipt: bool) -> dict:
         if set(body) - {"attention", "title", "domain", "pinned", "quiet", "seen", "seen_checkpoint_id", "seen_completion_id",
-                        "auto_handle", "handled", "handled_checkpoint_id", "handled_completion_id", "repository_id", "project_id",
-                        "snoozed_until", "resume_snooze"}:
+                        "auto_handle", "handled", "handled_checkpoint_id", "handled_completion_id", "handled_attention_key",
+                        "repository_id", "project_id", "snoozed_until", "resume_snooze"}:
             raise CoordinationError("Thread update accepts attention, title, domain, pinned, quiet, read and handled markers, snoozed_until, resume_snooze, repository_id, and project_id.")
         associations = {key: body[key] for key in ("repository_id", "project_id") if key in body}
         self.store.threads.organization.validate_assignments(**associations)
@@ -2160,6 +2164,7 @@ class BrowserSessions:
             handled=body.get("handled", False),
             handled_checkpoint_id=body.get("handled_checkpoint_id"),
             handled_completion_id=body.get("handled_completion_id"),
+            handled_attention_key=body.get("handled_attention_key"),
             _live_blocked=live_blocked,
             out_receipt=out_receipt,
             **({"domain": body["domain"]} if "domain" in body else {}),

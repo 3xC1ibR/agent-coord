@@ -403,7 +403,7 @@ function renderFolders() {
   let context;
   try { context = sessionContext(); } catch { /* Keep unavailable filters visible until the user changes them. */ }
   state.folderPicker.render(context, !state.folders.selected);
-  state.projectTabs?.render(state.viewThreads || []);
+  state.projectTabs?.render((state.viewThreads || state.sessions || []).filter(t => !state.pendingCloses?.has(t.thread_id)));
   document.body.classList.toggle("no-project", !state.folders.selected);
 }
 function relativeTime(timestamp) {
@@ -496,7 +496,9 @@ function reconcileAttentionSnapshot(thread, revision) {
 async function markThreadHandled(thread) {
   if (!thread.can_handle_response || state.updatingThreads.has(thread.thread_id)) return;
   const ticket = state.rollUp?.ticket(thread.thread_id);
-  if (await updateThreadAttention(thread, {handled: true,
+  // A paused inbox (often a failed agent's) has no result receipt; its displayed key acknowledges it.
+  const pause = thread.attention_key?.startsWith("wake:") ? {handled_attention_key: thread.attention_key} : {};
+  if (await updateThreadAttention(thread, {handled: true, ...pause,
     handled_checkpoint_id: thread.checkpoint?.id || 0, handled_completion_id: thread.turn_completion?.id || 0}) === false) return;
   state.threadActions?.notify("dismiss:" + thread.thread_id,
     "Update dismissed · Thread remains in " + (thread.attention === "later" ? "Later" : "Now"));
@@ -717,10 +719,12 @@ function threadMenuItems(thread, {inbox = false} = {}) {
     items.push({label: "Change supervisor…", run: () => openSupervisorDialog(thread)});
   if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
-    // Inbox rows have no Dismiss button. Live approvals and blocking questions resolve only by answering.
+    // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.
     if (thread.unread_result || thread.unread) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
-    if (thread.can_handle_response && !["approval", "question"].includes(WorkingSet.requestOf(thread)))
+    if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
+    // Phone rows keep one options control; Close lives here instead of beside it.
+    items.push({label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
   return items;
 }
@@ -768,6 +772,8 @@ function renderList() {
   renderClosedToggle();
   const badgeThreads = (state.viewThreads || state.sessions).filter(t => !state.pendingCloses?.has(t.thread_id));
   savedViews?.render(savedViews?.workspaceThreads ? badgeThreads : threadsInProject(badgeThreads));
+  // Project tabs follow the layout and the List's 24-hour window, as the group tabs do.
+  state.projectTabs?.render(badgeThreads);
   if (conversationSearch?.update()) {
     if ($("atlas-overview")) $("atlas-overview").hidden = true;
     if ($("working-set-overview")) $("working-set-overview").hidden = true;
@@ -4936,7 +4942,8 @@ async function boot() {
   }
   state.folderPicker = new FolderPicker({document, folders: state.folders, api, desktop, remote: state.config.remote,
     onError: showError, onOpened: switchProject});
-  state.projectTabs = new ProjectTabs({document, folders: state.folders, onSwitch: switchProject, onError: showError});
+  state.projectTabs = new ProjectTabs({document, folders: state.folders, onSwitch: switchProject, onError: showError,
+    getLayout: () => state.overviewLayout.mode});
   savedViews = new SavedViews({document, api, storage: windowStorage, preferences,
     getLayout: () => state.overviewLayout.mode,
     onRefresh: refreshList,
