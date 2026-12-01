@@ -15,7 +15,9 @@ Schedules support one-time runs or an explicitly authorized `recurrence`: use
 whole `minutes` (1–525600). Calendar schedules keep their local time zone;
 monthly runs use the last day in shorter months. Recurring runs never overlap,
 skip missed occurrences, and can be managed through the agent surfaces below or Scheduled
-prompts. An uncertain send stops the recurrence for review. Attachments are not
+prompts. An uncertain send stops the recurrence for review. A send that is refused
+before the provider accepts it fails that run and the recurrence continues; a
+conversation that became busy keeps the schedule waiting. Attachments are not
 supported.
 
 Manage schedules through the same `schedule_prompt` MCP tool: `action` is

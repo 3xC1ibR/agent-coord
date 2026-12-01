@@ -594,12 +594,16 @@ class Owner:
                 raise TransportError("Unsupported transport command.")
             if self.journal.receipt_count >= MAX_RECEIPTS:
                 raise ProviderCommandRejected("Transport receipt capacity reached; no command was accepted. Retained receipts require maintenance.")
+            # Retirement compares rowids with a high-water mark observed earlier.
+            # SQLite would assign a retired newest receipt's rowid again, placing
+            # a later command at or below that mark.
+            rowid = self.journal.max_receipt_rowid + 1
             with self.journal.db:
-                cursor = self.journal.db.execute("INSERT INTO commands VALUES (?,?,?,?,?,NULL)",
-                                                 (identity, channel, operation, encoded, "writing"))
+                self.journal.db.execute(
+                    "INSERT INTO commands(rowid,command_id,channel,operation,payload,outcome,result) "
+                    "VALUES (?,?,?,?,?,?,NULL)", (rowid, identity, channel, operation, encoded, "writing"))
             self.journal.receipt_count += 1
-            if cursor.lastrowid and cursor.lastrowid > self.journal.max_receipt_rowid:
-                self.journal.max_receipt_rowid = cursor.lastrowid
+            self.journal.max_receipt_rowid = rowid
         try:
             result = self._command(channel, operation, value)
         except Exception as error:
