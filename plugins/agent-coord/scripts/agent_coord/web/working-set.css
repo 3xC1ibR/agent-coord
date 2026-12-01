@@ -59,60 +59,279 @@
   .working-set .ws-card-links button, .working-set .ws-empty-links button, .working-set .ws-more { min-height: var(--hit-target); }
 }
 
-/* List overview: full-width rows with a constant title column; shared tabs own groups. */
-.thread-list { width: 100%; padding: var(--space-1) 0 var(--space-8); }
-.thread-list .tl-section { margin-top: var(--space-6); }
-.thread-list .tl-heading { display: flex; align-items: baseline; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-base); font-weight: 600; }
-.thread-list .tl-heading .tl-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.thread-list .tl-empty { margin: 0; padding: var(--space-2) 0; color: var(--muted); font-size: var(--text-md); }
-.thread-list .tl-rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
-.thread-list .tl-row { position: relative; display: grid; align-items: center; gap: var(--space-2); min-height: var(--tl-row); padding: 0 var(--space-3); border-bottom: 1px solid var(--line); cursor: pointer;
-  grid-template-columns: var(--tl-mark) var(--tl-logo) var(--tl-title) minmax(0, 1fr) var(--tl-label) var(--tl-phase) var(--tl-time); }
+/* List overview (the inbox): one measured column shared by its toolbar, sections and
+   status bar. Attention rows give their reason a second line; other rows read title,
+   then summary, with stage and age hugging the trailing edge. Colour in a row belongs
+   only to its status mark, its reason and the counts. */
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
+  --overview-max-width: 1120px; --tl-gutter: 24px; --tl-edge: 10px; --tl-sticky-clearance: 44px; /* drift-ok: inbox column, declared once for the toolbar, list and status bar; the clearance exceeds a sticky heading. */
+  --tl-inset: max(var(--tl-gutter), calc((100% - var(--overview-max-width)) / 2));
+  --tl-segment: var(--surface); --tl-segment-edge: var(--line-strong);
+  --tl-icon-search: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.6'/%3E%3Cpath d='m10.4 10.4 3.4 3.4'/%3E%3C/svg%3E");
+  --tl-icon-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.25 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  --tl-icon-disclosure: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6.25 4.5 3.5 3.5-3.5 3.5'/%3E%3C/svg%3E");
+  --tl-icon-options: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3.25' cy='8' r='1.3'/%3E%3Ccircle cx='8' cy='8' r='1.3'/%3E%3Ccircle cx='12.75' cy='8' r='1.3'/%3E%3C/svg%3E");
+  --tl-icon-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 3v10M3 8h10'/%3E%3C/svg%3E");
+  --tl-icon-filter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M2.5 4.5h11M4.5 8h7M6.5 11.5h3'/%3E%3C/svg%3E");
+  --tl-icon-tile: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4'%3E%3Crect x='2.5' y='2.5' width='4.5' height='4.5' rx='1'/%3E%3Crect x='9' y='2.5' width='4.5' height='4.5' rx='1'/%3E%3Crect x='2.5' y='9' width='4.5' height='4.5' rx='1'/%3E%3Crect x='9' y='9' width='4.5' height='4.5' rx='1'/%3E%3C/svg%3E");
+}
+/* In dark the selected segment sits just above the track; its ink and weight carry the state. */
+:root[data-theme="dark"] main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) { --tl-segment: color-mix(in srgb, var(--ink) 12%, var(--surface)); --tl-segment-edge: var(--line-strong); }
+.thread-list {
+  /* Scalar row metrics live in tokens.css; these derive positions from them per row. */
+  --tl-pad: var(--tl-edge, 10px); --tl-trail: ; --tl-rail: var(--hover-line);
+  --tl-title-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-logo) + 2 * var(--tl-gap));
+  --tl-rail-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-gap) + var(--tl-logo) / 2);
+  --tl-node-y: 50%; --tl-line-1: calc(var(--tl-row-pad) + var(--tl-line) / 2);
+  --tl-unread-label: color-mix(in srgb, var(--responded) 80%, var(--ink));
+  container-type: inline-size; width: 100%; padding: 0 0 var(--space-8);
+}
+:root[data-theme="dark"] .thread-list { --tl-unread-label: var(--responded); }
+.thread-list[hidden] { display: none; }
+.thread-list .tl-glyph { display: inline-block; flex: none; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--tl-glyph) center / contain no-repeat; mask: var(--tl-glyph) center / contain no-repeat; }
+.thread-list .tl-glyph-disclosure { --tl-glyph: var(--tl-icon-disclosure); width: 12px; height: 12px; transition: transform .15s; }
+.thread-list .tl-glyph-options { --tl-glyph: var(--tl-icon-options); width: 16px; height: 16px; }
+.thread-list [aria-expanded="true"] > .tl-glyph-disclosure { transform: rotate(90deg); }
+
+/* Sections: about 24px of air above every heading, larger than any row title, over a hairline that shares the rows' edges. */
+.thread-list .tl-section + .tl-section { margin-top: 13px; }
+.thread-list .tl-heading { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: 7px; margin: 0; padding: var(--space-2) var(--tl-pad) 7px; background: var(--paper); font-size: var(--text-lg); font-weight: 600; line-height: 20px; }
+.thread-list .tl-section:first-child > .tl-heading { padding-top: 18px; }
+.thread-list .tl-heading::after { content: ""; position: absolute; left: var(--tl-pad); right: var(--tl-pad); bottom: 0; height: 1px; background: var(--line); }
+.thread-list .tl-heading .tl-count { color: var(--muted); font-size: var(--text-base); font-weight: 400; font-variant-numeric: tabular-nums; }
+.thread-list [data-section="attention"]:has(.tl-row) > .tl-heading .tl-count { color: var(--warm); }
+.thread-list .tl-empty { margin: 0; padding: 9px var(--tl-pad); color: var(--muted); font-size: var(--text-md); }
+.thread-list .tl-rows { list-style: none; margin: 0; padding: 0; }
+
+/* Rows share one grid: mark, logo, a constant-width title cell (identity, then any relationship),
+   a summary cell that starts at one edge on every row (reason, then content), stage and age.
+   A row is 36px when everything fits one line and 48px when a cell needs a second. */
+.thread-list .tl-row { position: relative; display: grid; align-items: start; align-content: center; column-gap: var(--tl-gap); min-height: var(--tl-row); padding: var(--tl-row-pad) var(--tl-pad); box-sizing: border-box; border-radius: var(--radius-md); cursor: pointer;
+  grid-template-columns: var(--tl-mark) calc(var(--tl-logo) + var(--tl-indent) * var(--tl-depth, 0)) minmax(0, 1fr) var(--tl-phase) var(--tl-time) var(--tl-trail); }
+.thread-list .tl-row::after { content: ""; position: absolute; left: var(--tl-title-x); right: var(--tl-pad); bottom: 0; height: 1px; background: var(--line); pointer-events: none; }
+.thread-list .tl-row:last-child::after, .thread-list .tl-row:has(+ .tl-agent)::after,
+.thread-list .tl-row:hover::after, .thread-list .tl-row:has(+ .tl-row:hover)::after { visibility: hidden; }
 .thread-list .tl-row:hover, .thread-list .tl-row:focus-within { background: var(--hover-bg); }
 .thread-list .tl-row:has(.tl-open:focus-visible) { box-shadow: inset 0 0 0 2px var(--accent); }
-.thread-list .tl-mark { width: var(--tl-mark); height: var(--tl-mark); border-radius: var(--radius-pill); }
+
+/* Status marks share one weight in a 16px column and differ in shape: an 8px orange dot needs you,
+   a red diamond failed, a cobalt arc on a faint ring is working, a green dot is an unread result. */
+.thread-list .tl-mark { position: relative; grid-column: 1; grid-row: 1; box-sizing: border-box; justify-self: center; width: var(--tl-dot); height: var(--tl-dot); margin-top: calc((var(--tl-line) - var(--tl-dot)) / 2); border-radius: 50%; }
+.thread-list .tl-working .tl-mark { width: var(--tl-spin); height: var(--tl-spin); margin-top: calc((var(--tl-line) - var(--tl-spin)) / 2); border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent); animation: tl-turn 1s linear infinite; }
+.thread-list :is(.tl-reply, .tl-request) .tl-mark { width: var(--tl-dot); height: var(--tl-dot); margin-top: calc((var(--tl-line) - var(--tl-dot)) / 2); border: 0; animation: none; }
 .thread-list .tl-reply .tl-mark { background: var(--responded); }
 .thread-list .tl-request .tl-mark { background: var(--warm); }
-.thread-list .tl-working .tl-mark { background: var(--accent); animation: tl-pulse var(--duration-pulse) ease-in-out infinite; }
-@keyframes tl-pulse { 50% { opacity: .35; } }
-.thread-list .tl-logo { display: flex; }
-.thread-list .tl-logo .provider-logo { width: var(--tl-logo); height: var(--tl-logo); }
-.thread-list .tl-open { min-width: 0; border: 0; background: none; padding: 0; text-align: left; font: inherit; font-weight: 400; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.thread-list .tl-failed .tl-mark { width: 7px; height: 7px; margin-top: 5.5px; border-radius: 1px; background: var(--danger); transform: rotate(45deg); }
+@keyframes tl-turn { to { transform: rotate(360deg); } }
+/* Provider logos are told apart by shape, in one muted ink. */
+.thread-list .tl-logo { grid-column: 2; grid-row: 1; display: flex; justify-self: end; margin-top: calc((var(--tl-line) - var(--tl-logo)) / 2); color: var(--muted); }
+.thread-list .tl-logo .provider-logo { width: var(--tl-logo); height: var(--tl-logo); color: inherit; fill: currentColor; }
+.thread-list .tl-logo .provider-logo path { fill: currentColor; }
+
+.thread-list .tl-main { grid-column: 3; grid-row: 1; display: grid; grid-template-columns: var(--tl-title) minmax(0, 1fr); column-gap: var(--tl-title-gap); align-items: start; min-width: 0; }
+.thread-list .tl-head { display: contents; }
+.thread-list .tl-open { grid-column: 1; grid-row: 1; min-width: 0; border: 0; border-radius: 0; background: none; padding: 0; text-align: left; font: inherit; font-size: var(--text-base); font-weight: 450; line-height: var(--tl-line); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.thread-list .tl-open:hover:not(:disabled) { background: none; }
 .thread-list .tl-open:focus-visible { outline: none; }
-.thread-list .tl-unread .tl-open { font-weight: 600; }
-.thread-list .tl-summary { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.thread-list .tl-unread .tl-open { font-weight: 620; }
+.thread-list .tl-supervisor { grid-column: 1; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-sm); line-height: var(--tl-line-2); }
+.thread-list .tl-summary { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-md); line-height: var(--tl-line); white-space: nowrap; }
+.thread-list .tl-label { flex: none; font-weight: 600; }
 .thread-list .tl-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.thread-list .tl-supervisor { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
-.thread-list .tl-supervisor ~ .tl-text { flex: 1 1 0; }
-.thread-list .tl-agents { flex: none; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); padding: 0 var(--space-2); font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--muted); }
-.thread-list .tl-agents:hover { border-color: var(--hover-line); color: var(--ink); }
-.thread-list .tl-warm { color: var(--warm); }
-.thread-list .tl-inline-label { display: none; }
-.thread-list .tl-label, .thread-list .tl-phase, .thread-list .tl-time { font-size: var(--text-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.thread-list .tl-request .tl-label, .thread-list .tl-request .tl-inline-label { color: var(--warm); }
-.thread-list .tl-failed .tl-label, .thread-list .tl-failed .tl-inline-label { color: var(--danger); }
-.thread-list .tl-time { text-align: right; font-variant-numeric: tabular-nums; }
-.thread-list .tl-unread .tl-time { color: var(--ink); font-weight: 600; }
-.thread-list .tl-actions { position: absolute; top: 50%; right: calc(var(--space-3) + var(--tl-time) + var(--space-2)); transform: translateY(-50%); display: none; align-items: center; gap: var(--space-0-5); padding-left: var(--space-2); background: var(--hover-bg); }
+.thread-list .tl-request .tl-label { color: var(--warm); }
+.thread-list .tl-failed .tl-label { color: var(--danger); }
+.thread-list .tl-reply .tl-label { color: var(--tl-unread-label); font-weight: 500; }
+/* A wide row keeps its summary cell to one line; the full reason and summary are in its tooltip.
+   Only a title-cell relationship line makes a row taller. */
+.thread-list .tl-phase, .thread-list .tl-time { grid-row: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); font-weight: 400; line-height: var(--tl-line); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.thread-list .tl-phase { grid-column: 4; }
+.thread-list .tl-time { grid-column: 5; text-align: right; }
+.thread-list :is(.tl-main, .tl-phase, .tl-time) { align-self: baseline; }
+
+/* An agent family is a quiet disclosure button on the title cell's second line. */
+.thread-list .tl-agents { position: relative; z-index: 1; grid-column: 1; grid-row: 2; justify-self: start; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--tl-disclosure); margin: calc((var(--tl-line-2) - var(--tl-disclosure)) / 2) 0 calc((var(--tl-line-2) - var(--tl-disclosure)) / 2) -5px; padding: 0 7px 0 var(--space-1); border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-sm); line-height: 18px; white-space: nowrap; }
+.thread-list .tl-agents::before { content: ""; position: absolute; inset: calc((var(--tl-disclosure) - var(--tl-disclosure-hit)) / 2) 0; }
+.thread-list .tl-agents:is(:hover, :focus-visible):not(:disabled) { background: var(--line); color: var(--ink); }
+.thread-list .tl-agents:focus-visible { outline-offset: 0; }
+.thread-list .tl-warm { color: var(--warm); font-weight: 600; }
+.thread-list .tl-danger { color: var(--danger); font-weight: 600; }
+
+/* Row actions take the place of the stage on the first line; the reason and the age stay in view. */
+.thread-list .tl-actions { z-index: 1; grid-column: 4; grid-row: 1; justify-self: end; display: none; align-items: center; gap: var(--space-0-5); margin: calc((var(--tl-line) - 26px) / 2) -6px; padding-left: 10px; background: var(--hover-bg); }
 .thread-list .tl-row:hover .tl-actions, .thread-list .tl-row:focus-within .tl-actions { display: flex; }
-.thread-list .tl-row:hover :is(.tl-label, .tl-phase), .thread-list .tl-row:focus-within :is(.tl-label, .tl-phase) { visibility: hidden; }
-.thread-list .tl-action { border: 0; border-radius: var(--radius-md); background: none; padding: var(--space-1) var(--space-2); font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--ink); }
-.thread-list .tl-action:hover { background: var(--surface); }
-.thread-list .tl-icon { min-width: var(--control-xs); padding: var(--space-1) var(--space-2); font-size: var(--text-base); }
-.thread-list .tl-agent { padding-left: calc(var(--space-3) + var(--tl-indent) * var(--tl-depth)); grid-template-columns: var(--tl-mark) var(--tl-logo) max(0px, calc(var(--tl-title) - var(--tl-indent) * var(--tl-depth))) minmax(0, 1fr) var(--tl-label) var(--tl-phase) var(--tl-time); }
-.thread-list .tl-agent .tl-time { font-weight: 400; color: var(--muted); }
-.thread-list .tl-more { margin-top: var(--space-3); }
+.thread-list .tl-row:hover .tl-phase, .thread-list .tl-row:focus-within .tl-phase { visibility: hidden; }
+.thread-list .tl-action { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; border: 0; border-radius: 5px; background: none; padding: 0 var(--space-2); font-size: var(--text-sm); line-height: 18px; color: var(--muted); white-space: nowrap; }
+.thread-list .tl-action:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.thread-list .tl-options { width: 28px; padding: 0; }
+
+/* App agents: indented beneath their supervisor, with summaries on the shared edge. Their status
+   marks sit on the family line, so the leading column holds only top-level threads. */
+.thread-list .tl-agent { --tl-node-y: 50%; }
+.thread-list .tl-agent.tl-related { --tl-node-y: var(--tl-line-1); }
+.thread-list .tl-agent .tl-main { grid-template-columns: max(0px, calc(var(--tl-title) - var(--tl-indent) * var(--tl-depth))) minmax(0, 1fr); } /* drift-ok: summaries keep one edge at every depth. */
+.thread-list .tl-agent .tl-time { color: var(--muted); font-weight: 400; }
+.thread-list .tl-agent .tl-mark { position: absolute; z-index: 1; grid-row: auto; grid-column: auto; width: var(--tl-node); height: var(--tl-node); margin: 0; top: calc(var(--tl-node-y) - var(--tl-node) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-node) / 2 + .5px); border: 1.5px solid var(--muted); background: var(--paper); }
+.thread-list .tl-agent:is(:hover, :focus-within) .tl-mark { background: var(--hover-bg); }
+.thread-list .tl-agent:is(.tl-failed, .tl-request, .tl-reply) .tl-mark { width: var(--tl-dot); height: var(--tl-dot); margin: 0; top: calc(var(--tl-node-y) - var(--tl-dot) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-dot) / 2 + .5px); border: 0; }
+.thread-list .tl-agent.tl-working .tl-mark { width: var(--tl-spin); height: var(--tl-spin); margin: 0; top: calc(var(--tl-node-y) - var(--tl-spin) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-spin) / 2 + .5px); border: 2px solid color-mix(in srgb, var(--accent) 30%, var(--paper)); border-top-color: var(--accent); }
+.thread-list .tl-agent.tl-failed .tl-mark { width: 7px; height: 7px; background: var(--danger); }
+.thread-list .tl-agent.tl-request .tl-mark { background: var(--warm); }
+.thread-list .tl-agent.tl-reply .tl-mark { background: var(--responded); }
+.thread-list .tl-rail, .thread-list .tl-branch, .thread-list .tl-family-open::before { position: absolute; pointer-events: none; border: 0 solid var(--tl-rail); }
+.thread-list .tl-rail { top: 0; bottom: 0; left: calc(var(--tl-rail-x) + var(--tl-indent) * var(--tl-level)); border-left-width: 1px; }
+.thread-list .tl-continue { top: calc(var(--tl-node-y) + var(--tl-spin) / 2 + 2px); }
+.thread-list .tl-branch { top: 0; height: calc(var(--tl-node-y) - var(--tl-spin) / 2 - 2px); left: calc(var(--tl-rail-x) + var(--tl-indent) * var(--tl-level)); border-left-width: 1px; }
+.thread-list .tl-branch::after { content: ""; position: absolute; left: calc(var(--tl-spin) / 2 + 2px); top: calc(100% + var(--tl-spin) / 2 + 1.5px); width: calc(var(--tl-indent) - var(--tl-logo) / 2 - var(--tl-spin) / 2 - 6px); border-top: 1px solid var(--tl-rail); }
+/* The supervisor of an open family has a relationship line, so its logo sits on the first line. */
+.thread-list .tl-family-open::before { content: ""; top: calc(var(--tl-row-pad) + (var(--tl-line) + var(--tl-logo)) / 2 + 3px); bottom: 0; left: calc(var(--tl-rail-x) + var(--tl-indent) * var(--tl-depth)); border-left-width: 1px; }
+
+/* Folded rows: Idle beyond its cap and empty threads. */
+.thread-list .tl-more { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; padding: 6px var(--tl-pad); border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-md); }
+.thread-list .tl-more:hover:not(:disabled) { background: var(--hover-bg); color: var(--ink); }
+.thread-list .tl-fold .tl-glyph { order: -1; margin-left: -2px; }
+
+/* A column under 960px keeps a narrower title cell. */
+@container (max-width: 959px) { .thread-list { --tl-title: 220px; } }
+/* A narrow column (tablet with navigation open, phone) stacks the cells: title and its relationship
+   on the first line, then the reason and summary, led by a family's disclosure. */
+@container (max-width: 719px) {
+  .thread-list { --tl-line: 19px; --tl-line-2: 18px; --tl-line-gap: 2px; --tl-row-pad: 8px; }
+  .thread-list .tl-row { align-content: start; }
+  .thread-list .tl-main, .thread-list .tl-agent .tl-main { grid-column: 3 / 6; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-2); row-gap: var(--tl-line-gap); align-items: center; align-self: start; }
+  .thread-list .tl-row { --tl-head-reserve: calc(var(--tl-phase) + var(--tl-time) + 2 * var(--tl-gap)); --tl-sub-reach: var(--tl-head-reserve); }
+  .thread-list .tl-head { grid-row: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); min-width: 0; padding-right: var(--tl-head-reserve); }
+  .thread-list .tl-open { flex: 0 1 auto; }
+  /* The title line holds only the title; an app agent's supervisor is a meta line beneath it. */
+  .thread-list .tl-supervisor { flex: 0 0 calc(100% + var(--tl-sub-reach)); margin-right: calc(-1 * var(--tl-sub-reach)); font-size: var(--text-sm); line-height: 18px; }
+  /* Every Attention reason and request may take two lines; other rows keep one. */
+  .thread-list .tl-detail .tl-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+  .thread-list .tl-detail .tl-label { margin-right: 6px; }
+  .thread-list .tl-agents { grid-row: 2; grid-column: 1; }
+  .thread-list .tl-summary { grid-row: 2; grid-column: 1 / -1; line-height: var(--tl-line-2); }
+  .thread-list .tl-agents + .tl-summary { grid-column: 2; }
+  .thread-list .tl-phase, .thread-list .tl-time { align-self: start; }
+  .thread-list .tl-row { --tl-node-y: var(--tl-line-1); }
+}
+/* Touch screens have no hover: the options control stays in view in a trailing column. */
+@media (hover: none) {
+  .thread-list { --tl-trail: 44px; }
+  .thread-list .tl-actions { display: flex; grid-column: 6; justify-self: center; margin-block: -13px; padding: 0; background: none; }
+  .thread-list .tl-read, .thread-list .tl-dismiss, .thread-list .tl-close { display: none; }
+  .thread-list .tl-options { width: 44px; min-height: 44px; } /* drift-ok: the touch target. */
+  .thread-list .tl-row:hover .tl-phase, .thread-list .tl-row:focus-within .tl-phase { visibility: visible; }
+}
+/* Phone: the first line ends with the age and the options glyph, whose 44px target overlaps the row's
+   padding; the second line runs to the right inset. Requests get two lines, results and stalls one. */
 @media (max-width: 720px) {
-  .thread-list .tl-row, .thread-list .tl-agent { grid-template-columns: var(--tl-mark) var(--tl-logo) minmax(0, 1fr) auto auto; grid-template-rows: auto auto; row-gap: var(--space-0-5); padding-top: var(--space-2); padding-bottom: var(--space-2); }
-  .thread-list .tl-agent { padding-left: calc(var(--space-3) + var(--tl-indent) * var(--tl-depth) / 2); }
-  .thread-list .tl-open { grid-column: 3; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .thread-list .tl-time { grid-column: 4; grid-row: 1; }
-  .thread-list .tl-summary { grid-column: 3 / 6; grid-row: 2; }
-  .thread-list .tl-label, .thread-list .tl-phase { display: none; }
-  .thread-list .tl-inline-label { display: inline; flex: none; }
-  .thread-list .tl-supervisor { flex: 0 1 auto; min-width: 0; }
-  .thread-list .tl-actions { position: static; transform: none; display: flex; grid-column: 5; grid-row: 1; padding: 0; background: none; }
-  .thread-list .tl-actions .tl-action:not(.tl-icon) { display: none; }
-  .thread-list .tl-row:hover :is(.tl-label, .tl-phase) { visibility: visible; }
-  .thread-list .tl-more, .thread-list .tl-icon { min-height: var(--hit-target); }
+  .thread-list { --tl-pad: 12px; --tl-gap: 9px; --tl-indent: 22px; --tl-line: 20px; --tl-line-2: 19px; --tl-line-gap: 1px; --tl-row-pad: 10px; --tl-trail: 20px; --tl-disclosure: 26px; --tl-disclosure-hit: 44px; --tl-target: 44px; } /* drift-ok: phone row geometry and the 44px targets. */
+  .thread-list .tl-row { padding: var(--tl-row-pad) var(--space-4) var(--tl-row-pad) var(--tl-pad); border-radius: 0;
+    grid-template-columns: var(--tl-mark) calc(var(--tl-logo) + var(--tl-indent) * var(--tl-depth, 0)) minmax(0, 1fr) var(--tl-time) var(--tl-trail); }
+  .thread-list .tl-row::after { right: 0; }
+  .thread-list .tl-heading::after { left: 0; right: 0; }
+  .thread-list .tl-main, .thread-list .tl-agent .tl-main { grid-column: 3 / -1; }
+  .thread-list .tl-row { --tl-head-reserve: calc(var(--tl-time) + var(--tl-trail) + 2 * var(--tl-gap)); --tl-sub-reach: calc(var(--tl-time) + var(--tl-gap)); }
+  .thread-list .tl-phase { display: none; }
+  .thread-list .tl-open { font-size: 15px; }
+  .thread-list .tl-summary { font-size: var(--text-base); }
+  .thread-list .tl-agents { font-size: var(--text-md); }
+  .thread-list .tl-time { grid-column: 4; font-size: var(--text-md); }
+  .thread-list .tl-heading, .thread-list .tl-section:first-child > .tl-heading { padding: var(--space-3) var(--tl-pad) var(--space-2); font-size: 17px; line-height: 22px; }
+  .thread-list .tl-heading .tl-count { font-size: 15px; }
+  .thread-list .tl-section + .tl-section { margin-top: var(--space-1); }
+  .thread-list .tl-actions, .thread-list .tl-row:hover .tl-actions { display: flex; grid-column: 5; justify-self: center; align-self: start; margin: 0; padding: 0; background: none; }
+  .thread-list .tl-read, .thread-list .tl-dismiss, .thread-list .tl-close { display: none; }
+  .thread-list .tl-options { box-sizing: border-box; align-items: flex-start; width: var(--tl-target); min-height: var(--tl-target); margin: calc(-1 * var(--tl-row-pad)) -12px calc(var(--tl-line) + var(--tl-row-pad) - var(--tl-target)); padding-top: calc(var(--tl-row-pad) + (var(--tl-line) - 16px) / 2); }
+  .thread-list .tl-options:hover:not(:disabled) { background: none; }
+  .thread-list .tl-empty { padding: var(--space-3) var(--tl-pad); font-size: var(--text-base); }
+  .thread-list .tl-more { min-height: 44px; margin-top: 6px; font-size: var(--text-base); } /* drift-ok: preserve the existing mobile touch target. */
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-list .tl-working .tl-mark { animation: none; }
+  .thread-list .tl-glyph-disclosure { transition: none; }
+}
+
+/* Inbox chrome, scoped to the List overview so Cards, Focus, Atlas and conversations keep theirs. */
+/* Scrolling a row into view (keyboard focus, links) clears the sticky section heading. */
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome { scroll-padding-top: var(--tl-sticky-clearance); }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .connection:not([data-state="reconnecting"]) { display: none; }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .connection[data-state="reconnecting"]::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .saved-view-tab :is(.view-action, .view-active, .view-completed),
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .project-tab:has([aria-selected="true"]) :is(.view-action, .view-active, .view-completed) { display: none; }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .overview-layout-arrow { font-size: 0; }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .overview-layout-arrow::before { content: ""; display: block; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--tl-icon-chevron) center / contain no-repeat; mask: var(--tl-icon-chevron) center / contain no-repeat; }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .search-field > span[aria-hidden] { flex: none; width: 15px; height: 15px; font-size: 0; background: var(--muted); -webkit-mask: var(--tl-icon-search) center / contain no-repeat; mask: var(--tl-icon-search) center / contain no-repeat; }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #filter-toggle > span[aria-hidden] { width: 12px; height: 12px; font-size: 0; background: currentColor; -webkit-mask: var(--tl-icon-chevron) center / contain no-repeat; mask: var(--tl-icon-chevron) center / contain no-repeat; }
+/* Placement is a segmented control: a tinted track; the selected segment is filled, inked and heavier. */
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placement-switch { gap: 0; padding: var(--space-0-5); border: 0; background: var(--tint); }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placement-switch button { border: 0; background: transparent; box-shadow: none; color: var(--muted); font-weight: 400; }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placement-switch button[aria-pressed="true"] { background: var(--tl-segment); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--tl-segment-edge), 0 1px 2px var(--shadow); }
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placement-switch button:not([aria-pressed="true"]):hover:not(:disabled) { background: transparent; color: var(--ink); }
+@media (min-width: 721px) {
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome { padding: 0 var(--tl-inset) var(--space-4); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .views-bar.unified-views { min-height: 40px; padding: var(--space-1) var(--tl-inset) 0; gap: 6px var(--space-4); border-bottom: 0; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-navigation { gap: var(--space-0-5); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .saved-view-tabs { gap: var(--space-0-5); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .saved-view-tab { min-height: 30px; padding: 0 10px; border-radius: var(--radius-md); background: transparent; color: var(--muted); font-size: var(--text-md); font-weight: 500; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .saved-view-tab[aria-selected="true"] { background: transparent; color: var(--ink); font-weight: 650; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .saved-view-tab:hover:not(:disabled) { background: var(--hover-bg); }
+  /* With no groups the lone All tab repeats the Attention count; it keeps its name only. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .saved-view-tabs:not(:has(.saved-view-tab + .saved-view-tab)) .view-attention { display: none; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-attention { min-width: 0; height: auto; padding: 0; background: none; color: var(--warm); font-family: inherit; font-size: var(--text-sm); font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .groups-menu > summary { display: flex; align-items: center; gap: var(--space-1); min-height: 30px; padding: 0 var(--space-2) 0 10px; border-radius: var(--radius-md); color: var(--muted); font-size: var(--text-md); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .groups-menu > summary::after { content: ""; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--tl-icon-chevron) center / contain no-repeat; mask: var(--tl-icon-chevron) center / contain no-repeat; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .groups-menu > summary:hover { background: var(--hover-bg); color: var(--ink); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-navigation > #add-group { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border-radius: var(--radius-md); color: var(--muted); font-size: var(--text-md); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-navigation > #add-group:hover:not(:disabled) { background: var(--hover-bg); color: var(--ink); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .placement-switch { position: relative; margin-left: 33px; border-radius: 8px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .placement-switch::before { content: ""; position: absolute; top: 50%; left: -17px; width: 1px; height: 20px; margin-top: -10px; background: var(--line); } /* drift-ok: the scope and placement divider. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .placement-switch button { min-height: 26px; padding: 0 11px; border-radius: var(--radius-md); font-size: 12.5px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-utilities { flex: none; gap: var(--space-1); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .search-field { width: clamp(180px, 20vw, 248px); min-height: 32px; margin-right: var(--space-1); gap: var(--space-2); padding: 0 6px 0 10px; border-color: var(--line); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .search-field input { padding-block: 6px; font-size: var(--text-md); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .search-field kbd { padding: 0 5px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--muted); font-family: inherit; font-size: var(--text-xs); line-height: 16px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .filter-menu summary { gap: 5px; min-height: 32px; padding: 0 var(--space-2) 0 10px; border-color: transparent; background: transparent; color: var(--ink); font-size: 12.5px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .filter-menu summary:hover, main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .filter-menu[open] summary { border-color: transparent; background: var(--hover-bg); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-utilities > #tile-threads { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 0; color: var(--ink); font-size: 12.5px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-utilities > #tile-threads::before { content: ""; width: 14px; height: 14px; background: var(--muted); -webkit-mask: var(--tl-icon-tile) center / contain no-repeat; mask: var(--tl-icon-tile) center / contain no-repeat; }
+  /* The status bar's text shares the rows' leading and trailing edges. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #send-work-overview-bar .overview-statusbar { min-height: 30px; padding: 0 calc(var(--tl-inset) + var(--tl-edge)); border-top-color: var(--line); background: var(--paper); font-family: inherit; font-size: 11.5px; line-height: 1.4; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #send-work-overview-bar #send-work-pin { min-height: 24px; padding: 0 var(--space-2); border: 0; color: var(--ink); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #send-work-overview-bar .overview-statusbar > :last-child { margin-right: -6px; }
+}
+/* Below 1100px the toolbar takes two rows: navigation, then search and view controls. */
+@media (min-width: 721px) and (max-width: 1100px) {
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .views-bar.unified-views { padding-bottom: 6px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-utilities { flex: 1 1 100%; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .search-field { flex: 1; width: auto; }
+}
+/* Phone: one header row, the open conversations, then one row of tools. Rows start high. */
+@media (max-width: 720px) {
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar { min-height: 52px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview { padding-block: 0; gap: var(--space-0-5); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #mobile-project-activity { display: none; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #send-work-mobile-open { border: 0; background: transparent; color: var(--ink); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #welcome-new { position: relative; min-height: 34px; margin-inline: var(--space-1) var(--space-0-5); padding: 0 var(--space-3); gap: 5px; border-radius: var(--radius-md); font-size: 15px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #welcome-new::after { content: ""; position: absolute; inset: -6px -4px; } /* drift-ok: extends the 34px button to a 46px target. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview .view-menu > summary { min-width: 40px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome { padding: 0 0 var(--space-4); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .workspace-tools { position: relative; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: var(--space-1); margin: 0; padding: 6px 6px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field { position: relative; order: 1; grid-column: 1; justify-content: center; width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; overflow: hidden; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field > span[aria-hidden] { width: 18px; height: 18px; background: var(--ink); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field input { position: absolute; inset: 0; width: 100%; padding: 0 var(--space-3) 0 var(--space-10); color: transparent; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field input::placeholder { color: transparent; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) { position: absolute; z-index: 3; inset: 6px 6px; width: auto; justify-content: flex-start; padding-left: var(--space-3); background: var(--tint); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) > span[aria-hidden] { background: var(--muted); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) input { color: var(--ink); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:focus-within input::placeholder { color: var(--muted); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch { order: 2; grid-column: 2; align-self: center; min-height: 36px; border-radius: 9px; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch button { position: relative; min-height: 32px; padding: 0 6px; border-radius: 7px; font-size: var(--text-base); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch button::before { content: ""; position: absolute; inset: -6px 0; } /* drift-ok: extends each 32px segment to a 44px target. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu { order: 3; grid-column: 3; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu summary { justify-content: center; gap: 0; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; color: var(--ink); font-size: 0; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu summary::before { content: ""; width: 20px; height: 20px; background: currentColor; -webkit-mask: var(--tl-icon-filter) center / contain no-repeat; mask: var(--tl-icon-filter) center / contain no-repeat; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu summary > span[aria-hidden] { display: none; }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu #filter-count:not([hidden]) { margin-left: var(--space-0-5); font-size: var(--text-sm); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .workspace-actions { display: none; }
+  /* The status bar returns only when it carries something the header does not. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #send-work-overview-bar:not(:has(#release-stops-open:not([hidden]), #send-work-pin[aria-pressed="true"])) .overview-statusbar { display: none; }
 }

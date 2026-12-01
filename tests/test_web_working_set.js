@@ -615,7 +615,7 @@ test("list agents start collapsed beneath their parent; an approval gives the ag
   assert.match(c.host.querySelectorAll(".tl-row").find(row => row.dataset.thread === "blocked").text, /App agent of Lead/);
   assert.equal(c.host.querySelectorAll(".tl-row").find(row => row.dataset.thread === "blocked").querySelectorAll(".tl-time")[0].textContent, "2m");
   const toggle = c.control("lead", "agents"); assert.equal(toggle.attrs["aria-expanded"], "false");
-  assert.match(toggle.text, /2 agents.*1 need you/);
+  assert.match(toggle.text, /2 agents.*1 needs you/);
   toggle.onclick({stopPropagation() {}});
   assert.deepEqual(c.rows("idle"), ["lead", "blocked", "worker"]);
   assert.equal(c.control("lead", "agents").attrs["aria-expanded"], "true");
@@ -703,7 +703,7 @@ test("a descendant's question goes to its supervisor, not to Attention", () => {
   c.render(records);
   assert.deepEqual(c.rows("attention"), ["reply"]);
   assert.deepEqual(c.rows("idle"), ["lead"]);
-  assert.doesNotMatch(c.control("lead", "agents").text, /need you/);
+  assert.doesNotMatch(c.control("lead", "agents").text, /needs? you/);
   c.control("lead", "agents").onclick({stopPropagation() {}});
   c.control("worker", "agents").onclick({stopPropagation() {}});
   assert.deepEqual(c.rows("idle"), ["lead", "worker", "question"]);
@@ -898,4 +898,21 @@ test("List and Focus share stakes-first Attention ordering and single-action Lis
   assert.equal(c.control("live-approval", "read"), undefined);
   c.control("sticky-review", "dismiss").onclick({stopPropagation() {}});
   assert.deepEqual(c.calls, [["dismiss", "sticky-review"]]);
+});
+
+test("the inbox row Dismiss action and the row menu share one dismissible rule", () => {
+  // A failed or needs-you result can be dismissed when the backend has not decided otherwise.
+  assert.equal(WorkingSet.dismissible(thread("failed", {response_state: "failed", unhandled_response: true})), true);
+  assert.equal(WorkingSet.dismissible(thread("needs", {checkpoint: {id: 2, next_actor: "user", next_action: "Choose", phase: "validation"}})), true);
+  // The backend's explicit answer wins either way.
+  assert.equal(WorkingSet.dismissible(thread("denied", {response_state: "failed", can_handle_response: false})), false);
+  assert.equal(WorkingSet.dismissible(thread("allowed", {can_handle_response: true})), true);
+  // Live approvals, open questions, running work and closed threads resolve only by answering or reopening.
+  assert.equal(WorkingSet.dismissible(thread("approval", {status: "needs input", can_handle_response: true})), false);
+  assert.equal(WorkingSet.dismissible(thread("question", {open_ask: {question: "Which?"}, can_handle_response: true})), false);
+  assert.equal(WorkingSet.dismissible(thread("running", {status: "running", response_state: "working", can_handle_response: true})), false);
+  assert.equal(WorkingSet.dismissible(thread("closed", {attention: "archived", can_handle_response: true})), false);
+  // The menu derives its item from the same function the row uses.
+  const app = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+  assert.match(app, /if \(WorkingSet\.dismissible\(thread\)\)\s*items\.unshift\(\{label: "Dismiss from Attention"/);
 });

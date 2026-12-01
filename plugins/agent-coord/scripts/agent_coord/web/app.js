@@ -717,10 +717,12 @@ function threadMenuItems(thread, {inbox = false} = {}) {
     items.push({label: "Change supervisor…", run: () => openSupervisorDialog(thread)});
   if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
-    // Inbox rows have no Dismiss button. Live approvals and blocking questions resolve only by answering.
+    // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.
     if (thread.unread_result || thread.unread) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
-    if (thread.can_handle_response && !["approval", "question"].includes(WorkingSet.requestOf(thread)))
+    if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
+    // Phone rows keep one options control; Close lives here instead of beside it.
+    items.push({label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
   return items;
 }
