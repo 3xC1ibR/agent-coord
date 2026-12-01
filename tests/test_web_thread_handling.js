@@ -113,6 +113,20 @@ test("handling a card acknowledges only its displayed response and leaves naviga
   assert.deepEqual(grouping.groupThreads(c.state.sessions).phases.flatMap(g => g.threads).map(t => t.thread_id), ["one"]);
 });
 
+test("dismissing a failed agent's paused inbox names the displayed pause; other receipts stay unchanged", async () => {
+  const key = "wake:one:1795824219.969116";
+  const item = response({response_state: "failed", attention_key: key, wake_paused: true, wake_pause_kind: "failure"}), c = setup(item);
+  const bodies = [];
+  c.api = async (path, body) => { bodies.push(JSON.parse(JSON.stringify(body))); return {...item, response_state: "action", needs_attention: false, can_handle_response: false}; };
+  await c.markThreadHandled(item);
+  // Older runtimes reject unknown fields, so only a paused inbox sends its key.
+  await c.markThreadHandled(response({attention_key: "completion:8:checkpoint:12"}));
+  assert.deepEqual(bodies, [
+    {handled: true, handled_attention_key: key, handled_checkpoint_id: 12, handled_completion_id: 8},
+    {handled: true, handled_checkpoint_id: 12, handled_completion_id: 8},
+  ]);
+});
+
 test("failed handling keeps the response pending and releases its controls", async () => {
   const item = response(), c = setup(item);
   c.api = async () => { throw new Error("Connection lost"); };

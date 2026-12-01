@@ -496,7 +496,9 @@ function reconcileAttentionSnapshot(thread, revision) {
 async function markThreadHandled(thread) {
   if (!thread.can_handle_response || state.updatingThreads.has(thread.thread_id)) return;
   const ticket = state.rollUp?.ticket(thread.thread_id);
-  if (await updateThreadAttention(thread, {handled: true,
+  // A paused inbox (often a failed agent's) has no result receipt; its displayed key acknowledges it.
+  const pause = thread.attention_key?.startsWith("wake:") ? {handled_attention_key: thread.attention_key} : {};
+  if (await updateThreadAttention(thread, {handled: true, ...pause,
     handled_checkpoint_id: thread.checkpoint?.id || 0, handled_completion_id: thread.turn_completion?.id || 0}) === false) return;
   state.threadActions?.notify("dismiss:" + thread.thread_id,
     "Update dismissed · Thread remains in " + (thread.attention === "later" ? "Later" : "Now"));

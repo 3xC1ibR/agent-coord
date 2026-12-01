@@ -42,7 +42,8 @@ class BrowserInboxWake:
             )""")
             db.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in db.execute("PRAGMA table_info(browser_inbox_wake)")}
-            for column in ("pause_kind", "recovery_turn_id", "reconciled_turn_id"):
+            # acknowledged_key: the attention key of the pause the user dismissed.
+            for column in ("pause_kind", "recovery_turn_id", "reconciled_turn_id", "acknowledged_key"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE browser_inbox_wake ADD COLUMN {column} TEXT")
             for column, definition in (("retry_count", "INTEGER NOT NULL DEFAULT 0"),
