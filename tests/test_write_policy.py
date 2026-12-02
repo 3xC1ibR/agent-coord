@@ -41,6 +41,22 @@ class WritePolicyTests(unittest.TestCase):
         with self.assertRaises(CoordinationError):
             self.store.get_session('native-not-coordination-id')
 
+    def test_agy_acp_file_tools_name_their_target_path(self):
+        """agy acp 1.5: write_file {Path, Content} and edit_file {Path, Target, Replacement}."""
+        self.store.begin_work(session_id='google', scopes=['allowed'])
+        for name, extra in (('write_file', {'Content': 'x'}), ('edit_file', {'Target': 'a', 'Replacement': 'b'})):
+            with self.subTest(name=name):
+                for target, decision in (('allowed/new.txt', 'allow'), ('forbidden/new.txt', 'deny')):
+                    result = handle_antigravity({'conversationId': 'native', 'toolCall': {
+                        'name': name, 'args': {'Path': str(self.root / target), **extra}}}, self.store)
+                    self.assertEqual(result['decision'], decision)
+        with self.assertRaisesRegex(CoordinationError, 'no TargetFile'):
+            handle_antigravity({'toolCall': {'name': 'write_file', 'args': {'Content': 'x'}}}, self.store)
+        # Conflicting target fields cannot pass by naming an allowed path in one of them.
+        with self.assertRaisesRegex(CoordinationError, 'no TargetFile'):
+            handle_antigravity({'toolCall': {'name': 'write_file', 'args': {
+                'Path': str(self.root / 'forbidden/x.txt'), 'TargetFile': str(self.root / 'allowed/x.txt')}}}, self.store)
+
     def test_solo_then_concurrent_requires_scope_and_validation_denies_writes(self):
         self.assertIsNone(check_write(self.store, 'google', ['x']))
         self.store.register(session_id='peer', client='codex', cwd=str(self.root))

@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from concurrent.futures import Future, TimeoutError
 from functools import lru_cache
@@ -27,7 +28,7 @@ from pathlib import Path
 
 from .context import client_environment
 from .browser_persistence import BrowserPersistence
-from .claude_usage import ClaudeUsage, native_id as usage_native_id
+from .claude_usage import ClaudeUsage, message_times, native_id as usage_native_id
 from .store import CoordinationError
 from .permission_modes import CLAUDE_MODES, legacy_mode, validate_mode
 
@@ -305,6 +306,16 @@ class ClaudeRPC:
         self.effective_permissions = {}
         self.turn_events = {}
         self.interrupted_turns = {}
+        # The latest background task notification observed while idle; it
+        # names the trigger of the native continuation turn that follows.
+        self.idle_triggers = {}
+        self.stream_messages = {}
+        transcripts = getattr(store, "transcripts", None)
+        if transcripts is not None:
+            # Recovers times for Claude frames journaled before observation stamps.
+            # The transcript store holds its store weakly; keep that ownership.
+            store_ref = weakref.ref(store)
+            transcripts.live_message_times = lambda thread_id: message_times(store_ref(), thread_id)
         with store._connection() as db:
             db.execute("CREATE TABLE IF NOT EXISTS claude_sessions (thread_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)")
             columns = {row[1] for row in db.execute("PRAGMA table_info(claude_sessions)")}
@@ -608,18 +619,34 @@ class ClaudeRPC:
             options["developerInstructions"] = self.store.threads.instructions(thread_id)
             connection = self._connection(thread_id, options)
             user = {"id": params.get("_coordination_input_id") or str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
-            turn = {"id": str(uuid.uuid4()), "items": [user], "status": "inProgress"}
-            self.turns[thread_id] = turn
-            self.turn_events[turn["id"]] = threading.Event()
-            self.interrupted_turns.pop(thread_id, None)
-            self.blocks[thread_id] = {}
-            self.confirmed_blocks[thread_id] = set()
-            self._emit("turn/started", thread_id, turn=copy.deepcopy(turn))
+            with self.lock:
+                turn = self.turns.get(thread_id)
+                # A resumed process can start queued background-task work
+                # before this prompt; the prompt then joins that turn.
+                joined = turn is not None
+                if joined:
+                    turn["items"].append(user)
+                else:
+                    turn = {"id": str(uuid.uuid4()), "items": [user], "status": "inProgress"}
+                    self.turns[thread_id] = turn
+                    self.turn_events[turn["id"]] = threading.Event()
+                    self.interrupted_turns.pop(thread_id, None)
+                    self.blocks[thread_id] = {}
+                    self.confirmed_blocks[thread_id] = set()
+                    self._emit("turn/started", thread_id, turn=copy.deepcopy(turn))
             try:
                 self._send_user(connection, thread_id, user)
             except Exception:
-                self._finish(thread_id, "failed", "Claude Code disconnected before accepting the message.")
+                if joined:
+                    # Publish a joined prompt only after Claude accepts it.
+                    with self.lock:
+                        if user in turn["items"]:
+                            turn["items"].remove(user)
+                else:
+                    self._finish(thread_id, "failed", "Claude Code disconnected before accepting the message.")
                 raise
+            if joined:
+                self._item(thread_id, user, completed=True)
             return {"turn": copy.deepcopy(turn)}
         if method == "turn/interrupt":
             with self.lock:
@@ -734,7 +761,9 @@ class ClaudeRPC:
             return  # Nested agent blocks must not overwrite root stream indices.
         turn = self.turns.get(thread_id)
         if not turn:
-            return
+            turn = self._begin_native_continuation(thread_id, message)
+            if not turn:
+                return
         if kind == "system" and message.get("subtype") == "init":
             # Remember in memory too: a process replacement must resume even
             # when this idempotent write is still waiting for SQLite.
@@ -746,8 +775,13 @@ class ClaudeRPC:
             if event.get("type") == "message_start":
                 self.blocks[thread_id] = {}
                 self.confirmed_blocks[thread_id] = set()
+                self.stream_messages[thread_id] = (event.get("message") or {}).get("id")
             elif event.get("type") == "content_block_start":
-                item = self._block(event["content_block"], str(uuid.uuid4()))
+                # Message-scoped identities match live-journal replay, so a
+                # restored turn does not duplicate blocks it already holds.
+                message_id = self.stream_messages.get(thread_id)
+                item_id = f"claude-{message_id}-{index}" if message_id else str(uuid.uuid4())
+                item = self._block(event["content_block"], item_id)
                 if item:
                     self.blocks[thread_id][index] = item
                     self._item(thread_id, item)
@@ -798,10 +832,12 @@ class ClaudeRPC:
             # complete the visible turn. Earlier results may precede another
             # Claude response when stdin arrived near a turn boundary.
             prompt_id = next((i["id"] for i in reversed(turn["items"]) if i.get("type") == "userMessage"),
-                             turn["items"][0]["id"])
+                             None if "trigger" in turn else turn["items"][0]["id"])
             prompt_ids = message.get("user_message_uuids") or []
             prompt_ids = [*prompt_ids, message.get("user_message_uuid")]
-            if any(prompt_ids):
+            if prompt_id is None:
+                pass  # A native continuation has no Ribbon Field prompt; its own result ends it.
+            elif any(prompt_ids):
                 if prompt_id not in prompt_ids:
                     return
             elif (message.get("origin") or {}).get("kind") in {"task-notification", "auto-continuation"} or message.get("resume_reason"):
@@ -813,6 +849,39 @@ class ClaudeRPC:
             failed = message.get("is_error") or message.get("subtype") != "success"
             error = "\n".join(message.get("errors") or []) or message.get("result") if failed else None
             self._finish(thread_id, "failed" if failed else "completed", error)
+
+    def _begin_native_continuation(self, thread_id, message):
+        """Open a turn for work Claude starts on its own while idle.
+
+        A kept-alive Claude Code process wakes when a background task or
+        subagent finishes (``<task-notification>``) and continues the session
+        without any Ribbon Field prompt. Its output must become a real turn:
+        otherwise it is never committed, its completion summary goes stale, and
+        its frames remain in the live journal. Only the start of a top-level
+        model response opens such a turn; task progress and results do not.
+        """
+        kind = message.get("type")
+        if kind == "system" and message.get("subtype") == "task_notification":
+            self.idle_triggers[thread_id] = {
+                "kind": "taskNotification",
+                "taskId": message.get("task_id"),
+                "status": message.get("status"),
+                "summary": " ".join(str(message.get("summary") or "")[:1000].split())[:480] or None,
+            }
+            return None
+        starts = (kind == "assistant"
+                  or kind == "stream_event" and (message.get("event") or {}).get("type") == "message_start")
+        if not starts or self.closed or thread_id not in self.connections:
+            return None
+        turn = {"id": str(uuid.uuid4()), "items": [], "status": "inProgress",
+                "trigger": self.idle_triggers.pop(thread_id, None) or {"kind": "nativeContinuation"}}
+        self.turns[thread_id] = turn
+        self.turn_events[turn["id"]] = threading.Event()
+        self.interrupted_turns.pop(thread_id, None)
+        self.blocks[thread_id] = {}
+        self.confirmed_blocks[thread_id] = set()
+        self._emit("turn/started", thread_id, turn=copy.deepcopy(turn))
+        return turn
 
     def _finish(self, thread_id, status, error=None):
         with self.lock:
@@ -838,6 +907,8 @@ class ClaudeRPC:
         self.requests = {k: v for k, v in self.requests.items() if v[0] != thread_id}
         self.blocks.pop(thread_id, None)
         self.confirmed_blocks.pop(thread_id, None)
+        self.idle_triggers.pop(thread_id, None)
+        self.stream_messages.pop(thread_id, None)
         self._emit("turn/completed", thread_id, turn=copy.deepcopy(turn))
 
     def _permission(self, thread_id, message):

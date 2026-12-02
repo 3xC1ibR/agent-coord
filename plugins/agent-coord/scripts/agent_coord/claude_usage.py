@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -239,6 +241,56 @@ class ClaudeUsage:
         return changed
 
 
+def native_transcript_path(identity):
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "projects"
+    # Native IDs are filenames, not user-controlled glob expressions.
+    name = str(uuid.UUID(identity))
+    paths = list(root.glob(f"*/{name}.jsonl"))
+    if len(paths) != 1:
+        raise ValueError("Claude native transcript is missing or ambiguous.")
+    return paths[0]
+
+
+_MESSAGE_TIMES = {}
+_MESSAGE_TIMES_LOCK = threading.Lock()
+
+
+def message_times(store, thread_id):
+    """Map native assistant message IDs to their first recorded epoch time.
+
+    Recovers timestamps for live-journal frames written before the journal
+    recorded observation times. Reads only the native JSONL transcript and
+    caches the result by file identity, so repeated history loads are cheap.
+    """
+    with store.reading():
+        identity = native_id(store, thread_id)
+    path = native_transcript_path(identity)
+    status = path.stat()
+    key = (str(path), status.st_size, status.st_mtime_ns)
+    with _MESSAGE_TIMES_LOCK:
+        cached = _MESSAGE_TIMES.get(thread_id)
+        if cached and cached[0] == key:
+            return dict(cached[1])
+    times = {}
+    for entry in _lines(path):
+        message = entry.get("message")
+        stamp = entry.get("timestamp")
+        if entry.get("type") != "assistant" or not isinstance(message, dict) or not isinstance(stamp, str):
+            continue
+        identifier = message.get("id")
+        if not isinstance(identifier, str) or identifier in times:
+            continue
+        try:
+            times[identifier] = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+    with _MESSAGE_TIMES_LOCK:
+        _MESSAGE_TIMES[thread_id] = (key, times)
+        while len(_MESSAGE_TIMES) > 64:
+            _MESSAGE_TIMES.pop(next(iter(_MESSAGE_TIMES)))
+    return dict(times)
+
+
 def backfill_usage(store, thread_id, transcript_path=None):
     """Read explicit/native JSONL only. Never execute Claude or start a query."""
     identity = thread_id
@@ -250,13 +302,7 @@ def backfill_usage(store, thread_id, transcript_path=None):
         inherited_ids = {e.get("message", {}).get("id") for e in inherited
                          if isinstance(e.get("message"), dict)} - {None}
         if transcript_path is None:
-            root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "projects"
-            # Native IDs are filenames, not user-controlled glob expressions.
-            name = str(uuid.UUID(identity))
-            paths = list(root.glob(f"*/{name}.jsonl"))
-            if len(paths) != 1:
-                raise ValueError("Claude native transcript is missing or ambiguous.")
-            transcript_path = paths[0]
+            transcript_path = native_transcript_path(identity)
         messages, costs = {}, []
         unknown_fork = _is_fork(store, thread_id) and not fork_path and not own_epoch
         for entry in _lines(transcript_path):

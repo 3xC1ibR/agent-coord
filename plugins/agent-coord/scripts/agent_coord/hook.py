@@ -446,7 +446,21 @@ def handle(
 ANTIGRAVITY_WRITE_TOOLS = {
     "write_to_file", "replace_file_content", "multi_replace_file_content",
     "create_file", "edit_file", "multi_edit_file",
+    # agy acp 1.5 file tools: write_file {Path, Content}, edit_file {Path, Target, Replacement}.
+    "write_file",
 }
+# ACP 1.3.0 names the target TargetFile; agy acp 1.5 names it Path.
+ANTIGRAVITY_TARGET_FIELDS = ("TargetFile", "Path")
+
+
+def _antigravity_target(call):
+    args = call.get("args")
+    if not isinstance(args, dict):
+        return None
+    targets = {args[field] for field in ANTIGRAVITY_TARGET_FIELDS if field in args and isinstance(args[field], str)}
+    if len(targets) != 1 or any(field in args and not isinstance(args[field], str) for field in ANTIGRAVITY_TARGET_FIELDS):
+        return None  # Missing, malformed or conflicting targets fail closed.
+    return targets.pop()
 
 
 def handle_antigravity(payload, store=None, *, record=True):
@@ -460,8 +474,7 @@ def handle_antigravity(payload, store=None, *, record=True):
     call = payload.get("toolCall")
     if not isinstance(call, dict) or call.get("name") not in ANTIGRAVITY_WRITE_TOOLS:
         raise CoordinationError("Antigravity write hook received an unknown tool.")
-    args = call.get("args")
-    target = args.get("TargetFile") if isinstance(args, dict) else None
+    target = _antigravity_target(call)
     # Validate before the sole-writer fast path; malformed native inputs must fail closed.
     if not isinstance(target, str) or not target.strip():
         raise CoordinationError("Antigravity write hook has no TargetFile.")
@@ -490,8 +503,7 @@ def _validate_antigravity_input(payload):
     call = payload.get("toolCall")
     if not isinstance(call, dict) or call.get("name") not in ANTIGRAVITY_WRITE_TOOLS:
         raise CoordinationError("Antigravity write hook received an unknown tool.")
-    args = call.get("args")
-    target = args.get("TargetFile") if isinstance(args, dict) else None
+    target = _antigravity_target(call)
     if not isinstance(target, str) or not target.strip():
         raise CoordinationError("Antigravity write hook has no TargetFile.")
 

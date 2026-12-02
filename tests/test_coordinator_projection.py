@@ -552,6 +552,95 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.sessions.histories[self.identity]["turns"][-1]["items"][-1]["text"], "retained once")
         self.assertEqual(self.projection.cursor, 2)
 
+    def test_projected_turn_completion_saves_its_summary(self):
+        self.projection.checkpoint()
+        completed = {"id": self.turn_id, "status": "completed", "items": [
+            {"id": "output", "type": "agentMessage", "text": "Projected final answer"}]}
+        self.projection.project(self.event(1, "turn/completed", turn=completed))
+        self.assertEqual(self.store.threads.get(self.identity)["completion_summary"], "Projected final answer")
+
+    def claude_wake_channel(self):
+        """An idle Claude conversation whose kept-alive process can wake on its own."""
+        tid = "claude-wake-thread"
+        self.store.register(session_id=tid, client="claude", cwd=self.temporary.name, name="Wake")
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO browser_sessions(thread_id,cwd,name,created_at,updated_at)
+                VALUES(?,?,?,1,1)""", (tid, self.temporary.name, "Wake"))
+
+        class Process:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        self.sessions.claude.connections[tid] = Process()
+        channel = "claude:" + tid
+        self.projection.attach(channel, 456, lambda message: self.sessions.claude._message(tid, message),
+                               provider="claude", thread_id=tid)
+        self.projection.checkpoint()
+        sequence = iter(range(1, 100))
+
+        def frame(event=None, **payload):
+            body = {"type": "stream_event", "event": event} if event is not None else payload
+            return {"sequence": next(sequence), "channel": channel, "stream": "stdout", "data": json.dumps(body)}
+
+        return tid, frame
+
+    def saved_claude_state(self):
+        with self.store.reading(), self.store._connection() as db:
+            encoded = db.execute("SELECT state FROM coordinator_projection").fetchone()[0]
+        return unpack(json.loads(zlib.decompress(encoded)))["claude"]
+
+    def test_claude_turn_opened_by_a_stream_frame_is_saved_before_the_cursor_moves(self):
+        tid, frame = self.claude_wake_channel()
+        self.projection.project(frame({"type": "message_start", "message": {"id": "msg_wake"}}))
+        self.assertIn(tid, self.sessions.claude.turns)
+        saved = self.saved_claude_state()
+        self.assertEqual(saved["turns"][tid]["id"], self.sessions.claude.turns[tid]["id"])
+        self.assertEqual(saved["stream_messages"][tid], "msg_wake")
+
+    def test_restore_applies_each_journaled_claude_frame_exactly_once(self):
+        tid, frame = self.claude_wake_channel()
+        text = lambda value: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": value}}
+        for event in ({"type": "message_start", "message": {"id": "msg_once"}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      text("Alpha")):
+            self.projection.project(frame(event))
+        self.projection.checkpoint()  # The saved state already contains "Alpha".
+        late = frame(text(" beta"))
+        self.projection.project(late)  # Journaled, but the durable cursor stays behind it.
+        self.projection.load()
+        self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha")
+        self.projection.project(late)  # The transport redelivers it after the durable cursor.
+        self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha beta")
+
+    def test_failed_wake_commit_is_retried_as_a_boundary(self):
+        tid, frame = self.claude_wake_channel()
+        opening = frame({"type": "message_start", "message": {"id": "msg_retry"}})
+        with patch.object(self.projection, "_save", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.projection.project(opening)
+        self.assertNotIn(tid, self.sessions.claude.turns)
+        self.projection.project(opening)
+        saved = self.saved_claude_state()
+        self.assertEqual(saved["turns"][tid]["id"], self.sessions.claude.turns[tid]["id"])
+        self.assertEqual(self.store.threads.get(tid)["turn_id"], self.sessions.claude.turns[tid]["id"])
+
+    def test_restored_claude_turn_continues_the_message_the_journal_started(self):
+        tid, frame = self.claude_wake_channel()
+        text = lambda value: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": value}}
+        start = {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+        for event in ({"type": "message_start", "message": {"id": "msg_a"}}, start, text("Alpha"),
+                      {"type": "content_block_stop", "index": 0},
+                      {"type": "message_start", "message": {"id": "msg_b"}}, start, text("Bra")):
+            self.projection.project(frame(event))
+        self.projection._persist_watermark()
+        self.projection.load()
+        self.projection.project(frame(text("vo")))
+        items = self.sessions.claude.turns[tid]["items"]
+        self.assertEqual([(item["id"], item["text"]) for item in items],
+                         [("claude-msg_a-0", "Alpha"), ("claude-msg_b-0", "Bravo")])
+
     def test_command_identity_and_state_are_durable_before_delivery(self):
         def deliver(action, **values):
             with self.store.reading(), self.store._connection() as db:

@@ -1245,7 +1245,33 @@ class BrowserSessions:
             self.histories[thread_id] = loaded
             if saved is None:
                 self._dirty_history(thread_id)
-            return loaded
+            recovered = self._recovered_from_stale_journal(thread_id, loaded)
+        if recovered:
+            self._save_history(thread_id)
+        return loaded
+
+    def _recovered_from_stale_journal(self, thread_id: str, history: dict | None) -> bool:
+        """Whether a history ends with a finished turn read from an uncommitted live journal.
+
+        Committing that turn once also truncates the journal, so later loads
+        neither recover nor write it again.
+        """
+        turns = (history or {}).get("turns") or []
+        return bool(turns and turns[-1].get("recoveredFromLiveJournal")
+                    and turns[-1].get("status") in {"completed", "failed", "interrupted"}
+                    and thread_id not in self.active
+                    and self.store.transcripts._has_nonempty_live(thread_id))
+
+    def _commit_stale_journal(self, thread_id: str) -> None:
+        """Load the full history in the background; the load commits a recovered turn."""
+        from .browser_persistence import capturing_writes
+        if capturing_writes():
+            return  # Never inside a projected event's transaction; a later open recovers it.
+        try:
+            self.persistence.submit(lambda: self._load_history_unlocked(thread_id), key=thread_id,
+                                    required=False, blocks_input=False)
+        except RuntimeError:
+            pass  # Closing; the next open recovers it.
 
     def history_snapshot(self, thread_id: str) -> dict:
         self._load_history_unlocked(thread_id)
@@ -2016,6 +2042,9 @@ class BrowserSessions:
         thread["can_resume"] = bool(not thread["browser_session"] and thread["client"] == "codex"
                                     and (session["presence"] == "offline"
                                          or session["presence"] == "stale" and not session["turn_active"]))
+        # Antigravity steering depends on the live runtime (agy acp 1.5+).
+        thread["can_steer"] = bool(thread["client"] in {"codex", "claude", "muse"} or (
+            thread["client"] == "antigravity" and self.antigravity.steering_supported(thread_id)))
         fork_supported = thread["client"] == "codex" or (thread["client"] == "claude" and thread["browser_session"])
         thread["can_fork"] = bool(fork_supported and thread["attention"] != "archived"
                                   and thread["status"] in {"idle", "saved"}
@@ -2959,6 +2988,8 @@ class BrowserSessions:
             if thread is None:
                 saved_window = False
                 thread = {"id": thread_id, "turns": [], "historyUnavailable": True}
+            elif self._recovered_from_stale_journal(thread_id, thread):
+                self._commit_stale_journal(thread_id)
         if unloaded and projection.unloaded_observation is not observation:
             return self._read_snapshot(
                 thread_id,
@@ -3552,6 +3583,7 @@ class BrowserSessions:
                         "Active turn mismatch.",
                         "The active Claude turn changed or finished. Your message was not sent.",
                         "The active Muse turn changed or finished. Your message was not sent.",
+                        "The active Antigravity turn changed or finished. Your message was not sent.",
                     }:
                         raise BrowserTurnChangedError(str(error), attempted_turn_id=turn_id) from error
                     raise

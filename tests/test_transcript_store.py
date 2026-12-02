@@ -242,6 +242,152 @@ class TranscriptStoreTests(unittest.TestCase):
             "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Hello"}}}})
         self.assertEqual(self.transcripts.read_full_history(tid)["turns"][0]["id"], "recovered-live-turn")
 
+    def claude_frame(self, tid, payload, observed_at=None):
+        entry = {"stream": "stdout", "data": json.dumps(payload)}
+        self.transcripts.append_live(tid, entry)
+        if observed_at is not None:
+            # Rewrite the stamp so the expected times are deterministic.
+            path = self.transcripts.directory_for(tid) / "live.jsonl"
+            lines = path.read_text().splitlines()
+            last = json.loads(lines[-1])
+            last["observed_at"] = observed_at
+            lines[-1] = json.dumps(last)
+            path.write_text("\n".join(lines) + "\n")
+
+    def journal_background_wake(self, tid, *, finish=True, times=True):
+        stamp = (lambda value: value) if times else (lambda value: None)
+        stream = lambda event, at, **extra: self.claude_frame(tid, {"type": "stream_event", "event": event, **extra}, stamp(at))
+        stream({"type": "message_start", "message": {"id": "msg_a"}}, 100.0)
+        stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, 100.5)
+        stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Checking."}}, 101.0)
+        stream({"type": "content_block_stop", "index": 0}, 101.0)
+        stream({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}}, 102.0)
+        stream({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"comm"}}, 102.1)
+        stream({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "and\": \"ls\"}"}}, 102.2)
+        stream({"type": "content_block_stop", "index": 1}, 102.3)
+        # Subagent frames reuse indices; they must not overwrite the root blocks.
+        stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "CHILD"}}, 102.4,
+               parent_tool_use_id="toolu_1")
+        stream({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}, 102.5)
+        self.claude_frame(tid, {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": "report.md"}]}}, stamp(103.0))
+        # The second API message restarts block indices at zero.
+        stream({"type": "message_start", "message": {"id": "msg_b"}}, 104.0)
+        stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, 104.1)
+        stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Done: report.md."}}, 105.0)
+        stream({"type": "content_block_stop", "index": 0}, 105.0)
+        if finish:
+            stream({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, 106.0)
+
+    def test_claude_live_journal_replays_messages_tools_and_times(self):
+        tid = "claude-wake"
+        self.journal_background_wake(tid)
+        turn = self.transcripts.read_full_history(tid)["turns"][-1]
+        self.assertEqual(turn["id"], "recovered-msg_a")
+        self.assertTrue(turn["recoveredFromLiveJournal"])
+        self.assertEqual([i["type"] for i in turn["items"]], ["agentMessage", "mcpToolCall", "agentMessage"])
+        first, tool, final = turn["items"]
+        self.assertNotEqual(first["id"], final["id"])
+        self.assertEqual(first["text"], "Checking.")
+        self.assertEqual(final["text"], "Done: report.md.")
+        self.assertEqual(tool["arguments"], {"command": "ls"})
+        self.assertEqual(tool["status"], "completed")
+        self.assertIn("report.md", json.dumps(tool["result"]))
+        self.assertEqual(turn["startedAt"], 100.0)
+        self.assertEqual(turn["status"], "completed")
+        self.assertEqual(turn["completedAt"], 106.0)
+        self.assertEqual(first["timelineAt"], 100.5)
+        self.assertEqual(final["timelineAt"], 104.1)
+
+    def test_restored_claude_turn_does_not_duplicate_live_adapter_items(self):
+        tid = "claude-restore"
+        self.journal_background_wake(tid)
+        base = {"id": "live-turn", "status": "inProgress", "items": [
+            {"id": "claude-msg_a-0", "type": "agentMessage", "text": "Checking."},
+            {"id": "toolu_1", "type": "mcpToolCall", "tool": "Bash", "arguments": {"command": "ls"}, "status": "completed"},
+        ]}
+        turn = self.transcripts.reconstruct_live_turn(tid, base_turn=base)
+        self.assertEqual(turn["id"], "live-turn")
+        self.assertEqual([i["id"] for i in turn["items"]], ["claude-msg_a-0", "toolu_1", "claude-msg_b-0"])
+        self.assertEqual(turn["items"][0]["text"], "Checking.")
+        self.assertEqual(turn["items"][1]["arguments"], {"command": "ls"})
+        self.assertEqual(turn["items"][1]["status"], "completed")
+
+    def test_restored_claude_reply_confirmed_by_its_assistant_frame_is_not_copied(self):
+        tid = "claude-restore-confirm"
+        self.journal_background_wake(tid)
+        self.claude_frame(tid, {"type": "assistant", "message": {"id": "msg_b", "content": [
+            {"type": "text", "text": "Done: report.md."}]}}, 106.5)
+        base = {"id": "live-turn", "status": "inProgress", "items": [
+            {"id": "claude-msg_b-0", "type": "agentMessage", "text": "Done: report.md."}]}
+        turn = self.transcripts.reconstruct_live_turn(tid, base_turn=base)
+        finals = [i for i in turn["items"] if i.get("text") == "Done: report.md."]
+        self.assertEqual([i["id"] for i in finals], ["claude-msg_b-0"])
+
+    def test_journal_truncated_mid_block_continues_the_checkpointed_block(self):
+        tid = "claude-mid-block"
+        self.claude_frame(tid, {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                "delta": {"type": "text_delta", "text": "pha"}}})
+        base = {"id": "live-turn", "status": "inProgress",
+                "items": [{"id": "claude-msg_a-0", "type": "agentMessage", "text": "Al"}]}
+        seed = {"message_id": "msg_a", "blocks": {0: {"id": "claude-msg_a-0"}}, "confirmed": set()}
+        state = {}
+        turn = self.transcripts.reconstruct_live_turn(tid, base_turn=base, stream_state=state, stream_seed=seed)
+        self.assertEqual(turn["items"][0]["text"], "Alpha")
+        self.assertIs(state["blocks"][0], turn["items"][0])
+
+    def test_malformed_claude_frames_do_not_stop_replay(self):
+        tid = "claude-malformed"
+        for payload in (
+            {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_m"}}},
+            {"type": "stream_event", "event": {"type": "content_block_start", "index": [0], "content_block": {"type": "text"}}},
+            {"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": 5}}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": None}}},
+            {"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "toolu_m", "name": 3}}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": None}}},
+            {"type": "assistant", "message": {"id": "msg_m", "content": 7}},
+            {"type": "assistant", "message": {"id": "msg_m", "content": [{"type": []}, {"type": "text", "text": []}]}},
+            {"type": "stream_event", "event": {"type": "content_block_start", "index": 2, "content_block": {"type": {}}}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["x"]}]}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Still readable."}}},
+        ):
+            self.claude_frame(tid, payload)
+        turn = self.transcripts.read_full_history(tid)["turns"][-1]
+        self.assertEqual(turn["items"][0]["text"], "Still readable.")
+        self.assertEqual(turn["items"][1]["tool"], "tool")
+
+    def test_unfinished_claude_live_journal_stays_in_progress(self):
+        tid = "claude-running"
+        self.journal_background_wake(tid, finish=False)
+        turn = self.transcripts.read_full_history(tid)["turns"][-1]
+        self.assertNotEqual(turn.get("status"), "completed")
+        self.assertIsNone(turn.get("completedAt"))
+
+    def test_legacy_claude_journal_takes_times_from_the_native_transcript(self):
+        tid = "claude-legacy"
+        self.journal_background_wake(tid, times=False)
+        path = self.transcripts.directory_for(tid) / "live.jsonl"
+        lines = [json.loads(line) for line in path.read_text().splitlines()]
+        path.write_text("".join(json.dumps({k: v for k, v in line.items() if k != "observed_at"}) + "\n" for line in lines))
+        calls = []
+        self.transcripts.live_message_times = lambda thread_id: calls.append(thread_id) or {"msg_a": 200.0, "msg_b": 210.0}
+        turn = self.transcripts.read_full_history(tid)["turns"][-1]
+        self.assertEqual(calls, [tid])
+        self.assertEqual(turn["startedAt"], 200.0)
+        self.assertEqual(turn["items"][0]["timelineAt"], 200.0)
+        self.assertEqual(turn["items"][-1]["timelineAt"], 210.0)
+        self.assertEqual(turn["status"], "completed")
+        self.assertIsNotNone(turn["completedAt"])
+
+    def test_recovered_claude_turn_commits_once_and_truncates_the_journal(self):
+        tid = "claude-commit"
+        self.journal_background_wake(tid)
+        history = self.transcripts.read_full_history(tid)
+        self.transcripts.save_turns(tid, history)
+        self.assertEqual((self.transcripts.directory_for(tid) / "live.jsonl").stat().st_size, 0)
+        turns = self.transcripts.read_full_history(tid)["turns"]
+        self.assertEqual([t["id"] for t in turns], ["recovered-msg_a"])
+
     def test_live_jsonl_append_recovery_and_zero_byte_truncation_on_commit(self):
         tid = "live-thread"
         self.transcripts.append_live(

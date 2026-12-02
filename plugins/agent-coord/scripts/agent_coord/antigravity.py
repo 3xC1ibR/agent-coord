@@ -30,12 +30,21 @@ from .acp import (
     run_or_capture_write,
     transport_handover_active,
 )
-from .antigravity_setup import model_catalog, provider_directory, resolve_runtime
+from .antigravity_setup import (
+    config_model_values,
+    current_model,
+    model_catalog,
+    provider_directory,
+    resolve_runtime,
+    server_signed_in,
+    supports_steering,
+)
 from .antigravity_skills import prepare_skills
 from .native_prompt import NativePromptState
 from .context import client_environment, cli_path, coordination_bootstrap
 from .conversation_sync import ConversationSync
 from .message_delivery import MessageDelivery
+from .provider_transport import ProviderCommandRejected
 from .store import CoordinationError
 from .permission_modes import acp_modes, acp_current_mode, legacy_mode, validate_mode
 
@@ -46,6 +55,16 @@ EXECUTION_ERROR_PREFIX = "Agent execution error: "
 EXECUTION_ERROR_GUIDANCE = (
     "\n\nRibbon Field reset the Antigravity connection. Send a message to continue in the same "
     "conversation; review saved tool outcomes before repeating any actions.")
+# How long a signed-in standalone server stands in for a signed-out agy CLI.
+CLI_SIGN_IN_RETRY_SECONDS = 600
+STEER_CHANGED = "The active Antigravity turn changed or finished. Your message was not sent."
+# The standalone server reports "antigravity-acp"; agy acp reports "Antigravity ACP Server".
+SERVER_AGENT, CLI_AGENT = "antigravity-acp", "antigravity acp server"
+AGENT_NAMES = {SERVER_AGENT, CLI_AGENT}
+YOLO_MODE = {"id": "yolo", "label": "Dangerously skip permissions",
+             "description": "Start agy acp with --dangerously-skip-permissions; Antigravity approves every tool request."}
+# Mode identifiers renamed between ACP 1.3.0 and agy acp 1.5.
+MODE_ALIASES = {"auto_edit": "accept-edits", "accept-edits": "auto_edit"}
 
 
 def _collapse_repeated_detail(detail: str) -> str:
@@ -130,11 +149,19 @@ class AntigravityConnection(ACPConnection):
             ensure_coordination_hooks(profile)
         acp.chmod(0o700)
         (acp / "settings.json").write_text('{"auth":{"type":"oauth-personal"}}\n', encoding="utf-8")
+        skip_permissions = options.get("permission_mode") == "yolo"
         if command is None:
-            binary, harness = resolve_runtime(store)
-            command = [str(binary)] + (["--uid="] if sys.platform.startswith("linux") else [])
+            runtime = options.get("runtime") or resolve_runtime(store)
+            command = runtime.command(profile, skip_permissions=skip_permissions)
+            harness = runtime.harness
+            self.runtime_identity = runtime.identity
+            self.skips_permissions = runtime.kind == "cli" and skip_permissions
         else:
+            # Explicit commands are tests and diagnostics; they never retire.
             harness = Path(command[0]).with_name("localharness_external")
+            self.runtime_identity = None
+            self.skips_permissions = "--dangerously-skip-permissions" in command
+        self.agent_name = self.agent_version = None
         removed = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
                    "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI",
                    "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT", "AGY_ACP_ENABLE_OAUTH",
@@ -145,8 +172,16 @@ class AntigravityConnection(ACPConnection):
         # Capture browser requests on both stdout and stderr. Model discovery
         # must never open a browser or start an implicit login.
         helper = 'print("' + BROWSER_MARKER + '"+__import__("sys").argv[1],file=__import__("sys").stderr)'
-        env.update(GEMINI_HOME=str(profile), AGY_ACP_FORCE_FILE_STORAGE="1", PYTHONUNBUFFERED="1",
-                   ANTIGRAVITY_HARNESS_PATH=str(harness), BROWSER=shlex.join([sys.executable, "-c", helper]) + " %s")
+        # GEMINI_HOME, file token storage and the harness path configure the
+        # standalone server, which keeps its own token in the profile. agy acp
+        # receives the profile through --gemini-dir and uses the agy CLI login
+        # in the login Keychain, so an installed, signed-in agy needs no
+        # separate Ribbon Field sign-in.
+        env.update(GEMINI_HOME=str(profile), AGY_ACP_FORCE_FILE_STORAGE="1",
+                   PYTHONUNBUFFERED="1", BROWSER=shlex.join([sys.executable, "-c", helper]) + " %s")
+        env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)
+        if harness is not None:
+            env["ANTIGRAVITY_HARNESS_PATH"] = str(harness)
         scratch_path = Path(tempfile.mkdtemp(prefix="process-", dir=root))
         self.temporary = _ProcessScratchDirectory(scratch_path, store)
         env.update({key: self.temporary.name for key in ("TMPDIR", "TMP", "TEMP")})
@@ -164,10 +199,18 @@ class AntigravityConnection(ACPConnection):
             shutil.rmtree(scratch_path, ignore_errors=True)
             raise
 
-    def _init_attached(self, *, options=None, on_auth_failure=None, scratch_dir=None, **kwargs):
+    def _init_attached(self, *, options=None, on_auth_failure=None, scratch_dir=None, runtime=None, **kwargs):
         self.options = dict(options or {})
         self.auth_urls = set()
         self.on_auth_failure = on_auth_failure
+        # A process saved by an earlier backend has an unrecorded runtime. It
+        # keeps serving its active turn and is replaced when idle. A recorded
+        # identity of None is an explicit command and is never replaced.
+        self.runtime_identity = "unrecorded" if runtime is None else runtime.get("identity")
+        runtime = runtime or {}
+        self.agent_name = runtime.get("agent_name")
+        self.agent_version = runtime.get("agent_version")
+        self.skips_permissions = bool(runtime.get("skips_permissions"))
         self.temporary = (
             _ProcessScratchDirectory(Path(scratch_dir), self.store)
             if scratch_dir
@@ -179,10 +222,19 @@ class AntigravityConnection(ACPConnection):
             "clientInfo": {"name": "ribbon-field", "version": "1.0"},
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
         # Google's 1.x runtime reports version 2 with the legacy ACP shape.
-        if result.get("protocolVersion") not in (1, 2) or "agentCapabilities" not in result or result.get("agentInfo", {}).get("name") != "antigravity-acp":
+        agent = result.get("agentInfo") or {}
+        if (result.get("protocolVersion") not in (1, 2) or "agentCapabilities" not in result
+                or str(agent.get("name", "")).strip().lower() not in AGENT_NAMES):
             raise CoordinationError("Unsupported Antigravity ACP protocol. Update the runtime and Ribbon Field.")
         self.capabilities = result["agentCapabilities"]
+        self.agent_name = agent.get("name")
+        self.agent_version = agent.get("version")
         return result
+
+    def runtime_state(self):
+        return {"identity": self.runtime_identity, "agent_name": self.agent_name,
+                "agent_version": self.agent_version, "skips_permissions": self.skips_permissions}
+
 
     def _authorization(self, line):
         prefix = next((p for p in (AUTH_PREFIX, BROWSER_MARKER) if line.startswith(p)), None)
@@ -216,6 +268,27 @@ class AntigravityConnection(ACPConnection):
                 self.temporary.cleanup()
 
 
+def authenticate(connection, *, explicit=False):
+    """Authenticate the standalone server; agy acp only on explicit sign-in.
+
+    agy acp loads the agy CLI login by itself. Its oauth-personal method always
+    opens a browser through the system opener (not BROWSER), so routine
+    connections and catalog probes must not call it. A missing login then
+    fails the session request with -32000, which reports the sign-in step.
+    """
+    name = str(getattr(connection, "agent_name", None) or "").strip().lower()
+    if name == CLI_AGENT and not explicit:
+        return {}
+    return connection.request("authenticate", {"methodId": "oauth-personal"}, **({"timeout": 300} if explicit else {}))
+
+
+def steerable(connection):
+    """agy acp 1.5+ steers a running prompt. The standalone 1.5.2 server
+    fails the second prompt ("Concurrent ...") instead, so it never steers."""
+    name = str(getattr(connection, "agent_name", None) or "").strip().lower()
+    return name == CLI_AGENT and supports_steering(getattr(connection, "agent_version", None))
+
+
 class AntigravityRPC:
     def __init__(self, store, on_event, *, connection_factory=AntigravityConnection):
         self.store, self.on_event, self.connection_factory = store, on_event, connection_factory
@@ -228,6 +301,7 @@ class AntigravityRPC:
         self.closed = False
         self.lock = threading.RLock()
         self.catalog_lock = threading.Lock()
+        self.cli_signed_out_at = None
         self.delivery = MessageDelivery(store)
         self.conversation_sync = ConversationSync()
         self.delivery_turns = {}
@@ -240,6 +314,9 @@ class AntigravityRPC:
         self._replay_collectors = {}
         # Turns a backend update is stopping; their late requests are refused.
         self.update_stopping = set()
+        # Prompt responses superseded by steering, kept for steering rollback.
+        self.superseded_outcomes = {}
+        self.catalog_from_models = False
         with store._connection() as db:
             self.initial_prompt = NativePromptState(store, "antigravity", db)
             db.execute("CREATE TABLE IF NOT EXISTS antigravity_sessions (thread_id TEXT PRIMARY KEY, native_id TEXT NOT NULL)")
@@ -277,6 +354,7 @@ class AntigravityRPC:
                 "_resolved_model": self.resolved_models.get(thread_id),
                 "_effective_permission": self.effective_permissions.get(thread_id),
                 "_scratch_dir": scratch_dir,
+                "_runtime": connection.runtime_state() if hasattr(connection, "runtime_state") else None,
             }
             approvals_data = {
                 key: {"request_id": req_id, "request": req}
@@ -372,6 +450,7 @@ class AntigravityRPC:
         resolved_model = saved_options.pop("_resolved_model", None)
         effective_permission = saved_options.pop("_effective_permission", None)
         scratch_dir = saved_options.pop("_scratch_dir", None)
+        runtime_state = saved_options.pop("_runtime", None)
         if not saved_options and browser_row is not None:
             mode = browser_row["permission_mode"] or legacy_mode("antigravity", bool(browser_row["yolo"]))
             saved_options = {
@@ -402,6 +481,7 @@ class AntigravityRPC:
             options=saved_options,
             on_auth_failure=lambda error: self._auth_failed(thread_id, error),
             scratch_dir=scratch_dir,
+            runtime=runtime_state,
         )
 
         with self.lock:
@@ -441,7 +521,8 @@ class AntigravityRPC:
                     self.active_request_ids[thread_id] = active_request_id
                     future = connection.bind_pending_request(
                         active_request_id,
-                        on_response=lambda outcome, tid=thread_id, t_id=active_turn_id: self._prompt_done(tid, t_id, outcome),
+                        on_response=lambda outcome, tid=thread_id, t_id=active_turn_id, r_id=active_request_id:
+                            self._prompt_done(tid, t_id, outcome, request_id=r_id),
                     )
                     self.prompt_futures[thread_id] = future
 
@@ -561,18 +642,99 @@ class AntigravityRPC:
         with self.catalog_lock:
             if cwd in self.permission_catalogs:
                 return copy.deepcopy(self.permission_catalogs[cwd])
-            probe = self.connection_factory(self.store, lambda message: None, {"cwd": cwd})
+            catalog = self._probe(cwd, self._mode_catalog)
+            if not catalog:
+                raise CoordinationError("Antigravity did not advertise permission modes.")
+            self.permission_catalogs[cwd] = catalog
+            return copy.deepcopy(catalog)
+
+    def _probe(self, cwd, read):
+        """Read a disposable native session, with the signed-out CLI fallback."""
+        for fallback in (False, True):
+            probe = self.connection_factory(self.store, lambda message: None, {"cwd": cwd, **self._runtime_option()})
             try:
                 probe.initialize()
-                probe.request("authenticate", {"methodId": "oauth-personal"})
-                session = probe.request("session/new", {"cwd": cwd, "mcpServers": []})
-                catalog = acp_modes(session)
-                if not catalog:
-                    raise CoordinationError("Antigravity did not advertise permission modes.")
-                self.permission_catalogs[cwd] = catalog
-                return copy.deepcopy(catalog)
+                authenticate(probe)
+                return read(probe, probe.request("session/new", {"cwd": cwd, "mcpServers": []}))
+            except Exception as exc:
+                if fallback or not self._cli_signed_out(probe, exc):
+                    raise
             finally:
                 probe.close()
+
+    @staticmethod
+    def _mode_catalog(connection, session):
+        """Native modes plus process-level YOLO for agy acp, which has no YOLO mode."""
+        catalog = acp_modes(session)
+        runtime = str(getattr(connection, "runtime_identity", None) or "")
+        if catalog and runtime.startswith("cli:") and not any(mode["id"] == "yolo" for mode in catalog):
+            catalog.append(dict(YOLO_MODE))
+        return catalog
+
+    @staticmethod
+    def _native_mode(connection, mode, offered):
+        """Return the native mode to apply, or None when the process enforces it."""
+        ids = {entry["id"] for entry in offered}
+        if not offered:
+            if mode not in {"default", "yolo"}:
+                raise CoordinationError("Antigravity did not advertise this permission mode.")
+            return mode
+        if mode in ids:
+            validate_mode(mode, offered)
+            return mode
+        if mode == "yolo" and getattr(connection, "skips_permissions", False):
+            return None
+        alias = MODE_ALIASES.get(mode)
+        if alias in ids:
+            validate_mode(alias, offered)
+            return alias
+        validate_mode(mode, offered)
+        return mode
+
+    def _preferred_runtime(self):
+        """The runtime a new process uses, or None when none resolves.
+
+        After the agy CLI reports that it is signed out, a signed-in
+        standalone server keeps existing conversations working for a while
+        instead of failing every resume.
+        """
+        signed_out = self.cli_signed_out_at is not None and time.monotonic() - self.cli_signed_out_at < CLI_SIGN_IN_RETRY_SECONDS
+        try:
+            if signed_out:
+                try:
+                    return resolve_runtime(self.store, server_only=True)
+                except CoordinationError:
+                    pass
+            return resolve_runtime(self.store)
+        except CoordinationError:
+            return None
+
+    def _runtime_current(self, connection):
+        """Whether an idle connection runs the runtime a new process would use."""
+        identity = getattr(connection, "runtime_identity", None)
+        if identity is None:
+            return True
+        preferred = self._preferred_runtime()
+        # Keep a working process when no replacement can start.
+        return preferred is None or identity == preferred.identity
+
+    def _cli_signed_out(self, connection, error):
+        """Record a signed-out agy CLI when a signed-in server can take over."""
+        identity = str(getattr(connection, "runtime_identity", None) or "")
+        if getattr(error, "code", None) != -32000 or not identity.startswith("cli:") or not server_signed_in(self.store):
+            return False
+        try:
+            fallback = resolve_runtime(self.store, server_only=True)
+        except CoordinationError:
+            return False
+        if fallback.kind != "server":
+            return False  # An explicitly configured CLI is always used.
+        self.cli_signed_out_at = time.monotonic()
+        return True
+
+    def steering_supported(self, thread_id):
+        connection = self.connections.get(thread_id)
+        return bool(connection is not None and steerable(connection))
 
     def permission_state(self, thread_id):
         return self.effective_permissions.get(thread_id) if thread_id in self.connections else None
@@ -587,9 +749,13 @@ class AntigravityRPC:
             "model": options.get("model") or resolved,
         }
 
-    def _connection(self, thread_id, options):
+    def _connection(self, thread_id, options, *, _fallback=False):
         current = self.connections.get(thread_id)
-        if current and (current.closed or current.process.poll() is not None or not self._options_match(thread_id, options)):
+        # Callers start turns only while idle, so a process from an older
+        # runtime (for example ACP 1.3.0 before agy acp was installed) can be
+        # replaced here; the saved native session resumes in the new process.
+        if current and (current.closed or current.process.poll() is not None or not self._options_match(thread_id, options)
+                        or (thread_id not in self.turns and not self._runtime_current(current))):
             self.connections.pop(thread_id, None)
             current.close()
             current = None
@@ -608,12 +774,13 @@ class AntigravityRPC:
         connection = self.connection_factory(
             self.store,
             on_message,
-            {**options, "threadId": thread_id, "on_auth_failure": lambda error: self._auth_failed(thread_id, error)},
+            {**options, **self._runtime_option(), "threadId": thread_id,
+             "on_auth_failure": lambda error: self._auth_failed(thread_id, error)},
         )
         self.connections[thread_id] = connection
         try:
             initialized = connection.initialize()
-            connection.request("authenticate", {"methodId": "oauth-personal"})
+            authenticate(connection)
             params = {"cwd": options["cwd"], "mcpServers": []}
             method = "session/new"
             saved_native = (row["native_session_id"] or row["native_id"]) if row else None
@@ -660,36 +827,48 @@ class AntigravityRPC:
                 except Exception:
                     logging.getLogger(__name__).warning("Could not record Antigravity usage availability")
             self.catalog = model_catalog(session)
+            self.catalog_from_models = bool((session.get("models") or {}).get("availableModels"))
             model = options.get("model")
-            current_model = next((o.get("currentValue") for o in session.get("configOptions", []) if o.get("id") == "model"), None)
-            self.resolved_models[thread_id] = model or current_model
+            self.resolved_models[thread_id] = model or current_model(session)
             if model:
                 if not any(m["model"] == model for m in self.catalog):
                     raise CoordinationError(f"Antigravity model '{model}' is unavailable for this account. Choose an available model.")
-                connection.request("session/set_config_option", {"sessionId": native_id, "configId": "model", "value": model})
+                if model in config_model_values(session):
+                    connection.request("session/set_config_option", {"sessionId": native_id, "configId": "model", "value": model})
+                else:
+                    # agy acp 1.5 selects combined model and thinking-level IDs here.
+                    connection.request("session/set_model", {"sessionId": native_id, "modelId": model})
             mode = options["permission_mode"]
-            offered_modes = acp_modes(session)
-            if offered_modes:
-                validate_mode(mode, offered_modes)
-            elif mode not in {"default", "yolo"}:
-                raise CoordinationError("Antigravity did not advertise this permission mode.")
+            native_mode = self._native_mode(connection, mode, acp_modes(session))
             mode_option = next((o for o in session.get("configOptions", []) if o.get("category") == "mode" or o.get("id") == "mode"), None)
-            if mode_option:
-                applied = connection.request("session/set_config_option", {"sessionId": native_id, "configId": mode_option["id"], "value": mode})
-                if acp_current_mode(applied) not in (None, mode):
+            if native_mode is None:
+                pass  # agy acp enforces YOLO for the whole process.
+            elif mode_option:
+                applied = connection.request("session/set_config_option", {"sessionId": native_id, "configId": mode_option["id"], "value": native_mode})
+                if acp_current_mode(applied) not in (None, native_mode):
                     raise CoordinationError("Antigravity did not apply the selected permission mode; no turn was started.")
             else:
-                connection.request("session/set_mode", {"sessionId": native_id, "modeId": mode})
+                connection.request("session/set_mode", {"sessionId": native_id, "modeId": native_mode})
             self.effective_permissions[thread_id] = mode
             self.options[thread_id] = dict(options)
             self._persist_session_state(thread_id)
             if thread_id in self.initial_prompt.pending:
                 self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
             return connection
-        except Exception:
+        except Exception as exc:
             self.connections.pop(thread_id, None)
             connection.close()
+            if not _fallback and self._cli_signed_out(connection, exc):
+                # Resume with the signed-in standalone server instead.
+                return self._connection(thread_id, options, _fallback=True)
             raise
+
+    def _runtime_option(self):
+        """Select the fallback runtime explicitly only while it is in effect."""
+        if self.cli_signed_out_at is None:
+            return {}
+        runtime = self._preferred_runtime()
+        return {"runtime": runtime} if runtime is not None else {}
 
     def _prompt_lock(self, thread_id):
         with self.lock:
@@ -712,13 +891,7 @@ class AntigravityRPC:
                 if self.catalog is None:
                     root = provider_directory(self.store)
                     root.mkdir(parents=True, exist_ok=True)
-                    probe = self.connection_factory(self.store, lambda m: None, {"cwd": str(root)})
-                    try:
-                        probe.initialize()
-                        probe.request("authenticate", {"methodId": "oauth-personal"})
-                        self.catalog = model_catalog(probe.request("session/new", {"cwd": str(root), "mcpServers": []}))
-                    finally:
-                        probe.close()
+                    self.catalog = self._probe(str(root), lambda probe, session: model_catalog(session))
                 if not self.catalog:
                     raise CoordinationError("Antigravity did not offer any models for this Google account.")
                 return {"data": self.catalog}
@@ -740,7 +913,7 @@ class AntigravityRPC:
                 self._persist_session_state(thread_id)
             return {}
         if method == "turn/steer":
-            raise CoordinationError("Antigravity does not support steering. Queue the message or stop the turn first.")
+            return self._steer(thread_id, params)
         if method == "turn/start":
             if thread_id in self.turns:
                 raise CoordinationError("An Antigravity turn is already running.")
@@ -758,12 +931,7 @@ class AntigravityRPC:
                     self.store, thread_id, skill_path=skills.coordination_skill) + "\n\n" + skills.instructions})
             elif changes:
                 prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
-            for part in params["input"]:
-                if part["type"] == "text":
-                    prompt.append({"type": "text", "text": part["text"]})
-                elif part["type"] == "image":
-                    header, data = part["url"].split(",", 1)
-                    prompt.append({"type": "image", "mimeType": header[5:].split(";")[0], "data": data})
+            prompt.extend(self._prompt_parts(params["input"]))
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
                 {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
             delivery = params.get("_coordination_delivery", False)
@@ -824,12 +992,132 @@ class AntigravityRPC:
             return {}
         raise CoordinationError(f"Antigravity does not support {method}.")
 
-    def _prompt_done(self, thread_id, turn_id, future):
-        if self.turns.get(thread_id, {}).get("id") != turn_id:
-            return
+    @staticmethod
+    def _prompt_parts(inputs):
+        parts = []
+        for part in inputs:
+            if part["type"] == "text":
+                parts.append({"type": "text", "text": part["text"]})
+            elif part["type"] == "image":
+                header, data = part["url"].split(",", 1)
+                parts.append({"type": "image", "mimeType": header[5:].split(";")[0], "data": data})
+        return parts
+
+    def _steer(self, thread_id, params):
+        """Steer the running turn by sending another native prompt (agy acp 1.5+).
+
+        agy acp resolves the in-flight session/prompt with end_turn as soon as
+        a second prompt arrives, then completes the steered work under the
+        second request. The Ribbon Field turn therefore follows the newest
+        prompt request; superseded responses never complete it.
+        """
+        with self.lock:
+            turn = self.turns.get(thread_id)
+            if not turn or turn["id"] != params.get("expectedTurnId"):
+                raise CoordinationError(STEER_CHANGED)
+            connection = self.connections.get(thread_id)
+            native_id = self.native.get(thread_id)
+            if connection is None or native_id is None or connection.closed:
+                raise ProviderCommandRejected("Antigravity disconnected. Stop the turn and send again.")
+            if not steerable(connection):
+                raise ProviderCommandRejected(
+                    "This Antigravity runtime does not support steering. Queue the message or stop the turn first.")
+            if thread_id in self.update_stopping:
+                raise ProviderCommandRejected("This Antigravity turn is stopping for a backend update. Send again after it continues.")
+            if any(entry[0] == thread_id for entry in self.requests.values()):
+                raise ProviderCommandRejected("Antigravity is waiting for an approval or answer. Respond to it before steering.")
+            state = self.delivery_turns.get(thread_id)
+            previous = self.active_request_ids.get(thread_id)
+            if state is None or previous is None:
+                raise ProviderCommandRejected("The Antigravity turn is starting. Wait a moment before steering.")
+            turn_id = turn["id"]
+            user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
+            request_id = str(uuid.uuid4())
+            # Record before writing: the superseded response can arrive as
+            # soon as the provider reads the new prompt.
+            turn["items"].append(user)
+            self.active_request_ids[thread_id] = request_id
+        def roll_back():
+            with self.lock:
+                if user in turn["items"]:
+                    turn["items"].remove(user)
+                restored = self.active_request_ids.get(thread_id) == request_id and self.turns.get(thread_id) is turn
+                if restored:
+                    self.active_request_ids[thread_id] = previous
+                return restored, self.superseded_outcomes.pop((thread_id, previous), None)
+
+        def settle_rollback():
+            restored, outcome = roll_back()
+            if restored and outcome is not None:
+                # The original prompt finished meanwhile; apply its outcome
+                # first, so a failing save below cannot strand the turn.
+                self._prompt_done(thread_id, turn_id, outcome, request_id=previous)
+            try:
+                self._persist_session_state(thread_id)
+            except Exception:  # noqa: BLE001 -- the caller reports the original failure.
+                logging.getLogger(__name__).warning("Could not save the restored Antigravity request binding")
+
+        try:
+            # Persist the new request binding before the provider can receive
+            # it, so a restart reattaches to the prompt that owns the turn.
+            self._persist_session_state(thread_id)
+            with self.lock:
+                # An approval or completion can arrive during the save; the
+                # steering contract is enforced at the moment of writing.
+                if self.turns.get(thread_id) is not turn or self.active_request_ids.get(thread_id) != request_id:
+                    raise ProviderCommandRejected(STEER_CHANGED)
+                if any(entry[0] == thread_id for entry in self.requests.values()):
+                    raise ProviderCommandRejected(
+                        "Antigravity is waiting for an approval or answer. Respond to it before steering.")
+        except Exception:
+            settle_rollback()
+            raise
+        submit_kwargs = {"request_id": request_id} if accepts_keyword(connection.submit, "request_id") else {}
+        use_on_response = accepts_keyword(connection.submit, "on_response")
+        if use_on_response:
+            submit_kwargs["on_response"] = lambda outcome, tid=thread_id, t_id=turn_id, r_id=request_id: \
+                self._prompt_done(tid, t_id, outcome, request_id=r_id)
+        try:
+            future = connection.submit("session/prompt", {"sessionId": native_id, "prompt": self._prompt_parts(params["input"])},
+                                       **submit_kwargs)
+        except ProviderCommandRejected:
+            # Proven not written: restore the previous prompt's ownership.
+            settle_rollback()
+            raise
+        except Exception as exc:
+            # The provider may have received the steer. Neither prompt can be
+            # trusted to own the turn, so fail it and retire the process, as
+            # an uncertain turn start does; the message stays visible.
+            self._emit("item/completed", thread_id, turnId=turn_id, item=copy.deepcopy(user))
+            self._finish(thread_id, "failed", f"Antigravity may not have received the steering message: {exc}",
+                         expected_turn_id=turn_id,
+                         termination={"origin": "runtime", "reason": "submission_error", "execution": "unknown"})
+            raise
+        with self.lock:
+            if self.active_request_ids.get(thread_id) == request_id:
+                self.prompt_futures[thread_id] = future
+            self.superseded_outcomes.pop((thread_id, previous), None)
+        if not use_on_response:
+            future.add_done_callback(lambda result, r_id=request_id: self._prompt_done(thread_id, turn_id, result, request_id=r_id))
+        self._persist_session_state(thread_id)
+        self._emit("item/completed", thread_id, turnId=turn_id, item=copy.deepcopy(user))
+        return {"turnId": turn_id}
+
+    def _superseded(self, thread_id, request_id, outcome):
+        """Retain a response that no longer owns the turn. Requires ``self.lock``."""
+        current = self.active_request_ids.get(thread_id)
+        if request_id is None or current in (None, request_id):
+            return False
+        self.superseded_outcomes[(thread_id, request_id)] = outcome
+        return True
+
+    def _prompt_done(self, thread_id, turn_id, future, *, request_id=None):
+        with self.lock:
+            if self.turns.get(thread_id, {}).get("id") != turn_id or self._superseded(thread_id, request_id, future):
+                return
         def finish(status, error=None, *, reason, origin="provider", execution="unknown"):
-            self._finish(thread_id, status, error, expected_turn_id=turn_id,
-                         termination={"origin": origin, "reason": reason, "execution": execution})
+            self._finish(thread_id, status, error, expected_turn_id=turn_id, expected_request_id=request_id,
+                         outcome=future, termination={"origin": origin, "reason": reason, "execution": execution})
         try:
             result = future.result()
             run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
@@ -845,8 +1133,11 @@ class AntigravityRPC:
                 items = turn.get("items", [])
                 last_tool = max((index for index, item in enumerate(items)
                                  if item.get("type") == "mcpToolCall"), default=-1)
+                # A steered turn needs an answer after the latest user message.
+                last_user = max((index for index, item in enumerate(items)
+                                 if item.get("type") == "userMessage"), default=-1)
                 answered = any(item.get("type") == "agentMessage" and item.get("text", "").strip()
-                               for item in items[last_tool + 1:])
+                               for item in items[max(last_tool, last_user) + 1:])
                 delivery_state = self.delivery_turns.get(thread_id) or {}
                 interrupt_termination = delivery_state.get("interrupt_termination")
                 user_cancelled = delivery_state.get("user_cancel_requested", False)
@@ -915,12 +1206,14 @@ class AntigravityRPC:
         submit_kwargs = {"request_id": request_id} if accepts_keyword(connection.submit, "request_id") else {}
         use_on_response = accepts_keyword(connection.submit, "on_response")
         if use_on_response:
-            submit_kwargs["on_response"] = lambda outcome, tid=thread_id, t_id=turn_id: self._prompt_done(tid, t_id, outcome)
+            submit_kwargs["on_response"] = lambda outcome, tid=thread_id, t_id=turn_id, r_id=request_id: \
+                self._prompt_done(tid, t_id, outcome, request_id=r_id)
         future = connection.submit("session/prompt", {"sessionId": self.native[thread_id], "prompt": prompt}, **submit_kwargs)
         with self.lock:
-            self.prompt_futures[thread_id] = future
+            if self.active_request_ids.get(thread_id) == request_id:
+                self.prompt_futures[thread_id] = future
         if not use_on_response:
-            future.add_done_callback(lambda result: self._prompt_done(thread_id, turn_id, result))
+            future.add_done_callback(lambda result, r_id=request_id: self._prompt_done(thread_id, turn_id, result, request_id=r_id))
 
     def _confirm_delivery(self, thread_id):
         with self.lock:
@@ -935,14 +1228,18 @@ class AntigravityRPC:
                 required=True,
             )
 
-    # ACP has no steering operation or safe in-prompt delivery boundary.
-    # Peer messages remain durable while native work runs. BrowserInboxWake
+    # Steering is user input only. ACP has no safe in-prompt peer delivery
+    # boundary. Peer messages remain durable while native work runs. BrowserInboxWake
     # delivers them on the next idle turn, with its user queue/Stop/Close guards.
     # Never cancel a prompt (or a pending permission) merely to deliver peers.
 
-    def _finish(self, thread_id, status, error=None, *, termination=None, expected_turn_id=None):
+    def _finish(self, thread_id, status, error=None, *, termination=None, expected_turn_id=None,
+                expected_request_id=None, outcome=None):
         with self.lock:
             if expected_turn_id is not None and self.turns.get(thread_id, {}).get("id") != expected_turn_id:
+                return
+            # A steer can supersede this prompt after its response was read.
+            if self._superseded(thread_id, expected_request_id, outcome):
                 return
             turn = self.turns.pop(thread_id, None)
             if not turn:
@@ -952,6 +1249,8 @@ class AntigravityRPC:
                 turn_event.set()
             self.active_request_ids.pop(thread_id, None)
             self.prompt_futures.pop(thread_id, None)
+            for key in [key for key in self.superseded_outcomes if key[0] == thread_id]:
+                self.superseded_outcomes.pop(key, None)
             state = self.delivery_turns.pop(thread_id, None)
             turn["status"] = status
             turn["termination"] = termination or {"origin": "runtime", "reason": "unknown", "execution": "unknown"}
@@ -1031,7 +1330,7 @@ class AntigravityRPC:
                             thread_id, exc_info=True)
 
                 run_or_capture_write(touch_activity, required=False)
-        if kind == "config_option_update":
+        if kind == "config_option_update" and (update.get("models") or not self.catalog_from_models):
             self.catalog = model_catalog(update)
         with self.lock:
             turn = self.turns.get(thread_id)

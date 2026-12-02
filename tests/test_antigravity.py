@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from test_codex_app_server import FakeCodex, BrowserSessions, CoordinationStore, CoordinationError
 from agent_coord.antigravity import AntigravityConnection, AntigravityRPC, AUTH_PREFIX
-from agent_coord.antigravity_setup import install_runtime, provider_directory, resolve_runtime
+from agent_coord.antigravity_setup import VERSION, install_runtime, provider_directory, resolve_runtime
 from agent_coord.antigravity_skills import prepare_skills
 from agent_coord.acp import ACPError
 from agent_coord.conversation_sync import ConversationSync
@@ -922,16 +922,17 @@ for line in sys.stdin:
             result = install_runtime(self.store)
         self.assertTrue(Path(result["path"]).is_file())
         with patch.dict(os.environ, {"AGENT_COORD_ANTIGRAVITY_BIN": result["path"]}):
-            binary, helper = resolve_runtime(self.store)
-        self.assertEqual(binary.read_bytes(), b"agent")
-        self.assertEqual(helper.read_bytes(), b"helper")
+            runtime = resolve_runtime(self.store)
+        self.assertEqual(runtime.kind, "server")
+        self.assertEqual(runtime.binary.read_bytes(), b"agent")
+        self.assertEqual(runtime.harness.read_bytes(), b"helper")
 
     def test_invalid_download_never_publishes_runtime(self):
         release = ("macos", "darwin-arm64", "0" * 64, 3, 5, 6)
         with patch("agent_coord.antigravity_setup.platform.system", return_value="Darwin"), patch("agent_coord.antigravity_setup.platform.machine", return_value="arm64"), patch.dict("agent_coord.antigravity_setup.RELEASES", {("Darwin", "arm64"): release}), patch("urllib.request.urlopen", return_value=io.BytesIO(b"bad")):
             with self.assertRaisesRegex(CoordinationError, "SHA-256"):
                 install_runtime(self.store)
-        self.assertFalse((provider_directory(self.store) / "runtime/1.3.0").exists())
+        self.assertFalse((provider_directory(self.store) / "runtime" / VERSION).exists())
 
 
 if __name__ == "__main__":

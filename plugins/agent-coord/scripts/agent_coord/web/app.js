@@ -1707,6 +1707,9 @@ function renderStatus() {
   if ($("dispatch-direct-label")) $("dispatch-direct-label").hidden = !dispatcher;
   const recipient = state.agentTreeController?.recipient();
   const activeClient = work?.client || thread?.client;
+  // Antigravity steers only on runtimes that support it (agy acp 1.5+), as the
+  // server reports per thread. Kimi always queues behind the running turn.
+  const steerable = ["codex", "claude", "muse"].includes(activeClient) || activeClient === "antigravity" && Boolean((work || thread)?.can_steer);
   const composerLabel = recipient ? "Message " + recipient : dispatcher ? "Send a request" : activeClient === "muse" ? "Message Muse" : activeClient === "kimi" ? "Message Kimi" : activeClient === "antigravity" ? "Message Antigravity" : activeClient === "claude" ? "Message Claude" : "Message Codex";
   if ($("agent-recipient")) {
     $("agent-recipient").hidden = !recipient;
@@ -1738,10 +1741,10 @@ function renderStatus() {
     $("composer-quiet").setAttribute?.("aria-pressed", String(Boolean(state.quietNext)));
     $("composer-quiet").disabled = archived || !optimisticAllowed;
   }
-  const sendAction = dispatcher ? "Send request" : orderedInput ? "Send after pending messages" : running && !ordinaryStartingInput ? (!["codex", "claude", "muse"].includes(activeClient) ? "Queue message" : "Steer current turn") : "Send message";
+  const sendAction = dispatcher ? "Send request" : orderedInput ? "Send after pending messages" : running && !ordinaryStartingInput ? (!steerable ? "Queue message" : "Steer current turn") : "Send message";
   $("send").setAttribute?.("aria-label", sendAction);
   $("send").title = sendAction + " (Enter)";
-  $("queue").hidden = dispatcher || !running || !["codex", "claude", "muse"].includes(activeClient);
+  $("queue").hidden = dispatcher || !running || !steerable;
   $("queue").disabled = $("send").disabled || starting || !!orderedInput;
   $("message").disabled = archived || !!state.transferLocks?.has(state.selected);
   $("stop").hidden = !running;
@@ -1758,7 +1761,7 @@ function renderStatus() {
   $("quiet-thread").disabled = !state.detail;
   $("move-thread").disabled = !!threadMoveUnavailable(work) || state.detailRefreshing;
   $("move-thread").title = threadMoveUnavailable(work);
-  $("composer-hint").textContent = archived ? "Reopen this thread to continue." : running ? (!["codex", "claude", "muse"].includes(activeClient) ? "Enter to queue after this turn · Shift + Enter for a new line" : "Enter to steer · Tab to queue after this turn · Shift + Enter for a new line") : "Enter to send · Shift + Enter for a new line · /cd · /model · /help";
+  $("composer-hint").textContent = archived ? "Reopen this thread to continue." : running ? (!steerable ? "Enter to queue after this turn · Shift + Enter for a new line" : "Enter to steer · Tab to queue after this turn · Shift + Enter for a new line") : "Enter to send · Shift + Enter for a new line · /cd · /model · /help";
   if (!archived && !running && activeClient === "codex") $("composer-hint").textContent += " · $ skills";
   if (dispatcher && !archived) $("composer-hint").textContent = "Requests route to conversations that answer you directly.";
   if (state.detailRefreshing && !state.detail && !thread) $("composer-hint").textContent = "Opening conversation…";
@@ -4108,7 +4111,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
   const knownThread = state.detail?.work_thread || state.sessions?.find(s => s.thread_id === state.selected);
   const activeClient = knownThread?.client;
   if (reviewing) mode = "steer";
-  else if (state.detail?.running && ["antigravity", "kimi"].includes(activeClient)) mode = "queue";
+  else if (state.detail?.running && ["antigravity", "kimi"].includes(activeClient) && !(activeClient === "antigravity" && knownThread?.can_steer)) mode = "queue";
   const detail = state.detail;
   const dispatcher = !!knownThread?.dispatcher;
   const id = state.selected, text = $("message").value;

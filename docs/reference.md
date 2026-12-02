@@ -935,26 +935,52 @@ and pauses its queue; the next message resumes its saved transcript. Importing
 terminal Claude conversations is not yet supported. Idle Claude conversations
 can be forked into independent threads with the same history and settings.
 
-Google Antigravity conversations use Google's official ACP runtime. Install and
-sign in on the machine running Ribbon Field:
+When a background task or subagent finishes while the conversation is idle,
+Claude Code continues on its own. Ribbon Field records that continuation as a
+normal turn, with its tools, results, times, and completion summary, and
+names the finished task as its trigger. A message sent during such a turn joins
+it. Output from earlier versions that recorded no turn is recovered from the
+live journal when the conversation is next opened, then saved once.
+
+Google Antigravity conversations use Google's official ACP runtime. Ribbon Field
+selects the runtime in this order:
+
+1. `AGENT_COORD_ANTIGRAVITY_BIN`, naming either an `agy` CLI or a standalone
+   `agy_acp_server` executable.
+2. The installed `agy` CLI (on `PATH` or at `~/.local/bin/agy`), version 1.5.0
+   or later, started as `agy acp`.
+3. The managed standalone ACP server installed by `agent-coord antigravity install`.
 
 ```bash
-agent-coord antigravity install
-agent-coord antigravity login
 agent-coord antigravity status
+agent-coord antigravity install   # only without a suitable agy CLI
+agent-coord antigravity login     # only for the managed server
 ```
 
-The installer downloads a pinned Google release and verifies the archive's
-SHA-256 and file sizes before publishing the executable and its matching helper.
-It supports macOS, Linux, and Windows on x64 and ARM64. For a manual installation,
-download the pair from the [official ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json),
-make both files executable, and set `AGENT_COORD_ANTIGRAVITY_BIN` to the ACP
-executable when launching Ribbon Field. The Antigravity IDE and Gemini CLI are
-different programs and cannot be used as this executable.
+`status` reports the selected runtime, its source, and its version.
 
-`login` opens Google sign-in and checks account access. Its credentials and native
-sessions stay in a private Antigravity profile beside the Agent Coord database,
-separate from the IDE and other ACP clients. Personal Google sign-in is supported;
+With the `agy` CLI, Ribbon Field passes its private profile as `--gemini-dir`
+and keeps the conversation store at the same location as the managed server, so
+existing Antigravity conversations resume without migration. The CLI uses the
+account already signed in to `agy` (stored in the macOS Keychain). Ribbon Field
+does not request a separate sign-in and never opens a browser for it. If `agy`
+is signed out, run `agy` once in a terminal to sign in. CLI and runtime updates
+take effect when an idle conversation next connects. A running turn keeps its
+current process.
+
+The managed installer downloads a pinned Google release (1.5.2) and verifies the
+archive's SHA-256 and file sizes before publishing the executable and its
+matching helper. It supports macOS, Linux, and Windows on x64 and ARM64. For a
+manual installation, download the pair from the
+[official ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json),
+make both files executable, and set `AGENT_COORD_ANTIGRAVITY_BIN` to the ACP
+executable. The Antigravity IDE and Gemini CLI are different programs and cannot
+be used as this executable.
+
+For the managed server, `login` opens Google sign-in and checks account access.
+Its credentials and native sessions stay in a private Antigravity profile beside
+the Agent Coord database, separate from the IDE and other ACP clients. Personal
+Google sign-in is supported;
 API-key and enterprise authentication are not yet exposed. When using Ribbon
 Field remotely, run these setup commands in a terminal on its host machine and
 complete sign-in in a browser on that machine. Model discovery never opens a
@@ -964,10 +990,16 @@ Select **Google Antigravity** in the Model picker to start a conversation. Model
 come from the signed-in account; no model IDs or reasoning levels are assumed.
 Text, thinking, tools, images, native approvals, and fixed-choice questions use
 the existing chat interface. Default permissions use Antigravity's native tool
-approval mode; YOLO selects its native `yolo` mode. This is not an OS sandbox.
-Enter queues follow-ups while a turn runs. Stop terminates that conversation's
-agent and helper; the next message resumes its native session. Saved display
-history opens offline. Forking and steering are not supported. Agent Coord
+approval mode. YOLO selects the server's native `yolo` mode, or starts the
+`agy` CLI with `--dangerously-skip-permissions`. Neither is an OS sandbox.
+
+On the `agy` CLI 1.5.0 or later, Enter steers the running turn, as with Codex and
+Claude: the message joins the current turn and Antigravity continues with it.
+Tab queues the message for after the turn. Steering is rejected while an
+approval or question is pending, after the turn has finished or changed, and on
+the managed standalone server, whose concurrent prompts fail. There, Enter queues.
+Stop terminates that conversation's agent and helper; the next message resumes
+its native session. Saved display history opens offline. Forking is not supported. Agent Coord
 identity, the installed skill path, current scope state, and CLI examples are
 supplied at startup and resume. Codex, Claude, Kimi, and Antigravity use the same
 startup guidance and structured-write policy.
@@ -996,7 +1028,8 @@ in the private ACP profile at `profile/config/hooks.json`. It preserves other
 hook entries. The hook uses the Ribbon Field session identity and checks file
 creation and edits against the current scopes,
 validation leases, activity, and live conflicts. It recognizes the ACP names
-`create_file`, `edit_file`, and `multi_edit_file`, and their documented aliases.
+`create_file`, `edit_file`, and `multi_edit_file`, the `agy` CLI's `write_file`,
+and their documented aliases. Targets are read from `TargetFile` or `Path`.
 Malformed hook inputs return a denial. These checks apply in default and YOLO
 modes. ACP tool notifications are not used to veto writes.
 
@@ -1022,8 +1055,8 @@ that profile is stored at a different path. It does not test shell isolation.
 
 Antigravity receives actionable coordination messages in its native prompt.
 Peer messages arriving during work remain queued until the native prompt ends.
-ACP has no steering operation, and ACP 1.3.0 ignores hook `injectSteps`, so
-Ribbon Field does not cancel running tools or pending approvals for delivery.
+Ribbon Field does not steer peer messages into a running turn and does not
+cancel running tools or pending approvals for delivery.
 The shared inbox wake worker starts the next turn in the same conversation
 after natural completion. User Stop, failure, pending Close, and queued user
 input retain their normal wake guards.

@@ -4,10 +4,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
 
-function composer(client) {
+function composer(client, thread = {}) {
   const elements = new Map(), calls = [];
   const c = {$: id => { if (!elements.has(id)) elements.set(id, {value: "follow up"}); return elements.get(id); },
-    state: {selected: "one", detail: {running: true, activeTurn: "turn", work_thread: {client, browser_session: true}},
+    state: {selected: "one", detail: {running: true, activeTurn: "turn", work_thread: {client, browser_session: true, ...thread}},
       drafts: new Map(), commandFeedback: new Map(), closing: new Set()},
     sessionPath: id => "sessions/" + id, renderStatus() {}, refreshDetail: async () => {}, refreshList: async () => {},
     api: async (path, body) => { calls.push({path, body}); return {}; }};
@@ -29,6 +29,13 @@ for (const client of ["antigravity", "kimi"]) test(`sending during a ${client} t
 
 for (const client of ["codex", "claude", "muse"]) test(`sending during a ${client} turn steers the expected turn`, async () => {
   const {c, calls} = composer(client);
+  await c.sendMessage();
+  assert.equal(calls[0].path, "sessions/one/messages");
+  assert.equal(calls[0].body.expectedTurnId, "turn");
+});
+
+test("sending during a steerable Antigravity turn steers the expected turn", async () => {
+  const {c, calls} = composer("antigravity", {can_steer: true});
   await c.sendMessage();
   assert.equal(calls[0].path, "sessions/one/messages");
   assert.equal(calls[0].body.expectedTurnId, "turn");

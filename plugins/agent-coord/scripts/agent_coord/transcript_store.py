@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import uuid
 import weakref
 from pathlib import Path
@@ -227,6 +228,242 @@ def _close_live_fds(live_fds: dict[str, int], lock: threading.Lock) -> None:
             pass
 
 
+
+class _ClaudeJournalReplay:
+    """Replay Claude stream-json frames from a live journal into turn items.
+
+    Stream indices restart at 0 for every API message in a tool loop, so blocks
+    are keyed by message. Text and thinking blocks have no native identifier;
+    their item IDs include the message identity so later messages never
+    overwrite earlier ones. Subagent frames (``parent_tool_use_id``) are not
+    part of the root conversation and are skipped.
+    """
+
+    def __init__(self, turn: dict, items_by_id: dict[str, dict]) -> None:
+        self.turn = turn
+        self.items_by_id = items_by_id
+        self.message_id: str | None = None
+        self.ordinal = 0
+        self.blocks: dict[int, dict] = {}
+        self.tool_inputs: dict[int, str] = {}
+        self.message_items: dict[str, list[dict]] = {}
+        self.item_messages: dict[str, str] = {}
+        self.stop_reason: str | None = None
+        self.first_message_id: str | None = None
+        self.started_at: float | None = None
+        self.last_observed_at: float | None = None
+        self.observed_items: set[str] = set()
+        self.confirmed: set[str] = set()
+
+    def seed(self, stream_seed: dict | None) -> None:
+        """Continue the checkpointed message, so a journal that a checkpoint
+        truncated mid-block can deliver deltas to the open block."""
+        if not isinstance(stream_seed, dict) or not isinstance(stream_seed.get("message_id"), str):
+            return
+        self.message_id = self.first_message_id = stream_seed["message_id"]
+        self.ordinal = 1
+        key = self._message_key()
+        blocks = stream_seed.get("blocks") if isinstance(stream_seed.get("blocks"), dict) else {}
+        for index, block in blocks.items():
+            item = self.items_by_id.get(block.get("id")) if isinstance(block, dict) else None
+            if isinstance(index, int) and item is not None:
+                self.blocks[index] = item
+                if item["id"] not in self.item_messages:
+                    self.message_items.setdefault(key, []).append(item)
+                    self.item_messages[item["id"]] = key
+        confirmed = stream_seed.get("confirmed")
+        self.confirmed.update(item_id for item_id in (confirmed or ()) if item_id in self.items_by_id)
+
+    def _message_key(self) -> str:
+        return self.message_id or f"m{self.ordinal}"
+
+    def _add(self, item: dict, observed_at, *, restart: bool = False) -> dict:
+        existing = self.items_by_id.get(item["id"])
+        if existing is not None:
+            for key, value in item.items():
+                # A replayed block start rebuilds streamed text from its deltas.
+                if key not in {"text", "summary"} or restart or not existing.get(key):
+                    existing[key] = copy.deepcopy(value)
+            # An item restored from a checkpoint still belongs to this message,
+            # so its complete assistant frame confirms it instead of copying it.
+            if existing["id"] not in self.item_messages:
+                key = self._message_key()
+                self.message_items.setdefault(key, []).append(existing)
+                self.item_messages[existing["id"]] = key
+            return existing
+        if isinstance(observed_at, (int, float)):
+            item["timelineAt"] = observed_at
+            self.observed_items.add(item["id"])
+        self.turn.setdefault("items", []).append(item)
+        self.items_by_id[item["id"]] = item
+        key = self._message_key()
+        self.message_items.setdefault(key, []).append(item)
+        self.item_messages[item["id"]] = key
+        return item
+
+    @staticmethod
+    def _block_item(block: dict, item_id: str) -> dict | None:
+        kind = block.get("type")
+        if not isinstance(kind, str):
+            return None
+        text, thinking = block.get("text"), block.get("thinking")
+        if kind == "text":
+            return {"id": item_id, "type": "agentMessage", "text": text if isinstance(text, str) else ""}
+        if kind in {"thinking", "redacted_thinking"}:
+            return {"id": item_id, "type": "reasoning", "summary": [thinking if isinstance(thinking, str) else ""]}
+        if kind == "tool_use":
+            arguments, identifier, name = block.get("input"), block.get("id"), block.get("name")
+            return {"id": identifier if isinstance(identifier, str) and identifier else item_id, "type": "mcpToolCall",
+                    "tool": name if isinstance(name, str) else "tool",
+                    "arguments": arguments if isinstance(arguments, dict) else {}, "status": "inProgress"}
+        return None
+
+    def observe(self, payload: dict, observed_at) -> None:
+        if payload.get("parent_tool_use_id"):
+            return
+        if isinstance(observed_at, (int, float)):
+            if self.started_at is None:
+                self.started_at = observed_at
+            self.last_observed_at = observed_at
+        kind = payload.get("type")
+        if kind == "stream_event":
+            self._stream(payload.get("event") if isinstance(payload.get("event"), dict) else {}, observed_at)
+        elif kind == "assistant":
+            self._assistant(payload.get("message") if isinstance(payload.get("message"), dict) else {}, observed_at)
+        elif kind == "user":
+            self._user(payload.get("message") if isinstance(payload.get("message"), dict) else {})
+
+    def _begin_message(self, message_id) -> None:
+        if isinstance(message_id, str) and message_id and message_id == self.message_id:
+            return
+        self.ordinal += 1
+        self.message_id = message_id if isinstance(message_id, str) and message_id else None
+        if self.message_id and self.first_message_id is None:
+            self.first_message_id = self.message_id
+        self.blocks, self.tool_inputs, self.stop_reason = {}, {}, None
+
+    def _stream(self, event: dict, observed_at) -> None:
+        ev_type = event.get("type")
+        idx = event.get("index", 0)
+        if not isinstance(idx, int) or isinstance(idx, bool):
+            return  # Malformed frames must not prevent replay of later frames.
+        if ev_type == "message_start":
+            message = event.get("message") if isinstance(event.get("message"), dict) else {}
+            self._begin_message(message.get("id"))
+        elif ev_type == "content_block_start":
+            block = event.get("content_block") if isinstance(event.get("content_block"), dict) else {}
+            item = self._block_item(block, f"claude-{self._message_key()}-{idx}")
+            if item is not None:
+                self.blocks[idx] = self._add(item, observed_at, restart=block.get("type") != "tool_use")
+                if block.get("type") == "tool_use":
+                    self.tool_inputs[idx] = ""
+        elif ev_type == "content_block_delta":
+            target = self.blocks.get(idx)
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            if target is None:
+                return
+            text = delta.get("text"), delta.get("thinking"), delta.get("partial_json")
+            if delta.get("type") == "text_delta" and isinstance(text[0], str):
+                target["text"] = str(target.get("text") or "") + text[0]
+            elif delta.get("type") == "thinking_delta" and isinstance(text[1], str):
+                summary = target.get("summary")
+                if not isinstance(summary, list) or not summary or not isinstance(summary[0], str):
+                    summary = target["summary"] = [""]
+                summary[0] += text[1]
+            elif delta.get("type") == "input_json_delta" and idx in self.tool_inputs and isinstance(text[2], str):
+                self.tool_inputs[idx] += text[2]
+        elif ev_type == "content_block_stop":
+            target = self.blocks.get(idx)
+            raw = self.tool_inputs.pop(idx, None)
+            if target is not None and raw:
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    target["arguments"] = parsed
+        elif ev_type == "message_delta":
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            if delta.get("stop_reason"):
+                self.stop_reason = delta["stop_reason"]
+
+    def _assistant(self, message: dict, observed_at) -> None:
+        # Complete blocks confirm what the stream delivered and cover stream
+        # frames lost before the journal began.
+        self._begin_message(message.get("id"))
+        if isinstance(message.get("stop_reason"), str):
+            self.stop_reason = message["stop_reason"]
+        siblings = self.message_items.setdefault(self._message_key(), [])
+        content = message.get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+                continue
+            kind = block.get("type")
+            if kind == "tool_use" and isinstance(block.get("id"), str) and block["id"]:
+                item = self._block_item(block, block["id"])
+                existing = self.items_by_id.get(block["id"])
+                if existing is None:
+                    self._add(item, observed_at)
+                elif item["arguments"]:
+                    existing["arguments"] = item["arguments"]
+                continue
+            item_type = {"text": "agentMessage", "thinking": "reasoning", "redacted_thinking": "reasoning"}.get(kind)
+            if item_type is None:
+                continue
+            existing = next((i for i in siblings if i.get("type") == item_type and i["id"] not in self.confirmed), None)
+            if existing is None:
+                existing = self._add(self._block_item(block, f"claude-{self._message_key()}-a{len(siblings)}"), observed_at)
+                siblings = self.message_items[self._message_key()]
+            text, thinking = block.get("text"), block.get("thinking")
+            if item_type == "agentMessage" and isinstance(text, str) and len(text) > len(str(existing.get("text") or "")):
+                existing["text"] = text
+            elif item_type == "reasoning" and isinstance(thinking, str) and thinking \
+                    and len(thinking) > len(str((existing.get("summary") or [""])[0] or "")):
+                existing["summary"] = [thinking]
+            self.confirmed.add(existing["id"])
+
+    def _user(self, message: dict) -> None:
+        content = message.get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_result" \
+                    or not isinstance(block.get("tool_use_id"), str):
+                continue
+            item = self.items_by_id.get(block["tool_use_id"])
+            if item is not None and item.get("type") == "mcpToolCall":
+                item["result"] = block.get("content")
+                item["status"] = "failed" if block.get("is_error") else "completed"
+
+    def untimed_message_ids(self) -> set[str]:
+        """Native message IDs with an item that has no receipt time."""
+        return {key for key, items in self.message_items.items()
+                if not re.fullmatch(r"m\d+", key) and any(item["id"] not in self.observed_items for item in items)}
+
+    def apply_times(self, times: dict) -> None:
+        """Apply native per-message times to items that have no receipt time."""
+        if not times:
+            return
+        for key, items in self.message_items.items():
+            moment = times.get(key)
+            if not isinstance(moment, (int, float)):
+                continue
+            for item in items:
+                if item.get("timelineAt") is None:
+                    item["timelineAt"] = moment
+            if self.started_at is None or moment < self.started_at:
+                self.started_at = moment
+            if self.last_observed_at is None or moment > self.last_observed_at:
+                self.last_observed_at = moment
+
+    def stream_state(self) -> dict:
+        """The live adapter's stream position after replay: current message and blocks."""
+        key = self._message_key()
+        return {"message_id": self.message_id, "blocks": dict(self.blocks),
+                "confirmed": {item_id for item_id in self.confirmed if self.item_messages.get(item_id) == key}}
+
+    def finished(self) -> bool:
+        tools = [item for item in self.turn.get("items", []) if item.get("type") == "mcpToolCall"]
+        return self.stop_reason == "end_turn" and all(item.get("status") in {"completed", "failed"} for item in tools)
+
 class TranscriptStore:
     """Sharded JSONL transcript storage indexed by SQLite byte offsets."""
 
@@ -246,6 +483,10 @@ class TranscriptStore:
         self._coverage_lock = threading.Lock()
         self._saved_threads: set[str] | None = None
         self._partial_threads: set[str] | None = None
+        # Optional provider callback: thread_id -> {native message id: epoch
+        # seconds}. Recovers message times for journals written before
+        # frames carried observed_at.
+        self.live_message_times = None
         self._finalizer = weakref.finalize(self, _close_live_fds, self._live_fds, self._live_lock)
 
     @property
@@ -274,6 +515,10 @@ class TranscriptStore:
         """Append a streaming frame to live.jsonl with zero SQLite locks or fsync."""
         if not thread_id:
             return
+        if isinstance(event, dict) and "observed_at" not in event:
+            # Receipt time recovers message and turn times after a crash or
+            # for provider work that was never committed as a turn.
+            event = {**event, "observed_at": round(time.time(), 3)}
         encoded = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "surrogatepass")
         with self._live_lock:
             fd = self._live_fds.get(thread_id)
@@ -330,9 +575,25 @@ class TranscriptStore:
                 events.append(parsed)
         return events
 
-    def reconstruct_live_turn(self, thread_id: str, base_turn: dict | None = None) -> dict | None:
-        """Reconstruct a turn from turn activity in the provider journal."""
+    def reconstruct_live_turn(self, thread_id: str, base_turn: dict | None = None, *,
+                              stream_state: dict | None = None, stream_seed: dict | None = None,
+                              after_sequence: int | None = None,
+                              through_sequence: int | None = None) -> dict | None:
+        """Reconstruct a turn from turn activity in the provider journal.
+
+        ``stream_state``, when supplied, receives the Claude stream position
+        after replay so a restored live adapter continues the current message.
+        ``stream_seed`` is the checkpointed position that replay continues.
+        ``after_sequence`` and ``through_sequence`` bound the transport frames
+        replayed: frames the base turn reflects and frames the transport will
+        deliver again are skipped. Frames without a sequence are kept.
+        """
         events = self.read_live_events(thread_id)
+        if isinstance(after_sequence, int) or isinstance(through_sequence, int):
+            low = after_sequence if isinstance(after_sequence, int) else float("-inf")
+            high = through_sequence if isinstance(through_sequence, int) else float("inf")
+            events = [entry for entry in events
+                      if not isinstance(entry.get("sequence"), int) or low < entry["sequence"] <= high]
         if not events:
             return base_turn
         turn: dict[str, Any] = copy.deepcopy(base_turn) if isinstance(base_turn, dict) else {
@@ -343,7 +604,8 @@ class TranscriptStore:
         items_by_id: dict[str, dict] = {
             item["id"]: item for item in turn.get("items", []) if isinstance(item, dict) and item.get("id")
         }
-        claude_blocks: dict[int, dict] = {}
+        claude = _ClaudeJournalReplay(turn, items_by_id)
+        claude.seed(stream_seed)
         has_turn_activity = False
         for entry in events:
             payload = entry
@@ -359,7 +621,8 @@ class TranscriptStore:
             method = payload.get("method")
             params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
             if (isinstance(method, str) and method.startswith(("turn/", "item/"))
-                    or payload.get("type") in ("user", "assistant", "stream_event")):
+                    or payload.get("type") in ("user", "assistant", "stream_event")
+                    and not payload.get("parent_tool_use_id")):
                 has_turn_activity = True
             if method in {"turn/started", "turn/completed"}:
                 incoming = params.get("turn") if isinstance(params.get("turn"), dict) else {}
@@ -455,52 +718,42 @@ class TranscriptStore:
                             existing["status"] = {"pending": "inProgress", "in_progress": "inProgress"}.get(
                                 update["status"], update["status"]
                             )
-            elif payload.get("type") == "stream_event":
-                ev = payload.get("event") if isinstance(payload.get("event"), dict) else {}
-                idx = ev.get("index", 0)
-                ev_type = ev.get("type")
-                if ev_type == "content_block_start":
-                    block = ev.get("content_block") if isinstance(ev.get("content_block"), dict) else {}
-                    btype = block.get("type")
-                    item_id = block.get("id") or f"claude-block-{idx}"
-                    new_item = None
-                    if btype == "text":
-                        new_item = {"id": item_id, "type": "agentMessage", "text": block.get("text", "")}
-                    elif btype in {"thinking", "redacted_thinking"}:
-                        new_item = {"id": item_id, "type": "reasoning", "summary": [block.get("thinking", "")]}
-                    elif btype == "tool_use":
-                        new_item = {
-                            "id": item_id,
-                            "type": "mcpToolCall",
-                            "tool": block.get("name", "tool"),
-                            "arguments": block.get("input", {}),
-                            "status": "inProgress",
-                        }
-                    if new_item is not None:
-                        if item_id in items_by_id:
-                            existing_block = items_by_id[item_id]
-                            existing_block.clear()
-                            existing_block.update(new_item)
-                            claude_blocks[idx] = existing_block
-                        else:
-                            turn.setdefault("items", []).append(new_item)
-                            items_by_id[item_id] = new_item
-                            claude_blocks[idx] = new_item
-                elif ev_type == "content_block_delta":
-                    target = claude_blocks.get(idx)
-                    delta = ev.get("delta") if isinstance(ev.get("delta"), dict) else {}
-                    if target is not None:
-                        if delta.get("type") == "text_delta":
-                            target["text"] = (target.get("text") or "") + delta.get("text", "")
-                        elif delta.get("type") == "thinking_delta":
-                            summary = target.setdefault("summary", [""])
-                            summary[0] = (summary[0] or "") + delta.get("thinking", "")
+            elif payload.get("type") in ("stream_event", "assistant", "user"):
+                claude.observe(payload, entry.get("observed_at"))
+        if stream_state is not None and claude.ordinal:
+            stream_state.update(claude.stream_state())
         if not turn.get("id"):
             # Providers also journal configuration and usage before the first prompt.
             if not has_turn_activity and base_turn is None:
                 return None
-            turn["id"] = "recovered-live-turn"
+            # Provider work that no Ribbon Field turn recorded, such as an
+            # earlier backend dropping a Claude background-task wake. A stable
+            # identity lets a later save persist it exactly once.
+            turn["id"] = ("recovered-" + claude.first_message_id) if claude.first_message_id else "recovered-live-turn"
+            turn["recoveredFromLiveJournal"] = True
+            claude.apply_times(self._live_message_times(thread_id, claude))
+            if claude.started_at is not None and turn.get("startedAt") is None:
+                turn["startedAt"] = claude.started_at
+            if claude.finished():
+                # The journal ends with a final response and every tool result.
+                turn["status"] = "completed"
+                turn["completedAt"] = claude.last_observed_at or self._live_modified_at(thread_id)
         return turn
+
+    def _live_message_times(self, thread_id: str, replay: "_ClaudeJournalReplay") -> dict:
+        resolver = self.live_message_times
+        if resolver is None or not replay.untimed_message_ids():
+            return {}
+        try:
+            return resolver(thread_id) or {}
+        except Exception:  # noqa: BLE001 -- timing recovery must never fail a read.
+            return {}
+
+    def _live_modified_at(self, thread_id: str) -> float | None:
+        try:
+            return (self.directory_for(thread_id) / "live.jsonl").stat().st_mtime
+        except OSError:
+            return None
 
     # ------------------------------------------------------------------
     # Metadata file helpers (meta.json)

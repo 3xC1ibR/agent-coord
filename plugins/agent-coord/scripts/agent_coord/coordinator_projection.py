@@ -26,6 +26,7 @@ import uuid
 import zlib
 
 from .browser_persistence import capture_writes
+from .attention import completed_summary, save_summary
 from .history_persistence import saved_turn_status
 from .provider_transport import ProviderCommandRejected, ProviderLaunchRejected, TransportError
 from .store import CoordinationError
@@ -62,6 +63,8 @@ CLAUDE_FIELDS = (
     "started",
     "catalog",
     "effective_permissions",
+    "stream_messages",
+    "idle_triggers",
 )
 
 CODEX_STREAMING_METHODS = frozenset(
@@ -188,6 +191,9 @@ class CoordinatorProjection:
         self.lock = self.projection_lock
         self.cursor = 0
         self.durable_cursor = 0
+        # Highest transport sequence applied to adapter memory. A checkpoint
+        # records it so restore replays only later live-journal frames.
+        self.applied_sequence = 0
         self._dirty_cursor = False
         self._last_watermark = time.monotonic()
         self._last_receipt_maintenance = time.monotonic()
@@ -318,6 +324,7 @@ class CoordinatorProjection:
             )
         return {
             "version": VERSION,
+            "covered_sequence": max(self.applied_sequence, self.cursor),
             "browser": browser,
             "events": events,
             "claude": claude,
@@ -463,6 +470,8 @@ class CoordinatorProjection:
             texts[digest] = data.decode("utf-8", "surrogatepass")
         state = unpack(json.loads(zlib.decompress(row["state"])), texts)
         self.restore(state)
+        covered = state.get("covered_sequence")
+        self.applied_sequence = max(covered or 0, row["cursor"] or 0)
         self.restored_completions = deque(
             (identity, turn["id"], turn["status"])
             for identity, turn in self.sessions.claude.completed.items()
@@ -472,14 +481,35 @@ class CoordinatorProjection:
 
         # Replay any non-empty live.jsonl delta tails onto active Claude turn mirrors
         # while keeping BrowserSessions.histories lazy until first access/event.
-        for tid in list(self.sessions.claude.turns):
+        claude = self.sessions.claude
+        for tid in list(claude.turns):
             if not tid:
                 continue
+            stream_state: dict = {}
+            seed = {"message_id": claude.stream_messages.get(tid), "blocks": claude.blocks.get(tid) or {},
+                    "confirmed": claude.confirmed_blocks.get(tid) or set()}
+            # Frames the saved state already reflects, and frames the transport
+            # redelivers after the durable cursor, must not apply twice.
             reconstructed = self.store.transcripts.reconstruct_live_turn(
-                tid, base_turn=self.sessions.claude.turns.get(tid)
+                tid, base_turn=claude.turns.get(tid), stream_state=stream_state, stream_seed=seed,
+                after_sequence=covered, through_sequence=row["cursor"],
             )
-            if reconstructed is not None:
-                self.sessions.claude.turns[tid] = reconstructed
+            if reconstructed is None:
+                continue
+            with claude.lock:
+                claude.turns[tid] = reconstructed
+                # Later deltas must update the reconstructed items, and a
+                # message the journal started after the checkpoint continues.
+                items = {item.get("id"): item for item in reconstructed.get("items", []) if isinstance(item, dict)}
+                if stream_state:
+                    claude.blocks[tid] = stream_state["blocks"]
+                    claude.confirmed_blocks[tid] = set(stream_state["confirmed"])
+                    claude.stream_messages[tid] = stream_state["message_id"]
+                else:
+                    claude.blocks[tid] = {
+                        index: items.get(item.get("id"), item) if isinstance(item, dict) else item
+                        for index, item in claude.blocks.get(tid, {}).items()
+                    }
 
         with self.store.reading(), self.store._connection() as db:
             rows = db.execute("SELECT event_json FROM coordinator_events ORDER BY sequence").fetchall()
@@ -701,10 +731,20 @@ class CoordinatorProjection:
         with self.sessions.lock:
             dirty_ids = [tid for tid in self.sessions.dirty_histories if tid in self.sessions.histories]
             snapshots = {tid: self.sessions._snapshot_for_save_locked(tid) for tid in dirty_ids}
-        return [
-            (tid, rev, self.store.transcripts.prepare_turns_write(tid, snap))
-            for tid, (snap, rev) in snapshots.items()
-        ]
+        prepared = []
+        for tid, (snap, rev) in snapshots.items():
+            plan = self.store.transcripts.prepare_turns_write(tid, snap)
+            # Computed outside the transaction, as direct history saves do.
+            plan["completion_summary"] = completed_summary(snap)
+            prepared.append((tid, rev, plan))
+        return prepared
+
+    def _commit_history_plan(self, db, tid: str, plan: dict) -> None:
+        """Commit a history plan and its completion summary in one transaction."""
+        self.store.transcripts.commit_turns_index(db, plan)
+        summary = plan.get("completion_summary")
+        if summary:
+            save_summary(db, tid, *summary)
 
     def _finalize_dirty_history_plans(self, prepared_plans: list[tuple[str, int, dict]]) -> None:
         for tid, rev, plan in prepared_plans:
@@ -721,8 +761,8 @@ class CoordinatorProjection:
             completions, encoded = self._encode_checkpoint(inline=inline, pending_plans=prepared_plans)
             with self.store.database_operation("coordinator.checkpoint"), self.store._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
-                for _, _, plan in prepared_plans:
-                    self.store.transcripts.commit_turns_index(db, plan)
+                for plan_tid, _, plan in prepared_plans:
+                    self._commit_history_plan(db, plan_tid, plan)
                 self._save(db, encoded, self.cursor)
             self._finalize_dirty_history_plans(prepared_plans)
             self._finish_checkpoint(completions, self.cursor)
@@ -1090,7 +1130,7 @@ class CoordinatorProjection:
                 raise TransportError("Event belongs to a transport missing from the saved adapter state.")
             if not first_entry.get("closed") and is_streaming_frame(
                 first_entry["provider"], first_event["stream"], first_message
-            ):
+            ) and not self._opens_provider_turn(first_entry, first_message):
                 streaming_count = 0
                 live_appends: list[tuple[str, dict]] = []
                 in_memory_events: list[dict] = []
@@ -1098,9 +1138,9 @@ class CoordinatorProjection:
                     entry = self.channels.get(event["channel"])
                     if entry is None:
                         raise TransportError("Event belongs to a transport missing from the saved adapter state.")
-                    if not entry.get("closed") and not is_streaming_frame(
+                    if not entry.get("closed") and (not is_streaming_frame(
                         entry["provider"], event["stream"], message
-                    ):
+                    ) or self._opens_provider_turn(entry, message)):
                         break
                     streaming_count += 1
                     if entry.get("closed"):
@@ -1116,6 +1156,7 @@ class CoordinatorProjection:
                     self.in_event.commands = []
                     self.in_event.completions = []
                     self.in_event.sequence = event["sequence"]
+                    self.applied_sequence = max(self.applied_sequence, event["sequence"])
                     self.in_event.command_index = 0
                     try:
                         if event["stream"] == "stderr":
@@ -1146,8 +1187,8 @@ class CoordinatorProjection:
                         try:
                             with self.store.database_operation("coordinator.project"), self.store._connection() as db:
                                 db.execute("BEGIN IMMEDIATE")
-                                for _, _, plan in prepared_plans:
-                                    self.store.transcripts.commit_turns_index(db, plan)
+                                for plan_tid, _, plan in prepared_plans:
+                                    self._commit_history_plan(db, plan_tid, plan)
                                 db.executemany(
                                     "INSERT OR IGNORE INTO coordinator_commands VALUES (?,?,?,?,'pending',NULL)",
                                     self.in_event.commands,
@@ -1190,16 +1231,37 @@ class CoordinatorProjection:
             # Boundary event path (turn/started, turn/completed, approvals, eof, RPC reply).
             return self._commit_boundary_event(decoded)
 
+    def _opens_provider_turn(self, entry, message) -> bool:
+        """Whether a Claude frame starts a response while no turn is active.
+
+        A kept-alive Claude process continues on its own after a background
+        task finishes. The frame that opens that turn takes the transactional
+        boundary path, so the turn, its start bookkeeping and the cursor
+        commit together and a failed commit is retried as a boundary.
+        """
+        if entry.get("provider") != "claude" or entry.get("closed") or not isinstance(message, dict):
+            return False
+        if message.get("parent_tool_use_id"):
+            return False
+        kind = message.get("type")
+        event = message.get("event") if isinstance(message.get("event"), dict) else {}
+        if kind != "assistant" and not (kind == "stream_event" and event.get("type") == "message_start"):
+            return False
+        tid = self._resolve_event_thread_id(entry, message)
+        return bool(tid) and tid not in self.sessions.claude.turns
+
     def _commit_boundary_event(self, decoded):
         event, message = decoded[0]
         entry = self.channels.get(event["channel"])
         if entry is None:
             raise TransportError("Event belongs to a transport missing from the saved adapter state.")
+        opens_turn = self._opens_provider_turn(entry, message)
         tid = self._resolve_event_thread_id(entry, message)
         if tid and tid in self.sessions.loaded and tid not in self.sessions.histories:
             self.sessions._load_history_unlocked(tid)
 
         before = self.state(durable=True)
+        before_applied = self.applied_sequence
         with self.sessions.lock:
             before_events = list(self.sessions.events)
             before_has_tid = tid in self.sessions.histories if tid else False
@@ -1211,6 +1273,7 @@ class CoordinatorProjection:
                 self.in_event.commands = []
                 self.in_event.completions = []
                 self.in_event.sequence = event["sequence"]
+                self.applied_sequence = max(self.applied_sequence, event["sequence"])
                 self.in_event.command_index = 0
                 if not entry.get("closed"):
                     try:
@@ -1243,16 +1306,10 @@ class CoordinatorProjection:
                         )
 
             # Flush any finalized/dirty turns to TranscriptStore outside sessions.lock before SQLite commit.
-            with self.sessions.lock:
-                dirty_ids = [d_id for d_id in self.sessions.dirty_histories if d_id in self.sessions.histories]
-                turn_snapshots = {d_id: self.sessions._snapshot_for_save_locked(d_id) for d_id in dirty_ids}
-            prepared_plans = [
-                (d_id, rev, self.store.transcripts.prepare_turns_write(d_id, snap))
-                for d_id, (snap, rev) in turn_snapshots.items()
-            ]
+            prepared_plans = self._prepare_dirty_history_plans()
             if tid and event["stream"] == "stdout" and isinstance(message, dict):
                 method = message.get("method")
-                if method == "turn/started":
+                if method == "turn/started" or opens_turn:
                     self.store.transcripts.append_live(tid, event)
 
             with self.store._writer.measure_request("provider.prepare_event_checkpoint"):
@@ -1279,8 +1336,8 @@ class CoordinatorProjection:
                             finally:
                                 if not required:
                                     db.execute("RELEASE SAVEPOINT optional_projection")
-                        for _, _, plan in prepared_plans:
-                            self.store.transcripts.commit_turns_index(db, plan)
+                        for plan_tid, _, plan in prepared_plans:
+                            self._commit_history_plan(db, plan_tid, plan)
                         db.executemany(
                             "INSERT OR IGNORE INTO coordinator_commands VALUES (?,?,?,?,'pending',NULL)",
                             self.in_event.commands,
@@ -1305,6 +1362,7 @@ class CoordinatorProjection:
         except Exception:
             before["events"] = before_events
             self.restore(before)
+            self.applied_sequence = before_applied
             if tid:
                 with self.sessions.lock:
                     if before_has_tid:
