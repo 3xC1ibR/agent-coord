@@ -5,6 +5,7 @@ import WebKit
 final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published private(set) var server: ServerAddress?
     @Published private(set) var webView: WKWebView?
+    @Published private(set) var webThemeColor: UIColor?
     @Published var showingConnection = false
     @Published var message: String?
     @Published var busy = false
@@ -17,6 +18,7 @@ final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, W
     private let store = WKWebsiteDataStore.default()
     private let addressKey = "agentcoord.serverOrigin"
     private let clearingKey = "agentcoord.disconnectPending"
+    private var themeObservation: NSKeyValueObservation?
     private var hasPage = false
     private var terminated = false
     private var recoveringProcessTermination = false
@@ -32,6 +34,8 @@ final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, W
             Task { await self.openPendingNotification() }
         }
     }
+
+    private static let connectionSettingsPath = "/__native__/connection"
 
     static let userScriptSource = """
     (() => {
@@ -102,15 +106,53 @@ final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, W
         }, 100);
       };
       window.addEventListener('hashchange', () => { restoreDraftBackup(); });
+      const installConnectionLink = (container, closeMenu) => {
+        if (!container) return;
+        const link = document.createElement('a');
+        link.href = '\(connectionSettingsPath)';
+        link.className = 'native-connection-link';
+        link.textContent = 'Connection settings';
+        link.setAttribute('aria-haspopup', 'dialog');
+        link.addEventListener('click', event => {
+          if (event.isTrusted) closeMenu?.();
+          else event.preventDefault();
+        });
+        container.prepend(link);
+        return link;
+      };
       const install = () => {
         if (!document.head || document.getElementById('native-notification-style')) return;
         const style = document.createElement('style'); style.id = 'native-notification-style';
-        style.textContent = '#notifications, #notifications + button, #notifications ~ small { display:none !important; }';
+        style.textContent = `
+          #notifications, #notifications + button, #notifications ~ small { display:none !important; }
+          .native-connection-link {
+            display: flex; align-items: center; min-height: var(--hit-target, 44px);
+            padding: 0 var(--space-2, 8px); border-radius: var(--radius-sm, 6px);
+            color: var(--ink); font-size: var(--text-sm); text-decoration: none;
+          }
+          .native-connection-link:hover, .native-connection-link:focus-visible { background: var(--tint); }
+          #mobile-sheet-actions > .native-connection-link { padding-inline: var(--space-3, 12px); font-size: var(--text-base); }
+          .native-connection-sidebar { color: var(--sb-ink); }
+          .native-connection-sidebar:hover, .native-connection-sidebar:focus-visible { background: var(--sb-hover); }
+          @media (max-width: 720px) { .native-connection-sidebar.wide-layout { display: none; } }
+        `;
         document.head.appendChild(style);
       };
       install();
       document.addEventListener('DOMContentLoaded', () => {
         install();
+        const overviewLink = installConnectionLink(document.getElementById('view-menu-panel'), () => {
+          document.getElementById('view-menu').open = false;
+        });
+        const threadLink = installConnectionLink(document.getElementById('mobile-sheet-actions'), () => {
+          document.getElementById('mobile-thread-sheet').close();
+        });
+        const sidebarLink = installConnectionLink(document.getElementById('sidebar'));
+        if (sidebarLink) {
+          sidebarLink.classList.add('native-connection-sidebar');
+          if (overviewLink && threadLink) sidebarLink.classList.add('wide-layout');
+          document.querySelector('.sidebar-footer')?.before(sidebarLink);
+        }
         scheduleRestoreCheck();
       }, {once:true});
     })();
@@ -187,6 +229,8 @@ final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, W
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
+        themeObservation = nil
+        webThemeColor = nil
         webView = nil
         server = nil
         incomingInvitation = nil
@@ -244,6 +288,12 @@ final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, W
         view.isOpaque = false
         view.backgroundColor = .systemBackground
         webView = view
+        themeObservation = view.observe(\.themeColor, options: [.new]) { [weak self] view, _ in
+            Task { @MainActor in
+                guard let self, self.webView === view else { return }
+                self.webThemeColor = view.themeColor
+            }
+        }
     }
 
     private func loadHome() {
@@ -391,6 +441,16 @@ final class ConnectionModel: NSObject, ObservableObject, WKNavigationDelegate, W
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let server, let url = action.request.url else { decisionHandler(.cancel); return }
+        if url == server.url.appendingPathComponent(String(Self.connectionSettingsPath.dropFirst())) {
+            // A direct tap in the paired main document may present the sheet without visiting a server endpoint.
+            decisionHandler(.cancel)
+            if self.webView === webView, action.navigationType == .linkActivated,
+               action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true,
+               let source = action.sourceFrame.request.url, server.contains(source) {
+                showingConnection = true
+            }
+            return
+        }
         // Intercept automatic web UI 401 reloads so unsent drafts stay intact while re-checking or re-pairing.
         if action.navigationType == .reload && hasPage {
             decisionHandler(.cancel)

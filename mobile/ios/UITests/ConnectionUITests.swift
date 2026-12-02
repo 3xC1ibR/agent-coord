@@ -28,7 +28,12 @@ final class ConnectionUITests: XCTestCase {
         }
         // A dedicated test simulator may retain a prior smoke connection.
         if !app.secureTextFields["connection.invitation"].waitForExistence(timeout: 3) {
-            app.buttons["connection.settings"].firstMatch.tap()
+            let nativeSettings = app.buttons["connection.settings"].firstMatch
+            if nativeSettings.exists {
+                nativeSettings.tap()
+            } else {
+                openConnectionSettings(in: app, from: "Overview options")
+            }
         }
         if app.buttons["connection.disconnect"].exists {
             app.buttons["connection.disconnect"].firstMatch.tap()
@@ -43,7 +48,17 @@ final class ConnectionUITests: XCTestCase {
         app.buttons["connection.pair"].firstMatch.tap()
         let newSession = app.webViews.buttons["New session"].firstMatch
         guard newSession.waitForExistence(timeout: 30) else { XCTFail("Pairing must load the actual mobile UI"); return }
-        let paired = XCTAttachment(screenshot: app.screenshot()); paired.name = "Paired mobile UI"; paired.lifetime = .keepAlways; add(paired)
+        XCTAssertFalse(app.staticTexts["Ribbon Field"].exists, "Paired content must have no native title row")
+        openConnectionSettings(in: app, from: "Overview options")
+        XCTAssertTrue(app.buttons["connection.check"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        let overviewOptions = app.webViews.buttons["Overview options"].firstMatch
+        let overviewReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            overviewOptions.isHittable && !app.buttons["connection.check"].exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [overviewReady], timeout: 10), .completed)
+        let paired = XCTAttachment(screenshot: app.screenshot())
+        paired.name = "Paired mobile UI"; paired.lifetime = .keepAlways; add(paired)
         app.terminate()
         app.launch()
         guard newSession.waitForExistence(timeout: 30) else { XCTFail("Device cookie and origin must survive relaunch"); return }
@@ -60,7 +75,9 @@ final class ConnectionUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         XCTAssertEqual(composer.value as? String, draft, "Normal foreground recovery must preserve the draft")
-        app.buttons["connection.settings"].firstMatch.tap()
+        // A new draft has no thread actions until a thread exists.
+        app.webViews.buttons["Back to workspace"].firstMatch.tap()
+        openConnectionSettings(in: app, from: "Overview options")
         let enable = app.buttons["notifications.enable"].firstMatch
         XCTAssertTrue(enable.waitForExistence(timeout: 5))
         enable.tap()
@@ -76,5 +93,15 @@ final class ConnectionUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(field.waitForExistence(timeout: 10), "Disconnected grant must not return on relaunch")
+    }
+
+    @MainActor
+    private func openConnectionSettings(in app: XCUIApplication, from menuLabel: String) {
+        let menu = app.webViews.descendants(matching: .any).matching(identifier: menuLabel).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let link = app.webViews.links["Connection settings"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
     }
 }

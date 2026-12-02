@@ -31,24 +31,12 @@ struct ContentView: View {
     @State private var confirmReload = false
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Ribbon Field").font(.headline)
-                Spacer()
-                Button { model.showingConnection = true } label: {
-                    Image(systemName: "network").padding(8)
-                }
-                .accessibilityLabel("Connection settings")
-                .accessibilityIdentifier("connection.settings")
-            }.padding(.horizontal)
             if let message = model.message, !model.showingConnection {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(message).font(.callout).accessibilityIdentifier("connection.error")
-                    if model.needsReload {
-                        Button("Reload page") { confirmReload = true }
-                            .accessibilityIdentifier("connection.reload")
-                    } else {
-                        Button("Try again") { Task { await model.retry() } }
-                            .accessibilityIdentifier("connection.retry")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { recoveryActions }
+                        VStack(alignment: .leading, spacing: 8) { recoveryActions }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding().background(.thinMaterial)
             }
@@ -62,8 +50,12 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                     Button("Connect to your Mac") { model.showingConnection = true }
                         .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("connection.settings")
                 }.padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .background {
+            Color(uiColor: model.webThemeColor ?? .systemBackground).ignoresSafeArea(.container)
         }
         .tint(Color(red: 0.13, green: 0.35, blue: 0.27))
         .sheet(isPresented: $model.showingConnection, onDismiss: { model.incomingInvitation = nil }) {
@@ -81,6 +73,20 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) { model.externalURL = nil }
         } message: { Text("You are leaving your Mac’s Ribbon Field connection.") }
+    }
+
+    @ViewBuilder private var recoveryActions: some View {
+        if model.needsReload {
+            Button("Reload page") { confirmReload = true }
+                .accessibilityIdentifier("connection.reload")
+        } else {
+            Button("Try again") { Task { await model.retry() } }
+                .accessibilityIdentifier("connection.retry")
+        }
+        if model.webView != nil {
+            Button("Connection settings") { model.showingConnection = true }
+                .accessibilityIdentifier("connection.settings")
+        }
     }
 }
 

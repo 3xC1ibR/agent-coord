@@ -7,7 +7,7 @@ A SwiftUI app containing the existing Mac-served Ribbon Field mobile UI in a per
 1. Install Tailscale on the Mac and iPhone and connect both to the same tailnet.
 2. In Ribbon Field on the Mac, enable HTTPS Remote access and create a fresh pairing link.
 3. In the iOS app’s Connection sheet, paste the complete `https://<mac>.<tailnet>.ts.net/pair#pair=<invitation>` link, name the device, and tap **Pair this device**.
-4. Keep the Mac and its Ribbon Field server available. Use the connection button to check the connection, pair again, or disconnect.
+4. Keep the Mac and its Ribbon Field server available. Open **⋯ → Connection settings** from the overview or an existing conversation to check the connection, pair again, manage notifications, or disconnect. On wide layouts, Connection settings is also in the sidebar. Connection errors offer it directly.
 
 The sheet accepts other valid HTTPS origins as well, including a trusted localhost test fixture. HTTP, credentials in URLs, malformed invitations, and unsafe stored addresses are rejected. TLS is verified by the operating system without overrides. Plain HTTPS links open in the browser by default; copy and paste the invitation into the app. An optional `agentcoord://pair?url=<percent-encoded-complete-HTTPS-pairing-link>` handoff opens the native confirmation sheet; it does not pair automatically. Other `agentcoord` links are not repurposed as mobile commands.
 
@@ -69,7 +69,7 @@ swift mobile/ios/Scripts/GenerateIcon.swift \
 - The same WKWebView stays mounted through normal foreground changes. A lightweight same-origin config fetch checks connectivity without reloading; the web UI retains responsibility for routine EventSource reconnects. Temporary failures keep the current page and draft available.
 - If the server’s CSRF token changes after a restart, its EventSource is permanently closed, or the user re-pairs a loaded page, the app requests an explicit reload with a warning to copy unsent text first. The shared web UI’s automatic 401 reload is intercepted while a page is loaded, allowing native re-pairing first. Confirmed reload retains the current URL/thread but clears unsent text/attachments. Memory-pressure web-process termination cannot retain DOM state; the app explains that limitation and offers recovery.
 
-The small injected adaptation tracks the server EventSource, reads the existing `state.config.token` to detect a restarted backend, and hides the web notification controls. This is intentionally limited to the current bundled web UI; changes to those integration points need lifecycle smoke validation.
+The small injected adaptation tracks the server EventSource, reads the existing `state.config.token` to detect a restarted backend, hides the web notification controls, and adds Connection settings to the existing overview and conversation menus. The app cancels that link before making a network request and presents the native sheet only for a user-activated link from the paired main document. These integration points are limited to the current bundled web UI and need lifecycle smoke validation when changed.
 
 ## Notifications and validation limits
 
