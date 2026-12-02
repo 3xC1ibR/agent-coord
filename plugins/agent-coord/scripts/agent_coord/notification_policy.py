@@ -6,6 +6,9 @@ import json
 from .organization import app_agent_creators
 
 
+AUTOMATIC_ORIGINS = {"schedule", "coordination", "dispatch"}
+
+
 def initialize(db):
     # A side table keeps older running hooks compatible with the new runtime.
     db.execute("""CREATE TABLE IF NOT EXISTS turn_notification_context (
@@ -14,12 +17,64 @@ def initialize(db):
         checkpoint_id INTEGER,
         PRIMARY KEY (thread_id, turn_key)
     )""")
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(turn_notification_context)")}
+    for field in ("silent_requested", "silent_completed", "prior_completion_id",
+                  "prior_checkpoint_id", "prior_checkpoint_current"):
+        if field not in columns:
+            db.execute(f"ALTER TABLE turn_notification_context ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
+
+
+def preserve_response(db, thread, turn_key):
+    """Keep the receipt source of an automatic wake. Consecutive silent turns share one source."""
+    thread_id = thread["thread_id"]
+    previous = db.execute("""SELECT prior_completion_id, prior_checkpoint_id, prior_checkpoint_current
+        FROM turn_notification_context WHERE thread_id=? AND turn_key=? AND silent_completed=1""",
+        (thread_id, thread["turn_key"])).fetchone()
+    if previous is None:
+        completion = db.execute("SELECT id FROM turn_completions WHERE thread_id=? AND turn_key=?",
+                                (thread_id, thread["turn_key"])).fetchone()
+        checkpoint = db.execute("SELECT id, refreshed_at FROM thread_checkpoints WHERE thread_id=? ORDER BY id DESC LIMIT 1",
+                                (thread_id,)).fetchone()
+        current = bool(checkpoint and (completion or not thread["turn_key"])
+                       and checkpoint["refreshed_at"] >= (thread["turn_started_at"] or 0))
+        previous = (completion["id"] if completion else 0, checkpoint["id"] if checkpoint else 0, current)
+    db.execute("""UPDATE turn_notification_context SET prior_completion_id=?, prior_checkpoint_id=?,
+                  prior_checkpoint_current=? WHERE thread_id=? AND turn_key=?""", (*previous, thread_id, turn_key))
+
+
+def prior_responses(db, contexts):
+    """Batch the original response records for silent turns, independently of newer read receipts."""
+    contexts = list(contexts)
+    if not contexts:
+        return {}
+    completions = {r["id"]: dict(r) for r in db.execute("""SELECT c.id, c.status, c.completed_at,
+        n.origin, n.owner_thread_id, n.silent_requested FROM turn_completions c LEFT JOIN turn_notification_context n
+        ON n.thread_id=c.thread_id AND n.turn_key=c.turn_key WHERE c.id IN (SELECT value FROM json_each(?))""",
+        (json.dumps([c["prior_completion_id"] for c in contexts]),))}
+    checkpoints = {r["id"]: dict(r) for r in db.execute("""SELECT id, next_actor, next_action, created_at, phase
+        FROM thread_checkpoints WHERE id IN (SELECT value FROM json_each(?))""",
+        (json.dumps([c["prior_checkpoint_id"] for c in contexts]),))}
+    result = {}
+    for context in contexts:
+        completion = completions.get(context["prior_completion_id"])
+        result[context["thread_id"]] = {
+            "turn_completion": {k: completion[k] for k in ("id", "status", "completed_at")} if completion else None,
+            "checkpoint": checkpoints.get(context["prior_checkpoint_id"]),
+            "checkpoint_stale": not context["prior_checkpoint_current"],
+            "notification_context": {k: completion[k] for k in ("origin", "owner_thread_id", "silent_requested")} if completion else None,
+        }
+    return result
+
+
+def uses_prior_receipts(context, completion):
+    return context and (context["silent_completed"] or not completion and context["origin"] in AUTOMATIC_ORIGINS)
 
 
 def record_context(db, thread_id, turn_id, context):
     db.execute("""INSERT INTO turn_notification_context (thread_id, turn_key, origin, owner_thread_id)
         VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, turn_key) DO UPDATE SET
         origin = CASE WHEN origin = 'user' THEN origin ELSE excluded.origin END,
+        silent_requested = CASE WHEN excluded.origin = 'user' THEN 0 ELSE silent_requested END,
         owner_thread_id = CASE WHEN origin = 'user' THEN owner_thread_id ELSE excluded.owner_thread_id END""",
         (thread_id, turn_id, context["origin"], context.get("owner_thread_id")))
 
@@ -35,6 +90,8 @@ def record_and_snapshot_context(db, thread_id, turn_id, context):
         ON CONFLICT(thread_id, turn_key) DO UPDATE SET
             origin = CASE WHEN turn_notification_context.origin = 'user' THEN turn_notification_context.origin ELSE excluded.origin END,
             owner_thread_id = CASE WHEN turn_notification_context.origin = 'user' THEN turn_notification_context.owner_thread_id ELSE excluded.owner_thread_id END,
+            silent_requested = CASE WHEN excluded.origin = 'user' THEN 0 ELSE silent_requested END,
+            silent_completed = CASE WHEN excluded.origin = 'user' THEN 0 ELSE silent_completed END,
             checkpoint_id = COALESCE(turn_notification_context.checkpoint_id, excluded.checkpoint_id)""",
         (thread_id, turn_id, context["origin"], context.get("owner_thread_id"), thread_id, turn_id, turn_id),
     )
@@ -121,6 +178,13 @@ def decide(thread, *, waiting=False, owners=(), provider_input=None):
     if incident and incident.get("last_user_alert_at") is not None:
         return {"quiet": False, "notify": True, "owner_thread_id": thread["thread_id"], "needs_user": True}
     context = thread.get("notification_context") or {}
+    if context.get("silent_requested"):
+        completion = thread.get("turn_completion") or {}
+        checkpoint = thread.get("checkpoint") if not thread.get("checkpoint_stale") else None
+        if (waiting or completion.get("status") == "completed" and not context.get("silent_completed")
+                or completion.get("status") == "failed" or (thread.get("turn_health") or {}).get("state") == "stalled"
+                or checkpoint and checkpoint["next_actor"] == "user"):
+            return {"quiet": False, "notify": True, "owner_thread_id": thread["thread_id"], "needs_user": True}
     origin = context.get("origin")
     owner = context.get("owner_thread_id")
     legacy_child = origin is None and thread.get("automatic_turn") and thread.get("creation_mode") == "orchestration"

@@ -186,6 +186,12 @@ def _parser() -> argparse.ArgumentParser:
     activity.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
     activity.add_argument("--activity", required=True, choices=sorted(ACTIVITIES))
 
+    turn = subcommands.add_parser("turn", help="Control the current agent turn.")
+    turn_commands = turn.add_subparsers(dest="turn_command", required=True)
+    silent = turn_commands.add_parser("silent", help="Silence clean completion of the current automatic wake.")
+    silent.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
+    silent.add_argument("--turn-key", help="Require this exact active turn, including on retry.")
+
     checkpoint = subcommands.add_parser("checkpoint", help="Save a factual work-thread checkpoint and optional links.")
     checkpoint.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
     checkpoint.add_argument("--json", dest="checkpoint_json", required=True,
@@ -867,6 +873,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         return store.get_session(arguments.session_id)
     if command == "set-activity":
         return store.touch(arguments.session_id, arguments.activity)
+    if command == "turn":
+        return store.threads.request_silent_completion(arguments.session_id, turn_key=arguments.turn_key)
     if command == "checkpoint":
         raw = read_input(100001) if arguments.checkpoint_json == "-" else arguments.checkpoint_json
         if len(raw) > 100000:
@@ -1298,7 +1306,7 @@ def bind_command_caller(arguments):
         arguments.from_session = bind_caller(arguments.from_session)
     owns_session = arguments.command in {
         "register", "set-activity", "checkpoint", "begin-work", "end-work",
-        "unregister", "ack", "subscribe",
+        "unregister", "ack", "subscribe", "turn",
     }
     owns_session |= arguments.command in {"inbox", "message"} and not arguments.peek
     owns_session |= arguments.command == "job" and arguments.job_command in {"start", "cancel"}

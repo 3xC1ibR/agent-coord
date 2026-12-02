@@ -356,7 +356,10 @@ const WorkingSet = (() => {
   const PROVIDERS = {codex: "OpenAI · Codex", claude: "Anthropic · Claude Code", muse: "Meta · Muse Code", kimi: "Moonshot · Kimi Code", antigravity: "Google · Antigravity"};
   // Until the payload carries the user's last message, the latest turn start stands in for it.
   const engagedAt = t => t.last_user_message_at || t.turn_started_at || t.created_at || 0;
-  const arrivedAt = t => t.attention_since || t.turn_completion?.completed_at || t.checkpoint?.created_at || t.updated_at || t.created_at || 0;
+  const arrivedAt = t => {
+    const response = t.prior_response || t;
+    return t.attention_since || response.turn_completion?.completed_at || response.checkpoint?.created_at || t.updated_at || t.created_at || 0;
+  };
   const parentOf = (t, byId) => {
     const id = Object.hasOwn(t, "supervisor_thread_id") ? t.supervisor_thread_id
       : t.creation_mode === "orchestration" ? t.created_by_thread_id : null;
@@ -372,8 +375,8 @@ const WorkingSet = (() => {
     if (t.open_ask) return "question";
     if (t.snooze_due) return "reminder";
     if (t.response_state === "failed" && !running(t)) return "failed";
-    const checkpoint = t.checkpoint;
-    if (!t.checkpoint_stale && checkpoint?.next_actor === "user" && checkpoint.next_action && (checkpoint.id || 0) > (t.handled_checkpoint_id || 0)) return "needs-you";
+    const response = t.prior_response || t, checkpoint = response.checkpoint;
+    if (!response.checkpoint_stale && checkpoint?.next_actor === "user" && checkpoint.next_action && (checkpoint.id || 0) > (t.handled_checkpoint_id || 0)) return "needs-you";
     return null;
   }
   // A live approval or open question resolves only by answering, never by Dismiss or Mark read.
@@ -389,7 +392,13 @@ const WorkingSet = (() => {
   // failure, a stall, or a provider permission approval. A supervised agent's
   // questions and checkpoint requests go to its supervisor; only a thread with
   // no supervisor (including a quiet one) raises those to the user itself.
-  const escalates = t => t.status === "stalled" || ["approval", "failed"].includes(requestOf(t));
+  function escalates(t) {
+    const request = requestOf(t);
+    if (t.status === "stalled" || ["approval", "failed"].includes(request)) return true;
+    const context = t.prior_response?.notification_context || t.notification_context;
+    return Boolean((context?.silent_requested || t.notification_context?.silent_requested) && t.needs_attention &&
+      (request === "question" || request === "needs-you"));
+  }
   function unreadNow(t, request, now) {
     // Unread replies and agent requests leave Attention once read, or after a day.
     const unread = request === "needs-you" ? t.unread || t.unread_result : !request && t.unread_result;

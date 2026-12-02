@@ -425,7 +425,7 @@ class AttentionClassifier:
                 if not self.config:
                     return
             completion = thread["turn_completion"]
-            if (not completion or completion["status"] != "completed" or not thread["unhandled_response"]
+            if (thread.get("prior_response") or not completion or completion["status"] != "completed" or not thread["unhandled_response"]
                     or thread["response_state"] == "working"):
                 continue
             token = self.store.threads.attention.claim(thread)

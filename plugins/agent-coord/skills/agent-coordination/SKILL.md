@@ -46,6 +46,13 @@ work. Resolution arrives in the owner's inbox. [Asks and resolution](references/
 
 ## Durable work and agents
 
+On a scheduled prompt or automatic message turn with nothing to bring to the
+user, run `agent-coord turn silent` in your tool shell before finishing.
+Continue to send any required coordination reply. The request covers this
+turn's clean completion. Failures, stalls and requests for user input surface.
+A direct human follow-up takes precedence. For a deferred call or retry, pass
+`--turn-key KEY` from the original receipt.
+
 Runtime completion and attention updates are automatic. Use `update_checkpoint`
 when publishing a durable decision, link, blocker or handoff. The CLI fallback
 is `agent-coord checkpoint --json '<object>'`. The first checkpoint requires

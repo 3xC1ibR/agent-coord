@@ -519,6 +519,17 @@ test("list placement keeps requests, drains read replies, and leaves agent repli
   assert.equal(WorkingSet.requestOf(threads.find(t => t.thread_id === "stale") || listThread("stale", {checkpoint_stale: true,
     checkpoint: {id: 9, next_actor: "user", next_action: "Old"}})), null);
 });
+test("a silent completion retains an older unread reply's age and escalates required agent input", () => {
+  const old = listThread("old", {turn_completion: {completed_at: NOW}, unread_result: true,
+    prior_response: {turn_completion: {completed_at: NOW - 90000}}});
+  const blocked = listThread("child", {creation_mode: "orchestration", created_by_thread_id: "parent",
+    needs_attention: true, open_ask: {id: 8}, notification_context: {silent_requested: 1}});
+  const {sections} = WorkingSet.listSections([listThread("parent"), old, blocked], {now: NOW});
+  assert.deepEqual(sections.attention.map(t => t.thread_id), ["child"]);
+  assert.ok(sections.idle.some(t => t.thread_id === "old"));
+  assert.equal(WorkingSet.escalates({...blocked, open_ask: null, checkpoint_stale: true, prior_response: {
+    checkpoint: {id: 4, next_actor: "user", next_action: "Choose a target."}, checkpoint_stale: false}}), true);
+});
 test("an orchestrator works while its agents run, but its own unread reply still reaches Attention", () => {
   const agent = listThread("agent", {creation_mode: "orchestration", created_by_thread_id: "lead", status: "running", response_state: "working"});
   const quiet = WorkingSet.listSections([listThread("lead"), agent], {now: NOW, workspace: "/work"});

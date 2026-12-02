@@ -1589,13 +1589,24 @@ permission only when you enable them. Keep a UI tab open; it can be in the
 background. Click an alert to open its thread. Turn failures also produce an
 alert; manually interrupted turns do not.
 
+An agent handling a scheduled prompt or automatic message can run
+`agent-coord turn silent [--turn-key KEY] [--session-id ID]` before finishing.
+The CLI binds the request to the caller's active automatic turn and returns
+its key. Pass that key on retry. A clean completion stays in history and
+still satisfies turn subscriptions. Send any required reply separately. It leaves earlier
+unread and unhandled responses available for the user. A human steer cancels
+the request. Failed turns, stalls, provider approvals, blocking asks and
+checkpoints that require the user retain their attention paths.
+
 Orchestration results are quiet: internal agent turns, successful child results,
 and an orchestrator waiting for its agents do not produce alerts or routine
 Attention entries. The orchestrator's delivered result, dispatched conversations,
 and direct user follow-ups retain normal visibility. For an agent with a
 supervisor, its automatic work reaches the user only when it fails, stalls, or
 needs provider input such as a permission approval. Its questions, blocking asks
-and checkpoints naming the user go to its supervisor, which can restate them.
+and checkpoints naming the user normally go to its supervisor, which can restate
+them. When the agent explicitly requests silent completion, a blocking ask or
+user checkpoint still reaches the user.
 An escalation is its own Attention item and alert, titled "<agent> · App agent of
 <supervisor>". It is never folded into the parent. Failures also notify the
 supervisor. A conversation without a supervisor still surfaces a concrete user

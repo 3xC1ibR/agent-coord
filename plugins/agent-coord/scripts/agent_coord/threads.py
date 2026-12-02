@@ -135,9 +135,9 @@ class ThreadStore:
                     UNIQUE(thread_id, snoozed_until)
                 );
             """)
-            notification_policy.initialize(db)
             # Serialize upgrades across independently running terminal hooks.
             db.execute("BEGIN IMMEDIATE")
+            notification_policy.initialize(db)
             from .stall_notifications import initialize as initialize_stalls
             initialize_stalls(db)
             checkpoint_columns = {row["name"] for row in db.execute("PRAGMA table_info(thread_checkpoints)")}
@@ -322,8 +322,15 @@ class ThreadStore:
                                    WHERE thread_id = ? AND turn_key = ?""",
                                 (row["thread_id"], row["turn_key"])).fetchone()
         result["turn_completion"] = dict(completion) if completion else None
-        result["response_classification"] = (inventory.classification(result) if inventory is not None
-                                              else self.attention.read(db, result))
+        prior_response = None
+        if notification_policy.uses_prior_receipts(context, completion):
+            sources = inventory.prior_responses if inventory is not None else notification_policy.prior_responses(db, [context])
+            prior_response = sources[row["thread_id"]]
+        response = result
+        if prior_response is not None and context["silent_completed"]:
+            response = result["prior_response"] = prior_response
+        result["response_classification"] = (inventory.classification(response) if inventory is not None
+                                              else self.attention.read(db, response))
         # Completing a reply does not advance an investigation to delivery. Keep
         # its last real activity, including checkpoints written by older clients.
         phase = latest["phase"] if latest else "new"
@@ -343,16 +350,20 @@ class ThreadStore:
             elif choice != "done" and latest["author"] != "user" and prior not in {"implementation", "validation", "deployment"}:
                 phase = prior
         result["work_phase"] = "investigation" if phase == "discussion" else phase
+        receipt = prior_response or result
+        completion = receipt["turn_completion"]
+        latest = receipt["checkpoint"]
         result["unread_result"] = bool(completion and completion["status"] != "interrupted"
                                        and completion["id"] > row["seen_completion_id"])
         result["unread"] = bool(result["unread_result"] or (latest and latest["id"] > row["seen_checkpoint_id"]))
-        result["unhandled_response"] = bool(
-            (completion and completion["status"] != "interrupted" and completion["id"] > row["handled_completion_id"])
-            # A changed checkpoint after completion is a new result too. An
-            # unchanged heartbeat keeps its ID and does not revive attention.
-            # Legacy threads may have a saved result without turn receipts.
-            or (latest and not result["checkpoint_stale"] and latest["id"] > row["handled_checkpoint_id"]
-                and (not row["turn_key"] or completion and completion["status"] != "interrupted")))
+        # A changed checkpoint after completion is a new result too. Legacy
+        # threads can have a saved result without a completion record.
+        reportable = completion["status"] != "interrupted" if completion else prior_response is not None or not row["turn_key"]
+        result["unhandled_response"] = bool(reportable and (
+            completion and completion["id"] > row["handled_completion_id"] or
+            latest and not receipt["checkpoint_stale"] and latest["id"] > row["handled_checkpoint_id"]))
+        if prior_response is not None and not context["silent_completed"] and result["checkpoint"]:
+            result["unread"] |= result["checkpoint"]["id"] > row["seen_checkpoint_id"]
         if inventory is not None and inventory.link_counts is not None:
             result["link_count"] = inventory.link_counts.get(row["thread_id"], 0)
         else:
@@ -631,6 +642,16 @@ class ThreadStore:
         ).fetchone()
         cp_stale = bool(latest_cp and row["turn_started_at"] and latest_cp["refreshed_at"] < row["turn_started_at"])
         active_cp = latest_cp if (latest_cp and not cp_stale) else None
+        # A silent check-in cannot make the earlier failure or review eligible
+        # for automatic dismissal when the user opens the conversation.
+        context = db.execute("""SELECT * FROM turn_notification_context
+            WHERE thread_id=? AND turn_key=? AND silent_completed=1""", (thread_id, row["turn_key"])).fetchone()
+        if context:
+            response = notification_policy.prior_responses(db, [context])[thread_id]
+            current_completion = latest_completion = response["turn_completion"]
+            if current_completion and current_completion["status"] == "failed":
+                return False
+            active_cp = None if response["checkpoint_stale"] else response["checkpoint"]
         if active_cp is not None and active_cp["next_actor"] == "user" and bool(active_cp["next_action"].strip()):
             return False
         comp_for_class = current_completion or latest_completion
@@ -699,9 +720,18 @@ class ThreadStore:
 
     def remember_notification_context(self, session_id: str, turn_id: str, context: dict, *, connection=None) -> None:
         with (nullcontext(connection) if connection is not None else self.store._connection()) as db:
+            if context["origin"] == "user":
+                # A hosted start can arrive between the RPC response and the commit of its
+                # origin. Only a confirmed human prompt may acknowledge preceding records.
+                pending = db.execute("""SELECT prior_checkpoint_id, prior_completion_id FROM turn_notification_context
+                    WHERE thread_id=? AND turn_key=? AND origin='pending'""", (session_id, turn_id)).fetchone()
+                if pending:
+                    self._mark_seen(db, session_id, *pending)
+                    self._mark_receipts(db, session_id, *pending, kind="handled")
             notification_policy.record_and_snapshot_context(db, session_id, turn_id, context)
 
-    def start_turn(self, session_id: str, *, prompt=None, turn_id=None, notification_context=None, occurred_at=None) -> None:
+    def start_turn(self, session_id: str, *, prompt=None, turn_id=None, notification_context=None,
+                   occurred_at=None, hosted=False) -> None:
         from .thread_control import cancel_pending
         self._ensure_record(session_id)
         with self.store._connection() as db:
@@ -720,8 +750,16 @@ class ThreadStore:
                 return
             from .stall_notifications import clear_in_transaction
             clear_in_transaction(db, session_id, row["turn_id"], now=self.store.clock(), reason="new_turn")
-            self._mark_seen(db, session_id)
-            self._mark_receipts(db, session_id, kind="handled")
+            context = db.execute("SELECT origin FROM turn_notification_context WHERE thread_id=? AND turn_key=?",
+                                 (session_id, turn_id)).fetchone() if turn_id else None
+            if hosted and turn_id and not context:
+                notification_policy.record_context(db, session_id, turn_id, {"origin": "pending"})
+                notification_policy.preserve_response(db, row, turn_id)
+            elif context and context["origin"] in notification_policy.AUTOMATIC_ORIGINS:
+                notification_policy.preserve_response(db, row, turn_id)
+            else:
+                self._mark_seen(db, session_id)
+                self._mark_receipts(db, session_id, kind="handled")
             now = self.store.clock() if occurred_at is None else occurred_at
             cancel_pending(db, session_id, now)
             request = row["original_request"]
@@ -760,6 +798,24 @@ class ThreadStore:
                 return False
             return db.execute("SELECT 1 FROM browser_sessions WHERE thread_id = ?", (session_id,)).fetchone() is not None
 
+    def request_silent_completion(self, session_id, *, turn_key=None):
+        """Bind an agent's request to the current automatic turn under the lifecycle writer lock."""
+        with self.store.database_operation("turn.silent", priority="foreground"), self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("""SELECT t.turn_key, n.origin FROM work_threads t
+                JOIN sessions s ON s.session_id=t.thread_id
+                LEFT JOIN turn_notification_context n ON n.thread_id=t.thread_id AND n.turn_key=t.turn_key
+                WHERE t.thread_id=? AND s.turn_active=1 AND s.ended_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM turn_completions c WHERE c.thread_id=t.thread_id AND c.turn_key=t.turn_key)""",
+                (session_id,)).fetchone()
+            if not current or not current["turn_key"] or turn_key is not None and current["turn_key"] != turn_key:
+                raise CoordinationError("The requested turn is no longer active.")
+            if current["origin"] not in notification_policy.AUTOMATIC_ORIGINS:
+                raise CoordinationError("Silent completion requires an active scheduled prompt or automatic message turn.")
+            db.execute("UPDATE turn_notification_context SET silent_requested=1 WHERE thread_id=? AND turn_key=? AND silent_requested=0",
+                       (session_id, current["turn_key"]))
+            return {"thread_id": session_id, "turn_key": current["turn_key"], "silent_requested": True}
+
     def request_stop(self, session_id: str, turn_id: str) -> None:
         """Save user intent before interrupting native execution, scoped to one turn.
 
@@ -796,9 +852,19 @@ class ThreadStore:
                 self._record_turn_activity(db, "turn_ended", session_id, turn["turn_key"],
                                            turn_id=turn["turn_id"], started_at=turn["turn_started_at"],
                                            occurred_at=now, status=status)
-                db.execute("""UPDATE turn_notification_context SET checkpoint_id = (
+                context = db.execute("""UPDATE turn_notification_context SET checkpoint_id = (
                     SELECT id FROM thread_checkpoints WHERE thread_id = ? AND turn_id IS ? ORDER BY id DESC LIMIT 1)
-                    WHERE thread_id = ? AND turn_key = ?""", (session_id, turn["turn_id"], session_id, turn["turn_key"]))
+                    WHERE thread_id = ? AND turn_key = ? RETURNING checkpoint_id, silent_requested""",
+                    (session_id, turn["turn_id"], session_id, turn["turn_key"])).fetchone()
+                if status == "completed" and context and context["silent_requested"]:
+                    # Snapshot the disposition with the completion so later turns and resolved asks
+                    # cannot change which receipt a delayed notification poll observes.
+                    from .asks import AskStore
+                    user_step = db.execute("SELECT 1 FROM thread_checkpoints WHERE id=? AND next_actor='user'",
+                                           (context["checkpoint_id"],)).fetchone()
+                    if not user_step and not AskStore.open_blocking(db, [session_id]):
+                        db.execute("UPDATE turn_notification_context SET silent_completed=1 WHERE thread_id=? AND turn_key=?",
+                                   (session_id, turn["turn_key"]))
                 db.execute("UPDATE work_threads SET updated_at = ? WHERE thread_id = ?", (now, session_id))
 
     def completion_cursor(self) -> int:
@@ -822,7 +888,10 @@ class ThreadStore:
     def claim_notification(self, completion_id: int) -> bool:
         """Only one open UI tab may deliver a given desktop notification."""
         with self.store._connection() as db:
-            return db.execute("UPDATE turn_completions SET notified_at = ? WHERE id = ? AND notified_at IS NULL AND status != 'interrupted'",
+            return db.execute("""UPDATE turn_completions AS c SET notified_at = ?
+                              WHERE id = ? AND notified_at IS NULL AND status != 'interrupted' AND NOT EXISTS (
+                                  SELECT 1 FROM turn_notification_context n WHERE n.thread_id=c.thread_id
+                                  AND n.turn_key=c.turn_key AND n.silent_completed=1)""",
                               (self.store.clock(), completion_id)).rowcount == 1
 
     def capture_request(self, session_id: str, prompt: str, *, connection=None) -> None:
@@ -890,8 +959,10 @@ class ThreadStore:
             if latest and tuple(latest[key] for key in ("phase", "summary", "next_action", "next_actor", "context_lifecycle_json", "context_lifecycle_turn_key")) == content and latest["turn_id"] == turn_id and latest["author"] == author:
                 db.execute("UPDATE thread_checkpoints SET refreshed_at = ? WHERE id = ?", (now, latest["id"]))
             else:
-                db.execute("INSERT INTO thread_checkpoints (thread_id, phase, summary, next_action, next_actor, context_lifecycle_json, context_lifecycle_turn_key, session_id, turn_id, author, created_at, refreshed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                inserted = db.execute("INSERT INTO thread_checkpoints (thread_id, phase, summary, next_action, next_actor, context_lifecycle_json, context_lifecycle_turn_key, session_id, turn_id, author, created_at, refreshed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (session_id, *content, session_id, turn_id, author, now, now))
+                db.execute("""UPDATE turn_notification_context SET prior_checkpoint_id=?, prior_checkpoint_current=1
+                    WHERE thread_id=? AND turn_key=? AND silent_completed=1""", (inserted.lastrowid, session_id, current["turn_key"]))
             for link in normalized:
                 self._save_link(db, session_id, link)
             if title is not None and (author == "user" or current["title_source"] == "auto"):

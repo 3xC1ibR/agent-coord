@@ -36,7 +36,7 @@ from .transcript_store import migrate_if_needed
 from .browser_persistence import BrowserPersistence
 from .thread_usage import codex_totals
 from .app_agent_failures import notify_agent_failure
-from .message_delivery import MessageDelivery, label_automatic_prompt
+from .message_delivery import MessageDelivery, SCHEDULED_PROMPT_LABEL, label_automatic_prompt
 from .browser_wake import BrowserInboxWake
 from .message_timeline import message_timeline
 from .timeline_clock import preserve_timing, restore_timing, set_time, seconds
@@ -1157,7 +1157,7 @@ class BrowserSessions:
                 for item in params["turn"].get("items", []) if item.get("type") == "userMessage"), None)
             self.store.threads.start_turn(thread_id, prompt=prompt, turn_id=params["turn"]["id"],
                                          notification_context=params.get("notification_context"),
-                                         occurred_at=params.get("turn_observed_at"))
+                                         occurred_at=params.get("turn_observed_at"), hosted=True)
             if not self._touch_turn(thread_id, params["turn"]["id"], active=True):
                 return
             with self.store._connection() as db:
@@ -1565,12 +1565,17 @@ class BrowserSessions:
             context = db.execute("SELECT * FROM turn_notification_context WHERE thread_id = ? AND turn_key = ?",
                                  (row["thread_id"], row["turn_key"])).fetchone() if row else None
             checkpoint = db.execute("SELECT * FROM thread_checkpoints WHERE id = ?", (context["checkpoint_id"],)).fetchone() if context else None
+            if context and context["silent_completed"]:
+                return False
             owners = notification_policy.available_owners(db, self.store)
             automatic = bool(row and db.execute("SELECT 1 FROM messages WHERE recipient_session_id = ? AND wake_turn_id = ? LIMIT 1",
                                                 (row["thread_id"], row["turn_key"])).fetchone())
         if row is None:
             raise CoordinationError("Turn completion not found.")
         thread = self.work_thread(row["thread_id"], history=False)
+        if context and context["silent_requested"] and row["status"] in {"failed", "completed"}:
+            # A requested completion that was not silent had a failure or a persisted user need.
+            return thread["attention"] != "archived" and not thread["snoozed"]
         review_notification = self.reviews.notification(row)
         if review_notification is not None:
             return review_notification and thread["attention"] != "archived" and not thread["snoozed"]
@@ -1670,10 +1675,10 @@ class BrowserSessions:
         # An app agent's question is for its supervisor, not the user.
         supervised = self.app_agent_supervisors(ask["session_id"] for ask in asks)
         for ask in asks:
-            if ask["session_id"] in supervised:
-                continue
             try:
                 thread = self.store.threads.get(ask["session_id"], history=False)
+                if ask["session_id"] in supervised and not (thread.get("notification_context") or {}).get("silent_requested"):
+                    continue
             except CoordinationError:
                 continue
             if thread["attention"] != "archived" and not thread["snoozed"] and self.allows_thread(ask["session_id"], cwd=thread["cwd"], project_cwd=thread.get("project_cwd")):
@@ -1697,7 +1702,8 @@ class BrowserSessions:
                 thread = self.store.threads.get(ask["session_id"], history=False)
             except (ValueError, CoordinationError):
                 return False
-            if thread["attention"] == "archived" or thread["snoozed"] or self.app_agent_supervisors([ask["session_id"]]):
+            if (thread["attention"] == "archived" or thread["snoozed"] or
+                    self.app_agent_supervisors([ask["session_id"]]) and not (thread.get("notification_context") or {}).get("silent_requested")):
                 return False
             return self.store.asks.claim_notification(ask["id"])
         with self.lock:
@@ -1895,8 +1901,9 @@ class BrowserSessions:
         thread["status"] = ("needs input" if waiting else "running" if running
                             else "idle" if loaded else "saved" if session["presence"] == "offline"
                             else session["presence"])
-        checkpoint = thread["checkpoint"] if not thread["checkpoint_stale"] else None
-        completion = thread["turn_completion"]
+        response = thread.get("prior_response", thread)
+        checkpoint = response["checkpoint"] if not response["checkpoint_stale"] else None
+        completion = response["turn_completion"]
         classification = thread["response_classification"]
         handoff = classification["choice"] if classification and classification["status"] == "classified" else None
         checkpoint_input = bool(checkpoint and checkpoint["next_actor"] == "user" and checkpoint["next_action"])
@@ -1982,7 +1989,8 @@ class BrowserSessions:
                           can_handle_response=thread["status"] != "needs input")
         thread.update(wake_fields(wake_pause))
         thread["turn_health"] = health
-        policy = notification_policy.decide(thread, waiting=bool(waiting) or blocked_on_ask or blocked_wake, owners=owners,
+        policy_thread = {**thread, **response, "automatic_turn": False} if response is not thread else thread
+        policy = notification_policy.decide(policy_thread, waiting=bool(waiting) or blocked_on_ask or blocked_wake, owners=owners,
                                             provider_input=bool(waiting))
         if health and health["state"] == "stalled" and not waiting:
             thread.update(status="stalled", response_state="action", needs_attention=thread["attention"] != "archived",
@@ -3586,8 +3594,12 @@ class BrowserSessions:
                 params["serviceTier"] = record["service_tier"]
             params.update(self._permission_options(record, turn=True))
             try:
-                context = (notification_policy.automatic_context(self.store, thread_id) if automatic or recovery else
-                           {"origin": "user", "owner_thread_id": thread_id})
+                if provenance_label == SCHEDULED_PROMPT_LABEL:
+                    context = {"origin": "schedule", "owner_thread_id": thread_id}
+                elif automatic or recovery:
+                    context = notification_policy.automatic_context(self.store, thread_id)
+                else:
+                    context = {"origin": "user", "owner_thread_id": thread_id}
                 with self.lock:
                     self.starting_notification_context[thread_id] = context
                 with self.navigation.sending(thread_id, source_window):

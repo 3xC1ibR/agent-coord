@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from .attention import AttentionStore, MODEL, POLICY_VERSION
 from .organization import OrganizationStore, app_agent_creators
-from .notification_policy import available_owners
+from .notification_policy import available_owners, prior_responses, uses_prior_receipts
 
 
 # Paused inbox wakes, with whether an undelivered request is actually waiting.
@@ -107,6 +107,8 @@ class ThreadInventory:
             CROSS JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
             WHERE (t.attention = 'archived') = ?
         """, self.params)}
+        self.prior_responses = prior_responses(db, (context for thread_id, context in self.notification_contexts.items()
+                                                   if uses_prior_receipts(context, self.completions.get(thread_id))))
         self.link_counts = None
         if cards_only:
             self.link_counts = dict(db.execute("SELECT thread_id, COUNT(*) FROM thread_links WHERE thread_id IN ("
@@ -120,6 +122,11 @@ class ThreadInventory:
                     key=lambda link: link["id"]):
                 self.links[link["thread_id"]].append(link)
         self.classifications = {}
+        if self.prior_responses:
+            completion_ids = [p["turn_completion"]["id"] for p in self.prior_responses.values() if p["turn_completion"]]
+            for row in db.execute("""SELECT * FROM response_classification_cache WHERE model=? AND policy_version=?
+                    AND completion_id IN (SELECT value FROM json_each(?))""", (MODEL, POLICY_VERSION, json.dumps(completion_ids))):
+                self.classifications[(row["completion_id"], row["checkpoint_id"], row["model"], row["policy_version"])] = row
         for row in db.execute("""
             SELECT r.* FROM work_threads t
             CROSS JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
