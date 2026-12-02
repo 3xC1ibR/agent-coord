@@ -12,14 +12,56 @@ final class OpenUISmoke: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var submittedNote: String?
     private var portfolioRows: [Int] = []
     private var portfolioValidated = false
+    private var contrast: [String: Any]?
     private let startedAt = Date()
-    private let portfolio = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "portfolio"
+    private let mode = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "form"
+    private var portfolio: Bool { mode == "portfolio" }
+    // WCAG 2.x AA minimum for body text.
+    private let minimumContrast = 4.5
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(self, name: "openuiSmoke")
-        let driver = portfolio ? """
+        let contrastDriver = """
+          // Composite each text element's background chain and text color on a
+          // canvas so the browser resolves oklch and alpha exactly, then apply
+          // the WCAG relative-luminance contrast ratio.
+          const timer = setInterval(() => {
+            const root = document.getElementById('root');
+            if (!root || !document.documentElement.dataset.theme || !root.querySelector('button')) return;
+            clearInterval(timer);
+            setTimeout(() => {
+              const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+              const context = canvas.getContext('2d', {willReadFrequently: true});
+              const paint = colors => {
+                context.clearRect(0, 0, 1, 1);
+                for (const color of colors) { context.fillStyle = 'rgba(0,0,0,0)'; context.fillStyle = color; context.fillRect(0, 0, 1, 1); }
+                return [...context.getImageData(0, 0, 1, 1).data];
+              };
+              const luminance = rgb => {
+                const [r, g, b] = rgb.slice(0, 3).map(value => { const c = value / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+              };
+              const samples = [];
+              for (const element of root.querySelectorAll('*')) {
+                const text = [...element.childNodes].filter(node => node.nodeType === 3 && node.textContent.trim()).map(node => node.textContent.trim()).join(' ');
+                const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+                if (!text || !box.width || !box.height || style.visibility !== 'visible') continue;
+                const chain = [];
+                for (let node = element; node; node = node.parentElement) chain.unshift(getComputedStyle(node).backgroundColor);
+                const [high, low] = [luminance(paint(chain)), luminance(paint([...chain, style.color]))].sort((a, b) => b - a);
+                samples.push({text: text.slice(0, 60), ratio: Math.round((high + 0.05) / (low + 0.05) * 100) / 100});
+              }
+              samples.sort((a, b) => a.ratio - b.ratio);
+              window.webkit.messageHandlers.openuiSmoke.postMessage({kind:'contrast',
+                theme: document.documentElement.dataset.theme,
+                surface_opaque: paint([getComputedStyle(document.documentElement).backgroundColor])[3] === 255,
+                samples: samples.length, minimum: samples.length ? samples[0].ratio : 0, lowest: samples.slice(0, 5)});
+            }, 300);
+          }, 100);
+        """
+        let driver = mode == "contrast" ? contrastDriver : portfolio ? """
           let checking = false;
           const verify = (condition, message) => {
             if (!condition) window.webkit.messageHandlers.openuiSmoke.postMessage({kind:'failure', message});
@@ -96,6 +138,15 @@ final class OpenUISmoke: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if kind == "csp" { violations.append(body) }
         if kind == "failure" { finish(error: body["message"] as? String ?? "Portfolio content check failed.") }
         if kind == "isolation" { isolated = body["isolated"] as? Bool == true }
+        if kind == "contrast" {
+            contrast = body.filter { $0.key != "kind" }
+            let minimum = body["minimum"] as? Double ?? 0
+            let samples = body["samples"] as? Int ?? 0
+            let opaque = body["surface_opaque"] as? Bool == true
+            let assetsLoaded = violations.allSatisfy { ($0 as? [String: Any])?["blocked"] as? String == "eval" }
+            finish(error: isolated && assetsLoaded && opaque && samples > 0 && minimum >= minimumContrast
+                   ? nil : "OpenUI text contrast \(minimum):1 is below \(minimumContrast):1, the frame surface is not opaque, or isolation failed.")
+        }
         if kind == "portfolio" {
             portfolioValidated = body["valid"] as? Bool == true
             portfolioRows = body["rows"] as? [Int] ?? []
@@ -122,9 +173,10 @@ final class OpenUISmoke: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         guard !finished else { return }
         finished = true
         let report: [String: Any] = ["error": error as Any? ?? NSNull(), "isolated": isolated,
-                                      "csp_violations": violations, "action_round_trip": error == nil,
-                                      "form_round_trip": !portfolio && error == nil,
+                                      "csp_violations": violations, "action_round_trip": mode != "contrast" && error == nil,
+                                      "form_round_trip": mode == "form" && error == nil,
                                       "portfolio_rows": portfolioRows,
+                                      "contrast": contrast as Any? ?? NSNull(),
                                       "duration_ms": Date().timeIntervalSince(startedAt) * 1000,
                                       "submitted_note": submittedNote as Any? ?? NSNull()]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),

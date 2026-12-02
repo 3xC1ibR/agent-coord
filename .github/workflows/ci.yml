@@ -68,6 +68,8 @@ jobs:
         run: |
           python3 desktop/macos/openui_smoke.py
           python3 desktop/macos/openui_smoke.py --portfolio
+          python3 desktop/macos/openui_smoke.py --contrast --theme dark
+          python3 desktop/macos/openui_smoke.py --contrast --theme light
       - name: Run Python tests
         run: python3 -W error::ResourceWarning scripts/run_tests.py --report build/test-report.json
       - name: Verify database latency and writer admission

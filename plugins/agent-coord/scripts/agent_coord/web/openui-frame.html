@@ -4,10 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/vendor/openui/openui-styles.css">
   <style>
-    html { color-scheme: light; background: transparent; }
-    html[data-theme="dark"] { color-scheme: dark; }
+    /* The frame paints its own surface. RF paper and OpenUI ink both follow the
+       data-theme set from the conversation, so text keeps its contrast whatever
+       the embedding page or the system appearance would supply. */
+    :root { color-scheme: light; background: var(--paper); color: var(--openui-text-neutral-primary); }
+    :root[data-theme="dark"] { color-scheme: dark; }
     body { margin: 0; padding: var(--space-2); overflow-wrap: anywhere; font-family: var(--font-sans); }
     #root { min-width: 0; }
     body[aria-disabled="true"] #root { pointer-events: none; }

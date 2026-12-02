@@ -25,8 +25,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scripts", type=Path, default=ROOT / "plugins/agent-coord/scripts",
                         help="Backend scripts to test, including an installed plugin's scripts directory.")
-    parser.add_argument("--portfolio", action="store_true",
-                        help="Check the saved portfolio regression, all tabs, and its action round trip.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--portfolio", action="store_true",
+                      help="Check the saved portfolio regression, all tabs, and its action round trip.")
+    mode.add_argument("--contrast", action="store_true",
+                      help="Check that every visible text element meets WCAG AA contrast on its composited surface.")
+    parser.add_argument("--theme", choices=("dark", "light"), default="dark",
+                        help="Conversation theme passed to the renderer.")
     parser.add_argument("--screenshot", type=Path, help="Save the native WebKit result as a PNG.")
     args = parser.parse_args()
     if sys.platform != "darwin":
@@ -38,7 +43,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="openui-webkit-") as directory:
         temporary = Path(directory)
         base_handler = _handler(CoordinationStore(temporary / "state.sqlite3"), None, None)
-        source = (ROOT / "tests/fixtures/openui/portfolio.openui").read_text() if args.portfolio else SOURCE
+        fixture = "portfolio" if args.portfolio else "contrast" if args.contrast else None
+        source = (ROOT / f"tests/fixtures/openui/{fixture}.openui").read_text() if fixture else SOURCE
         page = ('''<!doctype html><html><head><meta charset="utf-8">
 <script src="/markdown.js"></script><script src="/openui.js"></script>
 <link rel="stylesheet" href="/openui.css"></head><body><main id="timeline"></main><pre id="received"></pre>
@@ -51,14 +57,14 @@ article.dataset.openuiStreaming = 'false';
 article.innerHTML = messageMarkdown.render('```openui\\n' + source + '\\n```');
 const fragment = document.createDocumentFragment(); fragment.append(article);
 OpenUIThread.commit(document.getElementById('timeline'), fragment, {
-  thread:'native-smoke', theme:'dark', disabled:false,
+  thread:'native-smoke', theme:THEME, disabled:false,
   onAction: async text => {
     const event = JSON.parse(text.slice(text.indexOf('\\n') + 1));
     document.getElementById('received').textContent = JSON.stringify(event);
     window.webkit.messageHandlers.openuiSmoke.postMessage({kind:'result', event});
   }
 });
-</script></body></html>'''.replace("SOURCE", json.dumps(source))).encode()
+</script></body></html>'''.replace("THEME", json.dumps(args.theme)).replace("SOURCE", json.dumps(source))).encode()
 
         class Handler(base_handler):
             def do_GET(self):
@@ -75,7 +81,7 @@ OpenUIThread.commit(document.getElementById('timeline'), fragment, {
         worker.start()
         try:
             command = [str(binary), f"http://127.0.0.1:{server.server_port}/openui-smoke",
-                       "portfolio" if args.portfolio else "form"]
+                       fixture or "form"]
             if args.screenshot:
                 args.screenshot.parent.mkdir(parents=True, exist_ok=True)
                 command.append(str(args.screenshot.resolve()))
@@ -84,7 +90,13 @@ OpenUIThread.commit(document.getElementById('timeline'), fragment, {
             print(result.stdout.strip())
             if result.returncode:
                 print(result.stderr[-4000:], file=sys.stderr)
-            return result.returncode
+                return result.returncode
+            if args.contrast:
+                rendered = json.loads(result.stdout.strip().splitlines()[-1]).get("contrast") or {}
+                if rendered.get("theme") != args.theme:
+                    print(f"OpenUI rendered theme {rendered.get('theme')!r}, expected {args.theme!r}.", file=sys.stderr)
+                    return 1
+            return 0
         finally:
             server.shutdown()
             server.server_close()

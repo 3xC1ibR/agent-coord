@@ -292,3 +292,22 @@ test("frameUrl resolves a permanent loopback URL and detach/restore preserve int
     globalThis.MessageChannel = OriginalChannel;
   }
 });
+
+test("the OpenUI frame paints a theme-paired surface that outranks the app root tokens", () => {
+  // Regression: tokens.css sets `:root { background: var(--paper) }` with light
+  // values. Without the dark overrides and an equally specific frame rule, a
+  // dark conversation rendered OpenUI's light ink on light paper (1.03:1).
+  const html = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/openui-frame.html"), "utf8");
+  const sheets = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(match => match[1]);
+  assert.deepEqual(sheets, ["/tokens.css", "/theme.css", "/vendor/openui/openui-styles.css"]);
+  const style = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+  assert.match(style, /:root \{[^}]*background: var\(--paper\);[^}]*color: var\(--openui-text-neutral-primary\);/);
+  assert.match(style, /:root\[data-theme="dark"\] \{ color-scheme: dark; \}/);
+  assert.doesNotMatch(style, /background: transparent/);
+  const theme = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/theme.css"), "utf8");
+  assert.match(theme, /:root\[data-theme="dark"\] \{[^}]*--paper: #/);
+  // The frame sets both attributes from the conversation theme it receives.
+  const frame = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/openui-frame.js"), "utf8");
+  assert.match(frame, /documentElement\.dataset\.theme = config\.theme/);
+  assert.match(frame, /documentElement\.dataset\.openuiTheme = config\.theme/);
+});

@@ -60,6 +60,14 @@ to check a refreshed installed plugin's scripts directory.
 
 Add `--portfolio` to replay the saved portfolio regression. It checks all
 three tabs, all 13 candidates across pagination, and the original action
-payload. Both scenarios run in macOS CI. `--screenshot path.png` retains a
-native screenshot for visual review. The same portfolio check must fail
-against the affected installed payload and pass against the signed candidate.
+payload. `--screenshot path.png` retains a native screenshot for visual
+review. The same portfolio check must fail against the affected installed
+payload and pass against the signed candidate.
+
+Add `--contrast --theme dark` or `--contrast --theme light` to check theme
+legibility. The frame paints its own opaque surface from RF's `--paper` and
+OpenUI's ink tokens, both selected by the conversation theme, so the result
+does not depend on the embedding page or the system appearance. The check
+composites every visible text element's background chain and text color in
+WebKit and requires WCAG AA contrast (4.5:1) and an opaque frame surface.
+All four scenarios run in macOS CI.
