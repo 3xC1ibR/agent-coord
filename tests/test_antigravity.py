@@ -467,6 +467,49 @@ class AntigravityTests(unittest.TestCase):
                 self.assertEqual(self.sessions.antigravity.native[thread], native)
                 self.assertIn("session/resume", [m for m, _ in resumed.calls])
 
+    def test_upstream_execution_error_after_tools_fails_and_next_send_resumes_fresh_process(self):
+        # Production 2026-12-02: an upstream 502 ended the inner agent after 28
+        # tools. ACP 1.3.0 reported it as assistant text with end_turn; reusing
+        # that process failed the next send with "Failed to rebuild agent".
+        detail = ("iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\n"
+                  "Server: BaseHTTP/0.6 Python/3.14.5\nDate: Wed, 02 Dec 2026 07:02:55 GMT\n"
+                  "Content-Type: text/plain; charset=utf-8\nContent-Length: 20")
+        diagnostic = "Agent execution error: " + detail + ": " + detail
+        thread = self.create()
+        connection = self.start(thread)
+        native = self.sessions.antigravity.native[thread]
+        self.update(thread, sessionUpdate="tool_call", toolCallId="tool", status="completed", rawOutput="saved result")
+        for chunk in (diagnostic[:40], diagnostic[40:]):
+            self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": chunk})
+        prompts = len([method for method, _ in connection.calls if method == "session/prompt"])
+        connection.future.set_result({"stopReason": "end_turn"})
+        turn = self.sessions.read(thread)["thread"]["turns"][-1]
+        self.assertEqual(turn["status"], "failed")
+        self.assertEqual(turn["termination"], {"origin": "provider", "reason": "end_turn", "execution": "unknown"})
+        message = turn["error"]["message"]
+        self.assertTrue(message.startswith("Agent execution error: " + detail + "\n\n"), message)
+        self.assertEqual(message.count("502 Bad Gateway"), 1)
+        self.assertIn("Send a message to continue in the same conversation", message)
+        self.assertEqual(turn["items"][1]["result"], "saved result")
+        self.assertTrue(connection.closed)
+        self.assertNotIn(thread, self.sessions.antigravity.connections)
+        self.assertFalse(self.sessions.read(thread)["running"])
+        # The failed prompt is never replayed: its tools already ran.
+        self.assertEqual(len([m for m, _ in connection.calls if m == "session/prompt"]), prompts)
+        resumed = self.start(thread)
+        self.assertIsNot(resumed, connection)
+        self.assertEqual(self.sessions.antigravity.native[thread], native)
+        self.assertIn(("session/resume", {"cwd": str(self.root), "mcpServers": [], "sessionId": native}), resumed.calls)
+        self.complete(thread)
+        self.assertEqual(self.sessions.read(thread)["thread"]["turns"][-1]["status"], "completed")
+
+    def test_execution_error_detail_is_kept_unless_exactly_repeated(self):
+        from agent_coord.antigravity import _collapse_repeated_detail
+        self.assertEqual(_collapse_repeated_detail("boom: boom"), "boom")
+        self.assertEqual(_collapse_repeated_detail("a: b"), "a: b")
+        self.assertEqual(_collapse_repeated_detail("dial tcp: i/o timeout"), "dial tcp: i/o timeout")
+        self.assertEqual(_collapse_repeated_detail(" x "), "x")
+
     def test_discussing_runtime_errors_is_not_a_failed_turn(self):
         thread = self.create()
         connection = self.start(thread)

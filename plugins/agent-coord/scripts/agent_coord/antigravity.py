@@ -42,6 +42,19 @@ from .permission_modes import acp_modes, acp_current_mode, legacy_mode, validate
 AUTH_PREFIX = "Open the following link to authenticate the ACP server: "
 BROWSER_MARKER = "RIBBON_FIELD_AUTH_URL="
 SIGN_IN = "Sign in to Antigravity with agent-coord antigravity login on this machine, then try again."
+EXECUTION_ERROR_PREFIX = "Agent execution error: "
+EXECUTION_ERROR_GUIDANCE = (
+    "\n\nRibbon Field reset the Antigravity connection. Send a message to continue in the same "
+    "conversation; review saved tool outcomes before repeating any actions.")
+
+
+def _collapse_repeated_detail(detail: str) -> str:
+    """Return ``a`` when ACP 1.3.0 wraps an error with itself as ``a: a``."""
+    detail = detail.strip()
+    half, remainder = divmod(len(detail) - 2, 2)
+    if half > 0 and not remainder and detail[half:half + 2] == ": " and detail[:half] == detail[half + 2:]:
+        return detail[:half]
+    return detail
 
 
 class _ProcessScratchDirectory:
@@ -877,6 +890,11 @@ class AntigravityRPC:
             text = item.get("text", "").strip()
         if text.startswith("Agent connection was lost and could not be re-established:"):
             return text
+        if text.startswith(EXECUTION_ERROR_PREFIX):
+            # The inner agent ends after this diagnostic; a reused process
+            # fails the next prompt with "Failed to rebuild agent".
+            return EXECUTION_ERROR_PREFIX + _collapse_repeated_detail(
+                text[len(EXECUTION_ERROR_PREFIX):]) + EXECUTION_ERROR_GUIDANCE
         if text.startswith("Usage Limit Reached\n") and "You have reached your current quota for this period." in text:
             return text
         return None
