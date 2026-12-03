@@ -74,10 +74,23 @@ class ConversationSyncTests(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_disabled_sessions_make_no_requests_or_save_text(self):
-        for prompt in ["Hello", "I like Stoic", "/stoicism", "$stoical", "Let's use Stoic someday"]:
-            self.sync.begin("session", "turn", prompt)
-            self.sync.finish("session", completed(), background=False)
-            self.sync.flush("session")
+        for prompt in [
+            "Hello",
+            "I like Stoic",
+            "/stoicism",
+            "/stoic-lite",
+            "/stoic-lite search test",
+            "$stoic-lite",
+            "$stoic-lite whoami",
+            "<command-name>/stoic-lite</command-name>",
+            "/stoic-article-print",
+            "$stoical",
+            "Let's use Stoic someday",
+        ]:
+            with self.subTest(prompt=prompt):
+                self.sync.begin("session", "turn", prompt)
+                self.sync.finish("session", completed(), background=False)
+                self.sync.flush("session")
         self.assertFalse(self.sync.root.exists())
         self.assertFalse(self.calls)
 

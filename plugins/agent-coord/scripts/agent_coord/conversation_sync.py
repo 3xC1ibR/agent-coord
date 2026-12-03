@@ -24,7 +24,7 @@ import uuid
 
 # Keep the consent grammar identical to Stoic's Codex/Claude Code hooks.
 ENABLE_PROMPT = re.compile(
-    r"^\s*(?:(?:<command-name>)?[/$]stoic\b|(?:please\s+)?use\s+stoic\b)", re.I)
+    r"^\s*(?:(?:<command-name>)?[/$]stoic(?=$|[\s<])|(?:please\s+)?use\s+stoic\b)", re.I)
 DISABLE_PROMPT = re.compile(
     r"^\s*(?:(?:<command-name>)?[/$]stoic(?:</command-name>)?\s+off\b|stop\s+using\s+stoic\b)", re.I)
 DEFERRED = "Stoic conversation sync is deferred; check its local sync state."
