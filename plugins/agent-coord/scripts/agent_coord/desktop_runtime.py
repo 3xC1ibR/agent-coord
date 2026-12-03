@@ -1217,14 +1217,16 @@ class Runtime:
             self.upgrading = True
 
         failure = self.validate_candidate(candidate)
-        supervisor_record = self.directory / "supervisor.json"
-        preloaded = supervisor_record.exists() and read_json(supervisor_record).get("candidate_preload") == 1
-        transfer = {"queue_owner": sessions.queue.owner, "schedule_start": sessions.schedules.started_at}
-        if failure is None and preloaded:
-            result = self._supervisor_call({"op": "warm_candidate", "target": str(candidate),
-                                            "frozen_projection": transfer}, timeout=45.0)
-            if not result["ok"]:
-                failure = result.get("error", "Candidate import failed.")
+        if failure is None:
+            supervisor_record = self.directory / "supervisor.json"
+            preloaded = ((candidate / "backend/agent_coord/runtime_preload.py").is_file()
+                         and supervisor_record.exists() and read_json(supervisor_record).get("candidate_preload") == 1)
+            transfer = {"queue_owner": sessions.queue.owner, "schedule_start": sessions.schedules.started_at}
+            if preloaded:
+                result = self._supervisor_call({"op": "warm_candidate", "target": str(candidate),
+                                                "frozen_projection": transfer}, timeout=45.0)
+                if not result["ok"]:
+                    failure = result.get("error", "Candidate import failed.")
         if failure is not None:
             with self.mutex:
                 if self.update_requested:
@@ -1794,7 +1796,7 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
         elif paused:
             command.append("--runtime-start-paused")
         if preload:
-            command[2:2] = [str(Path(__file__).with_name("runtime_preload.py")), str(r_write), str(c_read)]
+            command[2:2] = ["-m", "agent_coord.runtime_preload", str(r_write), str(c_read)]
         environment = payload_environment(target)
         environment["RIBBON_RUNTIME_SUPERVISED"] = "1"
         if frozen_projection is not None:

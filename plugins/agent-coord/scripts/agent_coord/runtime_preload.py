@@ -19,6 +19,10 @@ def main():
     # Use the candidate interpreter and package path. Opening the coordination
     # store or running its entry point here would permit premature migrations.
     from agent_coord import coordinator_projection, desktop_runtime, ui
+    # CoordinationStore and BrowserSessions load these services lazily. Import
+    # their code here and leave all constructors behind the snapshot barrier.
+    from agent_coord import (asks, dispatch_runtime, event_subscriptions, reviews, runtime_requests,
+                             session_control, sidecars, threads, turn_watchdog)
 
     desktop_runtime.schema_fingerprint()
     os.write(ready_fd, b"warm\n")

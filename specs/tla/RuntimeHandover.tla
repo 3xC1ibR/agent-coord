@@ -51,7 +51,7 @@ Complete(r) ==
     /\ UNCHANGED <<src, cand, sup, phase, backup, trialSchema, review, updates, crashes>>
 
 \* dr:1219-1250 validates and preloads while still admitting.
-\* runtime_preload.py:12-27 imports the candidate and waits before running its entry point.
+\* runtime_preload.py:12-31 imports the candidate and waits before running its entry point.
 StartHandover ==
     /\ src = "serving" /\ cand = "none" /\ sup = "running"
     /\ phase \in Terminal /\ ~review /\ updates < MaxUpdates
@@ -59,7 +59,7 @@ StartHandover ==
     /\ backup' = IF QuiescentSnapshot THEN backup ELSE db
     /\ UNCHANGED <<cand, sup, db, req, trialSchema, review, crashes>>
 
-\* dr:1252-1301 closes admission, waits for pre-existing tokens to leave.
+\* dr:1254-1303 closes admission, waits for pre-existing tokens to leave.
 PauseAdmission ==
     /\ src = "warming" /\ src' = "draining"
     /\ phase' = IF InFlight("source") # {} THEN "draining" ELSE phase
@@ -70,7 +70,7 @@ AbortPreparation ==
     /\ src \in {"warming", "draining"} /\ src' = "serving" /\ phase' = "failed"
     /\ UNCHANGED <<cand, sup, db, backup, req, trialSchema, review, updates, crashes>>
 
-\* dr:1306-1314 flushes and freezes, then ru:141-163 publishes the backup
+\* dr:1308-1316 flushes and freezes, then ru:141-163 publishes the backup
 \* and phase="prepared". A failed or interrupted copy cannot start the trial.
 TakeSnapshot ==
     /\ src = "draining" /\ (PauseBeforeCutover => InFlight("source") = {})
@@ -78,44 +78,44 @@ TakeSnapshot ==
     /\ backup' = IF QuiescentSnapshot THEN db ELSE backup
     /\ UNCHANGED <<cand, sup, db, req, trialSchema, review, updates, crashes>>
 
-\* dr:1934-1955 journals trial before allowing the candidate entry point to run.
+\* dr:1936-1957 journals trial before allowing the candidate entry point to run.
 StartTrial ==
     /\ src = "frozen" /\ cand = "none" /\ phase = "prepared"
     /\ cand' = "trial" /\ phase' = "trial"
     /\ UNCHANGED <<src, sup, db, backup, req, trialSchema, review, updates, crashes>>
-\* dr:1372-1377 opens the store and runs schema initialization on the live DB.
+\* dr:1374-1379 opens the store and runs schema initialization on the live DB.
 Migrate ==
     /\ cand = "trial" /\ ~trialSchema /\ trialSchema' = TRUE
     /\ UNCHANGED <<src, cand, sup, phase, db, backup, req, review, updates, crashes>>
-\* dr:1458-1466 loads the frozen projection before acknowledging readiness.
+\* dr:1460-1468 loads the frozen projection before acknowledging readiness.
 CandidatePrepared ==
     /\ cand = "trial" /\ cand' = "ready"
     /\ UNCHANGED <<src, sup, phase, db, backup, req, trialSchema, review, updates, crashes>>
 
-\* dr:1955-1961, 1967-1987, 2037-2042. Readiness failure, deadline or pre-commit
+\* dr:1957-1963, 1967-1987, 2037-2042. Readiness failure, deadline or pre-commit
 \* cancellation: supervise terminates the trial and waits for source exit.
 FailTrial ==
     /\ cand \in {"trial", "ready"}
     /\ src' = "down" /\ cand' = "none" /\ sup' = "rollback" /\ req' = DropAll
     /\ UNCHANGED <<phase, db, backup, trialSchema, review, updates, crashes>>
 
-\* dr:1972-2001. Supervisor accepted prepared, records its decision under
+\* dr:1974-2003. Supervisor accepted prepared, records its decision under
 \* update-control.lock and releases the candidate. Schema is now committed.
 AcceptCommit ==
     /\ src = "frozen" /\ cand = "ready" /\ phase = "trial"
     /\ phase' = "committed" /\ cand' = "released" /\ trialSchema' = FALSE
     /\ UNCHANGED <<src, sup, db, backup, req, review, updates, crashes>>
-\* dr:1467-1503, 1016-1037: read release, verify durable decision, open gate.
+\* dr:1469-1505, 1016-1037: read release, verify durable decision, open gate.
 Activate ==
     /\ cand = "released" /\ cand' = "admitting"
     /\ UNCHANGED <<src, sup, phase, db, backup, req, trialSchema, review, updates, crashes>>
-\* dr:1504-1507, 2005-2034. The activation receipt retires the old source.
+\* dr:1506-1509, 2005-2034. The activation receipt retires the old source.
 \* Relabel the adopted candidate as the source of the next update.
 FinishCommit ==
     /\ cand = "admitting" /\ cand' = "none" /\ src' = "serving"
     /\ req' = Replace("candidate", "source")
     /\ UNCHANGED <<sup, phase, db, backup, trialSchema, review, updates, crashes>>
-\* dr:2003-2034, 1870-1899. Missing activation receipt: terminate the candidate. Only
+\* dr:2005-2036, 1870-1899. Missing activation receipt: terminate the candidate. Only
 \* the committed payload may respawn. The old protocol restored here.
 CommitTimeout ==
     /\ cand \in {"released", "admitting"} /\ src' = "down" /\ req' = DropAll
@@ -127,7 +127,7 @@ RestartCommitted ==
     /\ cand = "restarting" /\ src' = "serving" /\ cand' = "none"
     /\ UNCHANGED <<sup, phase, db, backup, req, trialSchema, review, updates, crashes>>
 
-\* dr:1825-1868, ru:166-191. Both processes have stopped. A crash in
+\* dr:1827-1870, ru:166-191. Both processes have stopped. A crash in
 \* "rolling-back" re-enters restore on bootstrap (ru:200-205).
 BeginRestore ==
     /\ sup = "rollback" /\ phase # "rolling-back" /\ phase' = "rolling-back"
@@ -143,7 +143,7 @@ CrashSource ==
     /\ src # "down" /\ crashes < MaxCrashes
     /\ src' = "down" /\ req' = Replace("source", "dropped") /\ crashes' = crashes + 1
     /\ UNCHANGED <<cand, sup, phase, db, backup, trialSchema, review, updates>>
-\* dr:2037-2075: standby and source are gone before recover, and recover
+\* dr:2039-2077: standby and source are gone before recover, and recover
 \* finishes before the new coordinator can enter serve.
 Respawn ==
     /\ src = "down" /\ sup = "running" /\ cand \in {"none", "trial", "ready"}
