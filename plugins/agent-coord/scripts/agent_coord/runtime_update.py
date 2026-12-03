@@ -71,7 +71,10 @@ def read(directory):
 def write(directory, value, **changes):
     from .desktop_runtime import atomic_json
     if changes.get("cancelled"):
-        atomic_json(directory / "update-cancellation.json", {"id": value["id"]})
+        cancellation = {"id": value["id"]}
+        if changes.get("stop_instance"):
+            cancellation["stop_instance"] = changes["stop_instance"]
+        atomic_json(directory / "update-cancellation.json", cancellation)
     current = read(directory)
     if current and current["id"] == value["id"]:
         value = {**value, **current}

@@ -19,6 +19,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,20 +90,26 @@ class RuntimeHandoverModelTests(unittest.TestCase):
     prepare_requested_update = fixtures.RuntimeTests.prepare_requested_update
     wait_update = fixtures.RuntimeTests.wait_update
 
-    def stage_candidate(self, base, patch):
+    def stage_candidate(self, base, patch, *, schema=None):
         """Stage a candidate carrying the specified process fault or barrier."""
         candidate = self.root / "ModelCandidate/Contents/Resources"
         shutil.copytree(base, candidate)
         source = candidate / "backend/agent_coord/desktop_runtime.py"
-        source.write_text(source.read_text() + patch)
+        contents = source.read_text()
+        if schema is not None:
+            contents = contents.replace(f"SCHEMA_VERSION = {runtime.SCHEMA_VERSION}", f"SCHEMA_VERSION = {schema}")
+        source.write_text(contents + patch)
         metadata = json.loads((candidate / "backend.json").read_text())
+        if schema is not None:
+            metadata["runtime_schema_max"] = schema
         metadata["runtime_version"] = "3+3"
         (candidate / "backend.json").write_text(json.dumps(metadata))
         return self.launch(candidate)
 
-    def bootstrap(self):
-        return subprocess.run([sys.executable, "-B", str(self.resources / "backend.py"), "--runtime-bootstrap",
-                               "--resources", str(self.resources), "--db", str(self.database)],
+    def bootstrap(self, resources=None):
+        resources = resources or self.resources
+        return subprocess.run([sys.executable, "-B", str(resources / "backend.py"), "--runtime-bootstrap",
+                               "--resources", str(resources), "--db", str(self.database)],
                               env=self.env, text=True, capture_output=True, timeout=60)
 
     def queued_messages(self):
@@ -117,6 +124,125 @@ class RuntimeHandoverModelTests(unittest.TestCase):
         # The conversation still awaits its approval, so the acknowledged
         # follow-up must remain queued and must not have reached the provider.
         self.assertEqual((self.queued_messages(), len(self.delivered())), ([MESSAGE], 0))
+
+    def test_preload_reply_timeout_preserves_source_and_allows_retry(self):
+        source = self.resources / "backend/agent_coord/desktop_runtime.py"
+        source.write_text(source.read_text() + """
+_call = Runtime._supervisor_call
+def expire_first_preload(self, message, timeout=35.0):
+    marker = self.directory / "expire-preload"
+    if message.get("op") == "warm_candidate" and not marker.exists():
+        marker.touch()
+        timeout = 0  # The real request goes onto the pipe; its response arrives late.
+    return _call(self, message, timeout)
+Runtime._supervisor_call = expire_first_preload
+""")
+        first, record, thread, staged, base = self.prepare_requested_update()
+        runtime.control(record, "activate-update", request_id="preload-timeout", payload=staged["pending"])
+        failed = self.wait_update("failed")
+        self.assertEqual(failed["pid"], first["pid"])
+        self.assertIn("timed out", failed["update"]["error"])
+        self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        staged = self.stage_candidate(base, "")
+        runtime.control(record, "activate-update", request_id="retry-preload", payload=staged["pending"])
+        self.assertEqual(self.wait_update("committed")["payload"], staged["pending"])
+        self.assert_message_retained()
+
+    def test_broken_preload_pipe_keeps_source_admitting(self):
+        first, record, thread, staged, _ = self.prepare_requested_update()
+        directory = runtime.runtime_directory(self.database)
+        os.kill(runtime.read_json(directory / "supervisor.json")["pid"], signal.SIGKILL)
+        runtime.control(record, "activate-update", request_id="supervisor-exited", payload=staged["pending"])
+        failed = self.wait_update("failed")
+        self.assertEqual(failed["pid"], first["pid"])
+        self.assertFalse(failed["paused"])
+        self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        self.assert_message_retained()
+
+    def test_candidate_import_failure_keeps_source_admitting(self):
+        first, record, thread, _, base = self.prepare_requested_update()
+        staged = self.stage_candidate(base, """
+if __name__ == "agent_coord.desktop_runtime" and "--runtime-serve" not in sys.argv and "RIBBON_RUNTIME_FROZEN_PROJECTION" in os.environ:
+    raise RuntimeError("injected preload import failure")
+""")
+        runtime.control(record, "activate-update", request_id="failed-import", payload=staged["pending"])
+        failed = self.wait_update("failed")
+        self.assertEqual(failed["pid"], first["pid"])
+        self.assertFalse(failed["paused"])
+        self.assertFalse(failed["update"].get("backup"))
+        self.assertIn("failed to load", failed["update"]["error"])
+        self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        self.assert_message_retained()
+
+    def assert_committed_stop(self, patch, *, write_on_candidate):
+        first, record, thread, _, base = self.prepare_requested_update()
+        staged = self.stage_candidate(base, patch, schema=runtime.SCHEMA_VERSION + 1)
+        directory = runtime.runtime_directory(self.database)
+        if not write_on_candidate:
+            self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        runtime.control(record, "activate-update", request_id="stop-after-commit", payload=staged["pending"])
+        self.wait(lambda: (directory / "activation-barrier").exists(), timeout=30)
+        self.assertEqual(runtime.read_json(directory / "update.json")["phase"], "committed")
+        if write_on_candidate:
+            self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        schema = runtime.read_json(directory / "schema.json")
+        self.assertEqual(schema["schema"], runtime.SCHEMA_VERSION + 1)
+        target = Path(staged["pending"])
+        stop = subprocess.run([sys.executable, "-B", str(target / "backend.py"),
+                               "--db", str(self.database), "--runtime-command", "stop"],
+                              env=self.env, text=True, capture_output=True, timeout=25)
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        self.assertEqual(json.loads(stop.stdout)["status"], "stopped")
+        self.assertTrue(runtime.owner_available(directory))
+        self.assertFalse((directory / "provider-transport/owner.json").exists())
+        self.assertEqual(runtime.read_json(directory / "update.json")["phase"], "committed")
+        self.assertEqual(runtime.read_json(directory / "schema.json"), schema)
+        self.assert_message_retained()
+        relaunch = self.bootstrap(target)
+        self.assertEqual(relaunch.returncode, 0, relaunch.stderr)
+        self.assertEqual(json.loads(relaunch.stdout)["payload"], staged["pending"])
+        self.assert_message_retained()
+
+    def test_stop_after_commit_before_activation_stops_the_runtime(self):
+        self.assert_committed_stop("""
+_activation = Runtime.activate_committed
+def stop_before_activation(self):
+    (self.directory / "activation-barrier").touch()
+    while not (self.directory / "update-cancellation.json").exists() and not self.stopping.is_set():
+        time.sleep(.01)
+    _activation(self)
+Runtime.activate_committed = stop_before_activation
+""", write_on_candidate=False)
+
+    def test_stop_after_candidate_write_preserves_committed_database(self):
+        self.assert_committed_stop(ACKNOWLEDGEMENT_BARRIER.replace("candidate-admitting", "activation-barrier"),
+                                   write_on_candidate=True)
+
+    def test_stop_at_retiring_source_after_activation_receipt(self):
+        source = self.resources / "backend/agent_coord/desktop_runtime.py"
+        source.write_text(source.read_text() + """
+_call = Runtime._supervisor_call
+def hold_retiring_source(self, message, timeout=35.0):
+    result = _call(self, message, timeout)
+    if message.get("op") == "commit_candidate" and result.get("ok"):
+        (self.directory / "commit-acknowledged").touch()
+        while not self.stopping.is_set():
+            time.sleep(.01)
+    return result
+Runtime._supervisor_call = hold_retiring_source
+""")
+        first, source_record, thread, staged, _ = self.prepare_requested_update()
+        directory = runtime.runtime_directory(self.database)
+        runtime.control(source_record, "activate-update", request_id="retiring-source", payload=staged["pending"])
+        self.wait(lambda: (directory / "commit-acknowledged").exists(), timeout=30)
+        self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        # A caller that already resolved the source can still deliver an authenticated Stop.
+        runtime.control(source_record, "stop")
+        self.wait(lambda: runtime.owner_available(directory), timeout=20)
+        self.assertFalse((directory / "provider-transport/owner.json").exists())
+        self.assertEqual(runtime.read_json(directory / "stop-proof.json")["instance"], source_record["instance"])
+        self.assertEqual(runtime.read_json(directory / "update.json")["phase"], "committed")
+        self.assert_message_retained()
 
     def test_write_acknowledged_during_candidate_preparation_survives_failed_candidate(self):
         first, record, thread, _, base = self.prepare_requested_update()
@@ -189,7 +315,54 @@ CoordinatorProjection.load = fail_projection_load
         self.assertFalse(current["paused"])
         self.assert_message_retained()
 
+    def use_retained_supervisor(self, patch=""):
+        source = self.resources / "backend/agent_coord/desktop_runtime.py"
+        frozen = (ROOT / "tests/fixtures/supervisor_d2c7734.py").read_text()
+        source.write_text(source.read_text() + '\nif "--runtime-supervise" in sys.argv:\n'
+                          + textwrap.indent(frozen + patch, "    "))
+
+    def test_retained_supervisor_adopts_candidate_before_admission(self):
+        self.use_retained_supervisor("""
+_publish = atomic_json
+def hold_adoption(path, value):
+    if path.name == "supervisor.json" and path.exists():
+        (path.parent / "adoption-pending").touch()
+        while not (path.parent / "release-adoption").exists():
+            time.sleep(.01)
+    _publish(path, value)
+atomic_json = hold_adoption
+""")
+        first, record, thread, _, base = self.prepare_requested_update()
+        staged = self.stage_candidate(base, """
+_read = read_json
+def observe_adoption(path):
+    value = _read(path)
+    if "--commit-ack-fd" in sys.argv and path.name == "supervisor.json":
+        (path.parent / "waiting-for-adoption").touch()
+    return value
+read_json = observe_adoption
+""")
+        directory = runtime.runtime_directory(self.database)
+        self.assertNotIn("candidate_preload", runtime.read_json(directory / "supervisor.json"))
+        self.api(first["url"], f"api/browser/sessions/{thread}/queue", {"message": MESSAGE})
+        runtime.control(record, "activate-update", request_id="legacy-adoption", payload=staged["pending"])
+        try:
+            self.wait(lambda: (directory / "adoption-pending").exists() and
+                      (directory / "waiting-for-adoption").exists(), timeout=30)
+            self.assertEqual(runtime.read_json(directory / "edge-route.json")["state"], "cutover")
+        finally:
+            (directory / "release-adoption").touch()
+        self.assertEqual(self.wait_update("committed")["payload"], staged["pending"])
+        self.assert_message_retained()
+
+    def test_source_respawned_by_retained_supervisor_settles_trial(self):
+        self.use_retained_supervisor()
+        self.assert_restart_preserves_queue()
+
     def test_write_acknowledged_after_coordinator_restart_survives_next_bootstrap(self):
+        self.assert_restart_preserves_queue()
+
+    def assert_restart_preserves_queue(self):
         source = self.resources / "backend/agent_coord/desktop_runtime.py"
         source.write_text(source.read_text() + SOURCE_PREPARED_BARRIER)
         first, record, thread, staged, _ = self.prepare_requested_update()

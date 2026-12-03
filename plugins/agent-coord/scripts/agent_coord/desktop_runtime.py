@@ -669,6 +669,8 @@ class Runtime:
         self.supervisor_req_fd = supervisor_req_fd
         self.supervisor_ack_fd = supervisor_ack_fd
         self.supervisor_lock = threading.Lock()
+        self.supervisor_reply_buffer = bytearray()
+        self.supervisor_replies_pending = 0
         self.trial = commit_fd is not None
         self.update_requested = None
         self.update_drain_started = None
@@ -748,7 +750,8 @@ class Runtime:
             if self.supervisor_req_fd is None or self.supervisor_ack_fd is None:
                 raise RuntimeError("Supervisor communication channel is unavailable.")
             os.write(self.supervisor_req_fd, (json.dumps(message) + "\n").encode("utf-8"))
-            buffer = bytearray()
+            self.supervisor_replies_pending += 1
+            buffer = self.supervisor_reply_buffer
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 readable, _, _ = select.select([self.supervisor_ack_fd], [], [], 0.1)
@@ -758,9 +761,13 @@ class Runtime:
                 if not chunk:
                     raise RuntimeError("Supervisor closed acknowledgement channel.")
                 buffer.extend(chunk)
-                if b"\n" in buffer:
-                    line, _ = buffer.split(b"\n", 1)
-                    return json.loads(line.decode("utf-8"))
+                while b"\n" in buffer:
+                    line, _, remainder = buffer.partition(b"\n")
+                    buffer[:] = remainder
+                    self.supervisor_replies_pending -= 1
+                    # Replies are ordered. A timed-out request still owns its reply.
+                    if self.supervisor_replies_pending == 0:
+                        return json.loads(line.decode("utf-8"))
             raise RuntimeError("Supervisor operation timed out.")
 
     def identity(self):
@@ -1153,7 +1160,7 @@ class Runtime:
                 try:
                     update = runtime_update.read(self.directory)
                     if update:
-                        runtime_update.write(self.directory, update, cancelled=True)
+                        runtime_update.write(self.directory, update, cancelled=True, stop_instance=self.instance)
                 finally:
                     os.close(guard)
                 if self.update_requested and not self.upgrading:
@@ -1223,10 +1230,15 @@ class Runtime:
                          and supervisor_record.exists() and read_json(supervisor_record).get("candidate_preload") == 1)
             transfer = {"queue_owner": sessions.queue.owner, "schedule_start": sessions.schedules.started_at}
             if preloaded:
-                result = self._supervisor_call({"op": "warm_candidate", "target": str(candidate),
-                                                "frozen_projection": transfer}, timeout=45.0)
-                if not result["ok"]:
-                    failure = result.get("error", "Candidate import failed.")
+                try:
+                    result = self._supervisor_call({"op": "warm_candidate", "target": str(candidate),
+                                                    "frozen_projection": transfer}, timeout=45.0)
+                    if not result["ok"]:
+                        failure = result.get("error", "Candidate import failed.")
+                except (RuntimeError, OSError) as error:
+                    failure = str(error)
+                    # The import-only process may have started despite a missing reply.
+                    self.discard_preload()
         if failure is not None:
             with self.mutex:
                 if self.update_requested:
@@ -1280,7 +1292,7 @@ class Runtime:
                     sessions.dispatch.wake()
                     self.publish_edge_route()
                 if preloaded:
-                    self._supervisor_call({"op": "abort_candidate"})
+                    self.discard_preload()
                 return "deferred", False
             if elapsed >= UPDATE_ADMISSION_SECONDS:
                 with self.mutex:
@@ -1296,7 +1308,7 @@ class Runtime:
                     sessions.dispatch.wake()
                     self.publish_edge_route()
                 if preloaded:
-                    self._supervisor_call({"op": "abort_candidate"})
+                    self.discard_preload()
                 return "failed", False
             time.sleep(0.002)
             blocked = uninterrupted_readiness(sessions)
@@ -1329,7 +1341,7 @@ class Runtime:
                     self.maintenance = True
                 self.publish_edge_route()
                 if preloaded:
-                    self._supervisor_call({"op": "abort_candidate"})
+                    self.discard_preload()
                 return "failed", False
 
         try:
@@ -1595,8 +1607,8 @@ class Runtime:
             control_thread.join()
             ui_thread.join()
             controller.server_close()
-            sessions.runtime_handover = not self.explicit_stop
-            if hasattr(sessions, "projection") and not self.explicit_stop:
+            sessions.runtime_handover = handover_outcome in {"committed", "rollback"} or not self.explicit_stop
+            if hasattr(sessions, "projection") and sessions.runtime_handover:
                 sessions.transport_handover = True
                 if not projection_frozen:
                     try:
@@ -1633,6 +1645,11 @@ class Runtime:
         if record_path.exists() and read_json(record_path).get("instance") == self.instance:
             record_path.unlink()
         return 0
+
+    def discard_preload(self):
+        # The standby cannot access the database until prepare_candidate.
+        with suppress(RuntimeError, OSError):
+            self._supervisor_call({"op": "abort_candidate"}, timeout=1)
 
 
 def stop_retained_transport(target, database=None):
@@ -1824,13 +1841,7 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
         with suppress(BrokenPipeError):
             os.write(ack_write, (json.dumps(message) + "\n").encode())
 
-    def perform_rollback_after_source_exit(source_proc, s_req, s_ack, exit_pipe):
-        for fd_item in (s_req, s_ack):
-            if fd_item is not None:
-                try:
-                    os.close(fd_item)
-                except OSError:
-                    pass
+    def await_source_exit(source_proc, exit_pipe):
         if source_proc is not None:
             try:
                 source_proc.wait(timeout=10)
@@ -1842,6 +1853,24 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                     pass
             finally:
                 os.close(exit_pipe)
+
+    def source_requested_stop(committed):
+        marker = directory / "update-cancellation.json"
+        if not marker.exists():
+            return False
+        stop = read_json(marker)
+        if "stop_instance" in stop:
+            return stop["stop_instance"] == committed["source_instance"]
+        return stop["id"] == committed["id"]  # Earlier sources recorded only the transaction ID.
+
+    def perform_rollback_after_source_exit(source_proc, s_req, s_ack, exit_pipe):
+        for fd_item in (s_req, s_ack):
+            if fd_item is not None:
+                try:
+                    os.close(fd_item)
+                except OSError:
+                    pass
+        await_source_exit(source_proc, exit_pipe)
         update = runtime_update.read(directory)
         if not update:
             return False, current
@@ -2008,6 +2037,8 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                                 if ready_fds:
                                     committed_ok = os.read(c_ack_read, 32) == b"committed\n"
                                     break
+                                if source_requested_stop(latest):
+                                    break
                         except OSError:
                             committed_ok = False
                         finally:
@@ -2019,14 +2050,25 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                         if not committed_ok:
                             _terminate_child(c_proc)
                         reply({"ok": True})
-                        old_child, old_exit = child, source_exit_fd
                         os.close(req_read)
                         os.close(ack_write)
-                        if old_child is not None:
-                            threading.Thread(target=old_child.wait, daemon=True).start()
-                        if old_exit is not None:
-                            os.close(old_exit)
-                            source_exit_fd = None
+                        req_read = ack_write = None
+                        # Once the retiring source exits it can no longer accept
+                        # a late Stop. Inspect its durable request before adopting
+                        # or respawning the target, even after a successful receipt.
+                        await_source_exit(child, source_exit_fd)
+                        source_exit_fd = None
+                        if source_requested_stop(latest):
+                            os.close(n_req_read)
+                            os.close(n_ack_write)
+                            _terminate_child(c_proc)
+                            # A retained supervisor can predate the target schema.
+                            # Run only Stop cleanup from the committed environment.
+                            helper = Path(__file__).with_name("runtime_committed_stop.py")
+                            subprocess.run([payload_command(target_path)[0], str(helper), str(database),
+                                            str(owner_fd), latest["source_instance"]],
+                                           pass_fds=(owner_fd,), env=payload_environment(target_path), check=True)
+                            return 0
                         child = c_proc
                         current = target_path
                         req_read, ack_write = n_req_read, n_ack_write
@@ -2126,9 +2168,12 @@ def main(argv=None):
         values = json.load(sys.stdin) if args.runtime_command in {"decision", "activate-update"} else {}
         try:
             record = discover(args.db, timeout=2)
+            if args.runtime_command == "stop" and not record and not owner_available(directory):
+                raise RuntimeOwnerUnavailableError("Stop is waiting for handover discovery.")
         except (RuntimeError, OSError):
             update = runtime_update.read(directory)
-            if not update or update["phase"] in runtime_update.TERMINAL:
+            committed_stop = args.runtime_command == "stop" and update and update["phase"] == "committed"
+            if not update or (update["phase"] in runtime_update.TERMINAL and not committed_stop):
                 raise
             if args.runtime_command in {"status", "update-status"}:
                 print(json.dumps({"status": "updating", "update": update}), flush=True)
@@ -2136,7 +2181,8 @@ def main(argv=None):
             if args.runtime_command == "stop":
                 guard = lock_file(directory / "update-control.lock", blocking=True)
                 try:
-                    runtime_update.write(directory, update, cancelled=True)
+                    update = runtime_update.read(directory)
+                    runtime_update.write(directory, update, cancelled=True, stop_instance=update["source_instance"])
                 finally:
                     os.close(guard)
                 deadline, stopped_instances = time.monotonic() + 30, set()
