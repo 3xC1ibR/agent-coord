@@ -7,12 +7,76 @@ Never export reasoning, tool output, or partial agent-message deltas.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 
 from . import supervision
 from .message_delivery import AGENT_MESSAGE_LABEL
 from .store import CoordinationError
+
+# A thread that ended and was observed afterwards cannot change until it is
+# resumed, and resumption clears ``ended_at``. The margin admits final provider
+# events that arrive just after the close.
+ENDED_SETTLE_SECONDS = 5.0
+# A failed observation is retried at this cadence instead of once per second.
+DISCONNECTED_RETRY_SECONDS = 10.0
+# A snapshot is current when it was refreshed within this interval.
+FRESH_SNAPSHOT_SECONDS = 15.0
+# Refresh observes a binding for OBSERVATION_LEASE_SECONDS after its latest
+# snapshot. Snapshots persist the touch at most every TOUCH_INTERVAL_SECONDS,
+# so refresh admits touches that much older.
+OBSERVATION_LEASE_SECONDS = 90.0
+TOUCH_INTERVAL_SECONDS = 20.0
+POLL_MAXIMUM_THREADS = 64
+POLL_MAXIMUM_WAIT_SECONDS = 30.0
+POLL_INTERVAL_SECONDS = 0.25
+
+
+TERMINAL_STATUSES = frozenset({"idle", "completed", "interrupted", "failed"})
+
+
+STATE_FIELDS = ("status", "active_turn_id", "last_turn_id", "pending_questions",
+                "connected", "ended", "error", "history_available")
+
+
+def _saved(text):
+    """A binding's saved snapshot, or None when it is absent or unreadable."""
+    try:
+        value = json.loads(text) if text else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _retryable(snapshot, ended):
+    """A failed observation, or an incomplete one of a still ended thread, retried at the bounded cadence.
+
+    A resumed thread is observed at once: its active turn must be current.
+    """
+    return bool(snapshot and (snapshot.get("status") == "disconnected"
+                              or (ended and snapshot.get("history_available") is False)))
+
+
+def _settled(row, ended_at):
+    """True when a binding's saved snapshot is the terminal state of an ended thread.
+
+    Only a positively verified observation settles: a snapshot that still
+    shows a running turn or an open question, one read without the saved
+    history, or one saved before observations recorded history availability
+    keeps being observed however old it is.
+    """
+    if ended_at is None or row["refreshed_at"] is None or row["refreshed_at"] < ended_at + ENDED_SETTLE_SECONDS:
+        return False
+    snapshot = _saved(row["snapshot_json"]) or {}
+    return (snapshot.get("status") in TERMINAL_STATUSES and not snapshot.get("active_turn_id")
+            and not snapshot.get("pending_questions") and snapshot.get("history_available") is True)
+
+
+def state_marker(snapshot):
+    """A short digest of a rendered snapshot's state, excluding its events."""
+    material = json.dumps([snapshot.get(field) for field in STATE_FIELDS], separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
 class SessionControl:
@@ -108,7 +172,7 @@ class SessionControl:
         self.authorize(sender, thread)
         if type(after) is not int or after < 0:
             raise CoordinationError("The event cursor must be a nonnegative integer.")
-        with self.store._connection() as db:
+        with self.store.reading(), self.store._connection() as db:
             row = db.execute(
                 "SELECT * FROM interactive_bindings WHERE thread_id=? AND sender_id=?",
                 (thread, sender),
@@ -117,33 +181,126 @@ class SessionControl:
                 raise CoordinationError(
                     "Watch this conversation before reading its interactive snapshot."
                 )
-            db.execute(
-                "UPDATE interactive_bindings SET touched_at=? WHERE thread_id=?",
-                (self.store.clock(), thread),
-            )
             events = db.execute(
                 "SELECT * FROM interactive_events WHERE thread_id=? AND seq>? ORDER BY seq LIMIT 100",
                 (thread, after),
             ).fetchall()
-        snapshot = (
-            json.loads(row["snapshot_json"])
-            if row["snapshot_json"]
-            else {"status": "connecting", "active_turn_id": None}
-        )
-        return {
+            ended_at = db.execute(
+                "SELECT ended_at FROM sessions WHERE session_id=?", (thread,)
+            ).fetchone()["ended_at"]
+        now = self.store.clock()
+        if now - row["touched_at"] >= TOUCH_INTERVAL_SECONDS:
+            # Snapshots usually come from short-lived client processes. Writing
+            # only when the lease would otherwise lapse keeps routine reads from
+            # contending with the runtime's writer.
+            with self.store.database_operation("session_control.touch", priority="background"), \
+                    self.store._connection() as db:
+                db.execute(
+                    "UPDATE interactive_bindings SET touched_at=? WHERE thread_id=? AND touched_at<?",
+                    (now, thread, now - TOUCH_INTERVAL_SECONDS),
+                )
+        return self._render(row, thread, after, events, ended_at)
+
+    def _render(self, row, thread, after, events, ended_at):
+        # An unreadable saved state reads as connecting until refresh replaces it.
+        snapshot = _saved(row["snapshot_json"]) or {"status": "connecting", "active_turn_id": None}
+        settled = _settled(row, ended_at)
+        view = {
             **snapshot,
             "thread_id": thread,
             "refreshed_at": row["refreshed_at"],
+            "ended": ended_at is not None,
+            # A settled ended thread stays readable and resumable without the
+            # once-per-second observation that live threads need.
             "connected": bool(
-                row["refreshed_at"]
-                and self.store.clock() - row["refreshed_at"] < 15
-                and snapshot.get("status") != "disconnected"
+                settled
+                or (
+                    row["refreshed_at"]
+                    and self.store.clock() - row["refreshed_at"] < FRESH_SNAPSHOT_SECONDS
+                    and snapshot.get("status") != "disconnected"
+                )
             ),
             "cursor": events[-1]["seq"] if events else after,
             "events": [
                 {"seq": e["seq"], **json.loads(e["payload_json"])} for e in events
             ],
         }
+        view["state"] = state_marker(view)
+        return view
+
+    def poll(self, sender, cursors, wait=0.0, states=None):
+        """Snapshot several conversations in one call, optionally waiting for a change.
+
+        ``cursors`` maps thread IDs to event cursors. ``states`` optionally maps
+        thread IDs to the ``state`` marker the caller last received. The call
+        returns at once when a thread has events after its cursor or a state
+        other than the caller's; otherwise as soon as a thread changes, or when
+        ``wait`` seconds elapse. Each thread fails independently.
+        """
+        states = states or {}
+        if not isinstance(cursors, dict) or not cursors:
+            raise CoordinationError("Poll at least one conversation.")
+        if len(cursors) > POLL_MAXIMUM_THREADS:
+            raise CoordinationError(f"Poll at most {POLL_MAXIMUM_THREADS} conversations per call.")
+        if type(wait) not in (int, float) or not 0 <= wait <= POLL_MAXIMUM_WAIT_SECONDS:
+            raise CoordinationError(f"The poll wait must be 0–{POLL_MAXIMUM_WAIT_SECONDS:g} seconds.")
+        if any(type(after) is not int or after < 0 for after in cursors.values()):
+            raise CoordinationError("The event cursor must be a nonnegative integer.")
+        if not isinstance(states, dict) or not set(states) <= set(cursors) or any(
+                not isinstance(marker, str) or len(marker) != 16 for marker in states.values()):
+            raise CoordinationError("A state marker must be a 16-character value from a polled conversation.")
+        deadline = time.monotonic() + wait
+        results = {}
+        failed = set()
+
+        def read(thread):
+            try:
+                results[thread] = self.snapshot(sender, thread, cursors[thread])
+            except (CoordinationError, ValueError) as exc:  # One unreadable thread fails alone.
+                failed.add(thread)
+                results[thread] = {"thread_id": thread, "error": str(exc), "failed": True}
+
+        # Markers are read before the snapshots: a change between the two is
+        # either in the snapshot or differs from the baseline.
+        baseline = self._poll_state(list(cursors))
+        for thread in cursors:
+            read(thread)
+        watched = [t for t in cursors if t not in failed]
+        changed = any(results[t]["events"] or (t in states and results[t]["state"] != states[t]) for t in watched)
+        if watched and wait > 0 and not changed:
+            expected = {t: baseline[t] for t in watched}
+            while time.monotonic() < deadline:
+                time.sleep(min(POLL_INTERVAL_SECONDS, max(0.0, deadline - time.monotonic())))
+                if self._poll_state(watched) != expected:
+                    break
+            # Read again on a change or at timeout, so connection freshness is current.
+            for thread in watched:
+                read(thread)
+        return {"snapshots": [results[thread] for thread in cursors]}
+
+    def _poll_state(self, threads):
+        """Read-only change markers per thread: latest event, saved state, end and freshness."""
+        now = self.store.clock()
+        marks = {}
+        with self.store.reading(), self.store._connection() as db:
+            for thread in threads:
+                latest = db.execute(
+                    "SELECT seq FROM interactive_events WHERE thread_id=? ORDER BY seq DESC LIMIT 1", (thread,)
+                ).fetchone()
+                binding = db.execute(
+                    """SELECT b.snapshot_json, b.refreshed_at, s.ended_at FROM interactive_bindings b
+                    LEFT JOIN sessions s ON s.session_id=b.thread_id WHERE b.thread_id=?""",
+                    (thread,),
+                ).fetchone()
+                fresh = bool(binding and binding["refreshed_at"]
+                             and now - binding["refreshed_at"] < FRESH_SNAPSHOT_SECONDS)
+                marks[thread] = (
+                    latest[0] if latest else None,
+                    binding["snapshot_json"] if binding else None,
+                    binding["ended_at"] if binding else None,
+                    fresh,
+                )
+        return marks
 
     def append(self, thread, key, payload):
         with self.store.reading(), self.store._connection() as rdb:
@@ -210,20 +367,32 @@ class SessionControl:
             )
 
     def refresh(self, sessions):
-        with self.store._connection() as db:
+        now = self.store.clock()
+        with self.store.reading(), self.store._connection() as db:
             rows = db.execute(
-                "SELECT * FROM interactive_bindings WHERE touched_at>? AND (refreshed_at IS NULL OR refreshed_at<?)",
-                (self.store.clock() - 90, self.store.clock() - 1),
+                """SELECT b.*, s.ended_at AS ended_at FROM interactive_bindings b
+                JOIN sessions s ON s.session_id=b.thread_id
+                WHERE b.touched_at>? AND (b.refreshed_at IS NULL OR b.refreshed_at<?)""",
+                (now - OBSERVATION_LEASE_SECONDS - TOUCH_INTERVAL_SECONDS, now - 1),
             ).fetchall()
+        from .workspaces import matches_workspace
+
         for row in rows:
             tid = row["thread_id"]
-            from .workspaces import matches_workspace
-
+            with sessions.lock:
+                loaded = tid in sessions.loaded
+            if not loaded and _settled(row, row["ended_at"]):
+                continue  # The final state of an ended thread is already saved.
+            prev_snapshot = _saved(row["snapshot_json"])
+            if (
+                _retryable(prev_snapshot, not loaded and row["ended_at"] is not None)
+                and row["refreshed_at"] is not None
+                and now - row["refreshed_at"] < DISCONNECTED_RETRY_SECONDS
+            ):
+                continue
             record = self.store.get_session(tid)
             if not matches_workspace(record["cwd"], sessions.cwd):
                 continue
-            with sessions.lock:
-                loaded = tid in sessions.loaded
             if not loaded and record["ended_at"] is None:
                 continue  # Another runtime owns the native connection.
             client = record.get("client") or "codex"
@@ -234,17 +403,17 @@ class SessionControl:
                 if client == "codex"
                 else True
             )
-            try:
-                prev_snapshot = json.loads(row["snapshot_json"]) if row["snapshot_json"] else None
-            except ValueError:
-                prev_snapshot = None
-            was_disconnected = isinstance(prev_snapshot, dict) and prev_snapshot.get("status") == "disconnected"
+            was_disconnected = bool(prev_snapshot) and prev_snapshot.get("status") == "disconnected"
+            # Observation never resumes an ended thread: saved history is its
+            # complete state. Loaded threads read the native provider only to
+            # recover from a missing or failed observation.
             use_snapshot = bool(
-                row["refreshed_at"] is not None
-                and not was_disconnected
-                and (
-                    (loaded and provider_healthy)
-                    or (not loaded and record["ended_at"] is not None)
+                (not loaded and record["ended_at"] is not None)
+                or (
+                    row["refreshed_at"] is not None
+                    and not was_disconnected
+                    and loaded
+                    and provider_healthy
                 )
             )
             try:
@@ -266,6 +435,10 @@ class SessionControl:
                     "last_turn_id": latest.get("id"),
                     "error": None,
                 }
+                # Without saved history the last turn's outcome is unknown. Whether a
+                # turn is active is still known: an ended thread has none, and a
+                # loaded thread's provider reports it. Such a snapshot never settles.
+                snapshot["history_available"] = not value.get("thread", {}).get("historyUnavailable")
                 if prev_snapshot is None or snapshot != prev_snapshot:
                     for turn in turns[-10:]:
                         if turn.get("status") in {"completed", "interrupted", "failed"}:

@@ -721,8 +721,11 @@ def _parser() -> argparse.ArgumentParser:
             target.add_argument("--from-session", help="Target the window that sent this session's latest message.")
             target.add_argument("--wait", type=float, default=5, metavar="SECONDS", help="Wait up to 0–30 seconds for display acknowledgement (default 5).")
     interactive = subcommands.add_parser("session-control", help="Durable owner-routed interactive controls for an app agent you created.")
-    interactive.add_argument("action", choices=("watch", "snapshot", "submit", "interrupt"))
-    interactive.add_argument("--thread", required=True)
+    interactive.add_argument("action", choices=("watch", "snapshot", "poll", "submit", "interrupt"))
+    interactive.add_argument("--thread", help="Conversation ID; required except for poll.")
+    interactive.add_argument("--cursor", action="append", default=[], metavar="THREAD[:AFTER[:STATE]]",
+                             help="poll only: a watched conversation, its event cursor and the state marker last "
+                                  "received; repeat for each conversation.")
     interactive.add_argument("--from-session")
     interactive.add_argument("--expected-turn-id", help="Exact active turn; omit only when submitting to an idle conversation.")
     interactive.add_argument("--message", help="User input; - reads stdin.")
@@ -975,6 +978,24 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
     if command == "session-control":
         from .session_control import SessionControl
         control = AppControl(store)
+        if arguments.action == "poll":
+            if arguments.thread or not arguments.cursor:
+                raise CoordinationError("poll takes one or more --cursor THREAD[:AFTER[:STATE]] values and no --thread.")
+            cursors, states = {}, {}
+            for value in arguments.cursor:
+                thread, _, rest = value.partition(":")
+                after, _, marker = rest.partition(":")
+                if not thread or thread in cursors or (after and not after.isdigit()) or (marker and not after):
+                    raise CoordinationError("Each --cursor must be a distinct THREAD[:AFTER[:STATE]] "
+                                            "with a nonnegative integer cursor.")
+                cursors[thread] = int(after or 0)
+                if marker:
+                    states[thread] = marker
+            return SessionControl(store).poll(arguments.from_session, cursors, arguments.wait, states)
+        if not arguments.thread:
+            raise CoordinationError("--thread is required.")
+        if arguments.cursor:
+            raise CoordinationError("--cursor is only valid for poll.")
         if arguments.action == "snapshot":
             return SessionControl(store).snapshot(arguments.from_session, arguments.thread, arguments.after)
         payload = {"action": arguments.action}

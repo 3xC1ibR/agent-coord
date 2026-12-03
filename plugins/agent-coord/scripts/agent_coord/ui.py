@@ -1076,7 +1076,15 @@ def _handler(
                         before_seq=before_seq,
                         limit=limit,
                     )
-                self._json(HTTPStatus.OK, result)
+                # Focus, visibility and stream reconnects revalidate the open
+                # conversation. An unchanged one costs no transfer, parse or render.
+                from .inventory_projection import entity_tag
+                body = json.dumps(result).encode()
+                tag = entity_tag(body)
+                if self.headers.get("If-None-Match") == tag:
+                    self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=tag)
+                else:
+                    self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)
             elif route.startswith("sessions/") and route.endswith("/full") and "/turns/" in route:
                 parts = route.split("/")
                 if len(parts) != 5 or parts[0] != "sessions" or parts[2] != "turns" or parts[4] != "full":

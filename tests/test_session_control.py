@@ -1,5 +1,8 @@
 """Owner-routed commands against a fake native provider, without model turns."""
 import copy
+import json
+import threading
+import time
 import tempfile
 from pathlib import Path
 import unittest
@@ -11,7 +14,7 @@ from agent_coord.session_control import SessionControl
 from agent_coord.store import CoordinationError
 
 
-class InteractiveControlTests(unittest.TestCase):
+class InteractiveControlFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -53,6 +56,8 @@ class InteractiveControlTests(unittest.TestCase):
         self.worker.process_once()
         return self.control.status(key)
 
+
+class InteractiveControlTests(InteractiveControlFixture):
     def test_start_then_steer_exact_turn_and_replay_same_command(self):
         first = self.command("submit", "start")
         self.assertEqual(first["status"], "completed", first)
@@ -278,3 +283,337 @@ class InteractiveControlTests(unittest.TestCase):
             self.interactive.refresh(self.sessions)
         ended_reads = len([m for m, _ in self.sessions.rpc.calls if m == "thread/read"])
         self.assertEqual(ended_reads, initial_reads)
+
+
+class ObservationCostTests(InteractiveControlFixture):
+    """Watched conversations must not cost a read per second once nothing can change."""
+
+    def _end_and_unload(self, ended_ago=60):
+        with self.sessions.lock:
+            self.sessions.loaded.discard(self.tid)
+            self.sessions.histories.pop(self.tid, None)
+        with self.store._connection() as db:
+            db.execute("UPDATE sessions SET ended_at=? WHERE session_id=?", (self.store.clock() - ended_ago, self.tid))
+
+    def _counted_reads(self):
+        reads = []
+        original = self.sessions.read
+
+        def counted(*args, **kwargs):
+            reads.append((args, kwargs))
+            return original(*args, **kwargs)
+
+        self.sessions.read = counted
+        return reads
+
+    def _age_binding(self, seconds):
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET refreshed_at=refreshed_at-?, touched_at=? WHERE thread_id=?",
+                       (seconds, self.store.clock(), self.tid))
+
+    def test_settled_ended_thread_is_read_once_and_stays_connected(self):
+        self._end_and_unload()
+        reads = self._counted_reads()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       (self.store.clock() - 120, self.store.clock(), self.tid))
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1)
+        for _ in range(10):
+            # Older than the refresh interval, and long after the thread ended.
+            with self.store._connection() as db:
+                db.execute("UPDATE interactive_bindings SET refreshed_at=?, touched_at=? WHERE thread_id=?",
+                           (self.store.clock() - 50, self.store.clock(), self.tid))
+            self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1, "A settled ended thread must not be re-read")
+        snapshot = self.interactive.snapshot("ramble", self.tid)
+        self.assertTrue(snapshot["ended"])
+        self.assertTrue(snapshot["connected"])
+
+    def test_observation_never_resumes_an_ended_thread(self):
+        self._end_and_unload()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET refreshed_at=NULL, snapshot_json=NULL, touched_at=? WHERE thread_id=?",
+                       (self.store.clock(), self.tid))
+        resumes = len([m for m, _ in self.sessions.rpc.calls if m == "thread/resume"])
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len([m for m, _ in self.sessions.rpc.calls if m == "thread/resume"]), resumes)
+        with self.sessions.lock:
+            self.assertNotIn(self.tid, self.sessions.loaded)
+
+    def test_disconnected_observation_retries_at_bounded_cadence(self):
+        reads = self._counted_reads()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       ('{"status":"disconnected"}', self.store.clock() - 2, self.store.clock(), self.tid))
+        for _ in range(5):
+            self.interactive.refresh(self.sessions)
+        self.assertEqual(reads, [])
+        self._age_binding(30)
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1)
+
+    def test_snapshots_renew_the_observation_lease_without_writing_each_call(self):
+        def touched():
+            with self.store._connection() as db:
+                return db.execute("SELECT touched_at FROM interactive_bindings WHERE thread_id=?", (self.tid,)).fetchone()[0]
+
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET touched_at=? WHERE thread_id=?", (self.store.clock() - 5, self.tid))
+        before = touched()
+        for _ in range(5):
+            self.interactive.snapshot("ramble", self.tid)
+        self.assertEqual(touched(), before)
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET touched_at=? WHERE thread_id=?", (self.store.clock() - 60, self.tid))
+        self.interactive.snapshot("ramble", self.tid)
+        self.assertGreater(touched(), self.store.clock() - 5)
+
+    def test_ended_thread_with_running_snapshot_is_not_settled(self):
+        self._end_and_unload()
+        reads = self._counted_reads()
+        for status, extra in (("running", ', "active_turn_id": "t9"'), ("idle", ', "pending_questions": 1')):
+            with self.subTest(status=status):
+                with self.store._connection() as db:
+                    db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=?, touched_at=? WHERE thread_id=?",
+                               ('{"status": "%s"%s}' % (status, extra), self.store.clock() - 50, self.store.clock(), self.tid))
+                before = len(reads)
+                self.interactive.refresh(self.sessions)
+                self.assertEqual(len(reads), before + 1, "A non-terminal snapshot must keep being observed")
+
+    def test_lease_admits_touches_up_to_the_persistence_interval(self):
+        from agent_coord.session_control import OBSERVATION_LEASE_SECONDS, TOUCH_INTERVAL_SECONDS
+        reads = self._counted_reads()
+        for age, observed in ((OBSERVATION_LEASE_SECONDS + TOUCH_INTERVAL_SECONDS - 5, True),
+                              (OBSERVATION_LEASE_SECONDS + TOUCH_INTERVAL_SECONDS + 5, False)):
+            with self.subTest(age=age):
+                with self.store._connection() as db:
+                    db.execute("UPDATE interactive_bindings SET refreshed_at=?, touched_at=? WHERE thread_id=?",
+                               (self.store.clock() - 30, self.store.clock() - age, self.tid))
+                before = len(reads)
+                self.interactive.refresh(self.sessions)
+                self.assertEqual(len(reads) - before, 1 if observed else 0)
+
+    def test_ended_thread_without_saved_history_is_retried_until_history_is_read(self):
+        self._end_and_unload()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET refreshed_at=NULL, snapshot_json=NULL, touched_at=? WHERE thread_id=?",
+                       (self.store.clock(), self.tid))
+        answers = iter([
+            {"thread": {"id": self.tid, "turns": [], "historyUnavailable": True}},
+            {"thread": {"id": self.tid, "turns": [{"id": "saved", "status": "completed", "items": [
+                {"id": "answer", "type": "agentMessage", "text": "Done", "phase": "final_answer"}]}]}},
+        ])
+        reads = []
+
+        def read(thread, **kwargs):
+            reads.append(kwargs)
+            return next(answers)
+
+        self.sessions.read = read
+        resumes = len([m for m, _ in self.sessions.rpc.calls if m == "thread/resume"])
+        self.interactive.refresh(self.sessions)
+        first = self.interactive.snapshot("ramble", self.tid)
+        self.assertIs(first["history_available"], False)
+        self.assertIsNone(first["active_turn_id"])
+        self.assertIsNone(first["last_turn_id"], "No turn is invented without saved history")
+        self._age_binding(20)  # Past the retry interval and the settling delay.
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 2, "An observation without history must not settle")
+        second = self.interactive.snapshot("ramble", self.tid, first["cursor"])
+        self.assertEqual(second["last_turn_id"], "saved")
+        self.assertEqual(second["status"], "completed")
+        self.assertIs(second["history_available"], True)
+        self.assertEqual([e["turn_id"] for e in second["events"] if e["kind"] == "turn_completed"], ["saved"])
+        self.assertNotEqual(second["state"], first["state"])
+        self.assertEqual(len([m for m, _ in self.sessions.rpc.calls if m == "thread/resume"]), resumes)
+
+    def test_resumed_thread_is_observed_at_once_despite_unavailable_history(self):
+        self._end_and_unload()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       ('{"status": "idle", "active_turn_id": null, "last_turn_id": null, "history_available": false}',
+                        self.store.clock() - 3, self.store.clock(), self.tid))
+        reads = self._counted_reads()
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(reads, [], "A still ended thread keeps the retry interval")
+        with self.store._connection() as db:
+            db.execute("UPDATE sessions SET ended_at=NULL WHERE session_id=?", (self.tid,))
+        with self.sessions.lock:
+            self.sessions.loaded.add(self.tid)
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1, "A resumed thread's active turn must be read now")
+
+    def test_observation_saved_before_availability_was_recorded_is_verified_once(self):
+        # A row written by the earlier refresh: idle, no turn, no availability field.
+        self._end_and_unload()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       ('{"active_turn_id": null, "status": "idle", "pending_questions": 0, "last_turn_id": null, "error": null}',
+                        self.store.clock() - 30, self.store.clock(), self.tid))
+        reads = self._counted_reads()
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1, "An unversioned observation must be read again")
+        self.assertIs(self.interactive.snapshot("ramble", self.tid)["history_available"], True)
+        self._age_binding(30)
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1, "A verified terminal observation then settles")
+
+    def test_unreadable_saved_state_is_replaced_not_fatal(self):
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json='{not json', refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       (self.store.clock() - 30, self.store.clock(), self.tid))
+        self.assertEqual(self.interactive.snapshot("ramble", self.tid)["status"], "connecting")
+        poll = self.interactive.poll("ramble", {self.tid: 0})
+        self.assertNotIn("failed", poll["snapshots"][0])
+        self.interactive.refresh(self.sessions)
+        with self.store._connection() as db:
+            saved = db.execute("SELECT snapshot_json FROM interactive_bindings WHERE thread_id=?", (self.tid,)).fetchone()[0]
+        self.assertIsInstance(json.loads(saved), dict)
+
+    def test_resumed_thread_is_observed_again(self):
+        self._end_and_unload()
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       (self.store.clock() - 1.5, self.store.clock(), self.tid))
+            db.execute("UPDATE sessions SET ended_at=NULL WHERE session_id=?", (self.tid,))
+        self.sessions.read(self.tid)
+        reads = self._counted_reads()
+        self.interactive.refresh(self.sessions)
+        self.assertEqual(len(reads), 1)
+        self.assertFalse(self.interactive.snapshot("ramble", self.tid)["ended"])
+
+
+class PollTests(InteractiveControlFixture):
+    def test_poll_returns_snapshots_in_cursor_order_and_isolates_errors(self):
+        result = self.interactive.poll("ramble", {"missing-thread": 0, self.tid: 0})
+        first, second = result["snapshots"]
+        self.assertEqual(first["thread_id"], "missing-thread")
+        self.assertTrue(first["failed"])
+        self.assertIn("error", first)
+        self.assertEqual(second["thread_id"], self.tid)
+        self.assertNotIn("failed", second)
+
+    def test_poll_rejects_invalid_requests(self):
+        for cursors, wait in (({}, 0), ({self.tid: 0}, 31), ({self.tid: 0}, -1), ({self.tid: -1}, 0)):
+            with self.subTest(cursors=cursors, wait=wait):
+                with self.assertRaises(CoordinationError):
+                    self.interactive.poll("ramble", cursors, wait)
+
+    def test_poll_waits_until_timeout_without_change(self):
+        cursor = self.interactive.snapshot("ramble", self.tid)["cursor"]
+        started = time.monotonic()
+        result = self.interactive.poll("ramble", {self.tid: cursor}, 0.6)
+        self.assertGreaterEqual(time.monotonic() - started, 0.55)
+        self.assertEqual(result["snapshots"][0]["events"], [])
+
+    def test_poll_returns_early_on_new_event(self):
+        cursor = self.interactive.snapshot("ramble", self.tid)["cursor"]
+        appender = threading.Timer(0.3, lambda: SessionControl(self.store).append(
+            self.tid, "late:completed", {"kind": "turn_completed", "turn_id": "late", "status": "completed"}))
+        appender.start()
+        self.addCleanup(appender.cancel)
+        started = time.monotonic()
+        result = self.interactive.poll("ramble", {self.tid: cursor}, 10)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([e["turn_id"] for e in result["snapshots"][0]["events"]], ["late"])
+
+    def test_poll_returns_early_on_state_change(self):
+        cursor = self.interactive.snapshot("ramble", self.tid)["cursor"]
+
+        def change():
+            with self.store._connection() as db:
+                db.execute("UPDATE interactive_bindings SET snapshot_json=? WHERE thread_id=?",
+                           ('{"status":"running","active_turn_id":"t2"}', self.tid))
+
+        changer = threading.Timer(0.3, change)
+        changer.start()
+        self.addCleanup(changer.cancel)
+        started = time.monotonic()
+        result = self.interactive.poll("ramble", {self.tid: cursor}, 10)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result["snapshots"][0]["active_turn_id"], "t2")
+
+
+    def test_poll_reports_current_freshness_when_snapshot_expires_during_wait(self):
+        from agent_coord.session_control import FRESH_SNAPSHOT_SECONDS
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=?, touched_at=? WHERE thread_id=?",
+                       ('{"status":"idle"}', self.store.clock() - FRESH_SNAPSHOT_SECONDS + 0.4,
+                        self.store.clock(), self.tid))
+        cursor = self.interactive.snapshot("ramble", self.tid)["cursor"]
+        self.assertTrue(self.interactive.snapshot("ramble", self.tid)["connected"])
+        result = self.interactive.poll("ramble", {self.tid: cursor}, 1.5)
+        self.assertFalse(result["snapshots"][0]["connected"], "The returned snapshot must not be stale")
+
+    def test_poll_detects_event_written_before_the_wait_begins(self):
+        cursor = self.interactive.snapshot("ramble", self.tid)["cursor"]
+        original = self.interactive.snapshot
+        appended = []
+
+        def snapshot_then_append(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if not appended:
+                appended.append(True)
+                SessionControl(self.store).append(
+                    self.tid, "race:completed", {"kind": "turn_completed", "turn_id": "race", "status": "completed"})
+            return result
+
+        self.interactive.snapshot = snapshot_then_append
+        started = time.monotonic()
+        result = self.interactive.poll("ramble", {self.tid: cursor}, 10)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([e["turn_id"] for e in result["snapshots"][0]["events"]], ["race"])
+
+
+    def test_poll_returns_at_once_when_state_changed_since_the_callers_marker(self):
+        first = self.interactive.poll("ramble", {self.tid: 0})["snapshots"][0]
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=? WHERE thread_id=?",
+                       ('{"status":"waiting_user","pending_questions":1}', self.store.clock(), self.tid))
+        started = time.monotonic()
+        result = self.interactive.poll("ramble", {self.tid: first["cursor"]}, 10, {self.tid: first["state"]})
+        self.assertLess(time.monotonic() - started, 2, "A change between polls must not wait")
+        self.assertEqual(result["snapshots"][0]["status"], "waiting_user")
+        current = result["snapshots"][0]
+        started = time.monotonic()
+        self.interactive.poll("ramble", {self.tid: current["cursor"]}, 0.6, {self.tid: current["state"]})
+        self.assertGreaterEqual(time.monotonic() - started, 0.55, "An unchanged state still waits")
+        with self.assertRaises(CoordinationError):
+            self.interactive.poll("ramble", {self.tid: 0}, 0, {"other": current["state"]})
+
+
+class PollCommandLineTests(InteractiveControlFixture):
+    def cli(self, *args, expected=0):
+        import json
+        import os
+        import subprocess
+        import sys
+        scripts = Path(__file__).resolve().parents[1] / "plugins" / "agent-coord" / "scripts"
+        result = subprocess.run(
+            [sys.executable, str(scripts / "agent-coord"), "--db", str(self.store.database_path), *args],
+            env=dict(os.environ, AGENT_COORD_SESSION_ID="ramble"), cwd=self.root,
+            capture_output=True, text=True, timeout=30)
+        if expected:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout if expected == 0 else result.stderr)
+
+    def test_poll_command_reads_several_cursors_in_one_process(self):
+        result = self.cli("session-control", "poll", "--cursor", self.tid + ":0", "--cursor", "absent")
+        self.assertEqual([s["thread_id"] for s in result["snapshots"]], [self.tid, "absent"])
+        self.assertTrue(result["snapshots"][1]["failed"])
+
+    def test_poll_command_accepts_a_state_marker(self):
+        first = self.cli("session-control", "poll", "--cursor", self.tid + ":0")["snapshots"][0]
+        again = self.cli("session-control", "poll", "--cursor", f"{self.tid}:{first['cursor']}:{first['state']}")
+        self.assertEqual(again["snapshots"][0]["state"], first["state"])
+
+    def test_poll_command_rejects_malformed_cursors(self):
+        for args in (("--cursor", self.tid + ":x"), ("--cursor", self.tid, "--cursor", self.tid),
+                     ("--cursor", self.tid + "::0123456789abcdef"), ("--cursor", self.tid + ":0:short"),
+                     ("--thread", self.tid, "--cursor", self.tid), ()):
+            with self.subTest(args=args):
+                self.assertIn("error", self.cli("session-control", "poll", *args, expected=1))
+        self.assertIn("error", self.cli("session-control", "snapshot", "--cursor", self.tid, expected=1))

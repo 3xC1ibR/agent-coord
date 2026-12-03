@@ -117,6 +117,9 @@ function showError(error) {
 $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 // requestOptions.entity, a {tag, value} object kept by the caller, validates a
 // read: an unchanged resource answers 304 and resolves to the same value object.
+// An entity created with {text: null} keeps the response text instead; a 304
+// then resolves to a newly parsed copy, unaffected by local edits to earlier
+// copies, with the validated response's metadata, and sets entity.unmodified.
 async function api(path, body, requestOptions = {}) {
   const submission = body !== undefined && /^sessions\/([^/]+)\/(messages|queue)$/.exec(path);
   if (submission && !body.action) state.activity?.submission(decodeURIComponent(submission[1]), body);
@@ -125,7 +128,7 @@ async function api(path, body, requestOptions = {}) {
   const {entity, ...fetchOptions} = requestOptions;
   const options = {cache: "no-store", ...fetchOptions};
   if (submission && !body.action) options.priority = "high";
-  if (entity?.tag && entity.value) options.headers = {...options.headers, "If-None-Match": entity.tag};
+  if (entity?.tag && (entity.value || entity.text)) options.headers = {...options.headers, "If-None-Match": entity.tag};
   if (body !== undefined) Object.assign(options, {method: "POST", headers: {...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token}, body: JSON.stringify(body)});
   let address = base + path;
   const visit = path === "activity/events" && body !== undefined && state.config?.interactionContinuity && state.config.visitTransport;
@@ -138,6 +141,16 @@ async function api(path, body, requestOptions = {}) {
     options.redirect = "error";
   }
   const read = body === undefined && (options.method || "GET").toUpperCase() === "GET";
+  // Response headers annotate the parsed body; a 304 keeps the validated
+  // response's annotations unless its own headers set them.
+  const annotate = (result, response, metadata = {}) => {
+    Object.assign(result, metadata);
+    if (response.headers?.get("X-Ribbon-Transfer-Read-Source") === "serving") result.transferReadSource = "serving";
+    if (response.headers?.get("X-Ribbon-Untargeted-Input") === "1") result.acceptsUntargetedInput = true;
+    return result;
+  };
+  const responseMetadata = result => Object.fromEntries(["transferReadSource", "acceptsUntargetedInput"]
+    .filter(key => key in result).map(key => [key, result[key]]));
   for (let attempt = 0; ; ++attempt) {
     let response, unreadable = false;
     try {
@@ -148,9 +161,18 @@ async function api(path, body, requestOptions = {}) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
       if (response.status === 401 && location.protocol === "https:") location.reload();
+      if (response.status === 304 && entity?.text) {
+        const result = annotate(JSON.parse(entity.text), response, entity.metadata), metadata = responseMetadata(result);
+        // Headers on a 304 update the validated representation's metadata.
+        Object.assign(entity, {unmodified: true, metadataChanged: JSON.stringify(metadata) !== JSON.stringify(entity.metadata || {}), metadata});
+        return result;
+      }
       if (response.status === 304 && entity?.value) return entity.value;
-      let result;
-      try { result = await response.json(); }
+      let result, text;
+      try {
+        if (entity && "text" in entity) result = JSON.parse(text = await response.text());
+        else result = await response.json();
+      }
       catch (error) {
         unreadable = true;
         console.warn("Unreadable API response", {path, status: response.status,
@@ -164,9 +186,10 @@ async function api(path, body, requestOptions = {}) {
       }
       if (viewMutation) ++listRequest;
       if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"), {status: response.status, code: result.code});
-      if (response.headers?.get("X-Ribbon-Transfer-Read-Source") === "serving") result.transferReadSource = "serving";
-      if (response.headers?.get("X-Ribbon-Untargeted-Input") === "1") result.acceptsUntargetedInput = true;
-      if (entity) Object.assign(entity, {tag: response.headers?.get("ETag") || null, value: result});
+      annotate(result, response);
+      if (entity && "text" in entity) Object.assign(entity, {tag: response.headers?.get("ETag") || null, text, unmodified: false,
+        metadataChanged: false, metadata: responseMetadata(result)});
+      else if (entity) Object.assign(entity, {tag: response.headers?.get("ETag") || null, value: result});
       return result;
     } catch (error) {
       // A remote connection can briefly return a proxy page or an incomplete
@@ -1316,11 +1339,22 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
     // the conversation then keeps its complete history while it is cached.
     if (state.searchTarget?.thread === id || state.messageTarget?.thread === id) entry.completeHistory = entry.allTurns = true;
     const sessionOptions = entry.completeHistory ? options : {...options, headers: {"X-Agent-Coord-History-View": "recent"}};
-    let work, detail;
+    let work, detail, unmodified = false;
     try {
       if (state.config?.compositeOpen) {
         const viewParam = entry.completeHistory ? "complete" : "recent";
-        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, undefined, options);
+        // Focus, visibility and stream reconnects revalidate the open
+        // conversation; an unchanged one returns 304 and is parsed again from
+        // the retained text, because the displayed copy changes locally. Only
+        // one conversation's text is retained, so memory stays bounded.
+        const held = state.openRevalidation;
+        const entity = held?.id === id && held.view === viewParam && held.detail === entry.detail && entry.detail
+          ? {tag: held.tag, text: held.text, metadata: held.metadata} : {text: null};
+        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, undefined, {...options, entity});
+        unmodified = entity.unmodified === true;
+        // persisted: the cache holds exactly this representation, without stream overlays.
+        state.openRevalidation = entity.tag ? {id, view: viewParam, tag: entity.tag, text: entity.text, metadata: entity.metadata,
+          detail, persisted: unmodified && held.persisted && !entity.metadataChanged} : null;
         work = detail.work_thread;
         entry.sidecars = detail.sidecars || null;
         if (detail.asks) state.asks?.hydrate?.(detail.asks, {threadId: id, resolved: detail.resolved_asks});
@@ -1359,7 +1393,10 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
     } finally { clearTimeout(timeout); }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
+    const validatedThread = detail.work_thread;
     detail.work_thread = reconcileAttentionSnapshot(detail.work_thread, attentionRevision);
+    // Pending attention changes and stream events are local overlays, not the validated representation.
+    let overlaid = detail.work_thread !== validatedThread;
     const changed = revision !== entry.revision;
     // A background snapshot must not erase newer streamed messages or approvals.
     if (changed && entry.detail) {
@@ -1371,6 +1408,7 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
     for (const [turnId, itemIds] of streamedItems) {
       const live = entry.detail?.thread.turns?.find(turn => turn.id === turnId);
       if (!live) continue;
+      overlaid = true;
       const turns = detail.thread.turns ||= [];
       let turn = turns.find(turn => turn.id === turnId);
       if (!turn) { turns.push(live); continue; }
@@ -1379,14 +1417,17 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
         if (index < 0) turn.items.push(item); else turn.items[index] = item;
       }
     }
-    if (entry.streamedUsage && entry.detail?.work_thread) detail.work_thread.usage = entry.detail.work_thread.usage;
+    if (entry.streamedUsage && entry.detail?.work_thread) { detail.work_thread.usage = entry.detail.work_thread.usage; overlaid = true; }
     const recovering = !!entry.refreshError;
     const same = sameConversation(entry.detail, detail);
     entry.refreshError = null;
     entry.refreshFailures = 0;
     entry.requestsRefreshing = false;
     entry.detail = detail;
-    if (typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDetail(id, detail);
+    const revalidation = state.openRevalidation?.detail === detail ? state.openRevalidation : null;
+    // A 304 skips the cache write only when the cache already holds the validated representation.
+    if (!(unmodified && revalidation?.persisted && !overlaid) && typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDetail(id, detail);
+    if (revalidation) revalidation.persisted = !overlaid;
     if (!same) entry.nodes = null;
     if (id !== state.selected || state.conversations.get(id) !== entry) return true;
     state.detail = detail;
@@ -2435,6 +2476,23 @@ function renderTimeline() {
   }
   appendForks(-1);
   const previousTools = conversation.toolNodes || new Map(), toolNodes = new Map();
+  // Tool rows repaint up to every 50 ms while a turn streams. Serializing each
+  // item per repaint cost tens of milliseconds in long histories with large tool
+  // results. Event updates replace an item object and streaming deltas only
+  // extend text and aggregatedOutput, so a content hash cached per object plus
+  // those lengths identifies a changed row.
+  const toolHashes = conversation.toolHashes ||= new WeakMap();
+  const toolSignature = item => {
+    let content = toolHashes.get(item);
+    if (content === undefined) {
+      const serialized = JSON.stringify(item);
+      let hash = 0x811c9dc5;
+      for (let index = 0; index < serialized.length; index++) hash = Math.imul(hash ^ serialized.charCodeAt(index), 0x01000193);
+      content = (hash >>> 0).toString(36) + "." + serialized.length;
+      toolHashes.set(item, content);
+    }
+    return content + ":" + (item.text?.length ?? -1) + ":" + (item.aggregatedOutput?.length ?? -1);
+  };
   const previousMessages = conversation.messageNodes || new Map(), messageNodes = new Map();
   let previousMessageMinute = null;
   const client = state.detail?.work_thread?.client;
@@ -2535,15 +2593,15 @@ function renderTimeline() {
         message.append(body, time);
         fragment.append(message);
       } else {
-        const text = itemText(item);
         // Streaming changes one item at a time. Reuse unchanged tool rows,
         // including their disclosure state, instead of churning the full history.
         const key = JSON.stringify([turn.id ?? turns.indexOf(turn), item.id ?? (turn.items || []).indexOf(item)]);
-        const signature = JSON.stringify(item), cached = previousTools.get(key);
+        const signature = toolSignature(item), cached = previousTools.get(key);
         const detail = cached?.signature === signature ? cached.node : node("details", null, "tool");
         toolNodes.set(key, {signature, node: detail});
         detail.dataset.id = item.id; detail.dataset.status = item.status || ""; detail.open = open.has(item.id);
         if (detail !== cached?.node) {
+          const text = itemText(item);
           const labels = {fileChange: "File changes", reasoning: "Thinking", mcpToolCall: "Tool", plan: "Plan", webSearch: "Web search", contextCompaction: "Conversation compaction"};
           const terminal = item.type === "commandExecution" || item.type === "mcpToolCall" && ["Bash", "exec_command", "shell_command"].includes(item.tool);
           const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");

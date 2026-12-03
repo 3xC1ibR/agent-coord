@@ -3155,7 +3155,6 @@ class BrowserSessions:
             close_status = ThreadControl(self.store).status(work["thread_id"])
             work["close_when_done"] = close_status
             detail["close_when_done"] = close_status
-            detail["recent_turns"] = detail["thread"].get("turns", [])
             # The conversation's own open asks; the workspace list and its count come from GET /api/asks.
             detail["asks"] = self.store.asks.overview(status="open", session_id=thread_id)
             creators = self._app_agent_creators(shared=True)

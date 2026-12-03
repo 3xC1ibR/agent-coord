@@ -2361,6 +2361,7 @@ against malicious processes sharing the user's account.
 ```bash
 agent-coord session-control watch --thread THREAD --from-session CALLER --request-id WATCH
 agent-coord session-control snapshot --thread THREAD --from-session CALLER --after 0
+agent-coord session-control poll --cursor THREAD_A:0 --cursor THREAD_B:42:STATE --from-session CALLER --wait 20
 agent-coord session-control submit --thread THREAD --from-session CALLER --request-id INPUT --expected-turn-id TURN --message -
 agent-coord session-control interrupt --thread THREAD --from-session CALLER --request-id STOP --expected-turn-id TURN
 ```
@@ -2384,6 +2385,21 @@ Only completed public agent messages and turn outcomes are journaled; reasoning,
 partial deltas and tool output are excluded. Historical recovery is tagged
 recovered so clients can show it without replaying old speech. Approval details
 remain in the full conversation. The local journal survives runtime restarts.
+
+Watch once per conversation; repeating `watch` with the same request ID only
+returns the existing receipt. A controller of several conversations should use
+`poll` instead of one `snapshot` process per conversation per tick. It returns
+`{"snapshots": [...]}` in cursor order and marks a conversation that could not
+be read with `failed: true` and an `error`, without failing the batch. Each
+snapshot carries a `state` marker. Pass it back as `--cursor THREAD:AFTER:STATE`:
+with `--wait` (at most 30 seconds) the call returns at once if the state has
+changed since then, and otherwise as soon as any conversation has new events
+or a changed state. Snapshots report `ended`. An ended conversation whose
+terminal state was read from its saved history after it ended stays
+`connected` without further refresh, because only a resume can change it. A
+snapshot whose `history_available` is false reports the active turn but not the
+last turn's outcome, and is read again every 10 seconds.
+Observation never resumes an ended conversation.
 
 Use `thread create --interactive` for a new voice-controlled thread. It binds the
 creating controller before the initial inbox wake so its first update cannot

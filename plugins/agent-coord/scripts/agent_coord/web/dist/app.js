@@ -15983,7 +15983,7 @@ async function api(path, body, requestOptions = {}) {
   const { entity, ...fetchOptions } = requestOptions;
   const options = { cache: "no-store", ...fetchOptions };
   if (submission && !body.action) options.priority = "high";
-  if (entity?.tag && entity.value) options.headers = { ...options.headers, "If-None-Match": entity.tag };
+  if (entity?.tag && (entity.value || entity.text)) options.headers = { ...options.headers, "If-None-Match": entity.tag };
   if (body !== void 0) Object.assign(options, { method: "POST", headers: { ...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token }, body: JSON.stringify(body) });
   let address = base + path;
   const visit = path === "activity/events" && body !== void 0 && state.config?.interactionContinuity && state.config.visitTransport;
@@ -15994,6 +15994,13 @@ async function api(path, body, requestOptions = {}) {
     options.redirect = "error";
   }
   const read = body === void 0 && (options.method || "GET").toUpperCase() === "GET";
+  const annotate = (result, response, metadata = {}) => {
+    Object.assign(result, metadata);
+    if (response.headers?.get("X-Ribbon-Transfer-Read-Source") === "serving") result.transferReadSource = "serving";
+    if (response.headers?.get("X-Ribbon-Untargeted-Input") === "1") result.acceptsUntargetedInput = true;
+    return result;
+  };
+  const responseMetadata = (result) => Object.fromEntries(["transferReadSource", "acceptsUntargetedInput"].filter((key) => key in result).map((key) => [key, result[key]]));
   for (let attempt = 0; ; ++attempt) {
     let response, unreadable = false;
     try {
@@ -16001,10 +16008,16 @@ async function api(path, body, requestOptions = {}) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
       if (response.status === 401 && location.protocol === "https:") location.reload();
+      if (response.status === 304 && entity?.text) {
+        const result2 = annotate(JSON.parse(entity.text), response, entity.metadata), metadata = responseMetadata(result2);
+        Object.assign(entity, { unmodified: true, metadataChanged: JSON.stringify(metadata) !== JSON.stringify(entity.metadata || {}), metadata });
+        return result2;
+      }
       if (response.status === 304 && entity?.value) return entity.value;
-      let result;
+      let result, text;
       try {
-        result = await response.json();
+        if (entity && "text" in entity) result = JSON.parse(text = await response.text());
+        else result = await response.json();
       } catch (error) {
         unreadable = true;
         console.warn("Unreadable API response", {
@@ -16017,9 +16030,15 @@ async function api(path, body, requestOptions = {}) {
       }
       if (viewMutation) ++listRequest;
       if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"), { status: response.status, code: result.code });
-      if (response.headers?.get("X-Ribbon-Transfer-Read-Source") === "serving") result.transferReadSource = "serving";
-      if (response.headers?.get("X-Ribbon-Untargeted-Input") === "1") result.acceptsUntargetedInput = true;
-      if (entity) Object.assign(entity, { tag: response.headers?.get("ETag") || null, value: result });
+      annotate(result, response);
+      if (entity && "text" in entity) Object.assign(entity, {
+        tag: response.headers?.get("ETag") || null,
+        text,
+        unmodified: false,
+        metadataChanged: false,
+        metadata: responseMetadata(result)
+      });
+      else if (entity) Object.assign(entity, { tag: response.headers?.get("ETag") || null, value: result });
       return result;
     } catch (error) {
       if (!read || attempt || options.signal?.aborted || error.name === "AbortError" || response?.status === 401 || response && !unreadable && ![502, 503, 504].includes(response.status)) throw error;
@@ -17310,11 +17329,23 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     const options = { signal: controller.signal, priority: background ? "low" : "auto" };
     if (state.searchTarget?.thread === id || state.messageTarget?.thread === id) entry.completeHistory = entry.allTurns = true;
     const sessionOptions = entry.completeHistory ? options : { ...options, headers: { "X-Agent-Coord-History-View": "recent" } };
-    let work, detail;
+    let work, detail, unmodified = false;
     try {
       if (state.config?.compositeOpen) {
         const viewParam = entry.completeHistory ? "complete" : "recent";
-        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, void 0, options);
+        const held = state.openRevalidation;
+        const entity = held?.id === id && held.view === viewParam && held.detail === entry.detail && entry.detail ? { tag: held.tag, text: held.text, metadata: held.metadata } : { text: null };
+        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, void 0, { ...options, entity });
+        unmodified = entity.unmodified === true;
+        state.openRevalidation = entity.tag ? {
+          id,
+          view: viewParam,
+          tag: entity.tag,
+          text: entity.text,
+          metadata: entity.metadata,
+          detail,
+          persisted: unmodified && held.persisted && !entity.metadataChanged
+        } : null;
         work = detail.work_thread;
         entry.sidecars = detail.sidecars || null;
         if (detail.asks) state.asks?.hydrate?.(detail.asks, { threadId: id, resolved: detail.resolved_asks });
@@ -17358,7 +17389,9 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
+    const validatedThread = detail.work_thread;
     detail.work_thread = reconcileAttentionSnapshot(detail.work_thread, attentionRevision);
+    let overlaid = detail.work_thread !== validatedThread;
     const changed = revision !== entry.revision;
     if (changed && entry.detail) {
       if (id === state.selected) scheduleDetail();
@@ -17367,6 +17400,7 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     for (const [turnId, itemIds] of streamedItems) {
       const live = entry.detail?.thread.turns?.find((turn2) => turn2.id === turnId);
       if (!live) continue;
+      overlaid = true;
       const turns = detail.thread.turns ||= [];
       let turn = turns.find((turn2) => turn2.id === turnId);
       if (!turn) {
@@ -17379,14 +17413,19 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
         else turn.items[index] = item;
       }
     }
-    if (entry.streamedUsage && entry.detail?.work_thread) detail.work_thread.usage = entry.detail.work_thread.usage;
+    if (entry.streamedUsage && entry.detail?.work_thread) {
+      detail.work_thread.usage = entry.detail.work_thread.usage;
+      overlaid = true;
+    }
     const recovering = !!entry.refreshError;
     const same = sameConversation(entry.detail, detail);
     entry.refreshError = null;
     entry.refreshFailures = 0;
     entry.requestsRefreshing = false;
     entry.detail = detail;
-    if (typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDetail(id, detail);
+    const revalidation = state.openRevalidation?.detail === detail ? state.openRevalidation : null;
+    if (!(unmodified && revalidation?.persisted && !overlaid) && typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDetail(id, detail);
+    if (revalidation) revalidation.persisted = !overlaid;
     if (!same) entry.nodes = null;
     if (id !== state.selected || state.conversations.get(id) !== entry) return true;
     state.detail = detail;
@@ -18488,6 +18527,18 @@ function renderTimeline() {
   }
   appendForks(-1);
   const previousTools = conversation.toolNodes || /* @__PURE__ */ new Map(), toolNodes = /* @__PURE__ */ new Map();
+  const toolHashes = conversation.toolHashes ||= /* @__PURE__ */ new WeakMap();
+  const toolSignature = (item) => {
+    let content = toolHashes.get(item);
+    if (content === void 0) {
+      const serialized = JSON.stringify(item);
+      let hash = 2166136261;
+      for (let index = 0; index < serialized.length; index++) hash = Math.imul(hash ^ serialized.charCodeAt(index), 16777619);
+      content = (hash >>> 0).toString(36) + "." + serialized.length;
+      toolHashes.set(item, content);
+    }
+    return content + ":" + (item.text?.length ?? -1) + ":" + (item.aggregatedOutput?.length ?? -1);
+  };
   const previousMessages = conversation.messageNodes || /* @__PURE__ */ new Map(), messageNodes = /* @__PURE__ */ new Map();
   let previousMessageMinute = null;
   const client = state.detail?.work_thread?.client;
@@ -18600,15 +18651,15 @@ function renderTimeline() {
         message.append(body, time);
         fragment.append(message);
       } else {
-        const text = itemText(item);
         const key = JSON.stringify([turn.id ?? turns.indexOf(turn), item.id ?? (turn.items || []).indexOf(item)]);
-        const signature = JSON.stringify(item), cached = previousTools.get(key);
+        const signature = toolSignature(item), cached = previousTools.get(key);
         const detail = cached?.signature === signature ? cached.node : node("details", null, "tool");
         toolNodes.set(key, { signature, node: detail });
         detail.dataset.id = item.id;
         detail.dataset.status = item.status || "";
         detail.open = open.has(item.id);
         if (detail !== cached?.node) {
+          const text = itemText(item);
           const labels = { fileChange: "File changes", reasoning: "Thinking", mcpToolCall: "Tool", plan: "Plan", webSearch: "Web search", contextCompaction: "Conversation compaction" };
           const terminal = item.type === "commandExecution" || item.type === "mcpToolCall" && ["Bash", "exec_command", "shell_command"].includes(item.tool);
           const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");

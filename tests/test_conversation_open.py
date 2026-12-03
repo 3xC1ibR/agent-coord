@@ -168,8 +168,9 @@ class ConversationOpenTests(unittest.TestCase):
         self.assertTrue(query_only_flags)
         self.assertTrue(all(flag == 1 for flag in query_only_flags), query_only_flags)
         self.assertIsNone(opened_cold_models["models"])
-        self.assertEqual(len(opened_cold_models["recent_turns"]), RECENT_TURNS)
-        self.assertEqual(opened_cold_models["recent_turns"], opened_cold_models["thread"]["turns"])
+        self.assertEqual(len(opened_cold_models["thread"]["turns"]), RECENT_TURNS)
+        # The window is sent once; a duplicate copy doubled every open.
+        self.assertNotIn("recent_turns", opened_cold_models)
         self.assertEqual(opened_cold_models["thread"]["earlierTurns"], 50 - RECENT_TURNS)
         self.assertEqual(opened_cold_models["work_thread"]["thread_id"], parent)
         self.assertIn("close_when_done", opened_cold_models["work_thread"])
@@ -204,10 +205,31 @@ class ConversationOpenTests(unittest.TestCase):
         self.assertEqual(len(opened_full["thread"]["turns"]), 50)
         self.assertEqual(opened_full["agent_tree"], expected_tree)
 
+        # An unchanged conversation revalidates without a body; a change does not match.
+        def open_with(tag=None):
+            req = urllib.request.Request(self.url + f"/api/browser/conversations/{parent}/open",
+                                         headers={"If-None-Match": tag} if tag else {})
+            try:
+                response = urllib.request.urlopen(req, timeout=5)
+            except urllib.error.HTTPError as exc:
+                response = exc
+            with response:
+                return response.status, response.headers.get("ETag"), response.read()
+
+        status, tag, body = open_with()
+        self.assertEqual(status, 200)
+        self.assertTrue(tag)
+        self.assertEqual(open_with(tag)[:3], (304, tag, b""))
+        self.store.threads.update(parent, title="Renamed for revalidation")
+        status, changed_tag, body = open_with(tag)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(changed_tag, tag)
+        self.assertTrue(body)
+
         # Pagination and invalid parameter checks.
         status, paged = self.request(f"/api/browser/conversations/{parent}/open?before_seq=10&limit=4")
         self.assertEqual(status, 200)
-        self.assertEqual([t["id"] for t in paged["recent_turns"]], ["turn-6", "turn-7", "turn-8", "turn-9"])
+        self.assertEqual([t["id"] for t in paged["thread"]["turns"]], ["turn-6", "turn-7", "turn-8", "turn-9"])
         for bad_query in ("?view=invalid", "?full=maybe", "?limit=0", "?before_seq=-1", "?extra=1"):
             self.assertEqual(self.request(f"/api/browser/conversations/{parent}/open{bad_query}")[0], 400)
 
@@ -228,7 +250,6 @@ class ConversationOpenTests(unittest.TestCase):
         self.assertEqual(status, 200, opened)
         self.assertEqual(opened["session"]["cwd"], str(self.root))
         self.assertEqual(opened["thread"]["turns"], [])
-        self.assertEqual(opened["recent_turns"], [])
         self.assertEqual(opened["requests"], [])
         self.assertFalse(opened["running"])
         self.assertEqual(len(opened["coordinationMessages"]), 1)
@@ -302,7 +323,7 @@ class ConversationOpenTests(unittest.TestCase):
                             warm_resp = conn.getresponse()
                             warm_body = json.loads(warm_resp.read())
                             self.assertEqual(warm_resp.status, 200)
-                        self.assertEqual(len(warm_body["recent_turns"]), RECENT_TURNS)
+                        self.assertEqual(len(warm_body["thread"]["turns"]), RECENT_TURNS)
                         self.assertEqual(warm_body["thread"]["earlierTurns"], 100 - RECENT_TURNS)
                         capturing_tids = False
 
