@@ -196,6 +196,25 @@ test("history and queued messages render image thumbnails without loading remote
   assert.equal(queued.childNodes[1].childNodes[0].src, url);
 });
 
+test("saved images render from their conversation image route; other paths never load", () => {
+  const c = appSetup();
+  const reference = "/api/browser/conversations/thread%2F1/turns/turn-1/images/" + "a".repeat(64);
+  c.state.detail.thread.turns = [{items: [{type: "userMessage", content: [
+    {type: "text", text: "Compare"}, {type: "image", url: reference, mediaType: "image/jpeg", byteLength: 4000000},
+    {type: "image", url: "/api/browser/conversations/x/turns/y/images/short"},
+    {type: "image", url: "/api/browser/conversations/x/turns/y/images/" + "a".repeat(64) + "?redirect=https://example.com"},
+    {type: "image", url: "/api/browser/config"},
+  ]}]}];
+  c.renderTimeline();
+  const body = c.$("timeline").childNodes[0].childNodes[0];
+  // Only the three rejected paths fall back to the textual placeholder.
+  assert.equal(body.textContent, "Compare\n[Image]\n[Image]\n[Image]");
+  const gallery = body.childNodes[0];
+  assert.deepEqual(gallery.childNodes.map(image => [image.src, image.loading, image.decoding]), [[reference, "lazy", "async"]]);
+  assert.equal(ChatImageAttachments.isImageReference(reference), true);
+  assert.equal(ChatImageAttachments.isImageURL(reference), false, "a reference is never accepted as a new attachment");
+});
+
 test("mobile chooser reuses attachment validation, supports reselection, and ignores a stale thread", async () => {
   const c = setup(); c.attachments.bind();
   const picker = c.$("image-picker"), button = c.$("attach-image");
@@ -241,4 +260,33 @@ test("mobile Enter keeps native newline editing, desktop Enter submits, and IME 
   for (const extra of [{shiftKey: true}, {isComposing: true}, {keyCode: 229}]) assert.equal(enter(extra).prevented, undefined);
   c.state.slashCommands = {composing: true}; assert.equal(enter().prevented, undefined);
   assert.equal(submitted, 1);
+});
+
+test("a saved image that changes representation repaints the cached timeline", () => {
+  const source = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+  const c = {};
+  vm.createContext(c);
+  vm.runInContext(source.slice(source.indexOf("function sameConversation("), source.indexOf("async function select(")), c);
+  const detail = image => ({work_thread: {client: "codex", browser_session: true}, thread: {turns: [{id: "turn", status: "completed",
+    items: [{id: "user", type: "userMessage", content: [{type: "text", text: "Look"}, {type: "image", url: image}]}]}]}});
+  const reference = "/api/browser/conversations/thread/turns/turn/images/" + "a".repeat(64);
+  assert.equal(c.sameConversation(detail(url), detail(url)), true);
+  assert.equal(c.sameConversation(detail(reference), detail(reference)), true);
+  // A rollback restores inline data; an upgrade replaces it with a route.
+  assert.equal(c.sameConversation(detail(reference), detail(url)), false);
+  assert.equal(c.sameConversation(detail(url), detail(reference)), false);
+  assert.equal(c.sameConversation(detail(reference), detail(reference.replace(/a{64}$/, "b".repeat(64)))), false);
+});
+
+test("snapshots that may address images never share a database with earlier clients", async () => {
+  const source = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+  const opened = [];
+  const c = {state: {drafts: new Map()}, MAX_CACHED_CONVERSATIONS: 5, setTimeout, clearTimeout,
+    indexedDB: {open(name) { opened.push(name); const request = {}; setImmediate(() => request.onerror?.()); return request; }}};
+  vm.createContext(c);
+  vm.runInContext(source.slice(source.indexOf("const persistentConversationCache = (() => {"), source.indexOf("window.HTMLPreview?.bind(")) +
+    "\nthis.cache = persistentConversationCache;", c);
+  assert.equal(await c.cache.loadDetail("thread"), null);
+  // Earlier clients render only inline images and read "agent-coord-conversations".
+  assert.deepEqual(opened, ["agent-coord-conversation-snapshots"]);
 });

@@ -4,6 +4,9 @@
   const TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
   const EXTENSIONS = {png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif"};
   const isImageURL = url => typeof url === "string" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url);
+  // Conversation reads address saved images by digest instead of embedding them.
+  const isImageReference = url => typeof url === "string" &&
+    /^\/api\/browser\/conversations\/[^/?#]+\/turns\/[^/?#]+\/images\/[0-9a-f]{64}$/.test(url);
 
   class ChatImageAttachments {
     constructor({document, getThread, canAttach, onChange, onError, readFile}) {
@@ -141,18 +144,19 @@
     }
 
     static appendPreviews(document, parent, images) {
-      const valid = images.filter(image => isImageURL(image.url));
+      const valid = images.filter(image => isImageURL(image.url) || isImageReference(image.url));
       if (!valid.length) return;
       const gallery = document.createElement("div"); gallery.className = "message-images";
       for (const [index, item] of valid.entries()) {
         const image = document.createElement("img"); image.src = item.url;
-        image.alt = item.name || "Attached image " + (index + 1); image.loading = "lazy";
+        image.alt = item.name || "Attached image " + (index + 1); image.loading = "lazy"; image.decoding = "async";
         gallery.append(image);
       }
       parent.append(gallery);
     }
   }
   ChatImageAttachments.isImageURL = isImageURL;
+  ChatImageAttachments.isImageReference = isImageReference;
   globalThis.ChatImageAttachments = ChatImageAttachments;
   if (typeof module !== "undefined") module.exports = ChatImageAttachments;
 })();

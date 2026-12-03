@@ -520,10 +520,10 @@ test("a new page subscribes from its configuration snapshot and supports older b
   vm.runInContext(source.slice(source.indexOf("function connect("), source.indexOf("function newProject(")), c);
   c.state.config = {eventCursor: 81, completionCursor: 17};
   c.connect();
-  assert.equal(c.events.url, "/api/browser/events?after=81&completion_after=17");
+  assert.equal(c.events.url, "/api/browser/events?after=81&completion_after=17&images=references");
   delete c.state.config.eventCursor;
   c.connect();
-  assert.equal(c.events.url, "/api/browser/events?after=0&completion_after=17");
+  assert.equal(c.events.url, "/api/browser/events?after=0&completion_after=17&images=references");
 });
 
 test("opening an unknown conversation projects its thread and history in one read", async () => {

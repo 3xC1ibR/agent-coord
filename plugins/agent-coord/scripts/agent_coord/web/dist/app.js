@@ -4783,6 +4783,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
   const TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
   const EXTENSIONS = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
   const isImageURL = (url) => typeof url === "string" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url);
+  const isImageReference = (url) => typeof url === "string" && /^\/api\/browser\/conversations\/[^/?#]+\/turns\/[^/?#]+\/images\/[0-9a-f]{64}$/.test(url);
   class ChatImageAttachments2 {
     constructor({ document: document2, getThread, canAttach, onChange, onError, readFile }) {
       Object.assign(this, { document: document2, getThread, canAttach, onChange, onError });
@@ -4934,7 +4935,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       });
     }
     static appendPreviews(document2, parent, images) {
-      const valid = images.filter((image) => isImageURL(image.url));
+      const valid = images.filter((image) => isImageURL(image.url) || isImageReference(image.url));
       if (!valid.length) return;
       const gallery = document2.createElement("div");
       gallery.className = "message-images";
@@ -4943,12 +4944,14 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         image.src = item.url;
         image.alt = item.name || "Attached image " + (index + 1);
         image.loading = "lazy";
+        image.decoding = "async";
         gallery.append(image);
       }
       parent.append(gallery);
     }
   }
   ChatImageAttachments2.isImageURL = isImageURL;
+  ChatImageAttachments2.isImageReference = isImageReference;
   globalThis.ChatImageAttachments = ChatImageAttachments2;
   if (typeof module !== "undefined") module.exports = ChatImageAttachments2;
 })();
@@ -15851,7 +15854,7 @@ globalThis.agentCoordEventsConnected = false;
 const state = { config: null, sessions: [], organization: { repositories: [], projects: [] }, selected: null, detail: null, drafts: /* @__PURE__ */ new Map(), closing: /* @__PURE__ */ new Set(), pinning: /* @__PURE__ */ new Set(), updatingThreads: /* @__PURE__ */ new Set(), groupExpansion: /* @__PURE__ */ new Map(), phaseScroll: /* @__PURE__ */ new Map(), commandFeedback: /* @__PURE__ */ new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: "" };
 const persistentConversationCache = (() => {
   const DRAFT_KEY = "agent-coord.drafts.v1";
-  const DB_NAME = "agent-coord-conversations", STORE = "snapshots";
+  const DB_NAME = "agent-coord-conversation-snapshots", STORE = "snapshots";
   let dbPromise = null;
   function readSavedDrafts() {
     try {
@@ -15976,12 +15979,24 @@ function showError(error) {
 }
 $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 async function api(path, body, requestOptions = {}) {
+  const responseText = async (response, progress2) => {
+    if (!progress2 || !response.body?.getReader) return response.text();
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let text = "";
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      progress2();
+      text += decoder.decode(value, { stream: true });
+    }
+  };
   const submission = body !== void 0 && /^sessions\/([^/]+)\/(messages|queue)$/.exec(path);
   if (submission && !body.action) state.activity?.submission(decodeURIComponent(submission[1]), body);
   const viewMutation = body !== void 0 && (path === "views" || path.startsWith("views/"));
   if (viewMutation) ++listRequest;
-  const { entity, ...fetchOptions } = requestOptions;
+  const { entity, progress, ...fetchOptions } = requestOptions;
   const options = { cache: "no-store", ...fetchOptions };
+  if (body === void 0) options.headers = { ...options.headers, "X-Agent-Coord-Image-References": "1" };
   if (submission && !body.action) options.priority = "high";
   if (entity?.tag && (entity.value || entity.text)) options.headers = { ...options.headers, "If-None-Match": entity.tag };
   if (body !== void 0) Object.assign(options, { method: "POST", headers: { ...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token }, body: JSON.stringify(body) });
@@ -16007,6 +16022,7 @@ async function api(path, body, requestOptions = {}) {
       if (path === "activity/events" && state.config?.interactionContinuity && !options.keepalive && globalThis.navigator?.locks) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
+      progress?.();
       if (response.status === 401 && location.protocol === "https:") location.reload();
       if (response.status === 304 && entity?.text) {
         const result2 = annotate(JSON.parse(entity.text), response, entity.metadata), metadata = responseMetadata(result2);
@@ -16016,8 +16032,8 @@ async function api(path, body, requestOptions = {}) {
       if (response.status === 304 && entity?.value) return entity.value;
       let result, text;
       try {
-        if (entity && "text" in entity) result = JSON.parse(text = await response.text());
-        else result = await response.json();
+        if (entity && "text" in entity) result = JSON.parse(text = await responseText(response, progress));
+        else result = progress ? JSON.parse(await responseText(response, progress)) : await response.json();
       } catch (error) {
         unreadable = true;
         console.warn("Unreadable API response", {
@@ -17152,6 +17168,10 @@ function sameConversation(first, second) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" + (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" + (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+      if (item.type === "userMessage") {
+        for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
+          parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
+      }
     }
     return parts;
   };
@@ -17325,8 +17345,13 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     entry.streamedUsage = false;
     const attentionRevision = state.attentionMutations?.get(id)?.revision || 0;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15e3);
-    const options = { signal: controller.signal, priority: background ? "low" : "auto" };
+    let timeout = setTimeout(() => controller.abort(), 15e3);
+    const limit = setTimeout(() => controller.abort(), 12e4);
+    const progress = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), 15e3);
+    };
+    const options = { signal: controller.signal, priority: background ? "low" : "auto", progress };
     if (state.searchTarget?.thread === id || state.messageTarget?.thread === id) entry.completeHistory = entry.allTurns = true;
     const sessionOptions = entry.completeHistory ? options : { ...options, headers: { "X-Agent-Coord-History-View": "recent" } };
     let work, detail, unmodified = false;
@@ -17386,6 +17411,7 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
       throw error;
     } finally {
       clearTimeout(timeout);
+      clearTimeout(limit);
     }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
@@ -17987,7 +18013,7 @@ function threadMoveUnavailable(thread) {
   return "";
 }
 function itemText(item) {
-  if (item.type === "userMessage") return (item.content || []).map((c) => c.text || (c.type === "localImage" || c.type === "image" && !ChatImageAttachments.isImageURL(c.url) ? "[Image]" : "")).filter(Boolean).join("\n");
+  if (item.type === "userMessage") return (item.content || []).map((c) => c.text || (c.type === "localImage" || c.type === "image" && !ChatImageAttachments.isImageURL(c.url) && !ChatImageAttachments.isImageReference(c.url) ? "[Image]" : "")).filter(Boolean).join("\n");
   if (item.type === "agentMessage") return item.text || "";
   if (item.type === "reasoning") return (item.summary || item.content || []).map((x) => typeof x === "string" ? x : x.text || "").join("\n");
   if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
@@ -19119,7 +19145,7 @@ function connect() {
     } catch {
     }
   }
-  const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0) + "&completion_after=" + state.config.completionCursor);
+  const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0) + "&completion_after=" + state.config.completionCursor + "&images=references");
   if (state.updateSubmissions) {
     const changed = (event) => {
       let watchKeys;

@@ -5,7 +5,10 @@ globalThis.agentCoordEventsConnected = false;
 const state = {config: null, sessions: [], organization: {repositories: [], projects: []}, selected: null, detail: null, drafts: new Map(), closing: new Set(), pinning: new Set(), updatingThreads: new Set(), groupExpansion: new Map(), phaseScroll: new Map(), commandFeedback: new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: ""};
 const persistentConversationCache = (() => {
   const DRAFT_KEY = "agent-coord.drafts.v1";
-  const DB_NAME = "agent-coord-conversations", STORE = "snapshots";
+  // Snapshots here may address saved images by route. Earlier clients render
+  // only inline images and keep reading "agent-coord-conversations", so the two
+  // formats never share a database; that one is left intact for them.
+  const DB_NAME = "agent-coord-conversation-snapshots", STORE = "snapshots";
   let dbPromise = null;
   function readSavedDrafts() {
     try {
@@ -121,12 +124,26 @@ $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 // then resolves to a newly parsed copy, unaffected by local edits to earlier
 // copies, with the validated response's metadata, and sets entity.unmodified.
 async function api(path, body, requestOptions = {}) {
+  // Reads a response body, reporting each received chunk to an inactivity deadline.
+  const responseText = async (response, progress) => {
+    if (!progress || !response.body?.getReader) return response.text();
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let text = "";
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) return text + decoder.decode();
+      progress();
+      text += decoder.decode(value, {stream: true});
+    }
+  };
   const submission = body !== undefined && /^sessions\/([^/]+)\/(messages|queue)$/.exec(path);
   if (submission && !body.action) state.activity?.submission(decodeURIComponent(submission[1]), body);
   const viewMutation = body !== undefined && (path === "views" || path.startsWith("views/"));
   if (viewMutation) ++listRequest;
-  const {entity, ...fetchOptions} = requestOptions;
+  const {entity, progress, ...fetchOptions} = requestOptions;
   const options = {cache: "no-store", ...fetchOptions};
+  // Conversation reads then address saved images by route instead of embedding them.
+  if (body === undefined) options.headers = {...options.headers, "X-Agent-Coord-Image-References": "1"};
   if (submission && !body.action) options.priority = "high";
   if (entity?.tag && (entity.value || entity.text)) options.headers = {...options.headers, "If-None-Match": entity.tag};
   if (body !== undefined) Object.assign(options, {method: "POST", headers: {...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token}, body: JSON.stringify(body)});
@@ -160,6 +177,7 @@ async function api(path, body, requestOptions = {}) {
       if (path === "activity/events" && state.config?.interactionContinuity && !options.keepalive && globalThis.navigator?.locks) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
+      progress?.();
       if (response.status === 401 && location.protocol === "https:") location.reload();
       if (response.status === 304 && entity?.text) {
         const result = annotate(JSON.parse(entity.text), response, entity.metadata), metadata = responseMetadata(result);
@@ -170,8 +188,8 @@ async function api(path, body, requestOptions = {}) {
       if (response.status === 304 && entity?.value) return entity.value;
       let result, text;
       try {
-        if (entity && "text" in entity) result = JSON.parse(text = await response.text());
-        else result = await response.json();
+        if (entity && "text" in entity) result = JSON.parse(text = await responseText(response, progress));
+        else result = progress ? JSON.parse(await responseText(response, progress)) : await response.json();
       }
       catch (error) {
         unreadable = true;
@@ -1158,6 +1176,9 @@ function sameConversation(first, second) {
         (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" +
         (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" +
         (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+      // A saved image can change representation (inline data or route) between reads.
+      if (item.type === "userMessage") for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
+        parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
     }
     return parts;
   };
@@ -1331,9 +1352,14 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
     const attentionRevision = state.attentionMutations?.get(id)?.revision || 0;
     // A hung read must not hold the shared refresh promise (and Send) forever.
     // Only reads use this deadline; a submitted message must never be retried.
+    // It measures inactivity: a slow link that keeps delivering bytes finishes,
+    // whereas a fixed total deadline restarted every retry from zero bytes.
+    // The absolute limit still releases Send from a transfer that never ends.
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    const options = {signal: controller.signal, priority: background ? "low" : "auto"};
+    let timeout = setTimeout(() => controller.abort(), 15000);
+    const limit = setTimeout(() => controller.abort(), 120000);
+    const progress = () => { clearTimeout(timeout); timeout = setTimeout(() => controller.abort(), 15000); };
+    const options = {signal: controller.signal, priority: background ? "low" : "auto", progress};
     // Opening transfers the latest turns with shortened tool output. A search
     // result or message link, earlier turns, or full output need everything;
     // the conversation then keeps its complete history while it is cached.
@@ -1390,7 +1416,7 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
         }, delay);
       }
       throw error;
-    } finally { clearTimeout(timeout); }
+    } finally { clearTimeout(timeout); clearTimeout(limit); }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
     const validatedThread = detail.work_thread;
@@ -1939,7 +1965,8 @@ function threadMoveUnavailable(thread) {
 }
 function itemText(item) {
   if (item.type === "userMessage") return (item.content || []).map(c => c.text ||
-    (c.type === "localImage" || (c.type === "image" && !ChatImageAttachments.isImageURL(c.url)) ? "[Image]" : "")).filter(Boolean).join("\n");
+    (c.type === "localImage" || (c.type === "image" && !ChatImageAttachments.isImageURL(c.url)
+      && !ChatImageAttachments.isImageReference(c.url)) ? "[Image]" : "")).filter(Boolean).join("\n");
   if (item.type === "agentMessage") return item.text || "";
   if (item.type === "reasoning") return (item.summary || item.content || []).map(x => typeof x === "string" ? x : x.text || "").join("\n");
   if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
@@ -3001,7 +3028,7 @@ function connect() {
     try { state.eventStream.close(); } catch { /* Previous stream already closed. */ }
   }
   const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0)
-    + "&completion_after=" + state.config.completionCursor);
+    + "&completion_after=" + state.config.completionCursor + "&images=references");
   if (state.updateSubmissions) {
     // Broadcast only invalidation to this window and its same-origin panes.
     // Receipt contents are read using the selected conversation's own route.
