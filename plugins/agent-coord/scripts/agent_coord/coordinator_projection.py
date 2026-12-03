@@ -304,6 +304,7 @@ class CoordinatorProjection:
                 for identity, observed in sessions.watchdog.observed.items()
             }
             permissions = copy.deepcopy(sessions.execution.permissions)
+            turn_waits = copy.deepcopy(getattr(sessions.execution, "turn_waits", {}))
             queue_owner = sessions.queue.owner
             schedule_start = sessions.schedules.started_at
             codex_state = {
@@ -332,6 +333,7 @@ class CoordinatorProjection:
             "history_codex": history_codex,
             "channels": channels_snapshot,
             "permissions": permissions,
+            "turn_waits": turn_waits,
             "watchdog": watchdog,
             "queue_owner": queue_owner,
             "schedule_start": schedule_start,
@@ -370,6 +372,10 @@ class CoordinatorProjection:
             sessions.rpc.initialized_response = state["codex"].get("initialized_response", False)
             sessions.rpc.pending_methods = state["codex"].get("pending_methods", {})
             sessions.execution.permissions = copy.deepcopy(state["permissions"])
+            # Captured with the request map; an older projection omits it and
+            # keeps the accounting read from the database at startup.
+            if isinstance(state.get("turn_waits"), dict):
+                sessions.execution.turn_waits = copy.deepcopy(state["turn_waits"])
             sessions.watchdog.restore_observations(copy.deepcopy(state["watchdog"]))
         with self.projection_lock:
             for channel, entry in state["channels"].items():
@@ -518,6 +524,10 @@ class CoordinatorProjection:
             with self.sessions.events_changed:
                 self.sessions.events = events
                 self.sessions.sequence = max(self.sessions.sequence, events[-1]["seq"])
+        # Restored requests keep their receipt times; open any wait the captured
+        # accounting lacks (for example an older projection). This publishes,
+        # so it follows the saved event buffer's restoration.
+        self.sessions.execution.open_restored_waits()
         self.cursor = self.durable_cursor = row["cursor"]
         self._dirty_cursor = False
         self.recover_commands(operations={"open"})

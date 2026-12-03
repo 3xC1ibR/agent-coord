@@ -548,6 +548,10 @@ class AntigravityRPC:
                             "key": ui_key,
                             "received_at": self.store.clock(),
                         }
+                # Reattached requests bypass capture; open their turn wait.
+                execution = getattr(sessions, "execution", None)
+                if execution is not None:
+                    execution.open_restored_waits(thread_id)
         return connection
 
     def _context_usage(self, thread_id, update):

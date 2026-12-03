@@ -29,6 +29,7 @@ function setup() {
   vm.runInContext(source.slice(source.indexOf("function isSessionDraft()"), source.indexOf("function modelValue(")), c);
   vm.runInContext(source.slice(source.indexOf("function renderTitle("), source.indexOf("function renderSessionSettings(")), c);
   vm.runInContext(source.slice(source.indexOf("function renderStatus("), source.indexOf("function itemText(")), c);
+  vm.runInContext(source.slice(source.indexOf("function applyEvent("), source.indexOf("let listTimer, detailTimer;")), c);
   return c;
 }
 
@@ -160,7 +161,105 @@ test("elapsed time uses the current turn start across refreshes, steering and un
   assert.equal(c.$("turn-elapsed").textContent, "Working · 2m 15s");
   c.state.detail.requests = [{}];
   c.renderTurnElapsed(started + 136);
-  assert.equal(c.$("turn-elapsed").textContent, "Elapsed · 2m 16s");
+  assert.equal(c.$("turn-elapsed").hidden, true); // "Needs input" owns the slot; the wait is not work.
+});
+
+function waitingSetup(started) {
+  const c = setup();
+  Object.assign(c.state.detail, {running: true, activeTurn: "current", requests: [], thread: {turns: [
+    {id: "current", status: "inProgress", startedAt: started},
+  ]}});
+  Object.assign(c.state.detail.work_thread, {turn_id: "current", turn_started_at: started});
+  return c;
+}
+function waitEvent(c, params) {
+  c.applyEvent({method: "turn/wait/updated", params: {threadId: "one", turnId: "current", ...params}});
+}
+
+test("an overnight request wait is excluded from the Working timer", () => {
+  const started = 1800000000, asked = started + 14, answered = asked + 24 * 3600;
+  const c = waitingSetup(started);
+  c.renderTurnElapsed(started + 14);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 14s");
+  assert.equal(c.$("turn-elapsed").title, "Active working time in the current turn, excluding time waiting for your input");
+  waitEvent(c, {turnWaitSeconds: 0, turnWaitingSince: asked});
+  c.state.detail.requests = [{key: "request", method: "item/tool/requestUserInput"}];
+  c.renderTurnElapsed(asked + 3600);
+  assert.equal(c.$("turn-elapsed").hidden, true);
+  c.state.detail.requests = [];
+  // The resolution event can trail the local removal; the open interval freezes, never jumps.
+  c.renderTurnElapsed(answered + 1);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 14s");
+  waitEvent(c, {turnWaitSeconds: 24 * 3600, turnWaitingSince: null});
+  c.renderTurnElapsed(answered + 17);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 31s");
+  assert.equal(c.$("turn-elapsed").title,
+    "Active working time in the current turn, excluding time waiting for your input (24h 0m 0s excluded)");
+});
+
+test("a replayed wait event for another turn does not change the displayed turn", () => {
+  const started = 1800000000;
+  const c = waitingSetup(started);
+  waitEvent(c, {turnWaitSeconds: 600, turnWaitingSince: null});
+  c.applyEvent({method: "turn/wait/updated", params: {threadId: "one", turnId: "previous", turnWaitSeconds: 0, turnWaitingSince: null}});
+  c.renderTurnElapsed(started + 631);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 31s");
+});
+
+test("a reloaded client applies the durable wait supplied with the conversation", () => {
+  const started = 1800000000;
+  for (const since of [null, new Date((started + 14) * 1000).toISOString()]) {
+    const c = waitingSetup(started); // Answered (closed interval) or still recorded open.
+    c.state.detail.work_thread.execution = {turn_wait_turn_id: "current", turn_wait_seconds: since ? 0 : 88200, turn_waiting_since: since};
+    c.renderTurnElapsed(started + 14 + 88200 + 17);
+    assert.equal(c.$("turn-elapsed").textContent, since ? "Working · 14s" : "Working · 31s");
+  }
+  const c = waitingSetup(started);
+  c.state.detail.work_thread.execution = {turn_wait_turn_id: "previous", turn_wait_seconds: 88200, turn_waiting_since: null};
+  c.renderTurnElapsed(started + 31);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 31s"); // Another turn's wait never applies.
+});
+
+test("the timer does not regress for small clock skew but accepts real corrections", () => {
+  const started = 1800000000;
+  const c = waitingSetup(started);
+  c.renderTurnElapsed(started + 20);
+  c.renderTurnElapsed(started + 17);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 20s");
+  waitEvent(c, {turnWaitSeconds: 600, turnWaitingSince: null});
+  c.renderTurnElapsed(started + 605);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 5s"); // A real correction is shown.
+  c.renderTurnElapsed(started + 630);
+  c.renderTurnElapsed(started + 627);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 30s");
+});
+
+test("runtime clock offset from response Date headers corrects a fast device clock", () => {
+  const started = 1800000000;
+  const c = waitingSetup(started);
+  vm.runInContext(source.slice(source.indexOf("const RUNTIME_CLOCK_RESOLUTION_SECONDS"), source.indexOf("async function openMentionFile(")), c);
+  const response = runtime => ({headers: {get: name => name === "Date" ? new Date(runtime * 1000).toUTCString() : null}});
+  c.noteRuntimeClock(response(started + 31), started + 31 + 120); // This device runs two minutes fast.
+  assert.equal(c.state.runtimeClockOffset, 120);
+  c.renderTurnElapsed(started + 31 + 120 - c.state.runtimeClockOffset);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 31s");
+  c.noteRuntimeClock(response(started + 40), started + 41.5); // Within header resolution.
+  assert.equal(c.state.runtimeClockOffset, 0);
+  c.noteRuntimeClock({headers: {get: () => null}}, started + 50);
+  assert.equal(c.state.runtimeClockOffset, 0);
+  assert.match(source, /function renderTurnElapsed\(now = Date\.now\(\) \/ 1000 - \(state\.runtimeClockOffset \|\| 0\)\)/);
+});
+
+test("terminal sessions keep the start-relative copy and hide while needing input", () => {
+  const started = 1800000000;
+  const c = setup();
+  c.state.detail.work_thread = {thread_id: "one", browser_session: false, status: "running", turn_started_at: started};
+  c.renderTurnElapsed(started + 5);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 5s");
+  assert.equal(c.$("turn-elapsed").title, "Time since the current turn started, including time waiting for input");
+  c.state.detail.work_thread.status = "needs input";
+  c.renderTurnElapsed(started + 6);
+  assert.equal(c.$("turn-elapsed").hidden, true);
 });
 
 test("elapsed time clears at completion, failure, stop and navigation, and resets for the next turn", () => {

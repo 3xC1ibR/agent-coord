@@ -322,7 +322,7 @@ class CodexRPC:
 # Provider events that change one open conversation, not the thread list.
 CONVERSATION_ONLY_EVENTS = frozenset({"thread/usage/updated", "thread/tokenUsage/updated", "turn/diff/updated",
                                       "turn/plan/updated", "account/rateLimits/updated", "deprecationNotice",
-                                      "mcpServer/startupStatus/updated", "warning"})
+                                      "mcpServer/startupStatus/updated", "warning", "turn/wait/updated"})
 INVENTORY_REUSE_SECONDS = 1.0
 RESIDENCY_INTERVAL_SECONDS = 60.0
 
@@ -1916,6 +1916,16 @@ class BrowserSessions:
             wake_pause = _inventory.wake_pauses.get(thread_id)
         thread["open_ask"] = open_ask
         thread["last_tool"] = session.get("last_tool")
+        # This runtime's accounting is authoritative for its turns and precedes
+        # the asynchronous database write that a refresh may otherwise read.
+        # Entries are replaced, never mutated, so this read needs no lock.
+        execution = getattr(self, "execution", None)
+        live_wait = execution.turn_waits.get(thread_id) if execution is not None else None
+        if (live_wait and live_wait["turn_id"] in {thread.get("turn_id"), self.active.get(thread_id)}
+                and isinstance(thread.get("execution"), dict)):
+            from .execution_state import turn_wait_fields
+            thread["execution"].update(turn_wait_fields(live_wait["turn_id"], live_wait["wait_seconds"],
+                                                        live_wait["waiting_since"]))
         if _inventory is None:
             waiting, active, loaded, health = _runtime or self._thread_runtime_state(thread_id)
         else:
@@ -3895,8 +3905,9 @@ class BrowserSessions:
         else:
             rpc.write({"id": request_id, "result": result})
         with self.lock:
+            # Removal and accounting form one transition in queue order.
             self.requests.pop(key, None)
-        self.execution.capture(thread_id)
+            self.execution.capture(thread_id)
         self._publish("browser/requests", {"threadId": thread_id})
         return {}
 

@@ -2,12 +2,20 @@
 
 An active turn is a lifecycle fact, not proof that a model or tool is working.
 Only the owning runtime's live request map establishes a native approval wait.
+
+Turn wait accounting records, per thread and exact turn, the union of intervals
+during which at least one native user request (approval, question or
+elicitation) was pending. The interface subtracts it from the turn's elapsed
+time so the Working timer reports active time only. The runtime computes it in
+transition order under the provider event lock and persists absolute values, so
+a coalesced or retried write can never lose or double-count an interval.
 """
 from __future__ import annotations
 
 import json
 import os
 import uuid
+from datetime import datetime
 
 from .store import _iso
 
@@ -29,6 +37,32 @@ def initialize(db):
         runtime_id TEXT NOT NULL, turn_id TEXT, state TEXT NOT NULL,
         source TEXT NOT NULL, observed_at REAL NOT NULL,
         pending_json TEXT NOT NULL, permissions_json TEXT NOT NULL)""")
+    # A separate table keeps execution_snapshots' positional insert valid for
+    # an older runtime after rollback; older runtimes ignore this table.
+    db.execute("""CREATE TABLE IF NOT EXISTS turn_wait_accounting (
+        thread_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+        turn_id TEXT NOT NULL, wait_seconds REAL NOT NULL DEFAULT 0,
+        waiting_since REAL, updated_at REAL NOT NULL)""")
+
+
+TURN_WAIT_UPSERT = """INSERT INTO turn_wait_accounting
+    SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE session_id=?)
+    ON CONFLICT(thread_id) DO UPDATE SET turn_id=excluded.turn_id,
+    wait_seconds=excluded.wait_seconds, waiting_since=excluded.waiting_since,
+    updated_at=excluded.updated_at
+    WHERE turn_wait_accounting.updated_at <= excluded.updated_at"""
+
+
+def _epoch(value):
+    try:
+        return datetime.fromisoformat(value).timestamp() if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def turn_wait_fields(turn_id, wait_seconds, waiting_since):
+    return {"turn_wait_turn_id": turn_id, "turn_wait_seconds": float(wait_seconds or 0.0),
+            "turn_waiting_since": waiting_since}
 
 
 def _alive(pid):
@@ -52,13 +86,15 @@ def read_many(store, db, thread_ids):
         c.status AS completion_status, c.completed_at,
         stop.requested_at AS stop_at,
         x.*, r.pid, r.heartbeat_at, r.closed_at,
-        a.id AS ask_id, a.created_at AS ask_created_at
+        a.id AS ask_id, a.created_at AS ask_created_at,
+        w.wait_seconds AS turn_wait_seconds, w.waiting_since AS turn_waiting_since
         FROM json_each(?) ids JOIN sessions s ON s.session_id = ids.value
         LEFT JOIN work_threads t ON t.thread_id = s.session_id
         LEFT JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
         LEFT JOIN turn_stop_requests stop ON stop.thread_id = t.thread_id AND stop.turn_id = t.turn_id
         LEFT JOIN execution_snapshots x ON x.thread_id = s.session_id
         LEFT JOIN execution_runtimes r ON r.runtime_id = x.runtime_id
+        LEFT JOIN turn_wait_accounting w ON w.thread_id = s.session_id AND w.turn_id = t.turn_id
         LEFT JOIN asks a ON a.id = (SELECT id FROM asks WHERE session_id = s.session_id
             AND status = 'open' AND blocking = 1 ORDER BY id LIMIT 1)""",
         (json.dumps(list(thread_ids)),)).fetchall()
@@ -67,7 +103,9 @@ def read_many(store, db, thread_ids):
         value = {"state": "unknown", "source": "unavailable", "freshness": "unknown",
                  "observed_at": None, "turn_id": row["current_turn_id"],
                  "runtime_id": row["runtime_id"], "runtime_heartbeat_at": _iso(row["heartbeat_at"]),
-                 "stale_after_seconds": RUNTIME_STALE_SECONDS, "pending_requests": []}
+                 "stale_after_seconds": RUNTIME_STALE_SECONDS, "pending_requests": [],
+                 **turn_wait_fields(row["current_turn_id"] if row["turn_wait_seconds"] is not None else None,
+                                     row["turn_wait_seconds"], row["turn_waiting_since"])}
         value["permissions"] = json.loads(row["permissions_json"]) if row["permissions_json"] else None
         matching = row["state"] is not None and row["turn_id"] == row["current_turn_id"]
         if matching:
@@ -129,15 +167,153 @@ class RuntimeExecution:
         self.store = sessions.store
         self.runtime_id = str(uuid.uuid4())
         self.permissions = {}
+        # thread_id -> {"turn_id", "wait_seconds", "waiting_since"}; guarded by
+        # sessions.lock and captured with the coordinator projection.
+        self.turn_waits = {}
         with self.store._connection() as db:
             initialize(db)
             db.execute("INSERT INTO execution_runtimes VALUES (?, ?, ?, NULL)",
                        (self.runtime_id, os.getpid(), self.store.clock()))
+        # A projection restore replaces this with the state captured atomically
+        # with the request map; this read covers restarts without one.
+        seeded = []
+        with self.store.reading(), self.store._connection() as db:
+            recorded = {row["thread_id"]: dict(row) for row in db.execute("""SELECT w.* FROM turn_wait_accounting w
+                JOIN work_threads t ON t.thread_id = w.thread_id AND t.turn_id = w.turn_id""")}
+            self.turn_waits = {thread_id: {"turn_id": row["turn_id"], "wait_seconds": float(row["wait_seconds"]),
+                                           "waiting_since": row["waiting_since"]} for thread_id, row in recorded.items()}
+            # Reconcile with a newer exact-turn snapshot, which a runtime that
+            # predates this accounting (for example after rollback) still writes.
+            # A snapshot keeps only the latest observation, so transitions that
+            # older runtime made within one turn are approximated by its last
+            # snapshot; the next turn starts exact.
+            # A snapshot without pending requests closes an open interval at
+            # its observation. One with pending requests opens a wait known
+            # only to it at the earliest recorded receipt, never before a
+            # closure already recorded for the same turn.
+            for row in db.execute("""SELECT x.thread_id, x.turn_id, x.pending_json, x.observed_at
+                    FROM execution_snapshots x
+                    JOIN work_threads t ON t.thread_id = x.thread_id AND t.turn_id = x.turn_id"""):
+                wait = self.turn_waits.get(row["thread_id"])
+                same = bool(wait and wait["turn_id"] == row["turn_id"])
+                pending = json.loads(row["pending_json"] or "[]")
+                newer = same and row["observed_at"] > recorded[row["thread_id"]]["updated_at"]
+                if not pending:
+                    if newer and wait["waiting_since"] is not None:
+                        self.turn_waits[row["thread_id"]] = {**wait, "waiting_since": None, "wait_seconds":
+                            wait["wait_seconds"] + max(0.0, row["observed_at"] - wait["waiting_since"])}
+                        seeded.append(row["thread_id"])
+                    continue
+                if same and wait["waiting_since"] is not None:
+                    continue
+                received = [_epoch(p.get("received_at")) for p in pending if isinstance(p, dict)]
+                received = [value for value in received if value is not None]
+                if not received:
+                    continue
+                since = min(received)
+                if same:
+                    since = max(since, recorded[row["thread_id"]]["updated_at"])
+                base = wait if same else {"turn_id": row["turn_id"], "wait_seconds": 0.0}
+                self.turn_waits[row["thread_id"]] = {**base, "waiting_since": since}
+                seeded.append(row["thread_id"])
+        if seeded:
+            observed = self.store.clock()
+            with self.store._connection() as db:
+                for thread_id in seeded:
+                    wait = self.turn_waits[thread_id]
+                    db.execute(TURN_WAIT_UPSERT, (thread_id, wait["turn_id"], wait["wait_seconds"],
+                                                  wait["waiting_since"], observed, thread_id))
 
     def heartbeat(self):
         with self.store._connection() as db:
             db.execute("UPDATE execution_runtimes SET heartbeat_at = ? WHERE runtime_id = ? AND closed_at IS NULL",
                        (self.store.clock(), self.runtime_id))
+        self.open_restored_waits()
+        self.settle_turn_waits()
+
+    def open_restored_waits(self, thread_id=None):
+        """Open the wait for requests restored without a capture.
+
+        Projection restore and adapter reattachment place requests directly in
+        the map. Without this, answering such a request would close nothing.
+        The interval opens at the earliest retained receipt time; the next
+        capture persists it. A wait already open keeps its original start.
+        """
+        sessions = self.sessions
+        with sessions.lock:
+            earliest = {}
+            for request in sessions.requests.values():
+                params = request.get("params") or {}
+                identity = params.get("threadId")
+                turn_id = sessions.active.get(identity)
+                if (not turn_id or thread_id is not None and identity != thread_id
+                        or params.get("turnId") and params["turnId"] != turn_id):
+                    continue
+                received = request.get("received_at")
+                received = received if isinstance(received, (int, float)) else self.store.clock()
+                earliest[identity] = min(earliest.get(identity, received), received)
+            for identity, received in earliest.items():
+                wait = self.turn_waits.get(identity)
+                turn_id = sessions.active[identity]
+                if wait and wait["turn_id"] == turn_id and wait["waiting_since"] is not None:
+                    continue
+                base = wait if wait and wait["turn_id"] == turn_id else {"turn_id": turn_id, "wait_seconds": 0.0}
+                self.turn_waits[identity] = {**base, "waiting_since": min(received, self.store.clock())}
+                self._record_turn_wait(identity)
+
+    def _record_turn_wait(self, thread_id):
+        """Publish and durably save one reconstructed wait; caller holds sessions.lock."""
+        sessions, wait, observed = self.sessions, self.turn_waits[thread_id], self.store.clock()
+        if hasattr(sessions, "_publish"):
+            sessions._publish("turn/wait/updated", {"threadId": thread_id, "turnId": wait["turn_id"],
+                              "turnWaitSeconds": wait["wait_seconds"], "turnWaitingSince": wait["waiting_since"]})
+        payload = (thread_id, wait["turn_id"], wait["wait_seconds"], wait["waiting_since"], observed, thread_id)
+
+        def persist():
+            with self.store.database_operation("execution_state.turn_wait", priority="background"), self.store._connection() as db:
+                db.execute("PRAGMA busy_timeout = 0")
+                db.execute(TURN_WAIT_UPSERT, payload)
+        sessions.persistence.submit(persist, key=thread_id, coalesce="turn_wait", required=True, blocks_input=False)
+
+    def settle_turn_waits(self):
+        """Close a recorded wait whose live turn no longer has a pending request.
+
+        Every request removal path captures, so this only repairs a wait
+        restored from durable state whose request did not survive a restart.
+        Only a turn this runtime owns has an authoritative request map.
+        """
+        sessions = self.sessions
+        with sessions.lock:
+            waiting = {request.get("params", {}).get("threadId") for request in sessions.requests.values()}
+            stale = [thread_id for thread_id, wait in self.turn_waits.items()
+                     if wait["waiting_since"] is not None and thread_id not in waiting
+                     and sessions.active.get(thread_id) == wait["turn_id"]]
+        for thread_id in stale:
+            self.capture(thread_id, source="turn_wait_settlement")
+
+    def _account_turn_wait(self, thread_id, turn_id, requests, now):
+        """Advance the union wait interval for one exact turn; return (wait, changed).
+
+        Overlapping requests form one interval. The interval opens at the
+        earliest pending request's receipt and closes when none remain.
+        """
+        if not turn_id:
+            return None, False
+        previous = self.turn_waits.get(thread_id)
+        if previous and previous["turn_id"] != turn_id and self.sessions.active.get(thread_id) != turn_id:
+            # A late observation for another turn (for example a delayed
+            # settings capture) never replaces the active turn's record.
+            return previous, False
+        wait = (dict(previous) if previous and previous["turn_id"] == turn_id else
+                {"turn_id": turn_id, "wait_seconds": 0.0, "waiting_since": None})
+        if requests and wait["waiting_since"] is None:
+            received = [r.get("received_at") for r in requests if isinstance(r.get("received_at"), (int, float))]
+            wait["waiting_since"] = min([now, *received])
+        elif not requests and wait["waiting_since"] is not None:
+            wait["wait_seconds"] += max(0.0, now - wait["waiting_since"])
+            wait["waiting_since"] = None
+        self.turn_waits[thread_id] = wait
+        return wait, wait != previous
 
     def observe_permissions(self, thread_id, record):
         """Called on native settings observation or accepted sticky override."""
@@ -153,7 +329,7 @@ class RuntimeExecution:
         # Caller holds the same reentrant lock used by request receipt/removal.
         with sessions.lock:
             turn_id = turn_id or sessions.active.get(thread_id)
-            pending = []
+            pending, waiting_requests = [], []
             for key, request in sessions.requests.items():
                 params, method = request.get("params") or {}, request.get("method", "")
                 if params.get("threadId") != thread_id:
@@ -166,6 +342,7 @@ class RuntimeExecution:
                 # answers, elicitation schemas and credentials stay private.
                 pending.append({"request_key": key, "method": method, "kind": kind,
                                 "received_at": _iso(request.get("received_at"))})
+                waiting_requests.append(request)
             if pending:
                 state = ("waiting_approval" if any(p["kind"] == "approval" for p in pending) else
                          "waiting_answer" if any(p["kind"] == "answer" for p in pending) else "unknown")
@@ -174,33 +351,47 @@ class RuntimeExecution:
             observed = self.store.clock()
             permissions = self.permissions.get(thread_id)
             payload = (thread_id, self.runtime_id, turn_id, state, source, observed, json.dumps(pending), json.dumps(permissions))
+            wait, wait_changed = self._account_turn_wait(thread_id, turn_id, waiting_requests, observed)
+            if wait_changed and hasattr(sessions, "_publish"):
+                sessions._publish("turn/wait/updated", {"threadId": thread_id, "turnId": wait["turn_id"],
+                                  "turnWaitSeconds": wait["wait_seconds"], "turnWaitingSince": wait["waiting_since"]})
+            # A capture without a turn still carries the latest accounting, so
+            # replacing an earlier coalesced write never drops a transition.
+            wait = self.turn_waits.get(thread_id)
+            wait_payload = wait and (thread_id, wait["turn_id"], wait["wait_seconds"], wait["waiting_since"], observed)
 
-        def persist():
-            with self.store.database_operation("execution_state.persist", priority="background"), self.store._connection() as db:
-                # Optional status bookkeeping must not hold the provider event
-                # lock for the store's normal five-second writer timeout.
-                # BrowserPersistence retries contention in transition order.
-                db.execute("PRAGMA busy_timeout = 0")
-                # Ignore late retries from a previous runtime after a new owner
-                # has supplied newer evidence. BrowserPersistence orders this
-                # runtime's own writes without replaying provider operations.
-                # Native provider children need not have an app session. Test
-                # registration atomically with the optional snapshot write;
-                # never create a session or fail a foreign-key constraint for
-                # an event that belongs to the provider's own conversation.
-                db.execute("""INSERT INTO execution_snapshots
-                    SELECT ?, ?, ?, ?, ?, ?, ?, ?
-                    WHERE EXISTS (SELECT 1 FROM sessions WHERE session_id=?)
-                    ON CONFLICT(thread_id) DO UPDATE SET runtime_id=excluded.runtime_id,
-                    turn_id=excluded.turn_id, state=excluded.state, source=excluded.source,
-                    observed_at=excluded.observed_at, pending_json=excluded.pending_json,
-                    permissions_json=excluded.permissions_json
-                    WHERE execution_snapshots.observed_at <= excluded.observed_at""", (*payload, thread_id))
-        # Accepted input already owns a native receipt. Its supplemental running/idle
-        # snapshot can drain in order after a follow-up. Pending requests and
-        # every independently received provider transition retain the input barrier.
-        sessions.persistence.submit(persist, key=thread_id, coalesce="execution", required=False,
-                                    blocks_input=not (accepted_input and not pending and state in {"running", "idle"}))
+            def persist():
+                with self.store.database_operation("execution_state.persist", priority="background"), self.store._connection() as db:
+                    # Optional status bookkeeping must not hold the provider event
+                    # lock for the store's normal five-second writer timeout.
+                    # BrowserPersistence retries contention in transition order.
+                    db.execute("PRAGMA busy_timeout = 0")
+                    # Ignore late retries from a previous runtime after a new owner
+                    # has supplied newer evidence. BrowserPersistence orders this
+                    # runtime's own writes without replaying provider operations.
+                    # Native provider children need not have an app session. Test
+                    # registration atomically with the optional snapshot write;
+                    # never create a session or fail a foreign-key constraint for
+                    # an event that belongs to the provider's own conversation.
+                    db.execute("""INSERT INTO execution_snapshots
+                        SELECT ?, ?, ?, ?, ?, ?, ?, ?
+                        WHERE EXISTS (SELECT 1 FROM sessions WHERE session_id=?)
+                        ON CONFLICT(thread_id) DO UPDATE SET runtime_id=excluded.runtime_id,
+                        turn_id=excluded.turn_id, state=excluded.state, source=excluded.source,
+                        observed_at=excluded.observed_at, pending_json=excluded.pending_json,
+                        permissions_json=excluded.permissions_json
+                        WHERE execution_snapshots.observed_at <= excluded.observed_at""", (*payload, thread_id))
+                    # Absolute values: a coalesced later write carries the whole state.
+                    if wait_payload:
+                        db.execute(TURN_WAIT_UPSERT, (*wait_payload, thread_id))
+            # Accepted input already owns a native receipt. Its supplemental running/idle
+            # snapshot can drain in order after a follow-up. Pending requests and
+            # every independently received provider transition retain the input barrier.
+            # Submit under the lock so queue order equals transition order: a
+            # coalesced replacement then always carries the newest state. A
+            # wait transition is required so a clean shutdown drains it.
+            sessions.persistence.submit(persist, key=thread_id, coalesce="execution", required=wait_changed,
+                                        blocks_input=not (accepted_input and not pending and state in {"running", "idle"}))
 
     def close(self):
         with self.store._connection() as db:
