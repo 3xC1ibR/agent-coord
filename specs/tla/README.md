@@ -151,31 +151,30 @@ Regression tests: `tests/test_model_check_provider_transport.py`.
 candidate, the supervisor, `update.json`, the live database and its rollback
 snapshot.
 
-Bounds: three requests, two updates and two crashes.
+The default and repaired configurations check three requests, two handovers and
+two crashes. After adoption the candidate becomes the source for the next update.
 
-| Property | Meaning | Result |
-|---|---|---|
-| `AtMostOneAdmitting` | At most one coordinator admits work at any time. | Holds |
-| `NothingAdmittedAfterFreeze` | The source admits nothing once it has frozen for cutover. | Holds; fails without the admission pause (`RuntimeHandover.mutation.cfg`) |
-| `EventuallySettled` | After any failure the runtime settles with one coordinator admitting, a review hold or a clean stop. | Holds |
-| `NoAcknowledgedWriteLost` | A write the runtime acknowledged survives whatever the update does next. | Three open counterexamples |
+| Property | Result |
+|---|---|
+| `AtMostOneAdmitting` | At most one coordinator can accept a write. |
+| `NothingAdmittedAfterFreeze` | All source write admissions have drained at freeze. |
+| `NoAcknowledgedWriteLost` | Every acknowledged write survives rollback, restart and bootstrap. |
+| `PreviousSchemaRestored` | A source that resumes work sees the previously committed schema. |
+| `EventuallySettled` | With weak fairness, the runtime reaches a serving coordinator, a review hold or a clean stop. |
 
-The rollback snapshot is taken before the candidate is prepared, while the
-source still admits work. Restoring it discards writes acknowledged since:
+The source accepts work while the candidate interpreter imports its modules.
+It then pauses admission, drains in-flight work, freezes the provider projection
+and takes the rollback snapshot. Only then can the candidate open the live
+database, migrate it and load the projection. It reports readiness with admission
+closed. The supervisor records `committed` before releasing the candidate.
+A missed activation receipt restarts that payload against the live database.
+Before commitment, the supervisor discards the standby and settles the snapshot
+before the source can serve again. Bootstrap uses the same recovery record.
 
-1. `RuntimeHandover.durability.cfg`: the candidate fails to become ready.
-   Everything accepted while it warmed is gone after the rollback.
-2. `RuntimeHandover.durability-commit.cfg`: the candidate reopens admission
-   before the supervisor accepts its acknowledgement, then misses the
-   20-second deadline and is rolled back.
-3. `RuntimeHandover.durability-restart.cfg`: a coordinator killed after the
-   candidate reported prepared leaves the update record at `trial`; the next
-   bootstrap restores the old snapshot.
+The three durability configurations retain the defects as negative controls.
+They move the snapshot ahead of preload, permit rollback after commitment, or
+leave a trial unsettled on respawn. Each violates `NoAcknowledgedWriteLost`.
+Removing the admission fence violates `NothingAdmittedAfterFreeze`.
 
-`RuntimeHandover.repaired.cfg` enables three changes in the model that close
-all three. They are not made in the code: closing admission before the
-snapshot conflicts with the warm-standby design, so the rollback contract has
-to be decided first.
-
-Regression tests: `tests/test_model_check_runtime_handover.py`, which run real
-runtime processes in a temporary directory.
+Process regressions in `tests/test_model_check_runtime_handover.py` check real
+HTTP acknowledgements, SQLite state, failed migrations and payload identity.
