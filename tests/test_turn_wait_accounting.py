@@ -215,12 +215,24 @@ class TurnWaitAccountingTests(unittest.TestCase):
 
     def test_restored_request_without_accounting_opens_at_its_receipt_time(self):
         # An adapter or older projection restores the request map directly.
-        self.sessions.requests["question"] = {"method": "item/tool/requestUserInput", "received_at": 1014.0,
-                                              "params": {"threadId": "s", "turnId": "t"}}
-        self.runtime.turn_waits.clear()
-        self.now = 1014.0 + DAY
-        self.runtime.open_restored_waits("s")
-        self.resolve("question")
+        # Contention keeps an earlier snapshot write queued, so the reopened
+        # wait and its answer must stay in order behind it (equal clock reads).
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key="s"))
+        writer = sqlite3.connect(self.store.database_path)
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            with self.assertLogs("agent_coord.browser_persistence", "WARNING"):
+                self.runtime.capture("s")
+                self.sessions.requests["question"] = {"method": "item/tool/requestUserInput", "received_at": 1014.0,
+                                                      "params": {"threadId": "s", "turnId": "t"}}
+                self.runtime.turn_waits.clear()
+                self.now = 1014.0 + DAY
+                self.runtime.open_restored_waits("s")
+                self.resolve("question")
+                self.assertFalse(self.sessions.persistence.flush(timeout=.2, key="s"))
+        finally:
+            writer.rollback()
+            writer.close()
         self.assertEqual(self.wait(), ("t", float(DAY), None))
 
     def test_wait_known_only_from_a_snapshot_is_seeded_and_survives_adapter_reattachment(self):

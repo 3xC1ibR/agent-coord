@@ -259,21 +259,8 @@ class RuntimeExecution:
                     continue
                 base = wait if wait and wait["turn_id"] == turn_id else {"turn_id": turn_id, "wait_seconds": 0.0}
                 self.turn_waits[identity] = {**base, "waiting_since": min(received, self.store.clock())}
-                self._record_turn_wait(identity)
-
-    def _record_turn_wait(self, thread_id):
-        """Publish and durably save one reconstructed wait; caller holds sessions.lock."""
-        sessions, wait, observed = self.sessions, self.turn_waits[thread_id], self.store.clock()
-        if hasattr(sessions, "_publish"):
-            sessions._publish("turn/wait/updated", {"threadId": thread_id, "turnId": wait["turn_id"],
-                              "turnWaitSeconds": wait["wait_seconds"], "turnWaitingSince": wait["waiting_since"]})
-        payload = (thread_id, wait["turn_id"], wait["wait_seconds"], wait["waiting_since"], observed, thread_id)
-
-        def persist():
-            with self.store.database_operation("execution_state.turn_wait", priority="background"), self.store._connection() as db:
-                db.execute("PRAGMA busy_timeout = 0")
-                db.execute(TURN_WAIT_UPSERT, payload)
-        sessions.persistence.submit(persist, key=thread_id, coalesce="turn_wait", required=True, blocks_input=False)
+                # One ordered write path: the capture chain publishes and saves it.
+                self.capture(identity, record_wait=True)
 
     def settle_turn_waits(self):
         """Close a recorded wait whose live turn no longer has a pending request.
@@ -322,7 +309,8 @@ class RuntimeExecution:
             "effective_mode": record.get("permission_mode_effective"),
             "recorded_at": _iso(self.store.clock()), "runtime_id": self.runtime_id}
 
-    def capture(self, thread_id, *, state=None, source="provider_event", turn_id=None, accepted_input=False):
+    def capture(self, thread_id, *, state=None, source="provider_event", turn_id=None, accepted_input=False,
+                record_wait=False):
         if not thread_id:
             return
         sessions = self.sessions
@@ -352,6 +340,7 @@ class RuntimeExecution:
             permissions = self.permissions.get(thread_id)
             payload = (thread_id, self.runtime_id, turn_id, state, source, observed, json.dumps(pending), json.dumps(permissions))
             wait, wait_changed = self._account_turn_wait(thread_id, turn_id, waiting_requests, observed)
+            wait_changed = wait_changed or (record_wait and wait is not None)
             if wait_changed and hasattr(sessions, "_publish"):
                 sessions._publish("turn/wait/updated", {"threadId": thread_id, "turnId": wait["turn_id"],
                                   "turnWaitSeconds": wait["wait_seconds"], "turnWaitingSince": wait["waiting_since"]})
