@@ -372,6 +372,8 @@ def forward_cli(arguments, argv):
             current = _finite_operation("asks.wait-poll", {
                 "ask_id": current["id"], "session_id": current["session_id"]}, arguments.db)
         return True, {**current, "timed_out": False}
+    if arguments.command == "session-control" and arguments.action == "poll" and arguments.wait:
+        return True, _poll_wait(arguments, argv)
     control_kind = _control_wait_kind(arguments)
     if control_kind and arguments.wait:
         duration = arguments.wait
@@ -398,6 +400,68 @@ def forward_cli(arguments, argv):
     result = run_local_or_forward("cli", lambda: _cli_payload(arguments, argv),
         lambda: _local_cli(arguments, read_only=read_only), arguments.db, read_only=read_only)
     return True, result
+
+
+def _poll_wait(arguments, argv):
+    """Hold a session-control long poll in the caller.
+
+    The owner answers each poll without waiting. Between finite reads the
+    caller compares content-free change markers, read before the snapshots so
+    that no change is missed, and reads the snapshots again once they differ.
+    """
+    from .cli import bind_command_caller
+    from .session_control import POLL_INTERVAL_SECONDS, parse_poll_cursors, poll_settled
+    duration = arguments.wait
+    if not math.isfinite(duration) or not 0 <= duration <= 30:
+        raise CoordinationError("The poll wait must be 0–30 seconds.")
+    if arguments.thread or not arguments.cursor:
+        raise CoordinationError("poll takes one or more --cursor THREAD[:AFTER[:STATE]] values and no --thread.")
+    bind_command_caller(arguments)
+    if not arguments.from_session:
+        raise CoordinationError("No caller session for session-control poll.")
+    cursors, states = parse_poll_cursors(arguments.cursor)
+    deadline = time.monotonic() + duration
+    markers = {"sender": arguments.from_session, "threads": list(cursors)}
+
+    def snapshots():
+        return run_local_or_forward("cli", lambda: _cli_payload(arguments, argv, defer_wait=True),
+                                    lambda: _local_cli(arguments, defer_wait=True), arguments.db)
+
+    def read_markers():
+        try:
+            return _finite_operation("session_control.poll-markers", markers, arguments.db, read_only=True)
+        except CoordinationError as error:
+            if "Unknown runtime operation" not in str(error):
+                raise
+            return None  # An owner without markers, including after a rollback: compare snapshots.
+
+    baseline = read_markers()
+    current = snapshots()
+    if poll_settled(current, states):
+        return current
+    known = {**{s["thread_id"]: s.get("state") for s in current["snapshots"]}, **states}
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(max(POLL_INTERVAL_SECONDS, .5) if baseline is not None else 1.0, remaining))
+        if baseline is not None:
+            latest = read_markers()
+            if latest == baseline:
+                continue
+            if latest is not None:
+                break  # A change: read the snapshots below.
+            baseline = None
+        current = snapshots()
+        if poll_settled(current, known):
+            return current
+    # Read again on a change or at timeout, so connection freshness is current.
+    return snapshots() if baseline is not None else current
+
+
+def _poll_markers(store, sender, threads):
+    from .session_control import poll_markers
+    actor = bind_caller(sender)
+    if not actor:
+        raise CoordinationError("A poll requires a resolved interactive controller.")
+    return poll_markers(store, actor, threads)
 
 
 def _inbox_wait_start(store, session_id, mark_delivered=True):
@@ -451,6 +515,7 @@ register_operation("inbox.wait-poll", _inbox_wait_poll)
 register_operation("asks.wait-poll", _ask_wait_poll)
 register_operation("app.wait-poll", _app_wait_poll)
 register_operation("navigation.wait-poll", _navigation_wait_poll)
+register_operation("session_control.poll-markers", _poll_markers)
 
 
 def _read_only_cli(arguments):

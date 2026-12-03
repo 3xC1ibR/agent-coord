@@ -610,6 +610,86 @@ class PollCommandLineTests(InteractiveControlFixture):
         again = self.cli("session-control", "poll", "--cursor", f"{self.tid}:{first['cursor']}:{first['state']}")
         self.assertEqual(again["snapshots"][0]["state"], first["state"])
 
+    def test_poll_command_waits_and_wakes_on_a_state_change(self):
+        first = self.cli("session-control", "poll", "--cursor", self.tid + ":0")["snapshots"][0]
+        cursor = f"{self.tid}:{first['cursor']}:{first['state']}"
+        started = time.monotonic()
+        self.cli("session-control", "poll", "--wait", "1", "--cursor", cursor)
+        self.assertGreaterEqual(time.monotonic() - started, 0.95, "An unchanged conversation holds the wait")
+
+        def change():
+            with self.store._connection() as db:
+                db.execute("UPDATE interactive_bindings SET snapshot_json=?, refreshed_at=? WHERE thread_id=?",
+                           ('{"status":"waiting_user","pending_questions":1,"history_available":true}',
+                            self.store.clock(), self.tid))
+
+        changer = threading.Timer(1.0, change)
+        changer.start()
+        self.addCleanup(changer.cancel)
+        started = time.monotonic()
+        result = self.cli("session-control", "poll", "--wait", "20", "--cursor", cursor)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(result["snapshots"][0]["status"], "waiting_user")
+
+    def test_poll_markers_reveal_nothing_for_another_controller(self):
+        from agent_coord.session_control import UNAVAILABLE_MARKER, poll_markers
+        own = poll_markers(self.store, "ramble", [self.tid])
+        self.assertNotEqual(own[self.tid], UNAVAILABLE_MARKER)
+        self.assertEqual(poll_markers(self.store, "stranger", [self.tid]), {self.tid: UNAVAILABLE_MARKER})
+        with self.store._connection() as db:
+            db.execute("UPDATE interactive_bindings SET snapshot_json='{\"status\":\"running\"}' WHERE thread_id=?", (self.tid,))
+        self.assertNotEqual(poll_markers(self.store, "ramble", [self.tid]), own)
+        self.assertEqual(poll_markers(self.store, "stranger", [self.tid]), {self.tid: UNAVAILABLE_MARKER})
+        with self.assertRaises(CoordinationError):
+            poll_markers(self.store, None, [self.tid])
+
+    def test_poll_markers_follow_the_snapshot_rule_after_a_supervision_transfer(self):
+        from agent_coord.session_control import UNAVAILABLE_MARKER, poll_markers
+        self.store.register(session_id="successor", client="codex", cwd=str(self.root))
+        with self.store._connection() as db:
+            db.execute("UPDATE messages SET delivered_at = 1 WHERE recipient_session_id = ?", (self.tid,))
+        self.store.touch(self.tid, turn_active=False)
+        supervision.transfer(self.store, requester="ramble", from_session="ramble", to_session="successor",
+                             thread_ids=[self.tid], request_id="adopt-work", reason="Replace lead",
+                             workspace=str(self.root))
+        # The retired controller still matches the stored binding until the successor binds.
+        with self.assertRaises(CoordinationError):
+            self.interactive.snapshot("ramble", self.tid)
+        self.assertEqual(poll_markers(self.store, "ramble", [self.tid]), {self.tid: UNAVAILABLE_MARKER})
+
+    def test_poll_markers_read_authorization_and_activity_from_one_state(self):
+        import sqlite3
+        from unittest.mock import patch
+        from agent_coord import session_control
+        from agent_coord.session_control import poll_markers
+        before = poll_markers(self.store, "ramble", [self.tid])
+        original = supervision.retired_supervisor
+
+        def concurrent_activity(db, sender, thread):
+            retired = original(db, sender, thread)
+            # Another connection commits new activity after the authorization check.
+            writer = sqlite3.connect(self.store.database_path, timeout=5)
+            with writer:
+                writer.execute("UPDATE interactive_bindings SET snapshot_json='{\"status\":\"running\"}' WHERE thread_id=?",
+                               (self.tid,))
+            writer.close()
+            return retired
+
+        with patch.object(session_control.supervision, "retired_supervisor", side_effect=concurrent_activity):
+            during = poll_markers(self.store, "ramble", [self.tid])
+        self.assertEqual(during, before, "The digest reflects the state that was authorized")
+        self.assertNotEqual(poll_markers(self.store, "ramble", [self.tid]), before)
+
+    def test_poll_markers_are_a_query_on_a_read_only_database(self):
+        from agent_coord.session_control import UNAVAILABLE_MARKER, poll_markers
+        reader = CoordinationStore(self.store.database_path, read_only=True)
+        markers = [poll_markers(reader, "ramble", [self.tid]) for _ in range(5)]
+        self.assertEqual(len({json.dumps(m) for m in markers}), 1)
+        fresh = CoordinationStore(self.root / "fresh.sqlite3")
+        fresh_reader = CoordinationStore(self.root / "fresh.sqlite3", read_only=True)
+        self.assertEqual(poll_markers(fresh_reader, "ramble", ["absent"]), {"absent": UNAVAILABLE_MARKER})
+        self.assertIsNotNone(fresh)
+
     def test_poll_command_rejects_malformed_cursors(self):
         for args in (("--cursor", self.tid + ":x"), ("--cursor", self.tid, "--cursor", self.tid),
                      ("--cursor", self.tid + "::0123456789abcdef"), ("--cursor", self.tid + ":0:short"),

@@ -424,6 +424,89 @@ os.close(fd)
                 patch.dict(requests._OPERATIONS, {"app.wait-poll": poll}):
             self.assertEqual(requests.forward_cli(arguments, argv)[1]["status"], "completed")
 
+    def poll_owner(self, states, cursor="thread-a:4:0123456789abcdef"):
+        """A forwarded long poll whose owner answers each read without waiting."""
+        control = self.owner_transport()
+        argv = ["--db", str(self.store.database_path), "session-control", "poll", "--from-session", "one",
+                "--wait", "5", "--cursor", cursor]
+        arguments = cli._parser().parse_args(argv)
+        waits, markers = [], iter(states)
+
+        def run(arguments, store=None):
+            waits.append(arguments.wait)
+            return {"snapshots": [{"thread_id": "thread-a", "events": [], "state": "0123456789abcdef"}]}
+
+        def marks(store, sender, threads):
+            self.assertEqual((sender, threads), ("one", ["thread-a"]))
+            return {"thread-a": next(markers)}
+
+        with patch("agent_coord.cli.run", side_effect=run), \
+                patch("agent_coord.runtime_requests.time.sleep") as sleep, \
+                patch.dict(requests._OPERATIONS, {"session_control.poll-markers": marks}), \
+                patch.dict(os.environ, {"AGENT_COORD_SESSION_ID": "one"}):
+            forwarded, result = requests.forward_cli(arguments, argv)
+        self.assertTrue(forwarded)
+        names = [call.kwargs["request"]["payload"].get("name") for call in control.call_args_list]
+        return waits, names, sleep.call_count, result
+
+    def test_session_control_poll_holds_its_wait_in_the_caller(self):
+        waits, names, sleeps, result = self.poll_owner(["m1", "m1", "m2"])
+        self.assertEqual(waits, [0, 0], "The owner never blocks on a poll")
+        self.assertEqual(names.count("session_control.poll-markers"), 3)
+        self.assertEqual(sleeps, 2)
+        self.assertEqual(result["snapshots"][0]["thread_id"], "thread-a")
+
+    def test_session_control_poll_returns_at_once_for_a_changed_state(self):
+        waits, names, sleeps, _ = self.poll_owner(["m1"], cursor="thread-a:4:fedcba9876543210")
+        self.assertEqual((waits, sleeps), ([0], 0))
+
+    def test_session_control_poll_holds_its_wait_with_an_owner_without_markers(self):
+        self.owner_transport()
+        argv = ["--db", str(self.store.database_path), "session-control", "poll", "--from-session", "one",
+                "--wait", "5", "--cursor", "thread-a:4"]
+        arguments = cli._parser().parse_args(argv)
+        operations = {name: handler for name, handler in requests._OPERATIONS.items()
+                      if name != "session_control.poll-markers"}
+        states = iter(["s1", "s1", "s2"])
+
+        def run(arguments, store=None):
+            self.assertEqual(arguments.wait, 0)
+            return {"snapshots": [{"thread_id": "thread-a", "events": [], "state": next(states)}]}
+
+        with patch("agent_coord.cli.run", side_effect=run) as snapshots, \
+                patch("agent_coord.runtime_requests.time.sleep") as sleep, \
+                patch.dict(requests._OPERATIONS, operations, clear=True), \
+                patch.dict(os.environ, {"AGENT_COORD_SESSION_ID": "one"}):
+            forwarded, result = requests.forward_cli(arguments, argv)
+        self.assertEqual(result["snapshots"][0]["state"], "s2")
+        self.assertEqual((snapshots.call_count, sleep.call_count), (3, 2))
+        self.assertTrue(all(call.args[0] == 1.0 for call in sleep.call_args_list), "A bounded snapshot cadence")
+
+    def test_session_control_poll_survives_losing_marker_support_mid_wait(self):
+        self.owner_transport()
+        argv = ["--db", str(self.store.database_path), "session-control", "poll", "--from-session", "one",
+                "--wait", "5", "--cursor", "thread-a:4"]
+        arguments = cli._parser().parse_args(argv)
+        answers = iter(["m1", "m1"])
+
+        def marks(store, sender, threads):
+            for answer in answers:
+                return {"thread-a": answer}
+            raise CoordinationError("Unknown runtime operation.")  # The owner rolled back.
+
+        states = iter(["s1", "s1", "s2"])
+
+        def run(arguments, store=None):
+            return {"snapshots": [{"thread_id": "thread-a", "events": [], "state": next(states)}]}
+
+        with patch("agent_coord.cli.run", side_effect=run) as snapshots, \
+                patch("agent_coord.runtime_requests.time.sleep"), \
+                patch.dict(requests._OPERATIONS, {"session_control.poll-markers": marks}), \
+                patch.dict(os.environ, {"AGENT_COORD_SESSION_ID": "one"}):
+            forwarded, result = requests.forward_cli(arguments, argv)
+        self.assertEqual(result["snapshots"][0]["state"], "s2")
+        self.assertEqual(snapshots.call_count, 3)
+
     def test_supervisor_routes_claim_progress_finish_and_runs_child_once(self):
         from agent_coord.jobs import ManagedJobs, supervise
         from agent_coord.runtime_metadata import install_operations

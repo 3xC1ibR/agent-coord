@@ -981,16 +981,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         if arguments.action == "poll":
             if arguments.thread or not arguments.cursor:
                 raise CoordinationError("poll takes one or more --cursor THREAD[:AFTER[:STATE]] values and no --thread.")
-            cursors, states = {}, {}
-            for value in arguments.cursor:
-                thread, _, rest = value.partition(":")
-                after, _, marker = rest.partition(":")
-                if not thread or thread in cursors or (after and not after.isdigit()) or (marker and not after):
-                    raise CoordinationError("Each --cursor must be a distinct THREAD[:AFTER[:STATE]] "
-                                            "with a nonnegative integer cursor.")
-                cursors[thread] = int(after or 0)
-                if marker:
-                    states[thread] = marker
+            from .session_control import parse_poll_cursors
+            cursors, states = parse_poll_cursors(arguments.cursor)
             return SessionControl(store).poll(arguments.from_session, cursors, arguments.wait, states)
         if not arguments.thread:
             raise CoordinationError("--thread is required.")

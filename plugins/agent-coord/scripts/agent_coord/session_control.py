@@ -73,6 +73,88 @@ def _settled(row, ended_at):
             and not snapshot.get("pending_questions") and snapshot.get("history_available") is True)
 
 
+def parse_poll_cursors(values):
+    """Parse --cursor THREAD[:AFTER[:STATE]] values into cursors and state markers."""
+    cursors, states = {}, {}
+    for value in values:
+        thread, _, rest = value.partition(":")
+        after, _, marker = rest.partition(":")
+        if not thread or thread in cursors or (after and not after.isdigit()) or (marker and not after):
+            raise CoordinationError("Each --cursor must be a distinct THREAD[:AFTER[:STATE]] "
+                                    "with a nonnegative integer cursor.")
+        cursors[thread] = int(after or 0)
+        if marker:
+            states[thread] = marker
+    return cursors, states
+
+
+def poll_settled(result, states):
+    """True when a poll result already answers the caller: new events, a failure, or a new state."""
+    return any(snapshot.get("failed") or snapshot.get("events")
+               or (snapshot["thread_id"] in states and snapshot.get("state") != states[snapshot["thread_id"]])
+               for snapshot in result["snapshots"])
+
+
+UNAVAILABLE_MARKER = "0" * 16
+
+
+def _change_marks(db, thread, now):
+    """Change markers of one bound thread: latest event, saved state, end and freshness."""
+    binding = db.execute(
+        """SELECT b.snapshot_json, b.refreshed_at, s.ended_at FROM interactive_bindings b
+        LEFT JOIN sessions s ON s.session_id=b.thread_id WHERE b.thread_id=?""",
+        (thread,),
+    ).fetchone()
+    latest = db.execute(
+        "SELECT seq FROM interactive_events WHERE thread_id=? ORDER BY seq DESC LIMIT 1", (thread,)
+    ).fetchone()
+    fresh = bool(binding and binding["refreshed_at"] and now - binding["refreshed_at"] < FRESH_SNAPSHOT_SECONDS)
+    return (
+        latest[0] if latest else None,
+        binding["snapshot_json"] if binding else None,
+        binding["ended_at"] if binding else None,
+        fresh,
+    )
+
+
+def poll_markers(store, sender, threads):
+    """Content-free change digests for a caller holding a long poll between finite reads.
+
+    Only a query: it never creates tables or takes a writer. A thread this
+    controller could not read a snapshot of (unbound, bound to another
+    controller, or retired by a supervision transfer) always yields
+    UNAVAILABLE_MARKER, so it reveals no activity.
+    """
+    if not isinstance(sender, str) or not sender:
+        raise CoordinationError("A poll requires a resolved interactive controller.")
+    if (not isinstance(threads, list) or not threads or len(threads) > POLL_MAXIMUM_THREADS
+            or any(not isinstance(thread, str) or not thread for thread in threads)):
+        raise CoordinationError(f"Poll 1–{POLL_MAXIMUM_THREADS} conversations.")
+    now = store.clock()
+    with store.reading(), store._connection() as db:
+        # One read transaction: authorization and the digest see the same state,
+        # so a transfer committed between them cannot leak later activity.
+        db.execute("BEGIN DEFERRED")
+        try:
+            present = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('interactive_bindings','interactive_events')")}
+            if len(present) < 2:
+                return {thread: UNAVAILABLE_MARKER for thread in threads}
+            markers = {}
+            for thread in threads:
+                owner = db.execute("SELECT sender_id FROM interactive_bindings WHERE thread_id=?", (thread,)).fetchone()
+                # The rule snapshot() applies: bound to this controller, which no transfer retired.
+                if not owner or owner["sender_id"] != sender or supervision.retired_supervisor(db, sender, thread):
+                    markers[thread] = UNAVAILABLE_MARKER
+                    continue
+                mark = json.dumps(_change_marks(db, thread, now))
+                markers[thread] = hashlib.sha256(mark.encode()).hexdigest()[:16]
+            return markers
+        finally:
+            if db.in_transaction:
+                db.rollback()
+
+
 def state_marker(snapshot):
     """A short digest of a rendered snapshot's state, excluding its events."""
     material = json.dumps([snapshot.get(field) for field in STATE_FIELDS], separators=(",", ":"))
@@ -280,27 +362,8 @@ class SessionControl:
 
     def _poll_state(self, threads):
         """Read-only change markers per thread: latest event, saved state, end and freshness."""
-        now = self.store.clock()
-        marks = {}
         with self.store.reading(), self.store._connection() as db:
-            for thread in threads:
-                latest = db.execute(
-                    "SELECT seq FROM interactive_events WHERE thread_id=? ORDER BY seq DESC LIMIT 1", (thread,)
-                ).fetchone()
-                binding = db.execute(
-                    """SELECT b.snapshot_json, b.refreshed_at, s.ended_at FROM interactive_bindings b
-                    LEFT JOIN sessions s ON s.session_id=b.thread_id WHERE b.thread_id=?""",
-                    (thread,),
-                ).fetchone()
-                fresh = bool(binding and binding["refreshed_at"]
-                             and now - binding["refreshed_at"] < FRESH_SNAPSHOT_SECONDS)
-                marks[thread] = (
-                    latest[0] if latest else None,
-                    binding["snapshot_json"] if binding else None,
-                    binding["ended_at"] if binding else None,
-                    fresh,
-                )
-        return marks
+            return {thread: _change_marks(db, thread, self.store.clock()) for thread in threads}
 
     def append(self, thread, key, payload):
         with self.store.reading(), self.store._connection() as rdb:
