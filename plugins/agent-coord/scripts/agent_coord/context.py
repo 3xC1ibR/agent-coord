@@ -138,6 +138,15 @@ def command_prefix(database_path) -> str:
     return command
 
 
+def _has_workspace_agents_file(cwd: str | os.PathLike[str] | None) -> bool:
+    if not cwd:
+        return False
+    try:
+        return (Path(cwd) / "AGENTS.md").is_file()
+    except OSError:
+        return False
+
+
 def coordination_bootstrap(store, session_id, *, caller_context=True, command=None, skill_path=None,
                            include_thread_instructions: bool = True):
     """The same actionable coordination contract for every provider and resume."""
@@ -147,13 +156,19 @@ def coordination_bootstrap(store, session_id, *, caller_context=True, command=No
     if not caller_context and caller_session() != session_id:
         identity = " --session-id " + shlex.quote(session_id)
     skill = Path(skill_path) if skill_path is not None else cli_path().parent.parent / "skills/agent-coordination/SKILL.md"
+    if _has_workspace_agents_file(session.get("cwd")):
+        instructions_guidance = f"Read workspace AGENTS.md and the agent-coordination skill at {skill} before implementation. "
+    else:
+        instructions_guidance = (
+            f"Read the agent-coordination skill at {skill} and any applicable repository AGENTS.md before implementation. "
+        )
     text = (
         f"This session is registered with agent-coord as {session_id}. "
         f"Use {command}; caller identity is inferred from AGENT_COORD_SESSION_ID or CODEX_THREAD_ID. "
         "Caller-owned actions reject an explicit --session-id or --from-session that differs from it. "
         "A fork uses its own current identity, never an ID copied from inherited history. "
-        f"Read workspace AGENTS.md and the agent-coordination skill at {skill} before implementation. "
-        "A sole active session may write without a Beads issue or scope. When another session is active, "
+        + instructions_guidance
+        + "A sole active session may write without a Beads issue or scope. When another session is active, "
         "declare the smallest write scope; Beads is optional for all coordination workflows. "
         "To review or organize the user's threads across workspaces, use the manage-threads skill. "
         "Use thread list without --cwd for discovery; use a known session ID directly for a specific thread. "

@@ -44,3 +44,22 @@ class BootstrapTests(unittest.TestCase):
                 text = coordination_bootstrap(store, 'one')
             self.assertIn('"write_scope": ["second"]', text)
             self.assertIn(shlex.quote(str(store.database_path)), text)
+
+    def test_bootstrap_only_references_workspace_agents_file_when_present(self):
+        with tempfile.TemporaryDirectory(prefix='coord bootstrap ') as directory:
+            root = Path(directory)
+            umbrella = root / 'umbrella'
+            repository = root / 'repository'
+            umbrella.mkdir()
+            repository.mkdir()
+            (repository / 'AGENTS.md').write_text('# Repo instructions\n', encoding='utf-8')
+            store = CoordinationStore(root / 'state.sqlite3')
+
+            store.register(session_id='umbrella-session', client='antigravity', cwd=str(umbrella))
+            umbrella_text = coordination_bootstrap(store, 'umbrella-session', command='agent-coord')
+            self.assertNotIn('Read workspace AGENTS.md', umbrella_text)
+            self.assertIn('any applicable repository AGENTS.md before implementation.', umbrella_text)
+
+            store.register(session_id='repo-session', client='antigravity', cwd=str(repository))
+            repo_text = coordination_bootstrap(store, 'repo-session', command='agent-coord')
+            self.assertIn('Read workspace AGENTS.md and the agent-coordination skill at ', repo_text)
