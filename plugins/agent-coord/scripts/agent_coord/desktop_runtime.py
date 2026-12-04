@@ -7,7 +7,8 @@ separate random credential and loopback port, unavailable to web clients.
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 import fcntl
 import functools
 import hashlib
@@ -668,6 +669,8 @@ class Runtime:
         self.supervisor_req_fd = supervisor_req_fd
         self.supervisor_ack_fd = supervisor_ack_fd
         self.supervisor_lock = threading.Lock()
+        self.supervisor_reply_buffer = bytearray()
+        self.supervisor_replies_pending = 0
         self.trial = commit_fd is not None
         self.update_requested = None
         self.update_drain_started = None
@@ -747,7 +750,8 @@ class Runtime:
             if self.supervisor_req_fd is None or self.supervisor_ack_fd is None:
                 raise RuntimeError("Supervisor communication channel is unavailable.")
             os.write(self.supervisor_req_fd, (json.dumps(message) + "\n").encode("utf-8"))
-            buffer = bytearray()
+            self.supervisor_replies_pending += 1
+            buffer = self.supervisor_reply_buffer
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 readable, _, _ = select.select([self.supervisor_ack_fd], [], [], 0.1)
@@ -757,9 +761,13 @@ class Runtime:
                 if not chunk:
                     raise RuntimeError("Supervisor closed acknowledgement channel.")
                 buffer.extend(chunk)
-                if b"\n" in buffer:
-                    line, _ = buffer.split(b"\n", 1)
-                    return json.loads(line.decode("utf-8"))
+                while b"\n" in buffer:
+                    line, _, remainder = buffer.partition(b"\n")
+                    buffer[:] = remainder
+                    self.supervisor_replies_pending -= 1
+                    # Replies are ordered. A timed-out request still owns its reply.
+                    if self.supervisor_replies_pending == 0:
+                        return json.loads(line.decode("utf-8"))
             raise RuntimeError("Supervisor operation timed out.")
 
     def identity(self):
@@ -1152,7 +1160,7 @@ class Runtime:
                 try:
                     update = runtime_update.read(self.directory)
                     if update:
-                        runtime_update.write(self.directory, update, cancelled=True)
+                        runtime_update.write(self.directory, update, cancelled=True, stop_instance=self.instance)
                 finally:
                     os.close(guard)
                 if self.update_requested and not self.upgrading:
@@ -1197,7 +1205,7 @@ class Runtime:
         handler_class.do_GET = tracked_get
 
     def _execute_blue_green_handover(self, candidate: Path) -> tuple[str, bool]:
-        """Run warm standby launch + < 200 ms cutover. Returns (outcome, projection_frozen)."""
+        """Drain and freeze the source before giving a candidate access to its database."""
         from . import runtime_update
         sessions = self.server.browser_sessions
         with self.mutex:
@@ -1216,6 +1224,21 @@ class Runtime:
             self.upgrading = True
 
         failure = self.validate_candidate(candidate)
+        if failure is None:
+            supervisor_record = self.directory / "supervisor.json"
+            preloaded = ((candidate / "backend/agent_coord/runtime_preload.py").is_file()
+                         and supervisor_record.exists() and read_json(supervisor_record).get("candidate_preload") == 1)
+            transfer = {"queue_owner": sessions.queue.owner, "schedule_start": sessions.schedules.started_at}
+            if preloaded:
+                try:
+                    result = self._supervisor_call({"op": "warm_candidate", "target": str(candidate),
+                                                    "frozen_projection": transfer}, timeout=45.0)
+                    if not result["ok"]:
+                        failure = result.get("error", "Candidate import failed.")
+                except (RuntimeError, OSError) as error:
+                    failure = str(error)
+                    # The import-only process may have started despite a missing reply.
+                    self.discard_preload()
         if failure is not None:
             with self.mutex:
                 if self.update_requested:
@@ -1237,47 +1260,9 @@ class Runtime:
                 "previous": str(self.payload), "source_instance": self.instance,
                 "database": self.database, "created_at": time.time(), "error": None,
             }
-            last_update = runtime_update.read(self.directory)
-            if not self.update_requested and last_update:
-                runtime_update.write(self.directory, last_update, superseded_by=str(candidate))
-            update = runtime_update.snapshot(self.database, self.directory, update)
-            if self.update_requested:
-                self.update_requested = update
+            if not self.update_requested:
+                update = runtime_update.write(self.directory, update)
 
-        try:
-            prepared = self._supervisor_call(
-                {"op": "prepare_candidate", "target": str(candidate), "update_id": update["id"]},
-                timeout=45.0,
-            )
-        except Exception as exc:
-            with self.mutex:
-                self.error = str(exc)
-                if self.update_requested:
-                    runtime_update.write(self.directory, update, phase="failed", error=str(exc))
-                    self.update_requested = None
-                self.pending = None
-                self.upgrading = False
-                self.publish_edge_route()
-            return "failed", False
-
-        if not prepared.get("ok"):
-            if prepared.get("rollback_required"):
-                return "rollback", False
-            with self.mutex:
-                self.error = prepared.get("error") or "Candidate failed to prepare."
-                if self.update_requested:
-                    runtime_update.write(self.directory, update, phase="failed", error=self.error)
-                    self.update_requested = None
-                self.pending = None
-                self.upgrading = False
-                self.publish_edge_route()
-            return "failed", False
-
-        if self.stopping.is_set():
-            self._supervisor_call({"op": "abort_candidate"})
-            return "rollback", False
-
-        # Candidate is already warm in background. Drain admitted operations, then run < 200 ms atomic cutover!
         sessions.admission.pause()
         drain_started = time.monotonic()
         blocked = uninterrupted_readiness(sessions)
@@ -1292,12 +1277,10 @@ class Runtime:
 
         while blocked:
             if self.stopping.is_set():
-                self._supervisor_call({"op": "abort_candidate"})
-                return "rollback", False
+                return "stop", False
             non_drain = [r for r in blocked if r != "admitted operations"]
             elapsed = time.monotonic() - drain_started
             if non_drain:
-                self._supervisor_call({"op": "abort_candidate"})
                 with self.mutex:
                     self.upgrading = False
                     self.update_drain_started = None
@@ -1308,9 +1291,10 @@ class Runtime:
                     sessions.queue.wake()
                     sessions.dispatch.wake()
                     self.publish_edge_route()
+                if preloaded:
+                    self.discard_preload()
                 return "deferred", False
             if elapsed >= UPDATE_ADMISSION_SECONDS:
-                self._supervisor_call({"op": "abort_candidate"})
                 with self.mutex:
                     self.error = "Accepted operations did not drain; the current backend remains active."
                     runtime_update.write(self.directory, update, phase="failed",
@@ -1323,6 +1307,8 @@ class Runtime:
                     sessions.queue.wake()
                     sessions.dispatch.wake()
                     self.publish_edge_route()
+                if preloaded:
+                    self.discard_preload()
                 return "failed", False
             time.sleep(0.002)
             blocked = uninterrupted_readiness(sessions)
@@ -1330,25 +1316,17 @@ class Runtime:
         with self.mutex:
             self.update_drain_started = None
             if self.stopping.is_set():
-                self._supervisor_call({"op": "abort_candidate"})
-                return "rollback", False
+                return "stop", False
             self.publish_edge_route(state="cutover")
             try:
                 if not sessions.persistence.flush() or not sessions.claude.persistence.flush():
                     raise RuntimeError("Provider bookkeeping did not reach a saved boundary.")
                 sessions.projection.freeze()
-                schema_path = self.directory / "schema.json"
-                if not schema_path.exists() or read_json(schema_path).get("schema", SCHEMA_VERSION) <= SCHEMA_VERSION:
-                    runtime_update.clone_database_files_direct(
-                        Path(self.database),
-                        self.directory / "update-backup.sqlite3",
-                        self.directory / "update-backup.sqlite3-wal",
-                    )
+                update = runtime_update.snapshot(self.database, self.directory, update)
                 drain_seconds = time.monotonic() - drain_started
                 sessions.transport_handover = True
                 self.handover_stopping = True
             except Exception as exc:
-                self._supervisor_call({"op": "abort_candidate"})
                 self.error = str(exc)
                 runtime_update.write(self.directory, update, phase="failed", error=str(exc))
                 self.update_requested = None
@@ -1362,14 +1340,25 @@ class Runtime:
                 else:
                     self.maintenance = True
                 self.publish_edge_route()
+                if preloaded:
+                    self.discard_preload()
                 return "failed", False
 
-        committed = self._supervisor_call({
-            "op": "commit_candidate",
-            "queue_owner": sessions.queue.owner,
-            "schedule_start": sessions.schedules.started_at,
-            "admission_drain_seconds": drain_seconds,
-        })
+        try:
+            prepared = self._supervisor_call(
+                {"op": "prepare_candidate", "target": str(candidate), "update_id": update["id"],
+                 "frozen_projection": transfer},
+                timeout=45.0,
+            )
+            if not prepared.get("ok"):
+                return "rollback", True
+            committed = self._supervisor_call({
+                "op": "commit_candidate", **transfer, "admission_drain_seconds": drain_seconds,
+            })
+        except (OSError, RuntimeError):
+            # Only the supervisor can settle an ambiguous decision. Keep the
+            # source frozen even if its acknowledgement pipe closed.
+            return "rollback", True
         if not committed.get("ok"):
             return "rollback", True
         return "committed", True
@@ -1381,6 +1370,14 @@ class Runtime:
         from . import launch_metrics, runtime_update
 
         normalize_user_environment(os.environ)
+
+        # A retained older supervisor can respawn this source without first
+        # settling its trial. Its standby has exited before it spawns us.
+        if self.supervised and not self.trial:
+            interrupted = runtime_update.read(self.directory)
+            if (interrupted and interrupted["phase"] in runtime_update.RESTORABLE
+                    and interrupted["previous"] == str(self.payload)):
+                runtime_update.recover(self.database, self.directory, self.payload)
 
         edge = ensure_edge(self.directory, self.database, self.payload)
         self.edge_url = edge["url"]
@@ -1453,6 +1450,28 @@ class Runtime:
             atomic_json(self.directory / "discovery.json", record)
 
         if self.commit_fd is not None:
+            def load_projection(transfer):
+                queue_owner = transfer.get("queue_owner") or os.environ.pop("RIBBON_RUNTIME_QUEUE_OWNER", None)
+                schedule_start = transfer.get("schedule_start")
+                if schedule_start is None:
+                    env_sched = os.environ.pop("RIBBON_RUNTIME_SCHEDULE_START", None)
+                    schedule_start = float(env_sched) if env_sched is not None else None
+                from .provider_transport import Client
+                from .coordinator_projection import CoordinatorProjection
+                store.provider_transport = Client.connect(self.directory / "provider-transport", self.instance)
+                sessions.projection = store.provider_projection = CoordinatorProjection(sessions, store.provider_transport)
+                sessions.projection.load()
+                if schedule_start is not None and sessions.projection.cursor == 0:
+                    sessions.schedules.started_at = float(schedule_start)
+                if queue_owner and sessions.projection.cursor == 0:
+                    with store._connection() as db:
+                        db.execute("UPDATE browser_message_queue SET owner=? WHERE owner=? AND state='queued'",
+                                   (sessions.queue.owner, queue_owner))
+                    sessions.queue.wake()
+
+            frozen_projection = os.environ.pop("RIBBON_RUNTIME_FROZEN_PROJECTION", None)
+            if frozen_projection is not None:
+                load_projection(json.loads(frozen_projection))
             # Legacy updaters discover candidate via discovery.json only when commit_ack_fd is absent.
             if self.commit_ack_fd is None:
                 write_discovery()
@@ -1482,23 +1501,18 @@ class Runtime:
                 return 0
             try:
                 commit_info = json.loads(raw_commit.decode("utf-8")) if raw_commit.lstrip().startswith(b"{") else {}
-                queue_owner = commit_info.get("queue_owner") or os.environ.pop("RIBBON_RUNTIME_QUEUE_OWNER", None)
-                schedule_start = commit_info.get("schedule_start")
-                if schedule_start is None:
-                    env_sched = os.environ.pop("RIBBON_RUNTIME_SCHEDULE_START", None)
-                    schedule_start = float(env_sched) if env_sched is not None else None
-                from .provider_transport import Client
-                from .coordinator_projection import CoordinatorProjection
-                store.provider_transport = Client.connect(self.directory / "provider-transport", self.instance)
-                sessions.projection = store.provider_projection = CoordinatorProjection(sessions, store.provider_transport)
-                sessions.projection.load()
-                if schedule_start is not None and sessions.projection.cursor == 0:
-                    sessions.schedules.started_at = float(schedule_start)
-                if queue_owner and sessions.projection.cursor == 0:
-                    with store._connection() as db:
-                        db.execute("UPDATE browser_message_queue SET owner=? WHERE owner=? AND state='queued'",
-                                   (sessions.queue.owner, queue_owner))
-                    sessions.queue.wake()
+                if frozen_projection is None:
+                    load_projection(commit_info)
+                if self.commit_ack_fd is not None and not commit_info.get("irrevocable"):
+                    # Earlier supervisors publish this PID only after accepting the receipt.
+                    os.write(self.commit_ack_fd, b"committed\n")
+                    os.close(self.commit_ack_fd)
+                    self.commit_ack_fd = None
+                    deadline = time.monotonic() + 25
+                    while read_json(self.directory / "supervisor.json").get("coordinator_pid") != os.getpid():
+                        if self.stopping.is_set() or time.monotonic() >= deadline:
+                            raise RuntimeError("Previous supervisor did not adopt the candidate.")
+                        time.sleep(.01)
                 self.activate_committed()
                 write_discovery()
                 if self.commit_ack_fd is not None:
@@ -1593,8 +1607,8 @@ class Runtime:
             control_thread.join()
             ui_thread.join()
             controller.server_close()
-            sessions.runtime_handover = not self.explicit_stop
-            if hasattr(sessions, "projection") and not self.explicit_stop:
+            sessions.runtime_handover = handover_outcome in {"committed", "rollback"} or not self.explicit_stop
+            if hasattr(sessions, "projection") and sessions.runtime_handover:
                 sessions.transport_handover = True
                 if not projection_frozen:
                     try:
@@ -1631,6 +1645,11 @@ class Runtime:
         if record_path.exists() and read_json(record_path).get("instance") == self.instance:
             record_path.unlink()
         return 0
+
+    def discard_preload(self):
+        # The standby cannot access the database until prepare_candidate.
+        with suppress(RuntimeError, OSError):
+            self._supervisor_call({"op": "abort_candidate"}, timeout=1)
 
 
 def stop_retained_transport(target, database=None):
@@ -1739,6 +1758,23 @@ def _terminate_child(child: subprocess.Popen) -> None:
             child.wait(timeout=5)
 
 
+@dataclass
+class CoordinatorProcess:
+    process: subprocess.Popen
+    payload: Path
+    ready_read: int | None
+    request_read: int
+    reply_write: int
+    commit_write: int | None
+    activation_read: int | None
+
+    def discard(self):
+        for descriptor in (self.ready_read, self.request_read, self.reply_write, self.commit_write, self.activation_read):
+            if descriptor is not None:
+                os.close(descriptor)
+        _terminate_child(self.process)
+
+
 def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd=None,
               source_instance=None, ready_fd=None, adopted_req_fd=None, adopted_ack_fd=None):
     """Retain ownership across coordinator restarts and orchestrate blue/green standbys."""
@@ -1752,13 +1788,13 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
 
     if source_exit_fd is not None:
         atomic_json(directory / "supervisor.json", {
-            "pid": os.getpid(), "source_instance": source_instance, "payload": str(current)})
+            "pid": os.getpid(), "candidate_preload": 1, "source_instance": source_instance, "payload": str(current)})
         if ready_fd is not None:
             os.write(ready_fd, b"ready\n")
             os.close(ready_fd)
             ready_fd = None
 
-    def spawn_coordinator(target: Path, *, paused: bool, standby: bool = False):
+    def spawn_coordinator(target: Path, *, paused: bool, standby: bool = False, frozen_projection=None, preload=False):
         r_read, r_write = os.pipe()
         s_req_read, s_req_write = os.pipe()
         s_ack_read, s_ack_write = os.pipe()
@@ -1776,8 +1812,12 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
             command += ["--commit-fd", str(c_read), "--commit-ack-fd", str(c_ack_write), "--runtime-start-paused"]
         elif paused:
             command.append("--runtime-start-paused")
+        if preload:
+            command[2:2] = ["-m", "agent_coord.runtime_preload", str(r_write), str(c_read)]
         environment = payload_environment(target)
         environment["RIBBON_RUNTIME_SUPERVISED"] = "1"
+        if frozen_projection is not None:
+            environment["RIBBON_RUNTIME_FROZEN_PROJECTION"] = json.dumps(frozen_projection)
         try:
             with (directory / "runtime.log").open("ab", buffering=0) as log:
                 proc = subprocess.Popen(
@@ -1793,27 +1833,15 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
         for fd_item in (r_write, s_req_write, s_ack_read, c_read, c_ack_write):
             if fd_item is not None:
                 os.close(fd_item)
-        return proc, r_read, s_req_read, s_ack_write, c_write, c_ack_read
+        return CoordinatorProcess(proc, target, r_read, s_req_read, s_ack_write, c_write, c_ack_read)
 
-    def cleanup_standby(state):
-        if state is None:
-            return
-        proc, _target, c_write, c_ack_read, n_req_read, n_ack_write = state
-        for fd_item in (c_write, c_ack_read, n_req_read, n_ack_write):
-            if fd_item is not None:
-                try:
-                    os.close(fd_item)
-                except OSError:
-                    pass
-        _terminate_child(proc)
+    def reply(message):
+        # A source can die at any instruction. EOF on its request pipe drives
+        # normal supervisor recovery, even when the response has no reader.
+        with suppress(BrokenPipeError):
+            os.write(ack_write, (json.dumps(message) + "\n").encode())
 
-    def perform_rollback_after_source_exit(source_proc, s_req, s_ack, exit_pipe):
-        for fd_item in (s_req, s_ack):
-            if fd_item is not None:
-                try:
-                    os.close(fd_item)
-                except OSError:
-                    pass
+    def await_source_exit(source_proc, exit_pipe):
         if source_proc is not None:
             try:
                 source_proc.wait(timeout=10)
@@ -1825,9 +1853,29 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                     pass
             finally:
                 os.close(exit_pipe)
+
+    def source_requested_stop(committed):
+        marker = directory / "update-cancellation.json"
+        if not marker.exists():
+            return False
+        stop = read_json(marker)
+        if "stop_instance" in stop:
+            return stop["stop_instance"] == committed["source_instance"]
+        return stop["id"] == committed["id"]  # Earlier sources recorded only the transaction ID.
+
+    def perform_rollback_after_source_exit(source_proc, s_req, s_ack, exit_pipe):
+        for fd_item in (s_req, s_ack):
+            if fd_item is not None:
+                try:
+                    os.close(fd_item)
+                except OSError:
+                    pass
+        await_source_exit(source_proc, exit_pipe)
         update = runtime_update.read(directory)
         if not update:
             return False, current
+        if update["phase"] == "committed":
+            return False, Path(update["target"])
         if update.get("cancelled"):
             stop_retained_transport(directory, database)
             if update.get("backup"):
@@ -1852,7 +1900,9 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
     try:
         while True:
             if child is None and source_exit_fd is None:
-                proc, r_read, req_read, ack_write, _, _ = spawn_coordinator(current, paused=start_paused)
+                coordinator = spawn_coordinator(current, paused=start_paused)
+                proc, r_read = coordinator.process, coordinator.ready_read
+                req_read, ack_write = coordinator.request_read, coordinator.reply_write
                 ready = False
                 try:
                     deadline = time.monotonic() + 30
@@ -1876,9 +1926,9 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                 failures = 0
                 child = proc
                 atomic_json(directory / "supervisor.json", {
-                    "pid": os.getpid(), "coordinator_pid": child.pid, "payload": str(current)})
+                    "pid": os.getpid(), "candidate_preload": 1, "coordinator_pid": child.pid, "payload": str(current)})
 
-            standby_state = None
+            standby = None
             buffer = bytearray()
             rollback_triggered = False
             while True:
@@ -1895,60 +1945,61 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                     line, buffer = buffer.split(b"\n", 1)
                     request = json.loads(line.decode("utf-8"))
                     op = request.get("op")
-                    if op == "prepare_candidate":
-                        cleanup_standby(standby_state)
-                        standby_state = None
+                    if op == "warm_candidate":
+                        if standby is not None:
+                            standby.discard()
+                        standby = None
+                        try:
+                            standby = spawn_coordinator(Path(request["target"]), paused=True, standby=True,
+                                                        frozen_projection=request["frozen_projection"], preload=True)
+                            ready = standby.ready_read
+                            if not select.select([ready], [], [], 30)[0] or os.read(ready, 32) != b"warm\n":
+                                raise RuntimeError("Candidate failed to load before trial startup.")
+                        except (OSError, RuntimeError) as error:
+                            if standby is not None:
+                                standby.discard()
+                                standby = None
+                            reply({"ok": False, "error": str(error)})
+                        else:
+                            reply({"ok": True})
+                    elif op == "prepare_candidate":
                         target_path = Path(request["target"])
                         update = runtime_update.read(directory)
-                        if update:
-                            update = runtime_update.write(directory, update, phase="trial")
+                        if (not update or update["phase"] != "prepared" or update["id"] != request["update_id"]
+                                or update["target"] != str(target_path)):
+                            reply({"ok": False, "error": "Trial does not match the prepared snapshot."})
+                            continue
+                        runtime_update.write(directory, update, phase="trial")
                         try:
-                            c_proc, c_ready_read, n_req_read, n_ack_write, c_write, c_ack_read = spawn_coordinator(
-                                target_path, paused=True, standby=True)
-                        except Exception as exc:
-                            os.write(ack_write, (json.dumps({
-                                "ok": False, "rollback_required": True, "error": str(exc)}) + "\n").encode("utf-8"))
+                            if standby is None:
+                                standby = spawn_coordinator(target_path, paused=True, standby=True,
+                                                            frozen_projection=request.get("frozen_projection"))
+                            elif standby.payload == target_path and standby.ready_read is not None:
+                                os.write(standby.commit_write, b"start\n")
+                            else:
+                                raise RuntimeError("Preloaded candidate does not match this trial.")
+                            ready = standby.ready_read
+                            readable = select.select([ready], [], [], 30)[0]
+                            prepared = readable and os.read(ready, 32) == b"prepared\n"
+                            os.close(ready)
+                            standby.ready_read = None
+                            if not prepared or runtime_update.read(directory).get("cancelled"):
+                                raise RuntimeError("Candidate exited before readiness or the update was cancelled.")
+                        except (OSError, RuntimeError) as error:
+                            reply({"ok": False, "rollback_required": True, "error": str(error)})
                             rollback_triggered = True
                             break
-                        prepared_ok = False
-                        cancelled_during_trial = False
-                        try:
-                            deadline = time.monotonic() + 30
-                            while c_proc.poll() is None and time.monotonic() < deadline:
-                                latest = runtime_update.read(directory)
-                                if latest and latest.get("cancelled"):
-                                    cancelled_during_trial = True
-                                ready_fds, _, _ = select.select([c_ready_read], [], [], 0.05)
-                                if ready_fds:
-                                    prepared_ok = os.read(c_ready_read, 32) == b"prepared\n"
-                                    break
-                        finally:
-                            os.close(c_ready_read)
-                        latest = runtime_update.read(directory)
-                        if latest and latest.get("cancelled"):
-                            cancelled_during_trial = True
-                        if prepared_ok and not cancelled_during_trial:
-                            standby_state = (c_proc, target_path, c_write, c_ack_read, n_req_read, n_ack_write)
-                            os.write(ack_write, (json.dumps({"ok": True, "pid": c_proc.pid}) + "\n").encode("utf-8"))
-                        else:
-                            cleanup_standby((c_proc, target_path, c_write, c_ack_read, n_req_read, n_ack_write))
-                            os.write(ack_write, (json.dumps({
-                                "ok": False, "rollback_required": True, "cancelled": cancelled_during_trial,
-                                "error": "Candidate exited before readiness; previous coordinator restored.",
-                            }) + "\n").encode("utf-8"))
-                            rollback_triggered = True
-                            break
+                        reply({"ok": True, "pid": standby.process.pid})
                     elif op == "abort_candidate":
-                        cleanup_standby(standby_state)
-                        standby_state = None
-                        os.write(ack_write, b'{"ok":true}\n')
+                        if standby is not None:
+                            standby.discard()
+                            standby = None
+                        reply({"ok": True})
                     elif op == "commit_candidate":
-                        if standby_state is None:
-                            os.write(ack_write, b'{"ok":false,"error":"No prepared candidate."}\n')
+                        if standby is None or standby.ready_read is not None or standby.process.poll() is not None:
+                            reply({"ok": False, "error": "No prepared candidate."})
                             rollback_triggered = True
                             break
-                        c_proc, target_path, c_write, c_ack_read, n_req_read, n_ack_write = standby_state
-                        standby_state = None
                         guard = lock_file(directory / "update-control.lock", blocking=True)
                         try:
                             latest = runtime_update.read(directory)
@@ -1963,12 +2014,15 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                         finally:
                             os.close(guard)
                         if cancelled:
-                            cleanup_standby((c_proc, target_path, c_write, c_ack_read, n_req_read, n_ack_write))
-                            os.write(ack_write, b'{"ok":false,"cancelled":true}\n')
+                            reply({"ok": False, "cancelled": True})
                             rollback_triggered = True
                             break
+                        c_proc, target_path = standby.process, standby.payload
+                        c_write, c_ack_read = standby.commit_write, standby.activation_read
+                        n_req_read, n_ack_write = standby.request_read, standby.reply_write
+                        standby = None
                         commit_payload = json.dumps({
-                            "commit": True,
+                            "commit": True, "irrevocable": True,
                             "queue_owner": request.get("queue_owner"),
                             "schedule_start": request.get("schedule_start"),
                         }).encode("utf-8") + b"\n"
@@ -1983,37 +2037,49 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                                 if ready_fds:
                                     committed_ok = os.read(c_ack_read, 32) == b"committed\n"
                                     break
+                                if source_requested_stop(latest):
+                                    break
                         except OSError:
                             committed_ok = False
                         finally:
                             if c_write is not None:
                                 os.close(c_write)
                             os.close(c_ack_read)
+                        # The durable decision precedes the release message. A missing
+                        # activation reply can require a restart, never a restore.
                         if not committed_ok:
-                            cleanup_standby((c_proc, target_path, None, None, n_req_read, n_ack_write))
-                            os.write(ack_write, b'{"ok":false,"error":"Candidate failed commit."}\n')
-                            rollback_triggered = True
-                            break
-                        os.write(ack_write, b'{"ok":true}\n')
-                        old_child, old_exit = child, source_exit_fd
+                            _terminate_child(c_proc)
+                        reply({"ok": True})
                         os.close(req_read)
                         os.close(ack_write)
-                        if old_child is not None:
-                            threading.Thread(target=old_child.wait, daemon=True).start()
-                        if old_exit is not None:
-                            os.close(old_exit)
-                            source_exit_fd = None
+                        req_read = ack_write = None
+                        # Once the retiring source exits it can no longer accept
+                        # a late Stop. Inspect its durable request before adopting
+                        # or respawning the target, even after a successful receipt.
+                        await_source_exit(child, source_exit_fd)
+                        source_exit_fd = None
+                        if source_requested_stop(latest):
+                            os.close(n_req_read)
+                            os.close(n_ack_write)
+                            _terminate_child(c_proc)
+                            # A retained supervisor can predate the target schema.
+                            # Run only Stop cleanup from the committed environment.
+                            helper = Path(__file__).with_name("runtime_committed_stop.py")
+                            subprocess.run([payload_command(target_path)[0], str(helper), str(database),
+                                            str(owner_fd), latest["source_instance"]],
+                                           pass_fds=(owner_fd,), env=payload_environment(target_path), check=True)
+                            return 0
                         child = c_proc
                         current = target_path
                         req_read, ack_write = n_req_read, n_ack_write
                         buffer.clear()
                         atomic_json(directory / "supervisor.json", {
-                            "pid": os.getpid(), "coordinator_pid": child.pid, "payload": str(current)})
+                            "pid": os.getpid(), "candidate_preload": 1, "coordinator_pid": child.pid, "payload": str(current)})
                 if rollback_triggered:
                     break
 
-            cleanup_standby(standby_state)
-            standby_state = None
+            if standby is not None:
+                standby.discard()
 
             if rollback_triggered:
                 should_exit, next_payload = perform_rollback_after_source_exit(child, req_read, ack_write, source_exit_fd)
@@ -2047,6 +2113,9 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
             if result == 0 and proof.exists():
                 return 0
             update = runtime_update.read(directory)
+            if update and update["phase"] in runtime_update.RESTORABLE:
+                current = runtime_update.recover(database, directory, current)
+                update = runtime_update.read(directory)
             start_paused = bool(update and update.get("requires_review"))
     finally:
         for fd_item in (ready_fd, source_exit_fd, req_read, ack_write):
@@ -2099,9 +2168,12 @@ def main(argv=None):
         values = json.load(sys.stdin) if args.runtime_command in {"decision", "activate-update"} else {}
         try:
             record = discover(args.db, timeout=2)
+            if args.runtime_command == "stop" and not record and not owner_available(directory):
+                raise RuntimeOwnerUnavailableError("Stop is waiting for handover discovery.")
         except (RuntimeError, OSError):
             update = runtime_update.read(directory)
-            if not update or update["phase"] in runtime_update.TERMINAL:
+            committed_stop = args.runtime_command == "stop" and update and update["phase"] == "committed"
+            if not update or (update["phase"] in runtime_update.TERMINAL and not committed_stop):
                 raise
             if args.runtime_command in {"status", "update-status"}:
                 print(json.dumps({"status": "updating", "update": update}), flush=True)
@@ -2109,7 +2181,8 @@ def main(argv=None):
             if args.runtime_command == "stop":
                 guard = lock_file(directory / "update-control.lock", blocking=True)
                 try:
-                    runtime_update.write(directory, update, cancelled=True)
+                    update = runtime_update.read(directory)
+                    runtime_update.write(directory, update, cancelled=True, stop_instance=update["source_instance"])
                 finally:
                     os.close(guard)
                 deadline, stopped_instances = time.monotonic() + 30, set()

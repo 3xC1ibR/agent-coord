@@ -110,17 +110,30 @@ of the matching installed bundle requests the same operation. Passive attachment
 continues to use the existing idle handover. An already running older backend
 must reach its original idle boundary once to acquire this capability.
 
-The operation closes admissions and drains accepted requests, validates the
-candidate and available snapshot space, then records continuation intents. A
-retained supervisor inherits the database owner lock and waits for the old
-process to exit before taking a SQLite backup, including schema metadata. The
-candidate starts with every work admission closed, applies migrations, and
-signals readiness. Only a durable commit permits it to admit work. Startup failure
-terminates that owned trial process, restores the snapshot and prior schema, and
-boots the retained previous executable. A failed target does not automatically
-retry. Crashes before commit restore the previous snapshot on the next bootstrap;
-crashes after commit boot the committed payload. Later idle handovers supersede
-the transaction's boot choice.
+During a supervised handover the source keeps accepting work while it validates
+the candidate and the candidate interpreter preloads its modules. The source
+then closes admission, drains accepted operations, flushes provider bookkeeping
+and freezes its projection. It takes the SQLite rollback snapshot and saves the
+schema metadata at that boundary. Only then can the candidate open the live
+database, run migrations and load the frozen projection. A preload failure
+leaves the source serving. A failed database trial restores the quiescent
+snapshot and previous schema before the source resumes.
+
+The paused candidate reports readiness. The supervisor persists its commit
+before releasing the candidate to admit work. A missing activation receipt
+after commit restarts the target on the live database. Stop Work and Quit
+during a database trial restores the previous payload and stops. Stop after commit
+retains the target's schema and acknowledged writes, retires both coordinators
+and stops the transport. A subsequent explicit launch uses the committed target.
+
+An existing installation retains its supervisor across coordinator handovers.
+A supervisor without the `candidate_preload` capability starts the candidate
+cold inside the admission pause. In a three-upgrade fixture run without preload,
+cutover took 446–565 ms and send p99 was 572 ms. Preload becomes available
+after a full runtime restart with a supporting supervisor and candidate. A
+normal interface quit keeps the supervisor running. These measurements use
+fixture databases. Production migration time and the SQLite backup fallback
+also contribute to the pause.
 
 Recovery is a new turn in the saved native conversation, not uninterrupted
 execution. Before submitting it, check the exact source turn, native history,

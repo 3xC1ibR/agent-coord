@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import time
 
+RESTORABLE = {"prepared", "trial", "rolling-back"}
 TERMINAL = {"committed", "rolled-back", "failed"}
 CLONEFILE_UNSUPPORTED_ERRNOS = frozenset({errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS})
 
@@ -70,7 +71,10 @@ def read(directory):
 def write(directory, value, **changes):
     from .desktop_runtime import atomic_json
     if changes.get("cancelled"):
-        atomic_json(directory / "update-cancellation.json", {"id": value["id"]})
+        cancellation = {"id": value["id"]}
+        if changes.get("stop_instance"):
+            cancellation["stop_instance"] = changes["stop_instance"]
+        atomic_json(directory / "update-cancellation.json", cancellation)
     current = read(directory)
     if current and current["id"] == value["id"]:
         value = {**value, **current}
@@ -84,25 +88,6 @@ def check_capacity(database, directory):
                (Path(database), Path(str(database) + "-wal")) if path.exists())
     if shutil.disk_usage(directory).free < size * 2 + 1024 * 1024:
         raise RuntimeError("Insufficient free space for the update rollback snapshot.")
-
-
-def clone_database_files_direct(database: Path, backup: Path, backup_wal: Path) -> bool:
-    """Fast < 1 ms clonefile(2) refresh when coordinator writers are already quiescent."""
-    clone = _darwin_clonefile()
-    if clone is None or not database.exists():
-        return False
-    wal_source = Path(str(database) + "-wal")
-    try:
-        clone(database, backup)
-        if wal_source.exists() and wal_source.stat().st_size > 0:
-            clone(wal_source, backup_wal)
-        else:
-            backup_wal.unlink(missing_ok=True)
-        return True
-    except OSError as error:
-        if error.errno in CLONEFILE_UNSUPPORTED_ERRNOS:
-            return False
-        raise
 
 
 def _clone_database_snapshot(database: Path, backup: Path, backup_wal: Path) -> bool:
@@ -124,8 +109,8 @@ def _clone_database_snapshot(database: Path, backup: Path, backup_wal: Path) -> 
                 pass
             try:
                 connection.execute("BEGIN IMMEDIATE")
-            except sqlite3.Error:
-                pass
+            except sqlite3.OperationalError:
+                return False  # Use SQLite backup if a writer prevents a consistent file pair.
             if database.exists():
                 clone(database, temp_db)
             else:
@@ -218,7 +203,7 @@ def recover(database, directory, selected):
         return Path(update["superseded_by"])
     if update["phase"] == "committed":
         return Path(update["target"])
-    if update["phase"] in {"prepared", "trial", "rolling-back"}:
+    if update["phase"] in RESTORABLE:
         restore(database, directory, update)
         return Path(update["previous"])
     if update["phase"] not in TERMINAL:
