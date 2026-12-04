@@ -254,7 +254,8 @@ SCHEDULE_TOOL = {
         "Choose self for your own app conversation, or new for a new agent with explicit provider settings. "
         "Self uses the conversation's settings at delivery. A queued receipt is not a saved schedule; inspect "
         "agent-coord thread request-status --request-id <id>. Reuse request_id on retry. "
-        "The Mac must be awake and Ribbon Field running; missed one-time prompts need review and recurring runs are skipped. "
+        "Ribbon Field must be running. A delayed prompt starts once, up to its starting deadline (default 12 hours) and within its days/active hours; "
+        "later one-time prompts become missed and need run_now, and later recurring runs are skipped. Uncertain deliveries are never resent. "
         "Terminal sessions cannot schedule a prompt to themselves. Only set yolo with explicit authorization."
     ),
     "inputSchema": {
@@ -271,9 +272,19 @@ SCHEDULE_TOOL = {
             "run_at": {"type": "number", "description": "Future execution time as Unix epoch seconds (UTC)."},
             "timezone": {"type": "string", "minLength": 1, "description": "IANA time zone, e.g. America/Chicago."},
             "recurrence": {"type": ["object", "null"], "additionalProperties": False, "required": ["frequency"],
-                           "description": "Omit for one-time. Calendar schedules keep local time; interval requires minutes. Runs never overlap.",
+                           "description": ("Omit for one-time. Calendar schedules keep local time; interval requires minutes. Runs never overlap. "
+                                           "days_of_week (daily, interval) and active_hours (interval; half-open local window, "
+                                           "overnight when end precedes start) restrict runs to the schedule time zone."),
                            "properties": {"frequency": {"type": "string", "enum": ["interval", "daily", "weekdays", "weekly", "monthly"]},
-                                          "minutes": {"type": "integer", "minimum": 1, "maximum": 525600}}},
+                                          "minutes": {"type": "integer", "minimum": 1, "maximum": 525600},
+                                          "days_of_week": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {
+                                              "type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday",
+                                                                         "saturday", "sunday"]}},
+                                          "active_hours": {"type": "object", "additionalProperties": False, "required": ["start", "end"],
+                                                           "properties": {"start": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+                                                                          "end": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"}}}}},
+            "starting_deadline_seconds": {"type": ["integer", "null"], "minimum": 60, "maximum": 604800,
+                                          "description": "Latest start after run_at for a prompt delayed by sleep, restart or a busy conversation; null or omitted uses 12 hours. Later prompts become missed and are never sent automatically."},
             "settings": {"type": "object", "additionalProperties": False,
                          "description": "Create new requires cwd/client/model. Edit accepts partial settings; forbidden for existing-thread schedules.",
                          "properties": {"cwd": {"type": "string", "minLength": 1},

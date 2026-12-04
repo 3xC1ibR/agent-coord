@@ -611,6 +611,10 @@ class MuseRPC:
                             "key": ui_key,
                             "received_at": self.store.clock(),
                         }
+                # Reattached requests bypass capture; open their turn wait.
+                execution = getattr(sessions, "execution", None)
+                if execution is not None:
+                    execution.open_restored_waits(thread_id)
         return connection
 
     def _rebound_turn_start_done(self, thread_id: str, turn_id: str, future) -> None:

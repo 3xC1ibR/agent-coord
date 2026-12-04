@@ -322,7 +322,7 @@ class CodexRPC:
 # Provider events that change one open conversation, not the thread list.
 CONVERSATION_ONLY_EVENTS = frozenset({"thread/usage/updated", "thread/tokenUsage/updated", "turn/diff/updated",
                                       "turn/plan/updated", "account/rateLimits/updated", "deprecationNotice",
-                                      "mcpServer/startupStatus/updated", "warning"})
+                                      "mcpServer/startupStatus/updated", "warning", "turn/wait/updated"})
 INVENTORY_REUSE_SECONDS = 1.0
 RESIDENCY_INTERVAL_SECONDS = 60.0
 
@@ -1916,6 +1916,16 @@ class BrowserSessions:
             wake_pause = _inventory.wake_pauses.get(thread_id)
         thread["open_ask"] = open_ask
         thread["last_tool"] = session.get("last_tool")
+        # This runtime's accounting is authoritative for its turns and precedes
+        # the asynchronous database write that a refresh may otherwise read.
+        # Entries are replaced, never mutated, so this read needs no lock.
+        execution = getattr(self, "execution", None)
+        live_wait = execution.turn_waits.get(thread_id) if execution is not None else None
+        if (live_wait and live_wait["turn_id"] in {thread.get("turn_id"), self.active.get(thread_id)}
+                and isinstance(thread.get("execution"), dict)):
+            from .execution_state import turn_wait_fields
+            thread["execution"].update(turn_wait_fields(live_wait["turn_id"], live_wait["wait_seconds"],
+                                                        live_wait["waiting_since"]))
         if _inventory is None:
             waiting, active, loaded, health = _runtime or self._thread_runtime_state(thread_id)
         else:
@@ -3352,14 +3362,21 @@ class BrowserSessions:
 
     def send(self, thread_id: str, body: dict, *, start_only: bool = False, automatic: bool = False,
              preserve_text: bool = False, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
-             coordination_delivery=None, accepted_input=None, provenance_label: str | None = None) -> dict:
+             coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
+             admission=None) -> dict:
+        """Send input to a thread.
+
+        ``admission``, when given, is called immediately before a new turn is
+        submitted to the provider. An exception it raises proves that nothing
+        was submitted and surfaces as ``BrowserNotSubmittedError``.
+        """
         with self._thread_lock(thread_id):
             submission = {"started": False}
             try:
                 return self._send(thread_id, body, start_only=start_only, automatic=automatic,
                                   preserve_text=preserve_text, literal=literal, submission=submission, recovery=recovery,
                                   completed_turn_id=completed_turn_id, coordination_delivery=coordination_delivery,
-                                  accepted_input=accepted_input, provenance_label=provenance_label)
+                                  accepted_input=accepted_input, provenance_label=provenance_label, admission=admission)
             except BrowserBusyError:
                 raise
             except Exception as exc:
@@ -3384,7 +3401,8 @@ class BrowserSessions:
 
     def _send(self, thread_id: str, body: dict, *, start_only: bool, automatic: bool,
               preserve_text: bool, submission: dict, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
-              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None) -> dict:
+              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
+              admission=None) -> dict:
         # A new user turn must not overtake deferred completion/disconnect
         # bookkeeping and then be overwritten by that older state.
         if "quiet" in body and not isinstance(body["quiet"], bool):
@@ -3645,6 +3663,8 @@ class BrowserSessions:
                             params['_coordination_delivery'] = True
                         with self.lock:
                             self.delivery_inflight[thread_id] = {'token': token, 'batch': batch, 'turn_id': None}
+                    if admission is not None:
+                        admission()
                     submission["started"] = True
                     try:
                         with self.store._writer.measure_request("send.provider_start"):
@@ -3895,8 +3915,9 @@ class BrowserSessions:
         else:
             rpc.write({"id": request_id, "result": result})
         with self.lock:
+            # Removal and accounting form one transition in queue order.
             self.requests.pop(key, None)
-        self.execution.capture(thread_id)
+            self.execution.capture(thread_id)
         self._publish("browser/requests", {"threadId": thread_id})
         return {}
 

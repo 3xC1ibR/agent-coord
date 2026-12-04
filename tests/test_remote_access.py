@@ -352,6 +352,40 @@ class RemoteHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return headers["Set-Cookie"].split(";")[0]
 
+    def test_large_remote_json_is_gzip_encoded_and_loopback_json_is_not(self):
+        import gzip
+        from agent_coord.ui import accepts_gzip
+        cookie = self.pair()
+        with patch("agent_coord.ui._COMPRESSIBLE_BYTES", 1):
+            status, headers, body = self.request("GET", "/api/snapshot", cookie=cookie, extra={"Accept-Encoding": "gzip, deflate, br"})
+            self.assertEqual((status, headers.get("Content-Encoding"), headers.get("Vary")), (200, "gzip", "Accept-Encoding"))
+            self.assertEqual(int(headers["Content-Length"]), len(body))
+            decoded = json.loads(gzip.decompress(body))
+            status, headers, plain = self.request("GET", "/api/snapshot", cookie=cookie)
+            self.assertNotIn("Content-Encoding", headers)
+            self.assertEqual(headers.get("Vary"), "Accept-Encoding", "the identity variant also names its negotiation")
+            self.assertEqual(json.loads(plain).keys(), decoded.keys())
+            status, headers, _ = self.request("GET", "/api/snapshot", local=True, extra={"Accept-Encoding": "gzip"})
+            self.assertNotIn("Content-Encoding", headers)
+            self.assertNotIn("Vary", headers)
+        self.assertTrue(accepts_gzip("br, gzip;q=0.5") and accepts_gzip("*") and accepts_gzip("gzip; q=1"))
+        self.assertFalse(accepts_gzip("gzip;q=0") or accepts_gzip("identity") or accepts_gzip("") or accepts_gzip("gzip;q=x")
+                         or accepts_gzip("*;q=1, gzip;q=0"))
+
+    def test_gzip_and_identity_codings_have_distinct_validators_and_vary(self):
+        from agent_coord.ui import entity_tag_matches, gzip_entity_tag
+        self.assertEqual(gzip_entity_tag('"abc"'), '"abc-gzip"')
+        # Each coding is compared only with its own validator.
+        self.assertTrue(entity_tag_matches('W/"abc-gzip"', '"abc-gzip"'))
+        self.assertFalse(entity_tag_matches('"abc-gzip"', '"abc"'))
+        self.assertTrue(entity_tag_matches('"x", "abc"', '"abc"'))
+        self.assertTrue(entity_tag_matches(" * ", '"abc"'))
+        # An opaque tag may contain a comma and an asterisk; only a bare "*" is a wildcard.
+        self.assertFalse(entity_tag_matches('"a,*"', '"abc"'))
+        self.assertTrue(entity_tag_matches('"a,*", "abc"', '"abc"'))
+        self.assertFalse(entity_tag_matches('"abcd"', '"abc"') or entity_tag_matches(None, '"abc"')
+                         or entity_tag_matches('abc', 'abc') or entity_tag_matches('"abc" junk', '"abc"'))
+
     def test_all_remote_reads_require_pairing_and_local_ui_remains_available(self):
         for path in ("/api/browser/config", "/api/browser/threads", "/api/snapshot", "/api/browser/events", "/monitor", "/app.js"):
             with self.subTest(path=path):

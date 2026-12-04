@@ -1,4 +1,13 @@
-"""One-time and recurring prompts; never retry an uncertain delivery."""
+"""One-time and recurring prompts; never retry an uncertain delivery.
+
+A prompt that has provably not been sent (``scheduled`` or ``waiting``) may
+start late, for example after the Mac sleeps, the runtime is replaced, or the
+destination conversation stays busy. It still starts once, up to its starting
+deadline after ``run_at`` and, for a recurrence with selected days or active
+hours, only inside that window. Beyond either limit it becomes ``missed``
+without being sent. A delivery that may have started is never sent again; it
+becomes ``review``.
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -7,17 +16,57 @@ import logging
 import math
 from pathlib import Path
 import threading
+import time
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .message_delivery import SCHEDULED_PROMPT_LABEL
 from .store import CoordinationError
-from .schedule_recurrence import next_occurrence, validate_recurrence
+from .schedule_recurrence import has_window, next_occurrence, validate_recurrence, within_window
 from .thread_mentions import thread_mentions
 from .workspaces import matches_workspace
 
-GRACE_SECONDS = 60
 RUNTIME_LEASE_SECONDS = 120
+# A known unsent prompt may start this late. Covers an overnight sleep or a long
+# busy turn while keeping day-old prompts from arriving unexpectedly.
+DEFAULT_STARTING_DEADLINE_SECONDS = 12 * 3600
+MINIMUM_STARTING_DEADLINE_SECONDS = 60
+MAXIMUM_STARTING_DEADLINE_SECONDS = 7 * 86400
+LEGACY_OVERDUE_SECONDS = 3600
+LEGACY_OVERDUE_ERROR = ("This prompt was held for more than 1 hour when Ribbon Field was updated, "
+                        "so it was not sent automatically. Choose Run now to send it.")
+# While a destination is visibly busy, reconcile its full history at most this
+# often. A turn ending through its normal event is noticed within one second.
+WAITING_RECONCILE_SECONDS = 30
+WAITING_RUNNING = "A turn is running in this conversation. This prompt is sent after it finishes."
+WAITING_QUEUED = "Queued messages in this conversation are sent first."
+WAITING_QUEUE_PAUSED = ("A queued message in this conversation is paused for review. "
+                        "Resume or cancel it in the conversation to send this prompt.")
+WAITING_SCHEDULE = "Another scheduled prompt is running in this conversation."
+WAITING_BUSY = "The conversation became busy before delivery. The prompt was not sent."
+
+
+class DispatchStopped(CoordinationError):
+    """The runtime is stopping; nothing has been sent for this occurrence."""
+
+
+class ScheduleIneligible(CoordinationError):
+    """At the submission boundary the occurrence passed its deadline or window."""
+
+
+class ScheduleClaimLost(CoordinationError):
+    """Another runtime settled this occurrence while this worker was delayed."""
+
+
+def starting_deadline(value):
+    """Return the effective starting deadline in seconds for a saved value."""
+    return DEFAULT_STARTING_DEADLINE_SECONDS if value is None else value
+
+
+def _duration(seconds):
+    value, unit = ((seconds // 3600, "hour") if seconds % 3600 == 0 else
+                   (seconds // 60, "minute") if seconds % 60 == 0 else (seconds, "second"))
+    return f"{value} {unit}" + ("s" if value != 1 else "")
 
 
 class ScheduledPrompts:
@@ -25,8 +74,14 @@ class ScheduledPrompts:
         self.sessions = sessions
         self.store = sessions.store
         self.owner = str(uuid.uuid4())
+        # Exchanged as ``schedule_start`` in runtime handover state, which
+        # earlier runtimes read. Delivery no longer depends on it: the
+        # starting deadline decides whether a passed time may still start.
         self.started_at = self.store.clock()
         self.stopped = threading.Event()
+        # Destination thread ID -> monotonic time of its last full read. Keyed
+        # by destination so schedules waiting on one thread share one read.
+        self.reconciled = {}
         self.worker = None
         with self.store._connection() as db:
             db.executescript("""
@@ -53,10 +108,23 @@ class ScheduledPrompts:
                 db.execute("ALTER TABLE scheduled_prompts ADD COLUMN target_thread_id TEXT")
             for name, definition in {
                 "recurrence_json": "TEXT", "recurrence_status": "TEXT", "anchor_at": "REAL",
-                "creator_session_id": "TEXT",
+                "creator_session_id": "TEXT", "waiting_reason": "TEXT",
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE scheduled_prompts ADD COLUMN {name} {definition}")
+            if "starting_deadline_seconds" not in columns:
+                # Prompts held under the previous policy for more than an hour
+                # when this version first opens the database become missed, so
+                # they do not arrive unexpectedly after the upgrade. Recurring
+                # rows then record the miss and advance. The column and the
+                # policy commit together.
+                db.execute("BEGIN IMMEDIATE")
+                if "starting_deadline_seconds" not in {row[1] for row in db.execute("PRAGMA table_info(scheduled_prompts)")}:
+                    db.execute("ALTER TABLE scheduled_prompts ADD COLUMN starting_deadline_seconds INTEGER")
+                    db.execute("""UPDATE scheduled_prompts SET state = 'missed', error = ?, version = version + 1,
+                        updated_at = ? WHERE state IN ('scheduled', 'waiting') AND run_at < ?""",
+                        (LEGACY_OVERDUE_ERROR, self.store.clock(), self.store.clock() - LEGACY_OVERDUE_SECONDS))
+                db.execute("COMMIT")
 
             # Preserve creator access for schedules saved by pre-management agents.
             db.execute("CREATE INDEX IF NOT EXISTS scheduled_prompts_creator ON scheduled_prompts(creator_session_id)")
@@ -73,6 +141,9 @@ class ScheduledPrompts:
         item["settings"] = json.loads(item.pop("settings_json"))
         item["mentions"] = json.loads(item.pop("mentions_json"))
         item["recurrence"] = json.loads(item.pop("recurrence_json") or "null")
+        item["start_deadline_at"] = item["run_at"] + starting_deadline(item.get("starting_deadline_seconds"))
+        if item["state"] != "waiting":
+            item["waiting_reason"] = None
         item.pop("request_json")
         item.pop("owner")
         return item
@@ -92,7 +163,8 @@ class ScheduledPrompts:
                 for row in rows if matches_workspace(row["cwd"], self.sessions.cwd)]
 
     def _validate(self, body):
-        if set(body) - {"id", "version", "message", "run_at", "timezone", "settings", "mentions", "target_thread_id", "recurrence"}:
+        if set(body) - {"id", "version", "message", "run_at", "timezone", "settings", "mentions", "target_thread_id", "recurrence",
+                        "starting_deadline_seconds"}:
             raise CoordinationError("Unknown scheduled prompt setting.")
         message = body.get("message")
         self.sessions._text(message, "Prompt", 100000)
@@ -108,11 +180,18 @@ class ScheduledPrompts:
             ZoneInfo(timezone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise CoordinationError("Choose a valid time zone.") from exc
+        deadline = body.get("starting_deadline_seconds")
+        if deadline is not None and (type(deadline) is not int or not
+                                     MINIMUM_STARTING_DEADLINE_SECONDS <= deadline <= MAXIMUM_STARTING_DEADLINE_SECONDS):
+            raise CoordinationError(f"starting_deadline_seconds must be a whole number from {MINIMUM_STARTING_DEADLINE_SECONDS} "
+                                    f"to {MAXIMUM_STARTING_DEADLINE_SECONDS}, or null for the default.")
         recurrence = validate_recurrence(body.get("recurrence"))
         if recurrence:
             try:
                 if recurrence["frequency"] == "weekdays" and datetime.fromtimestamp(run_at, ZoneInfo(timezone)).weekday() >= 5:
                     raise CoordinationError("Choose a weekday for the first run.")
+                if not within_window(recurrence, timezone, run_at):
+                    raise CoordinationError("Choose a first run inside the selected days and active hours.")
                 next_occurrence(run_at, run_at, timezone, recurrence)
             except (ValueError, OverflowError) as exc:
                 raise CoordinationError("Choose a date with room for the next recurring run.") from exc
@@ -125,7 +204,7 @@ class ScheduledPrompts:
             if "settings" in body:
                 raise CoordinationError("Existing-thread schedules use the thread's current settings.")
             settings = {key: record[key] for key in ("cwd", "client", "model", "effort", "yolo")}
-            return message, run_at, timezone, settings, mentions, target, recurrence
+            return message, run_at, timezone, settings, mentions, target, recurrence, deadline
         settings = body.get("settings")
         if not isinstance(settings, dict) or set(settings) - {"cwd", "client", "model", "effort", "yolo", "repository_id", "project_id"}:
             raise CoordinationError("Choose workspace, model, reasoning, and permissions.")
@@ -136,7 +215,7 @@ class ScheduledPrompts:
         selected = self.sessions._validate_settings(record["model"], record["effort"], record["client"])
         if record["effort"] is None:
             record["effort"] = selected.get("defaultReasoningEffort")
-        return message, run_at, timezone, {**record, **associations}, mentions, None, recurrence
+        return message, run_at, timezone, {**record, **associations}, mentions, None, recurrence, deadline
 
     def create(self, body, *, creator_session_id=None, request_id=None, authorization=None):
         try:
@@ -154,16 +233,18 @@ class ScheduledPrompts:
                 result = self._describe(row)
                 self._complete_agent_request(db, request_id, result, authorization)
                 return result
-        message, run_at, timezone, settings, mentions, target, recurrence = self._validate(body)
+        message, run_at, timezone, settings, mentions, target, recurrence, deadline = self._validate(body)
         now = self.store.clock()
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""INSERT OR IGNORE INTO scheduled_prompts
                 (id, cwd, settings_json, message, run_at, timezone, state, request_json, created_at, updated_at, mentions_json,
-                 target_thread_id, thread_id, recurrence_json, recurrence_status, anchor_at, creator_session_id)
-                VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 target_thread_id, thread_id, recurrence_json, recurrence_status, anchor_at, creator_session_id,
+                 starting_deadline_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (schedule_id, settings["cwd"], json.dumps(settings), message, run_at, timezone, request, now, now, json.dumps(mentions),
-                 target, target, json.dumps(recurrence) if recurrence else None, "active" if recurrence else None, run_at, creator_session_id))
+                 target, target, json.dumps(recurrence) if recurrence else None, "active" if recurrence else None, run_at, creator_session_id,
+                 deadline))
             row = self._get(db, schedule_id)
             if row["request_json"] != request:
                 raise CoordinationError("This scheduled prompt ID has already been used.")
@@ -209,22 +290,25 @@ class ScheduledPrompts:
             elif row["state"] not in {"scheduled", "missed", "waiting", "paused"}:
                 raise CoordinationError("This prompt has already started or was cancelled. Open its thread to review it.")
             elif action == "edit":
-                message, run_at, timezone, settings, mentions, target, recurrence = values
+                message, run_at, timezone, settings, mentions, target, recurrence, deadline = values
                 if target != row["target_thread_id"]:
                     raise CoordinationError("A schedule's destination cannot be changed. Create a new schedule instead.")
+                if "starting_deadline_seconds" not in body:
+                    # Editors that do not expose the deadline keep the saved value.
+                    deadline = row["starting_deadline_seconds"]
                 db.execute("""UPDATE scheduled_prompts SET cwd = ?, settings_json = ?, message = ?, run_at = ?,
                     timezone = ?, mentions_json = ?, state = ?, error = NULL, recurrence_json = ?, recurrence_status = ?,
-                    anchor_at = ?, owner = NULL, thread_id = ?, turn_id = NULL,
-                    version = version + 1, updated_at = ? WHERE id = ?""",
+                    anchor_at = ?, owner = NULL, thread_id = ?, turn_id = NULL, starting_deadline_seconds = ?,
+                    waiting_reason = NULL, version = version + 1, updated_at = ? WHERE id = ?""",
                     (settings["cwd"], json.dumps(settings), message, run_at, timezone, json.dumps(mentions),
                      "paused" if recurrence and row["recurrence_status"] == "paused" else "scheduled",
                      json.dumps(recurrence) if recurrence else None,
                      ("paused" if row["recurrence_status"] == "paused" else "active") if recurrence else None,
-                     run_at, target, self.store.clock(), schedule_id))
+                     run_at, target, deadline, self.store.clock(), schedule_id))
             else:
                 if action == "run_now" and row["state"] != "missed":
                     raise CoordinationError("Run now is available for missed prompts.")
-                db.execute("""UPDATE scheduled_prompts SET state = ?, run_at = ?, error = NULL,
+                db.execute("""UPDATE scheduled_prompts SET state = ?, run_at = ?, error = NULL, waiting_reason = NULL,
                     version = version + 1, updated_at = ? WHERE id = ?""",
                     ("scheduled" if action == "run_now" else "cancelled", self.store.clock() if action == "run_now" else row["run_at"], self.store.clock(), schedule_id))
             result = self._describe(self._get(db, schedule_id))
@@ -249,13 +333,15 @@ class ScheduledPrompts:
     def _changed(self):
         self.sessions._publish("browser/schedules", {})
 
-    def _set_state(self, schedule_id, state, error=None, *, run_at, version=None):
+    def _set_state(self, schedule_id, state, error=None, *, run_at, version=None, owner=None, new_owner=None):
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            changed = db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, version = version + 1,
-                updated_at = ? WHERE id = ? AND run_at = ? AND (? IS NULL OR version = ?)
-                AND state IN ('waiting', 'starting', 'running', 'review')""",
-                (state, error, self.store.clock(), schedule_id, run_at, version, version)).rowcount
+            # A worker that lost its lease must not overwrite the outcome that
+            # the runtime which reclaimed the occurrence recorded.
+            changed = db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, owner = COALESCE(?, owner),
+                version = version + 1, updated_at = ? WHERE id = ? AND run_at = ? AND (? IS NULL OR version = ?)
+                AND (? IS NULL OR owner = ?) AND state IN ('waiting', 'starting', 'running', 'review')""",
+                (state, error, new_owner, self.store.clock(), schedule_id, run_at, version, version, owner, owner)).rowcount
             if changed:
                 self._record_run(db, schedule_id)
         self._changed()
@@ -335,7 +421,9 @@ class ScheduledPrompts:
                     error = None if state == "completed" else "The scheduled turn failed or was interrupted. Open its thread for details."
             except Exception:
                 pass  # Unavailable history is not evidence that sending is safe.
-        self._set_state(row["id"], state, error, run_at=row["run_at"], version=row["version"])
+        # Taking ownership stops a delayed original worker from sending or
+        # recording another outcome for this occurrence.
+        self._set_state(row["id"], state, error, run_at=row["run_at"], version=row["version"], new_owner=self.owner)
 
     def process_once(self):
         if self.stopped.is_set() or self.sessions.closed:
@@ -368,12 +456,12 @@ class ScheduledPrompts:
             now = self.store.clock()
             if item["state"] != "scheduled" or item["run_at"] > now:
                 continue
-            missed = item["run_at"] < self.started_at or now - item["run_at"] > GRACE_SECONDS
+            missed = self._expired(item, now)
             with self.store._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
-                claimed = db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, owner = ?,
+                claimed = db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, owner = ?, waiting_reason = NULL,
                     version = version + 1, updated_at = ? WHERE id = ? AND state = 'scheduled' AND version = ?""",
-                    ("missed" if missed else "waiting" if item["target_thread_id"] else "starting", "The scheduled time passed while Ribbon Field was unavailable." if missed else None,
+                    ("missed" if missed else "waiting" if item["target_thread_id"] else "starting", missed,
                      self.owner, now, item["id"], item["version"])).rowcount
                 if claimed and missed:
                     self._record_run(db, item["id"])
@@ -384,33 +472,140 @@ class ScheduledPrompts:
                 self._dispatch(item)
         with self.store.reading(), self.store._connection() as db:
             waiting = db.execute("SELECT * FROM scheduled_prompts WHERE state = 'waiting' AND owner = ? ORDER BY run_at, id", (self.owner,)).fetchall()
+        for thread_id in set(self.reconciled) - {row["target_thread_id"] for row in waiting}:
+            del self.reconciled[thread_id]
         for row in waiting:
             if matches_workspace(row["cwd"], self.sessions.cwd):
-                self._dispatch(self._describe(row))
+                item = self._describe(row)
+                if not self._expire_waiting(item):
+                    self._dispatch(item)
         self._advance_recurring()
+
+    def _expired(self, item, now):
+        """Return why a known unsent prompt may no longer start, or ``None``."""
+        deadline = starting_deadline(item["starting_deadline_seconds"])
+        if now - item["run_at"] > deadline:
+            return (f"The scheduled time passed more than {_duration(deadline)} before this prompt could start, "
+                    "for example while the Mac was asleep, Ribbon Field was unavailable or the conversation was busy. "
+                    "The prompt was not sent.")
+        recurrence = item["recurrence"]
+        # A recurring occurrence always lies inside its window. Run now uses the
+        # requested time instead, which the person chose explicitly.
+        if (has_window(recurrence) and within_window(recurrence, item["timezone"], item["run_at"])
+                and not within_window(recurrence, item["timezone"], now)):
+            return "The selected days and active hours ended before this run could start. The prompt was not sent."
+        return None
+
+    def _expire_waiting(self, item):
+        """Settle a waiting prompt that may no longer start. No send was attempted."""
+        reason = self._expired(item, self.store.clock())
+        if reason is None:
+            return False
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE scheduled_prompts SET state = 'missed', error = ?, version = version + 1,
+                updated_at = ? WHERE id = ? AND state = 'waiting' AND owner = ? AND version = ?""",
+                (reason, self.store.clock(), item["id"], self.owner, item["version"])).rowcount
+            if changed:
+                self._record_run(db, item["id"])
+        if changed:
+            self._changed()
+        return True
+
+    def _note_waiting(self, item, reason):
+        """Record why a waiting prompt has not started, without changing its version."""
+        with self.store._connection() as db:
+            changed = db.execute("""UPDATE scheduled_prompts SET waiting_reason = ? WHERE id = ? AND state = 'waiting'
+                AND owner = ? AND waiting_reason IS NOT ?""", (reason, item["id"], self.owner, reason)).rowcount
+        if changed:
+            self._changed()
+
+    def _destination_busy(self, item, thread_id):
+        """Return a waiting reason from in-memory state and bounded queries, or ``None``.
+
+        No message body or conversation history is loaded. A queued message
+        owned by an earlier runtime is shown as paused for review.
+        """
+        with self.sessions.lock:
+            if thread_id in self.sessions.active:
+                return WAITING_RUNNING
+        with self.store.reading(), self.store._connection() as db:
+            if db.execute("""SELECT 1 FROM scheduled_prompts WHERE thread_id = ? AND id != ?
+                    AND state IN ('starting', 'running') LIMIT 1""", (thread_id, item["id"])).fetchone():
+                return WAITING_SCHEDULE
+            # Each probe is an index seek on (thread_id, owner, state), so a
+            # long queue costs no more than a short one, matched or not.
+            owner = self.sessions.queue.owner
+            if db.execute("""SELECT EXISTS (SELECT 1 FROM browser_message_queue WHERE thread_id = ? AND owner < ?)
+                    OR EXISTS (SELECT 1 FROM browser_message_queue WHERE thread_id = ? AND owner > ?)
+                    OR EXISTS (SELECT 1 FROM browser_message_queue WHERE thread_id = ? AND owner = ? AND state = 'paused')""",
+                    (thread_id, owner, thread_id, owner, thread_id, owner)).fetchone()[0]:
+                return WAITING_QUEUE_PAUSED
+            if db.execute("SELECT 1 FROM browser_message_queue WHERE thread_id = ? LIMIT 1", (thread_id,)).fetchone():
+                return WAITING_QUEUED
+        return None
+
+    def _expire_claimed(self, item):
+        """Settle an occurrence that became ineligible during a slow dispatch.
+
+        Called at the submission boundary, after destination reads, persistence
+        waits and thread creation, so a late send cannot cross the deadline or
+        the end of the recurrence window. Nothing has been sent.
+        """
+        reason = self._expired(item, self.store.clock())
+        if reason is None:
+            return False
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE scheduled_prompts SET state = 'missed', error = ?, version = version + 1,
+                updated_at = ? WHERE id = ? AND run_at = ? AND owner = ? AND state IN ('waiting', 'starting')""",
+                (reason, self.store.clock(), item["id"], item["run_at"], self.owner)).rowcount
+            if changed:
+                self._record_run(db, item["id"])
+        self._changed()
+        return True
 
     def _dispatch(self, item):
         sending = False
+        target = item["target_thread_id"]
+        thread_id = None
         try:
             if self.stopped.is_set() or self.sessions.closed:
-                raise CoordinationError("Ribbon Field stopped before this prompt could start.")
-            target = item["target_thread_id"]
+                raise DispatchStopped("Ribbon Field stopped before this prompt could start.")
             if target:
                 thread_id = target
             else:
+                if self._expire_claimed(item):
+                    return
                 settings = item["settings"]
                 # Recheck the saved path, model and effort at launch, without fallback.
                 if str(Path(settings["cwd"]).resolve()) != settings["cwd"]:
                     raise CoordinationError("The saved workspace path changed. Review this schedule.")
-                result = self.sessions.create(settings)
-                thread_id = result["session"]["thread_id"]
+                # Each attempt creates its thread from the saved settings. A
+                # thread left by a stopped attempt is not reused: its
+                # settings or provider history may have changed since. The
+                # row is bound to the thread only after the occupancy check
+                # below, so a person's first turn cannot attach to it.
+                thread_id = self.sessions.create(settings)["session"]["thread_id"]
             with self.sessions._thread_lock(thread_id):
                 if target:
                     self.sessions._record(thread_id)
                     if self.store.threads.get(thread_id)["attention"] == "archived":
                         raise CoordinationError("The destination thread is closed. Reopen it before sending the message.")
+                    reason = self._destination_busy(item, thread_id)
+                    # A visibly busy destination needs no full history read
+                    # every second; reconcile periodically to correct state
+                    # that a missed provider event left behind.
+                    if reason and time.monotonic() - self.reconciled.get(thread_id, -math.inf) < WAITING_RECONCILE_SECONDS:
+                        self._note_waiting(item, reason)
+                        return
                     detail = self.sessions.read(thread_id)
+                    self.reconciled[thread_id] = time.monotonic()
                     if detail["running"] or detail["queuedMessages"]:
+                        queued = detail["queuedMessages"]
+                        self._note_waiting(item, WAITING_RUNNING if detail["running"] else
+                                           WAITING_QUEUE_PAUSED if any(entry["state"] == "paused" for entry in queued)
+                                           else WAITING_QUEUED)
                         return
                     # Prior turn events must finish before this schedule can
                     # claim an unbound starting turn. Otherwise an older start
@@ -423,6 +618,11 @@ class ScheduledPrompts:
                                 AND state IN ('starting', 'running'))""",
                             (self.store.clock(), item["id"], self.owner, item["version"], thread_id)).rowcount
                     if not claimed:
+                        with self.store.reading(), self.store._connection() as db:
+                            other = db.execute("""SELECT 1 FROM scheduled_prompts WHERE thread_id = ? AND id != ?
+                                AND state IN ('starting', 'running')""", (thread_id, item["id"])).fetchone()
+                        if other:
+                            self._note_waiting(item, WAITING_SCHEDULE)
                         return
                 else:
                     # A person may open the newly created thread immediately.
@@ -434,10 +634,11 @@ class ScheduledPrompts:
                     db.execute("UPDATE scheduled_prompts SET thread_id = ? WHERE id = ? AND run_at = ?", (thread_id, item["id"], item["run_at"]))
                 self._changed()
                 if self.stopped.is_set() or self.sessions.closed:
-                    raise CoordinationError("Ribbon Field stopped before this prompt could start.")
+                    raise DispatchStopped("Ribbon Field stopped before this prompt could start.")
                 sending = True
                 result = self.sessions.send(thread_id, {"message": item["message"], "mentions": item["mentions"]}, start_only=True,
-                                            preserve_text=True, provenance_label=SCHEDULED_PROMPT_LABEL)
+                                            preserve_text=True, provenance_label=SCHEDULED_PROMPT_LABEL,
+                                            admission=lambda: self._admit(item))
             # Also supports providers that return before emitting turn/started.
             with self.store._connection() as db:
                 db.execute("""UPDATE scheduled_prompts SET state = 'running', turn_id = ?, updated_at = ?,
@@ -446,13 +647,72 @@ class ScheduledPrompts:
             self._changed()
         except Exception as exc:
             from .codex_app_server import BrowserBusyError, BrowserNotSubmittedError
+            cause = exc.__cause__ if isinstance(exc, BrowserNotSubmittedError) else exc
+            if isinstance(cause, ScheduleClaimLost):
+                return  # The runtime that reclaimed this occurrence owns its outcome.
+            if isinstance(cause, ScheduleIneligible):
+                self._unsubmitted(item, "missed", str(cause))
+                return
             if sending and isinstance(exc, (BrowserBusyError, BrowserNotSubmittedError)):
                 # Both errors prove that the provider accepted no input. Review
                 # is reserved for a delivery that may have started.
                 self._unsubmitted(item, "waiting" if target and isinstance(exc, BrowserBusyError) else "failed", str(exc))
                 return
-            self._set_state(item["id"], "review" if sending else "failed", str(exc) + (
-                " Delivery may have started. Open the thread before retrying; this prompt will not be sent again." if sending else ""), run_at=item["run_at"])
+            if sending:
+                self._uncertain(item, str(exc))
+                return
+            if isinstance(exc, DispatchStopped) and self._release(item, "waiting" if target else "scheduled"):
+                return
+            self._set_state(item["id"], "failed", str(exc), run_at=item["run_at"], owner=self.owner)
+
+    def _admit(self, item):
+        """Confirm at the provider boundary that this worker may still send."""
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT state, owner FROM scheduled_prompts WHERE id = ? AND run_at = ?",
+                             (item["id"], item["run_at"])).fetchone()
+        if row is None or row["owner"] != self.owner or row["state"] not in {"starting", "running", "completed", "failed"}:
+            raise ScheduleClaimLost("Another runtime settled this scheduled prompt.")
+        reason = self._expired(item, self.store.clock())
+        if reason is not None:
+            raise ScheduleIneligible(reason)
+
+    def _release(self, item, state):
+        """Return an unsent occurrence on shutdown so the next runtime delivers it.
+
+        A waiting row stays waiting and is reclaimed after this runtime's lease;
+        a new-thread row returns to scheduled with the thread it showed before
+        this attempt, and the next attempt creates a fresh thread from the
+        saved settings.
+        """
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE scheduled_prompts SET state = ?, owner = CASE WHEN ? = 'scheduled' THEN NULL ELSE owner END,
+                thread_id = CASE WHEN ? = 'scheduled' THEN ? ELSE thread_id END, version = version + 1, updated_at = ?
+                WHERE id = ? AND run_at = ? AND owner = ? AND state IN ('waiting', 'starting')""",
+                (state, state, state, item["thread_id"], self.store.clock(), item["id"], item["run_at"], self.owner)).rowcount
+        if changed:
+            self._changed()
+        return bool(changed)
+
+    def _uncertain(self, item, error):
+        """Park an occurrence whose send may have started; it is never sent again.
+
+        An outcome that ``event`` bound to this run while the send was in
+        flight may belong to another turn in the conversation, so a completed
+        or failed state does not settle an uncertain delivery.
+        """
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Clearing turn_id keeps a later event for another turn from
+            # settling this review as completed or failed.
+            changed = db.execute("""UPDATE scheduled_prompts SET state = 'review', error = ?, turn_id = NULL,
+                version = version + 1, updated_at = ? WHERE id = ? AND run_at = ? AND owner = ?
+                AND state IN ('starting', 'running', 'completed', 'failed', 'review')""",
+                (error + " Delivery may have started. Open the thread before retrying; this prompt will not be sent again.",
+                 self.store.clock(), item["id"], item["run_at"], self.owner)).rowcount
+            if changed:
+                self._record_run(db, item["id"])
+        self._changed()
 
     def _unsubmitted(self, item, state, error):
         """Settle a claimed run whose prompt provably never reached the provider.
@@ -469,8 +729,11 @@ class ScheduledPrompts:
             changed = db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, turn_id = NULL,
                 version = version + 1, updated_at = ? WHERE id = ? AND run_at = ? AND owner = ?
                 AND state IN ('starting', 'running', 'completed', 'failed')""",
-                (state, None if state == "waiting" else error + " The prompt was not sent.",
+                (state, None if state == "waiting" else error if error.endswith("The prompt was not sent.")
+                 else error + " The prompt was not sent.",
                  self.store.clock(), item["id"], item["run_at"], self.owner)).rowcount
+            if changed and state == "waiting":
+                db.execute("UPDATE scheduled_prompts SET waiting_reason = ? WHERE id = ?", (WAITING_BUSY, item["id"]))
             if changed:
                 db.execute("DELETE FROM scheduled_prompt_runs WHERE schedule_id = ? AND run_at = ?", (item["id"], item["run_at"]))
                 self._record_run(db, item["id"])

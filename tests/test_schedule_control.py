@@ -160,7 +160,7 @@ class ScheduleControlTests(unittest.TestCase):
         item = self.create()
         failed = self.request(action='run_now', schedule_id=item['id'], version=item['version'])
         self.assertEqual(failed['status'], 'failed')
-        self.now += 1000
+        self.now += 13 * 3600  # Beyond the default starting deadline.
         self.sessions.schedules.process_once()
         missed = self.request(action='read', schedule_id=item['id'])['result']
         self.assertEqual(missed['state'], 'missed')
@@ -219,7 +219,7 @@ class ScheduleControlTests(unittest.TestCase):
         cancelled = cli('cancel', schedule_id=item['id'], version=resumed['version'])
         self.assertEqual(cancelled['recurrence_status'], 'cancelled')
         missed = self.create()
-        self.now += 1000
+        self.now += 13 * 3600
         self.sessions.schedules.process_once()
         missed = self.request(action='read', schedule_id=missed['id'])['result']
         self.assertEqual(cli('run-now', schedule_id=missed['id'], version=missed['version'])['state'], 'scheduled')
@@ -342,7 +342,7 @@ class ScheduleControlTests(unittest.TestCase):
         self.assertTrue(resumed['authorization']['yolo_authorized'])
         self.change(resumed, 'cancel')
         item = self.change(self.create(), 'edit', settings={'yolo': True}, yolo_authorized=True)
-        self.now += 1000
+        self.now += 13 * 3600
         self.sessions.schedules.process_once()
         missed = self.request(action='read', schedule_id=item['id'])['result']
         denied = self.request(sender='other', action='run_now', schedule_id=item['id'], version=missed['version'], authorized_schedule_id=item['id'])

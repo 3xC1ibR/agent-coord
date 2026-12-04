@@ -385,6 +385,44 @@ test("streamed tool output and newly added items survive a concurrent detail rea
   assert.equal(c.scheduled || 0, 0);
 });
 
+test("a turn wait streamed during a detail read survives the older response", async () => {
+  const c = setup(); c.renderTurnElapsed = () => { c.elapsedRenders = (c.elapsedRenders || 0) + 1; };
+  const detail = fixture("one");
+  detail.work_thread.execution = {turn_wait_turn_id: "turn", turn_wait_seconds: 0, turn_waiting_since: 1000};
+  c.replies.set("one", clone(detail)); await c.select("one");
+  const {opening, gate} = await startRefresh(c, "one");
+  c.applyEvent({method: "turn/wait/updated", params: {threadId: "one", turnId: "turn", turnWaitSeconds: 86400, turnWaitingSince: null}});
+  assert.ok(c.elapsedRenders >= 1);
+  gate.resolve(clone(detail)); await opening; // Read before the answer: still recorded open.
+  assert.deepEqual(
+    [c.state.detail.work_thread.execution.turn_wait_seconds, c.state.detail.work_thread.execution.turn_waiting_since],
+    [86400, null]);
+  const {opening: next, gate: later} = await startRefresh(c, "one");
+  const fresh = clone(detail);
+  fresh.work_thread.execution = {turn_wait_turn_id: "turn", turn_wait_seconds: 90000, turn_waiting_since: null};
+  later.resolve(fresh); await next; // Without a streamed update the response applies.
+  assert.equal(c.state.detail.work_thread.execution.turn_wait_seconds, 90000);
+});
+
+test("a turn wait streamed before a conversation's first response is merged by turn", async () => {
+  const c = setup(); c.renderTurnElapsed = () => {};
+  const detail = fixture("one");
+  detail.activeTurn = "turn";
+  detail.work_thread.execution = {state: "running", turn_wait_turn_id: "turn", turn_wait_seconds: 0, turn_waiting_since: 1000};
+  const {opening, gate} = await startRefresh(c, "one"); // Never opened: no cached detail yet.
+  c.applyEvent({method: "turn/wait/updated", params: {threadId: "one", turnId: "turn", turnWaitSeconds: 86400, turnWaitingSince: null}});
+  gate.resolve(clone(detail)); await opening;
+  assert.deepEqual(clone(c.state.detail.work_thread.execution),
+    {state: "running", turn_wait_turn_id: "turn", turn_wait_seconds: 86400, turn_waiting_since: null});
+  // A streamed update for an unrelated older turn does not replace the response's turn.
+  const {opening: next, gate: later} = await startRefresh(c, "one");
+  c.applyEvent({method: "turn/wait/updated", params: {threadId: "one", turnId: "older", turnWaitSeconds: 5, turnWaitingSince: null}});
+  const fresh = clone(detail);
+  fresh.work_thread.execution = {turn_wait_turn_id: "turn", turn_wait_seconds: 90000, turn_waiting_since: null};
+  later.resolve(fresh); await next;
+  assert.equal(c.state.detail.work_thread.execution.turn_wait_seconds, 90000);
+});
+
 test("an old session response does not replace the conversation selected while it was loading", async () => {
   const c = setup(); await c.select("one"); c.goHome();
   const {opening, gate} = await startRefresh(c, "one");
@@ -520,10 +558,10 @@ test("a new page subscribes from its configuration snapshot and supports older b
   vm.runInContext(source.slice(source.indexOf("function connect("), source.indexOf("function newProject(")), c);
   c.state.config = {eventCursor: 81, completionCursor: 17};
   c.connect();
-  assert.equal(c.events.url, "/api/browser/events?after=81&completion_after=17");
+  assert.equal(c.events.url, "/api/browser/events?after=81&completion_after=17&images=references");
   delete c.state.config.eventCursor;
   c.connect();
-  assert.equal(c.events.url, "/api/browser/events?after=0&completion_after=17");
+  assert.equal(c.events.url, "/api/browser/events?after=0&completion_after=17&images=references");
 });
 
 test("opening an unknown conversation projects its thread and history in one read", async () => {

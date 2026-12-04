@@ -8,13 +8,25 @@ time zone; use a stable `request_id` to make retries safe. Set `yolo` only with
 explicit authorization. The tool returns a request and schedule ID; `queued` is
 not a saved schedule. Check `agent-coord thread request-status --request-id ID`
 until confirmed, or inspect Scheduled prompts in the app. Self scheduling is
-available for app conversations, not terminal sessions. The Mac must be awake
-and Ribbon Field running at the scheduled time; missed one-time runs need user action.
+available for app conversations, not terminal sessions. Ribbon Field must be
+running for a prompt to start. A prompt that was not sent because the Mac slept,
+the backend restarted or the destination was busy starts once, up to
+`starting_deadline_seconds` after `run_at` (default 12 hours; 60–604800; `null`
+restores the default). Later prompts become `missed` without being sent; one-time
+prompts then need `run_now`. Choose a short deadline for a time-critical wake
+and a longer one for a check that remains useful. Read `start_deadline_at` and,
+while `state` is `waiting`, `waiting_reason`; a queued message paused for review
+holds scheduled prompts in its conversation until a person resumes or cancels it.
 Schedules support one-time runs or an explicitly authorized `recurrence`: use
 `frequency` of `daily`, `weekdays`, `weekly`, or `monthly`, or `interval` with
-whole `minutes` (1–525600). Calendar schedules keep their local time zone;
+whole `minutes` (1–525600). `interval` and `daily` accept `days_of_week`, a list
+of lowercase day names (`["monday","tuesday","wednesday","thursday","friday"]`);
+`interval` also accepts `active_hours` `{"start":"08:00","end":"18:00"}`, a
+half-open local window that crosses midnight when `end` precedes `start`. The
+first `run_at` must lie inside the window. Calendar schedules keep their local time zone;
 monthly runs use the last day in shorter months. Recurring runs never overlap,
-skip missed occurrences, and can be managed through the agent surfaces below or Scheduled
+start a delayed run at most once and only inside their window, skip other missed
+occurrences, and can be managed through the agent surfaces below or Scheduled
 prompts. An uncertain send stops the recurrence for review. A send that is refused
 before the provider accepts it fails that run and the recurrence continues; a
 conversation that became busy keeps the schedule waiting. Attachments are not
@@ -23,10 +35,12 @@ supported.
 Manage schedules through the same `schedule_prompt` MCP tool: `action` is
 `create` (default), `list`, `read`, `edit`, `pause`, `resume`, `cancel`, or
 `run_now`. List returns schedules created by or targeting the caller, including
-`id`, `version`, `state`, `recurrence_status`, `next_run_at`, settings (including
+`id`, `version`, `state`, `recurrence_status`, `next_run_at`, `start_deadline_at`,
+`waiting_reason`, settings (including
 `yolo`) and `message_preview`. Read takes `schedule_id`; mutations also require
 its current integer `version`. Edit accepts partial `message`, `run_at`,
-`timezone`, `recurrence` and `settings`; use `recurrence: null` to remove repetition.
+`timezone`, `recurrence`, `starting_deadline_seconds` and `settings`; use
+`recurrence: null` to remove repetition.
 Existing-thread schedules retain their destination and use that thread's settings.
 `run_now` applies only to missed prompts, matching the app's action.
 
@@ -43,9 +57,13 @@ agent-coord schedule cancel --schedule-id <id> --version <version> --request-id 
 agent-coord schedule run-now --schedule-id <id> --version <version> --request-id <unique-run-key>
 agent-coord schedule create --mode self --message 'Follow up' \
   --run-at <future-unix-seconds> --timezone America/Chicago --request-id <unique-create-key>
+agent-coord schedule create --mode self --message 'Triage new events' \
+  --run-at <future-weekday-08:00-unix-seconds> --timezone America/Chicago \
+  --recurrence '{"frequency":"interval","minutes":15,"days_of_week":["monday","tuesday","wednesday","thursday","friday"],"active_hours":{"start":"08:00","end":"18:00"}}' \
+  --starting-deadline-seconds 900 --request-id <unique-create-key>
 ```
 
-Creation and edit accept `--recurrence '<JSON>'` and `--settings '<JSON>'`;
+Creation and edit accept `--recurrence '<JSON>'`, `--starting-deadline-seconds <seconds|null>` and `--settings '<JSON>'`;
 new-agent creation requires `--mode new` and settings containing `cwd`, `client`
 and `model`. `--message -` reads stdin. Use `--wait 0..30` (default 5), or MCP
 `wait_seconds`, then inspect `thread request-status --request-id <key>` until

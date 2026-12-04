@@ -5,7 +5,10 @@ globalThis.agentCoordEventsConnected = false;
 const state = {config: null, sessions: [], organization: {repositories: [], projects: []}, selected: null, detail: null, drafts: new Map(), closing: new Set(), pinning: new Set(), updatingThreads: new Set(), groupExpansion: new Map(), phaseScroll: new Map(), commandFeedback: new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: ""};
 const persistentConversationCache = (() => {
   const DRAFT_KEY = "agent-coord.drafts.v1";
-  const DB_NAME = "agent-coord-conversations", STORE = "snapshots";
+  // Snapshots here may address saved images by route. Earlier clients render
+  // only inline images and keep reading "agent-coord-conversations", so the two
+  // formats never share a database; that one is left intact for them.
+  const DB_NAME = "agent-coord-conversation-snapshots", STORE = "snapshots";
   let dbPromise = null;
   function readSavedDrafts() {
     try {
@@ -121,12 +124,26 @@ $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 // then resolves to a newly parsed copy, unaffected by local edits to earlier
 // copies, with the validated response's metadata, and sets entity.unmodified.
 async function api(path, body, requestOptions = {}) {
+  // Reads a response body, reporting each received chunk to an inactivity deadline.
+  const responseText = async (response, progress) => {
+    if (!progress || !response.body?.getReader) return response.text();
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let text = "";
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) return text + decoder.decode();
+      progress();
+      text += decoder.decode(value, {stream: true});
+    }
+  };
   const submission = body !== undefined && /^sessions\/([^/]+)\/(messages|queue)$/.exec(path);
   if (submission && !body.action) state.activity?.submission(decodeURIComponent(submission[1]), body);
   const viewMutation = body !== undefined && (path === "views" || path.startsWith("views/"));
   if (viewMutation) ++listRequest;
-  const {entity, ...fetchOptions} = requestOptions;
+  const {entity, progress, ...fetchOptions} = requestOptions;
   const options = {cache: "no-store", ...fetchOptions};
+  // Conversation reads then address saved images by route instead of embedding them.
+  if (body === undefined) options.headers = {...options.headers, "X-Agent-Coord-Image-References": "1"};
   if (submission && !body.action) options.priority = "high";
   if (entity?.tag && (entity.value || entity.text)) options.headers = {...options.headers, "If-None-Match": entity.tag};
   if (body !== undefined) Object.assign(options, {method: "POST", headers: {...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token}, body: JSON.stringify(body)});
@@ -160,6 +177,8 @@ async function api(path, body, requestOptions = {}) {
       if (path === "activity/events" && state.config?.interactionContinuity && !options.keepalive && globalThis.navigator?.locks) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
+      noteRuntimeClock(response);
+      progress?.();
       if (response.status === 401 && location.protocol === "https:") location.reload();
       if (response.status === 304 && entity?.text) {
         const result = annotate(JSON.parse(entity.text), response, entity.metadata), metadata = responseMetadata(result);
@@ -170,8 +189,8 @@ async function api(path, body, requestOptions = {}) {
       if (response.status === 304 && entity?.value) return entity.value;
       let result, text;
       try {
-        if (entity && "text" in entity) result = JSON.parse(text = await response.text());
-        else result = await response.json();
+        if (entity && "text" in entity) result = JSON.parse(text = await responseText(response, progress));
+        else result = progress ? JSON.parse(await responseText(response, progress)) : await response.json();
       }
       catch (error) {
         unreadable = true;
@@ -200,6 +219,16 @@ async function api(path, body, requestOptions = {}) {
       await new Promise(resolve => setTimeout(resolve, 250));
     }
   }
+}
+// Turn timing compares runtime timestamps with this device's clock. Each
+// response's Date header (one-second resolution) estimates the difference;
+// offsets within that resolution are treated as agreement.
+const RUNTIME_CLOCK_RESOLUTION_SECONDS = 2;
+function noteRuntimeClock(response, now = Date.now() / 1000) {
+  const runtime = Date.parse(response?.headers?.get?.("Date")) / 1000;
+  if (!Number.isFinite(runtime)) return;
+  const offset = now - runtime;
+  state.runtimeClockOffset = Math.abs(offset) > RUNTIME_CLOCK_RESOLUTION_SECONDS ? offset : 0;
 }
 async function openMentionFile(ref) {
   const result = await api("files/preview", {root: ref.root, path: ref.path});
@@ -1158,6 +1187,9 @@ function sameConversation(first, second) {
         (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" +
         (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" +
         (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+      // A saved image can change representation (inline data or route) between reads.
+      if (item.type === "userMessage") for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
+        parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
     }
     return parts;
   };
@@ -1328,12 +1360,18 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
     const revision = entry.revision;
     const streamedItems = entry.streamedItems = new Map();
     entry.streamedUsage = false;
+    entry.streamedWait = null;
     const attentionRevision = state.attentionMutations?.get(id)?.revision || 0;
     // A hung read must not hold the shared refresh promise (and Send) forever.
     // Only reads use this deadline; a submitted message must never be retried.
+    // It measures inactivity: a slow link that keeps delivering bytes finishes,
+    // whereas a fixed total deadline restarted every retry from zero bytes.
+    // The absolute limit still releases Send from a transfer that never ends.
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    const options = {signal: controller.signal, priority: background ? "low" : "auto"};
+    let timeout = setTimeout(() => controller.abort(), 15000);
+    const limit = setTimeout(() => controller.abort(), 120000);
+    const progress = () => { clearTimeout(timeout); timeout = setTimeout(() => controller.abort(), 15000); };
+    const options = {signal: controller.signal, priority: background ? "low" : "auto", progress};
     // Opening transfers the latest turns with shortened tool output. A search
     // result or message link, earlier turns, or full output need everything;
     // the conversation then keeps its complete history while it is cached.
@@ -1390,7 +1428,7 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
         }, delay);
       }
       throw error;
-    } finally { clearTimeout(timeout); }
+    } finally { clearTimeout(timeout); clearTimeout(limit); }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
     const validatedThread = detail.work_thread;
@@ -1418,6 +1456,14 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
       }
     }
     if (entry.streamedUsage && entry.detail?.work_thread) { detail.work_thread.usage = entry.detail.work_thread.usage; overlaid = true; }
+    // A wait update streamed during this read is newer than the response
+    // for the same turn (or the turn the response reports as active).
+    const streamedWait = entry.streamedWait, responseWait = detail.work_thread?.execution;
+    if (streamedWait && detail.work_thread && (!responseWait?.turn_wait_turn_id ||
+        [responseWait.turn_wait_turn_id, detail.activeTurn].includes(streamedWait.turn_wait_turn_id))) {
+      detail.work_thread.execution = {...responseWait, ...streamedWait};
+      overlaid = true;
+    }
     const recovering = !!entry.refreshError;
     const same = sameConversation(entry.detail, detail);
     entry.refreshError = null;
@@ -1879,7 +1925,18 @@ function renderCloseWhenDone() {
     : detail?.running ? "Close after successful completion; keep open for blockers, approvals, or required review."
     : "Start a task, then enable automatic closure after successful completion.";
 }
-function renderTurnElapsed(now = Date.now() / 1000) {
+function timestampSeconds(value) {
+  return typeof value === "number" ? (value > 1e12 ? value / 1000 : value) : Date.parse(value) / 1000;
+}
+function elapsedDuration(seconds) {
+  return seconds < 60 ? seconds + "s" : seconds < 3600
+    ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s"
+    : Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
+}
+// Clock skew between this device and the runtime can make the first
+// computation after a wait closes regress by a moment; hold the shown value.
+const TURN_ELAPSED_SKEW_SECONDS = 5;
+function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset || 0)) {
   const element = $("turn-elapsed"), detail = state.detail, work = detail?.work_thread;
   const running = work?.browser_session ? detail.running : ["running", "needs input"].includes(work?.status);
   const turns = detail?.thread?.turns || [];
@@ -1889,15 +1946,27 @@ function renderTurnElapsed(now = Date.now() / 1000) {
   const value = work?.browser_session
     ? turn?.startedAt ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null)
     : work?.turn_started_at;
-  const started = typeof value === "number" ? (value > 1e12 ? value / 1000 : value) : Date.parse(value) / 1000;
-  const visible = !!state.selected && running && !terminal && Number.isFinite(started);
+  const started = timestampSeconds(value);
+  // The status reads "Needs input" while a request is open; active time is
+  // not accruing, so the timer yields the slot instead of counting the wait.
+  const waiting = !!detail?.requests?.length || work?.status === "needs input";
+  const visible = !!state.selected && running && !terminal && !waiting && Number.isFinite(started);
   element.hidden = !visible;
   if (!visible) { element.textContent = ""; return; }
-  const seconds = Math.max(0, Math.floor(now - started));
-  const duration = seconds < 60 ? seconds + "s" : seconds < 3600
-    ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s"
-    : Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
-  element.textContent = (detail.requests?.length || work.status === "needs input" ? "Elapsed · " : "Working · ") + duration;
+  // The runtime accounts union wait intervals per exact turn (all providers).
+  const wait = work.browser_session && currentId && work.execution?.turn_wait_turn_id === currentId ? work.execution : null;
+  const waited = Math.max(0, Number(wait?.turn_wait_seconds) || 0);
+  const openSince = wait?.turn_waiting_since == null ? NaN : timestampSeconds(wait.turn_waiting_since);
+  const end = Number.isFinite(openSince) ? Math.min(now, openSince) : now;
+  let seconds = Math.max(0, Math.floor(end - started - waited));
+  const timerKey = (work.browser_session ? currentId : work.turn_id) || null, shown = state.turnElapsedShown;
+  if (timerKey && shown?.key === timerKey && seconds < shown.seconds && shown.seconds - seconds <= TURN_ELAPSED_SKEW_SECONDS) seconds = shown.seconds;
+  state.turnElapsedShown = {key: timerKey, seconds};
+  element.textContent = "Working · " + elapsedDuration(seconds);
+  const excluded = Math.floor(waited);
+  element.title = !work.browser_session ? "Time since the current turn started, including time waiting for input"
+    : "Active working time in the current turn, excluding time waiting for your input" +
+      (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
 }
 function renderQueuedMessages() {
   const area = $("queued-messages"), id = state.selected;
@@ -1939,7 +2008,8 @@ function threadMoveUnavailable(thread) {
 }
 function itemText(item) {
   if (item.type === "userMessage") return (item.content || []).map(c => c.text ||
-    (c.type === "localImage" || (c.type === "image" && !ChatImageAttachments.isImageURL(c.url)) ? "[Image]" : "")).filter(Boolean).join("\n");
+    (c.type === "localImage" || (c.type === "image" && !ChatImageAttachments.isImageURL(c.url)
+      && !ChatImageAttachments.isImageReference(c.url)) ? "[Image]" : "")).filter(Boolean).join("\n");
   if (item.type === "agentMessage") return item.text || "";
   if (item.type === "reasoning") return (item.summary || item.content || []).map(x => typeof x === "string" ? x : x.text || "").join("\n");
   if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
@@ -2881,6 +2951,21 @@ function applyEvent(event) {
     }
     return;
   }
+  if (event.method === "turn/wait/updated") {
+    const fields = {turn_wait_turn_id: event.params.turnId, turn_wait_seconds: event.params.turnWaitSeconds,
+      turn_waiting_since: event.params.turnWaitingSince};
+    if (cached) cached.streamedWait = fields;
+    // Apply only to the turn each copy displays; a replayed or late event for
+    // another turn must not replace its accounting.
+    const displayedTurn = detail => detail?.activeTurn || detail?.thread?.turns?.at(-1)?.id || detail?.work_thread?.turn_id;
+    const current = state.detail?.work_thread?.thread_id === event.params.threadId ? state.detail : null;
+    for (const detail of new Set([cached?.detail, current])) {
+      if (detail?.work_thread && displayedTurn(detail) === event.params.turnId)
+        detail.work_thread.execution = {...detail.work_thread.execution, ...fields};
+    }
+    if (current) renderTurnElapsed();
+    return;
+  }
   if (event.method === "thread/usage/updated") {
     if (cached) cached.streamedUsage = true;
     if (cached?.detail?.work_thread) cached.detail.work_thread.usage = event.params.usage;
@@ -3001,7 +3086,7 @@ function connect() {
     try { state.eventStream.close(); } catch { /* Previous stream already closed. */ }
   }
   const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0)
-    + "&completion_after=" + state.config.completionCursor);
+    + "&completion_after=" + state.config.completionCursor + "&images=references");
   if (state.updateSubmissions) {
     // Broadcast only invalidation to this window and its same-origin panes.
     // Receipt contents are read using the selected conversation's own route.
@@ -4869,6 +4954,7 @@ async function boot() {
   state.activity = globalThis.ActivityCollector?.bind({window, document, state, api});
   state.schedules = new ScheduledPromptsUI({document, api, openThread: select, onError: showError,
     supportsRecurrence: state.config.recurringSchedules === true,
+    supportsWindows: state.config.scheduleWindows === true,
     onChange: () => renderList(),
     getThread: id => state.sessions.find(thread => thread.thread_id === id) ||
       (state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : null),

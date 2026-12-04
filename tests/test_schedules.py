@@ -438,12 +438,25 @@ class ScheduledPromptTests(unittest.TestCase):
         self.assertEqual(self.item(item)["state"], "cancelled")
         self.assertFalse(self.starts())
 
-    def test_sleep_marks_missed_and_run_now_is_explicit_and_once(self):
+    def test_sleep_within_starting_deadline_starts_once_late(self):
         item = self.schedules.create(self.body())
-        self.now += 121
+        # A Mac asleep for three hours past the scheduled time.
+        self.now = item["run_at"] + 3 * 3600
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "running")
+        self.assertEqual(len(self.starts()), 1)
+        self.schedules.process_once()
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_sleep_beyond_starting_deadline_marks_missed_and_run_now_is_explicit_and_once(self):
+        from agent_coord.schedules import DEFAULT_STARTING_DEADLINE_SECONDS
+        item = self.schedules.create(self.body())
+        self.assertEqual(item["start_deadline_at"], item["run_at"] + DEFAULT_STARTING_DEADLINE_SECONDS)
+        self.now = item["run_at"] + DEFAULT_STARTING_DEADLINE_SECONDS + 1
         self.schedules.process_once()
         missed = self.item(item)
         self.assertEqual(missed["state"], "missed")
+        self.assertIn("more than 12 hours", missed["error"])
         self.assertFalse(self.starts())
         self.schedules.change(item["id"], {"action": "run_now", "version": missed["version"]})
         self.schedules.process_once()
@@ -451,18 +464,22 @@ class ScheduledPromptTests(unittest.TestCase):
         with self.assertRaises(CoordinationError):
             self.schedules.change(item["id"], {"action": "run_now", "version": missed["version"]})
 
-    def test_restart_retains_future_schedules_but_marks_past_times_missed(self):
+    def test_restart_starts_recently_passed_prompts_and_retains_future_schedules(self):
         item = self.schedules.create(self.body())
         future = self.schedules.create(self.body(run_at=self.now + 200))
+        expired = self.schedules.create(self.body(run_at=self.now + 30, starting_deadline_seconds=60))
         self.sessions.close()
-        self.now += 61
+        # A runtime replacement that spans the scheduled time.
+        self.now += 120
         restarted = self.runtime()
         restarted.schedules.process_once()
-        self.assertEqual(self.item(item)["state"], "missed")
+        self.assertEqual(self.item(item)["state"], "running")
+        self.assertEqual(self.item(expired)["state"], "missed")
+        self.assertIn("more than 1 minute", self.item(expired)["error"])
         self.assertEqual(self.item(future)["state"], "scheduled")
         self.now = future["run_at"]
         restarted.schedules.process_once()
-        self.assertEqual(len(self.starts(restarted)), 1)
+        self.assertEqual(len(self.starts(restarted)), 2)
 
     def test_two_runtimes_claim_only_once_and_cannot_cancel_after_claim(self):
         item = self.schedules.create(self.body())
@@ -720,8 +737,30 @@ class ScheduledPromptTests(unittest.TestCase):
         self.assertEqual(self.item(item)["state"], "scheduled")
         self.assertEqual(self.item(item)["last_run"]["state"], "completed")
 
-    def test_recurring_sleep_and_restart_skip_missed_runs_without_catchup(self):
+    def test_recurring_sleep_runs_one_late_occurrence_then_resumes_its_phase(self):
         item = self.schedules.create(self.body(recurrence={"frequency": "interval", "minutes": 1}))
+        self.sessions.close()
+        self.now += 601
+        restarted = self.runtime()
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "running")
+        self.assertEqual(len(self.starts(restarted)), 1)
+        thread_id = self.item(item)["thread_id"]
+        turn = restarted.rpc.threads[thread_id]["turns"][-1]
+        turn["status"] = "completed"
+        restarted._event({"method": "turn/completed", "params": {"threadId": thread_id, "turn": turn}})
+        self.assertTrue(restarted.persistence.flush())
+        restarted.schedules.process_once()
+        item = self.item(item)
+        # Ten elapsed occurrences produce one run, not a burst.
+        self.assertEqual(item["state"], "scheduled")
+        self.assertEqual(item["last_run"]["state"], "completed")
+        self.assertEqual(item["run_at"], self.now + 59)
+        self.assertEqual(len(self.starts(restarted)), 1)
+
+    def test_recurring_sleep_beyond_deadline_records_missed_without_catchup(self):
+        item = self.schedules.create(self.body(recurrence={"frequency": "interval", "minutes": 1},
+                                               starting_deadline_seconds=300))
         self.sessions.close()
         self.now += 601
         restarted = self.runtime()
@@ -793,6 +832,624 @@ class ScheduledPromptTests(unittest.TestCase):
         self.assertEqual(self.item(item)["state"], "running")
         self.assertEqual(self.item(item)["turn_id"], latest["turn_id"])
 
+
+    # Starting deadline, waiting observability and recurrence windows.
+
+    def test_busy_target_reports_why_it_waits_and_delivers_when_idle(self):
+        from agent_coord.schedules import WAITING_RUNNING
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Current work"})
+        item = self.schedules.create(self.target_body(thread_id))
+        self.now = item["run_at"] + 2 * 3600
+        self.schedules.process_once()
+        waiting = self.item(item)
+        self.assertEqual((waiting["state"], waiting["waiting_reason"]), ("waiting", WAITING_RUNNING))
+        self.assertEqual(waiting["version"], self.item(item)["version"])
+        self.complete_turn(thread_id)
+        self.schedules.process_once()
+        delivered = self.item(item)
+        self.assertEqual(delivered["state"], "running")
+        self.assertIsNone(delivered["waiting_reason"])
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_paused_queue_holds_schedule_visibly_and_expires_it_unsent(self):
+        from agent_coord.schedules import DEFAULT_STARTING_DEADLINE_SECONDS, WAITING_QUEUE_PAUSED
+        thread_id = self.existing_thread()
+        with patch.object(self.sessions.queue, "wake"):
+            self.sessions.queue.enqueue(thread_id, {"message": "Earlier queued message"})
+        self.sessions.queue.pause(thread_id, "A turn is already running. The queued message was not sent as steering.")
+        item = self.schedules.create(self.target_body(thread_id))
+        self.now = item["run_at"]
+        self.schedules.process_once()
+        waiting = self.item(item)
+        self.assertEqual((waiting["state"], waiting["waiting_reason"]), ("waiting", WAITING_QUEUE_PAUSED))
+        self.now = item["run_at"] + DEFAULT_STARTING_DEADLINE_SECONDS + 1
+        self.schedules.process_once()
+        missed = self.item(item)
+        self.assertEqual(missed["state"], "missed")
+        self.assertIn("was not sent", missed["error"])
+        self.assertIsNone(missed["waiting_reason"])
+        self.assertFalse(self.starts())
+        # The person can still choose to send it explicitly.
+        self.assertEqual(self.schedules.change(item["id"], {"action": "run_now", "version": missed["version"]})["state"], "scheduled")
+
+    def test_busy_target_beyond_deadline_becomes_missed_without_sending(self):
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Long running work"})
+        item = self.schedules.create(self.target_body(thread_id, starting_deadline_seconds=3600))
+        self.now = item["run_at"]
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "waiting")
+        self.now += 3601
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "missed")
+        self.complete_turn(thread_id)
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "missed")
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_upgrade_expires_stale_waiting_rows_and_never_sends_them(self):
+        from agent_coord.schedules import WAITING_QUEUE_PAUSED
+        thread_id = self.existing_thread()
+        with patch.object(self.sessions.queue, "wake"):
+            self.sessions.queue.enqueue(thread_id, {"message": "Held reply"})
+        morning = self.schedules.create(self.target_body(thread_id, message="Morning gate", run_at=self.now + 60))
+        evening = self.schedules.create(self.target_body(thread_id, message="Evening gate", run_at=self.now + 10 * 3600))
+        self.now = morning["run_at"]
+        self.schedules.process_once()
+        self.now = evening["run_at"]
+        self.schedules.process_once()
+        self.assertEqual([self.item(row)["state"] for row in (morning, evening)], ["waiting", "waiting"])
+        saved_threads = copy.deepcopy(self.sessions.rpc.threads)
+        self.sessions.close()
+        # The replacement runtime starts 3 hours after the evening gate and
+        # 13 hours after the morning gate, beyond its 12-hour deadline.
+        self.now = evening["run_at"] + 3 * 3600
+        restarted = self.runtime()
+        restarted.rpc.threads = saved_threads
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(morning)["state"], "missed")
+        held = self.item(evening)
+        # The previous runtime's queued message is paused for review after restart.
+        self.assertEqual((held["state"], held["waiting_reason"]), ("waiting", WAITING_QUEUE_PAUSED))
+        self.assertFalse(self.starts(restarted))
+
+    def test_waiting_destination_full_reads_are_throttled_while_busy(self):
+        from agent_coord import schedules as module
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Current work"})
+        item = self.schedules.create(self.target_body(thread_id))
+        self.now = item["run_at"]
+        clock = [1000.0]
+        reads = []
+        original = self.sessions.read
+        def counted(*args, **kwargs):
+            reads.append(clock[0])
+            return original(*args, **kwargs)
+        with patch.object(module.time, "monotonic", lambda: clock[0]), patch.object(self.sessions, "read", counted):
+            for _ in range(120):
+                self.schedules.process_once()
+                clock[0] += 1
+            self.assertLessEqual(len(reads), 1 + 120 // module.WAITING_RECONCILE_SECONDS)
+            self.assertGreaterEqual(len(reads), 120 // module.WAITING_RECONCILE_SECONDS)
+            self.complete_turn(thread_id)
+            self.schedules.process_once()
+        # A normally completed turn is noticed on the next pass.
+        self.assertEqual(self.item(item)["state"], "running")
+
+    def test_stale_running_record_is_reconciled_by_periodic_full_read(self):
+        from agent_coord import schedules as module
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Current work"})
+        item = self.schedules.create(self.target_body(thread_id))
+        self.now = item["run_at"]
+        clock = [1000.0]
+        with patch.object(module.time, "monotonic", lambda: clock[0]):
+            self.schedules.process_once()
+            self.assertEqual(self.item(item)["state"], "waiting")
+            # The provider finished, but its completion event never arrived.
+            self.sessions.rpc.threads[thread_id]["turns"][-1]["status"] = "completed"
+            self.schedules.process_once()
+            self.assertEqual(self.item(item)["state"], "waiting")
+            clock[0] += module.WAITING_RECONCILE_SECONDS
+            self.schedules.process_once()
+            self.assertTrue(self.sessions.persistence.flush())
+            self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "running")
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_schedules_waiting_on_one_destination_share_one_full_read(self):
+        from agent_coord import schedules as module
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Current work"})
+        items = [self.schedules.create(self.target_body(thread_id, message=f"Gate {index}")) for index in range(6)]
+        self.now = max(item["run_at"] for item in items)
+        clock = [1000.0]
+        reads = []
+        original = self.sessions.read
+        def counted(thread, *args, **kwargs):
+            reads.append(thread)
+            return original(thread, *args, **kwargs)
+        with patch.object(module.time, "monotonic", lambda: clock[0]), patch.object(self.sessions, "read", counted):
+            self.schedules.process_once()
+            self.assertEqual([self.item(item)["state"] for item in items], ["waiting"] * 6)
+            self.assertEqual(reads, [thread_id])
+            self.schedules.process_once()
+            self.assertEqual(reads, [thread_id])
+            clock[0] += module.WAITING_RECONCILE_SECONDS
+            self.schedules.process_once()
+        self.assertEqual(reads, [thread_id, thread_id])
+        self.assertEqual({self.item(item)["waiting_reason"] for item in items}, {module.WAITING_RUNNING})
+
+    def test_recurring_window_closing_while_busy_skips_to_next_window(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo("America/Chicago")
+        friday = datetime(2027, 1, 15, 17, 45, tzinfo=zone).timestamp()
+        rule = {"frequency": "interval", "minutes": 15,
+                "days_of_week": ["monday", "tuesday", "wednesday", "thursday", "friday"],
+                "active_hours": {"start": "08:00", "end": "18:00"}}
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Current work"})
+        item = self.schedules.create(self.target_body(thread_id, run_at=friday, recurrence=rule))
+        self.now = friday
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "waiting")
+        self.now = datetime(2027, 1, 15, 18, 5, tzinfo=zone).timestamp()
+        self.complete_turn(thread_id)
+        self.schedules.process_once()
+        advanced = self.item(item)
+        self.assertEqual(advanced["state"], "scheduled")
+        self.assertEqual(advanced["last_run"]["state"], "missed")
+        self.assertIn("active hours", advanced["last_run"]["error"])
+        self.assertEqual(datetime.fromtimestamp(advanced["run_at"], zone).isoformat(), "2027-01-18T08:00:00-06:00")
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_recurring_sleep_into_off_hours_never_runs_off_hours(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo("America/Chicago")
+        rule = {"frequency": "interval", "minutes": 15,
+                "days_of_week": ["monday", "tuesday", "wednesday", "thursday", "friday"],
+                "active_hours": {"start": "08:00", "end": "18:00"}}
+        item = self.schedules.create(self.body(run_at=datetime(2027, 1, 15, 17, 45, tzinfo=zone).timestamp(), recurrence=rule))
+        self.sessions.close()
+        # The lid closes at 17:44 on Friday and opens at 21:00 the same evening.
+        self.now = datetime(2027, 1, 15, 21, 0, tzinfo=zone).timestamp()
+        restarted = self.runtime()
+        restarted.schedules.process_once()
+        item = self.item(item)
+        self.assertEqual(item["last_run"]["state"], "missed")
+        self.assertEqual(datetime.fromtimestamp(item["run_at"], zone).isoformat(), "2027-01-18T08:00:00-06:00")
+        self.assertFalse(self.starts(restarted))
+
+    def test_late_catch_up_with_uncertain_delivery_is_never_resent(self):
+        original = self.sessions.send
+        def uncertain(*args, **kwargs):
+            original(*args, **kwargs)
+            raise CoordinationError("Reply lost")
+        item = self.schedules.create(self.body())
+        self.now = item["run_at"] + 4 * 3600
+        with patch.object(self.sessions, "send", uncertain):
+            self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "review")
+        saved_threads = copy.deepcopy(self.sessions.rpc.threads)
+        self.sessions.close()
+        self.now += 3600
+        restarted = self.runtime()
+        restarted.rpc.threads = saved_threads
+        restarted.schedules.process_once()
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "review")
+        self.assertEqual(len(self.starts()), 1)
+        self.assertFalse(self.starts(restarted))
+
+    def test_crash_during_late_dispatch_requires_review_not_resend(self):
+        item = self.schedules.create(self.body(recurrence={"frequency": "interval", "minutes": 60}))
+        self.now = item["run_at"] + 3 * 3600
+        with patch.object(self.sessions, "send", side_effect=SystemExit("crash")):
+            with self.assertRaises(SystemExit):
+                self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "starting")
+        with self.store._connection() as db:
+            db.execute("DELETE FROM schedule_runtimes")
+        restarted = self.runtime()
+        restarted.schedules.process_once()
+        recovered = self.item(item)
+        self.assertEqual(recovered["state"], "review")
+        self.assertEqual(recovered["recurrence_status"], "active")
+        restarted.schedules.process_once()
+        self.assertFalse(self.starts(restarted))
+
+    def test_starting_deadline_and_window_validation_and_edit_preservation(self):
+        from agent_coord.schedules import DEFAULT_STARTING_DEADLINE_SECONDS
+        for deadline in (59, 604801, 1.5, "3600", True):
+            with self.subTest(deadline=deadline), self.assertRaisesRegex(CoordinationError, "starting_deadline_seconds"):
+                self.schedules.create(self.body(starting_deadline_seconds=deadline))
+        with self.assertRaisesRegex(CoordinationError, "inside the selected days"):
+            # 1800000060 is 02:01 on a Friday in Chicago.
+            self.schedules.create(self.body(recurrence={"frequency": "interval", "minutes": 15,
+                                                        "active_hours": {"start": "08:00", "end": "18:00"}}))
+        with self.assertRaisesRegex(CoordinationError, "inside the selected days"):
+            self.schedules.create(self.body(recurrence={"frequency": "daily", "days_of_week": ["monday"]}))
+        item = self.schedules.create(self.body(starting_deadline_seconds=900))
+        self.assertEqual(item["starting_deadline_seconds"], 900)
+        self.assertEqual(item["start_deadline_at"], item["run_at"] + 900)
+        body = {key: value for key, value in self.body(message="Edited").items() if key != "id"}
+        edited = self.schedules.change(item["id"], {**body, "action": "edit", "version": item["version"]})
+        self.assertEqual(edited["starting_deadline_seconds"], 900)
+        reset = self.schedules.change(item["id"], {**body, "starting_deadline_seconds": None, "action": "edit",
+                                                   "version": edited["version"]})
+        self.assertIsNone(reset["starting_deadline_seconds"])
+        self.assertEqual(reset["start_deadline_at"], reset["run_at"] + DEFAULT_STARTING_DEADLINE_SECONDS)
+
+
+    # Regressions from the independent verification pass.
+
+    def test_worker_that_lost_its_lease_cannot_overwrite_review(self):
+        thread_id = self.existing_thread()
+        item = self.schedules.create(self.target_body(thread_id, recurrence={"frequency": "interval", "minutes": 60}))
+        self.now = item["run_at"]
+        other = self.runtime()
+        other.rpc.threads = self.sessions.rpc.threads
+        entered, release = threading.Event(), threading.Event()
+        original = self.sessions.read
+        def stalled(thread_id):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            raise CoordinationError("Destination read failed")
+        with patch.object(self.sessions, "read", stalled), ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.schedules.process_once)
+            self.assertTrue(entered.wait(5))
+            # The stalled runtime's lease expires; the other runtime reclaims
+            # the waiting occurrence and loses its send response.
+            self.now += 121
+            with self.store._connection() as db:
+                db.execute("UPDATE schedule_runtimes SET heartbeat = ? WHERE id = ?", (self.now - 121, self.schedules.owner))
+            sent = other.send
+            def uncertain(*args, **kwargs):
+                sent(*args, **kwargs)
+                raise CoordinationError("Reply lost")
+            with patch.object(other, "send", uncertain), patch.object(other.schedules, "_advance_recurring"):
+                other.schedules.process_once()
+            self.assertEqual(self.item(item)["state"], "review")
+            release.set()
+            pending.result(5)
+        self.assertEqual(self.item(item)["state"], "review")
+        other.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "review")
+
+    def test_uncertain_send_is_not_settled_by_an_unrelated_turn_bound_meanwhile(self):
+        thread_id = self.existing_thread()
+        item = self.schedules.create(self.target_body(thread_id, recurrence={"frequency": "interval", "minutes": 60}))
+        self.now = item["run_at"]
+        def unrelated_turn_then_lost_reply(*args, **kwargs):
+            # Another turn starts and completes in the conversation, then the
+            # scheduled send's response is lost.
+            turn = {"id": "unrelated-turn", "status": "inProgress", "items": []}
+            self.sessions._event({"method": "turn/started", "params": {"threadId": thread_id, "turn": turn}})
+            self.sessions._event({"method": "turn/completed", "params": {"threadId": thread_id,
+                                                                           "turn": {**turn, "status": "completed"}}})
+            self.assertTrue(self.sessions.persistence.flush(key=thread_id))
+            raise CoordinationError("Reply lost")
+        with patch.object(self.sessions, "send", unrelated_turn_then_lost_reply):
+            self.schedules.process_once()
+        settled = self.item(item)
+        self.assertEqual(settled["state"], "review")
+        self.assertEqual(settled["recurrence_status"], "active")
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "review")
+
+    def test_clean_shutdown_after_claim_leaves_unsent_prompts_for_the_next_runtime(self):
+        thread_id = self.existing_thread()
+        existing = self.schedules.create(self.target_body(thread_id, message="Existing"))
+        fresh = self.schedules.create(self.body(message="New thread"))
+        self.now = fresh["run_at"]
+        claim = self.schedules._changed
+        def stop_after_claim():
+            claim()
+            self.schedules.stopped.set()
+        with patch.object(self.schedules, "_changed", stop_after_claim):
+            self.schedules.process_once()
+        # Whichever row was claimed first is released unsent; the stop
+        # prevents the second claim. Neither is failed.
+        self.assertEqual({self.item(existing)["state"], self.item(fresh)["state"]} - {"scheduled", "waiting"}, set())
+        self.assertFalse(self.starts())
+        saved_threads = copy.deepcopy(self.sessions.rpc.threads)
+        self.sessions.close()
+        restarted = self.runtime()
+        restarted.rpc.threads = saved_threads
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(fresh)["state"], "running")
+        # The existing thread delivers after the new-thread prompt's turn.
+        self.assertIn(self.item(existing)["state"], {"waiting", "running"})
+        self.assertGreaterEqual(len(self.starts(restarted)), 1)
+
+    def test_stop_between_waiting_claim_and_dispatch_keeps_the_prompt_waiting(self):
+        thread_id = self.existing_thread()
+        item = self.schedules.create(self.target_body(thread_id))
+        self.now = item["run_at"]
+        dispatch = self.schedules._dispatch
+        def stop_then_dispatch(row):
+            self.schedules.stopped.set()
+            return dispatch(row)
+        with patch.object(self.schedules, "_dispatch", stop_then_dispatch):
+            self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "waiting")
+        saved_threads = copy.deepcopy(self.sessions.rpc.threads)
+        self.sessions.close()
+        restarted = self.runtime()
+        restarted.rpc.threads = saved_threads
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "running")
+        self.assertEqual(len(self.starts(restarted)), 1)
+
+    def test_upgrade_marks_rows_held_over_an_hour_missed_and_keeps_recent_ones(self):
+        from agent_coord.schedules import ScheduledPrompts
+        thread_id = self.existing_thread()
+        held = self.schedules.create(self.target_body(thread_id, message="Held eight hours"))
+        recent = self.schedules.create(self.target_body(thread_id, message="Held ten minutes"))
+        boundary = self.schedules.create(self.target_body(thread_id, message="Held exactly one hour"))
+        future = self.schedules.create(self.body(message="Future", run_at=self.now + 9 * 3600))
+        self.sessions.close()
+        with self.store._connection() as db:
+            db.execute("ALTER TABLE scheduled_prompts DROP COLUMN starting_deadline_seconds")
+            db.execute("""UPDATE scheduled_prompts SET state = 'waiting', owner = 'retired-runtime', run_at = ?
+                WHERE id = ?""", (self.now + 60 - 8 * 3600, held["id"]))
+            db.execute("""UPDATE scheduled_prompts SET state = 'waiting', owner = 'retired-runtime', run_at = ?
+                WHERE id = ?""", (self.now + 60 - 600, recent["id"]))
+            db.execute("""UPDATE scheduled_prompts SET state = 'waiting', owner = 'retired-runtime', run_at = ?
+                WHERE id = ?""", (self.now + 60 - 3600, boundary["id"]))
+        self.now += 60
+        restarted = self.runtime()
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.rpc.threads = {thread_id: {"id": thread_id, "turns": [], "status": {"type": "idle"}}} | restarted.rpc.threads
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(held)["state"], "missed")
+        self.assertIn("held for more than 1 hour when Ribbon Field was updated", self.item(held)["error"])
+        self.assertNotEqual(self.item(recent)["state"], "missed")
+        # "More than 1 hour" is exclusive: a row held exactly one hour is kept.
+        self.assertNotEqual(self.item(boundary)["state"], "missed")
+        for row in (held, recent, boundary, future):
+            self.assertIsNone(self.item(row)["starting_deadline_seconds"])
+        self.assertFalse([start for start in self.starts(restarted) if "Held eight hours" in start["input"][0]["text"]])
+
+    def test_slow_destination_read_cannot_send_after_the_window_closes(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo("America/Chicago")
+        rule = {"frequency": "interval", "minutes": 15, "active_hours": {"start": "08:00", "end": "18:00"}}
+        thread_id = self.existing_thread()
+        run_at = datetime(2027, 1, 15, 17, 45, tzinfo=zone).timestamp()
+        item = self.schedules.create(self.target_body(thread_id, run_at=run_at, recurrence=rule))
+        self.now = datetime(2027, 1, 15, 17, 59, 59, tzinfo=zone).timestamp()
+        original = self.sessions.read
+        def slow(*args, **kwargs):
+            self.now += 2
+            return original(*args, **kwargs)
+        with patch.object(self.sessions, "read", slow):
+            self.schedules.process_once()
+        self.assertFalse(self.starts())
+        advanced = self.item(item)
+        self.assertEqual(advanced["last_run"]["state"], "missed")
+        # The rule has no day filter, so Saturday's window is next.
+        self.assertEqual(datetime.fromtimestamp(advanced["run_at"], zone).isoformat(), "2027-01-16T08:00:00-06:00")
+
+    def test_slow_thread_creation_cannot_send_past_a_short_deadline(self):
+        item = self.schedules.create(self.body(starting_deadline_seconds=60))
+        self.now = item["run_at"] + 30
+        original = self.sessions.create
+        def slow(*args, **kwargs):
+            self.now += 45
+            return original(*args, **kwargs)
+        with patch.object(self.sessions, "create", slow):
+            self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "missed")
+        self.assertFalse(self.starts())
+
+    def test_waiting_checks_do_not_load_queue_bodies_or_history_for_a_competing_claim(self):
+        from agent_coord import schedules as module
+        thread_id = self.existing_thread()
+        with patch.object(self.sessions.queue, "wake"):
+            for index in range(20):
+                self.sessions.queue.enqueue(thread_id, {"message": "x" * 4096 + str(index)})
+        self.sessions.queue.pause(thread_id, "Held")
+        item = self.schedules.create(self.target_body(thread_id))
+        other = self.schedules.create(self.target_body(thread_id, message="Other"))
+        with self.store._connection() as db:
+            db.execute("UPDATE scheduled_prompts SET state = 'starting', owner = 'other-runtime' WHERE id = ?", (other["id"],))
+            db.execute("INSERT OR REPLACE INTO schedule_runtimes VALUES ('other-runtime', ?)", (self.now + 10**6,))
+        self.now = item["run_at"]
+        clock = [1000.0]
+        reads, lists = [], []
+        with patch.object(module.time, "monotonic", lambda: clock[0]), \
+                patch.object(self.sessions, "read", side_effect=lambda *a, **k: reads.append(1) or {"running": False, "queuedMessages": []}), \
+                patch.object(self.sessions.queue, "list", side_effect=lambda *a, **k: lists.append(1) or []):
+            for _ in range(10):
+                self.schedules.process_once()
+                clock[0] += 1
+        self.assertLessEqual(len(reads), 1)
+        self.assertFalse(lists)
+        self.assertEqual(self.item(item)["waiting_reason"], module.WAITING_SCHEDULE)
+
+
+    # Regressions from the second verification pass.
+
+    def test_delayed_starting_worker_cannot_send_or_overwrite_after_recovery(self):
+        for create_fails in (False, True):
+            with self.subTest(create_fails=create_fails):
+                item = self.schedules.create(self.body(recurrence={"frequency": "interval", "minutes": 60}))
+                self.now = item["run_at"]
+                other = self.runtime()
+                entered, release = threading.Event(), threading.Event()
+                original = self.sessions.create
+                def stalled(body):
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+                    if create_fails:
+                        raise CoordinationError("Provider start failed")
+                    return original(body)
+                with patch.object(self.sessions, "create", stalled), ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(self.schedules.process_once)
+                    self.assertTrue(entered.wait(5))
+                    self.now += 121
+                    with self.store._connection() as db:
+                        db.execute("UPDATE schedule_runtimes SET heartbeat = ? WHERE id = ?", (self.now - 121, self.schedules.owner))
+                    with patch.object(other.schedules, "_advance_recurring"):
+                        other.schedules.process_once()
+                    self.assertEqual(self.item(item)["state"], "review")
+                    release.set()
+                    pending.result(5)
+                self.assertEqual(self.item(item)["state"], "review")
+                self.assertFalse(self.starts())
+                self.schedules.change(item["id"], {"action": "cancel", "version": self.item(item)["version"]})
+                other.close()
+
+    def test_review_is_not_settled_by_an_unrelated_turn_that_finishes_later(self):
+        thread_id = self.existing_thread()
+        item = self.schedules.create(self.target_body(thread_id, recurrence={"frequency": "interval", "minutes": 60}))
+        self.now = item["run_at"]
+        turn = {"id": "unrelated-turn", "status": "inProgress", "items": []}
+        def unrelated_start_then_lost_reply(*args, **kwargs):
+            self.sessions._event({"method": "turn/started", "params": {"threadId": thread_id, "turn": turn}})
+            self.assertTrue(self.sessions.persistence.flush(key=thread_id))
+            raise CoordinationError("Reply lost")
+        with patch.object(self.sessions, "send", unrelated_start_then_lost_reply):
+            self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "review")
+        self.sessions._event({"method": "turn/completed", "params": {"threadId": thread_id, "turn": {**turn, "status": "completed"}}})
+        self.assertTrue(self.sessions.persistence.flush(key=thread_id))
+        self.schedules.process_once()
+        settled = self.item(item)
+        self.assertEqual(settled["state"], "review")
+        self.assertIsNone(settled["turn_id"])
+
+    def test_stop_after_new_thread_creation_releases_and_never_reuses_that_thread(self):
+        item = self.schedules.create(self.body())
+        self.now = item["run_at"]
+        original = self.sessions.create
+        created = []
+        def create_then_stop(body):
+            result = original(body)
+            created.append(result["session"]["thread_id"])
+            self.schedules.stopped.set()
+            return result
+        with patch.object(self.sessions, "create", create_then_stop):
+            self.schedules.process_once()
+        released = self.item(item)
+        self.assertEqual(released["state"], "scheduled")
+        self.assertNotEqual(released["thread_id"], created[0])
+        self.assertFalse(self.starts())
+        # The abandoned thread's settings change before the next runtime starts.
+        self.sessions.update(created[0], {"yolo": True})
+        saved_threads = copy.deepcopy(self.sessions.rpc.threads)
+        self.sessions.close()
+        restarted = self.runtime()
+        restarted.rpc.threads = saved_threads
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.schedules.process_once()
+        delivered = self.item(item)
+        self.assertEqual(delivered["state"], "running")
+        self.assertNotEqual(delivered["thread_id"], created[0])
+        starts = self.starts(restarted)
+        self.assertEqual([start["threadId"] for start in starts], [delivered["thread_id"]])
+
+    def test_delay_inside_send_cannot_cross_the_window_or_fake_a_completion(self):
+        from datetime import datetime
+        import inspect
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo("America/Chicago")
+        rule = {"frequency": "interval", "minutes": 15, "active_hours": {"start": "08:00", "end": "18:00"}}
+        for unrelated in (False, True):
+            with self.subTest(unrelated=unrelated):
+                self.now = datetime(2027, 1, 15, 9, 0, tzinfo=zone).timestamp()
+                thread_id = self.existing_thread()
+                item = self.schedules.create(self.target_body(
+                    thread_id, run_at=datetime(2027, 1, 15, 17, 45, tzinfo=zone).timestamp(), recurrence=rule))
+                self.now = datetime(2027, 1, 15, 17, 59, 59, tzinfo=zone).timestamp()
+                original = self.sessions._await_persistence
+                def slow_barrier(*args, **kwargs):
+                    if any(frame.function == "_send" for frame in inspect.stack()):  # The send's own barrier.
+                        if unrelated:
+                            turn = {"id": "unrelated-turn", "status": "inProgress", "items": []}
+                            self.sessions._event({"method": "turn/started", "params": {"threadId": thread_id, "turn": turn}})
+                        self.now += 2
+                    return original(*args, **kwargs)
+                with patch.object(self.sessions, "_await_persistence", slow_barrier):
+                    self.schedules.process_once()
+                # A busy conversation refuses the send; the next pass expires it.
+                self.schedules.process_once()
+                advanced = self.item(item)
+                self.assertEqual(advanced["last_run"]["state"], "missed")
+                self.assertIsNone(advanced["last_run"]["turn_id"])
+                self.assertEqual(datetime.fromtimestamp(advanced["run_at"], zone).isoformat(), "2027-01-16T08:00:00-06:00")
+                self.assertFalse([start for start in self.starts() if start["threadId"] == thread_id])
+                self.schedules.change(item["id"], {"action": "cancel", "version": advanced["version"]})
+
+    def test_upgrade_marks_overdue_recurrence_missed_once_then_uses_the_default_deadline(self):
+        item = self.schedules.create(self.body(recurrence={"frequency": "interval", "minutes": 240}))
+        self.sessions.close()
+        with self.store._connection() as db:
+            db.execute("ALTER TABLE scheduled_prompts DROP COLUMN starting_deadline_seconds")
+        self.now = item["run_at"] + 2 * 3600
+        restarted = self.runtime()
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.schedules.process_once()
+        advanced = self.item(item)
+        self.assertEqual(advanced["last_run"]["state"], "missed")
+        self.assertEqual(advanced["state"], "scheduled")
+        self.assertIsNone(advanced["starting_deadline_seconds"])
+        # Two hours late on the next occurrence is still within the default.
+        self.now = advanced["run_at"] + 2 * 3600
+        restarted.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "running")
+
+    def test_busy_probe_work_does_not_grow_with_the_destination_queue(self):
+        from contextlib import contextmanager
+        thread_id = self.existing_thread()
+        item = self.schedules.create(self.target_body(thread_id, run_at=self.now + 3600))
+        owner = self.sessions.queue.owner
+        original = self.store._connection
+        instructions = [0]
+
+        def tick():
+            instructions[0] += 1
+
+        @contextmanager
+        def counted(*args, **kwargs):
+            with original(*args, **kwargs) as db:
+                db.set_progress_handler(tick, 1)
+                try:
+                    yield db
+                finally:
+                    db.set_progress_handler(None, 1)
+
+        def probe(total, state="queued", last_owner=None):
+            with original() as db:
+                db.execute("DELETE FROM browser_message_queue")
+                db.executemany("""INSERT INTO browser_message_queue (id, thread_id, message, state, owner, created_at)
+                    VALUES (?, ?, 'queued', ?, ?, ?)""", [
+                    (f"m{index}", thread_id, state if index == total - 1 else "queued",
+                     last_owner if index == total - 1 and last_owner else owner, index) for index in range(total)])
+            instructions[0] = 0
+            with patch.object(self.store, "_connection", counted):
+                reason = self.schedules._destination_busy(item, thread_id)
+            return reason, instructions[0]
+
+        from agent_coord.schedules import WAITING_QUEUED, WAITING_QUEUE_PAUSED
+        cases = (("queued", None, WAITING_QUEUED), ("paused", None, WAITING_QUEUE_PAUSED),
+                 ("queued", "retired-runtime", WAITING_QUEUE_PAUSED), ("queued", "~later-runtime", WAITING_QUEUE_PAUSED))
+        for state, last_owner, expected in cases:
+            with self.subTest(state=state, owner=last_owner):
+                short_reason, short = probe(100, state, last_owner)
+                long_reason, long = probe(10000, state, last_owner)
+                self.assertEqual((short_reason, long_reason), (expected, expected))
+                # Index seeks only: a hundredfold longer queue adds a few
+                # B-tree levels, not a visit per entry.
+                self.assertLess(long, short + 200, (short, long))
 
 class ScheduleHTTPTests(unittest.TestCase):
     def setUp(self):

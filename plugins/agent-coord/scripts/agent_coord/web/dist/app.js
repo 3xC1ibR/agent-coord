@@ -4783,6 +4783,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
   const TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
   const EXTENSIONS = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
   const isImageURL = (url) => typeof url === "string" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url);
+  const isImageReference = (url) => typeof url === "string" && /^\/api\/browser\/conversations\/[^/?#]+\/turns\/[^/?#]+\/images\/[0-9a-f]{64}$/.test(url);
   class ChatImageAttachments2 {
     constructor({ document: document2, getThread, canAttach, onChange, onError, readFile }) {
       Object.assign(this, { document: document2, getThread, canAttach, onChange, onError });
@@ -4934,7 +4935,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       });
     }
     static appendPreviews(document2, parent, images) {
-      const valid = images.filter((image) => isImageURL(image.url));
+      const valid = images.filter((image) => isImageURL(image.url) || isImageReference(image.url));
       if (!valid.length) return;
       const gallery = document2.createElement("div");
       gallery.className = "message-images";
@@ -4943,12 +4944,14 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         image.src = item.url;
         image.alt = item.name || "Attached image " + (index + 1);
         image.loading = "lazy";
+        image.decoding = "async";
         gallery.append(image);
       }
       parent.append(gallery);
     }
   }
   ChatImageAttachments2.isImageURL = isImageURL;
+  ChatImageAttachments2.isImageReference = isImageReference;
   globalThis.ChatImageAttachments = ChatImageAttachments2;
   if (typeof module !== "undefined") module.exports = ChatImageAttachments2;
 })();
@@ -10153,17 +10156,32 @@ else globalThis.PermissionMenu = PermissionMenu;
     }
     return date.getTime() / 1e3;
   }
+  const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const DAY_ABBREVIATIONS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  function daysLabel(days) {
+    const indexes = DAYS.map((day, index) => days.includes(day) ? index : -1).filter((index) => index >= 0);
+    const contiguous = indexes.length > 2 && indexes.every((day, position) => !position || day === indexes[position - 1] + 1);
+    return contiguous ? `${DAY_ABBREVIATIONS[indexes[0]]}–${DAY_ABBREVIATIONS[indexes.at(-1)]}` : indexes.map((index) => DAY_ABBREVIATIONS[index]).join(", ");
+  }
+  const DEFAULT_STARTING_DEADLINE_SECONDS = 12 * 3600;
+  function durationLabel(seconds) {
+    const [value, unit] = seconds % 3600 === 0 ? [seconds / 3600, "hour"] : seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
+    return `${value} ${unit}${value === 1 ? "" : "s"}`;
+  }
   function repeatLabel(recurrence) {
     if (!recurrence) return "";
-    if (recurrence.frequency === "interval") return `Every ${recurrence.minutes} ${recurrence.minutes === 1 ? "minute" : "minutes"}`;
-    return { daily: "Daily", weekdays: "Weekdays", weekly: "Weekly", monthly: "Monthly" }[recurrence.frequency] || "";
+    const base2 = recurrence.frequency === "interval" ? `Every ${recurrence.minutes} ${recurrence.minutes === 1 ? "minute" : "minutes"}` : { daily: "Daily", weekdays: "Weekdays", weekly: "Weekly", monthly: "Monthly" }[recurrence.frequency] || "";
+    const parts = [base2];
+    if (recurrence.days_of_week) parts.push(daysLabel(recurrence.days_of_week));
+    if (recurrence.active_hours) parts.push(`${recurrence.active_hours.start}–${recurrence.active_hours.end}`);
+    return parts.filter(Boolean).join(" · ");
   }
   function upcomingPrompts(items, { threadId, matches = () => true } = {}) {
     return items.filter((item) => ["scheduled", "waiting", "starting"].includes(item.state) && (!threadId || item.target_thread_id === threadId) && matches(item)).sort((a, b) => a.run_at - b.run_at || a.id.localeCompare(b.id));
   }
   class ScheduledPromptsUI2 {
-    constructor({ document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true }) {
-      Object.assign(this, { document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence });
+    constructor({ document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true, supportsWindows = true }) {
+      Object.assign(this, { document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence, supportsWindows });
       this.$ = (id) => document2.getElementById(id);
       this.catalogs = /* @__PURE__ */ new Map();
       this.items = [];
@@ -10196,6 +10214,9 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("schedule-time").oninput = () => this.previewTime();
       this.$("schedule-repeat").onchange = () => this.repeatChanged();
       this.$("schedule-interval").oninput = () => this.previewTime();
+      for (const id of [...DAYS.map((day) => "schedule-day-" + day), "schedule-hours-start", "schedule-hours-end"]) {
+        this.$(id).oninput = () => this.previewTime();
+      }
       this.$("schedule-form").onsubmit = (event) => {
         event.preventDefault();
         return this.save();
@@ -10243,6 +10264,10 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.$("schedule-repeat").value = item?.recurrence?.frequency || "none";
         this.$("schedule-repeat").disabled = !this.supportsRecurrence;
         this.$("schedule-interval").value = item?.recurrence?.minutes || 60;
+        const days = item?.recurrence?.days_of_week || DAYS;
+        for (const day of DAYS) this.$("schedule-day-" + day).checked = days.includes(day);
+        this.$("schedule-hours-start").value = item?.recurrence?.active_hours?.start || "";
+        this.$("schedule-hours-end").value = item?.recurrence?.active_hours?.end || "";
         this.repeatChanged();
         this.$("schedule-save").disabled = true;
         this.$("schedule-model").replaceChildren();
@@ -10307,12 +10332,23 @@ else globalThis.PermissionMenu = PermissionMenu;
       const frequency = this.$("schedule-repeat").value;
       if (frequency === "none") return null;
       if (!this.supportsRecurrence) throw new Error("Recurring jobs will be available after the runtime update completes.");
+      const result = { frequency };
       if (frequency === "interval") {
         const minutes = Number(this.$("schedule-interval").value);
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > 525600) throw new Error("Choose a repeat interval from 1 to 525600 whole minutes.");
-        return { frequency, minutes };
+        result.minutes = minutes;
       }
-      return { frequency };
+      if (!this.supportsWindows || !["interval", "daily"].includes(frequency)) return result;
+      const days = DAYS.filter((day) => this.$("schedule-day-" + day).checked);
+      if (!days.length) throw new Error("Choose at least one day.");
+      if (days.length < DAYS.length) result.days_of_week = days;
+      if (frequency === "interval") {
+        const start = this.$("schedule-hours-start").value, end = this.$("schedule-hours-end").value;
+        if (Boolean(start) !== Boolean(end)) throw new Error("Choose both active-hours times, or clear both to run all day.");
+        if (start && start === end) throw new Error("Choose different active-hours start and end times, or clear both to run all day.");
+        if (start) result.active_hours = { start, end };
+      }
+      return result;
     }
     repeatChanged() {
       const interval = this.$("schedule-repeat").value === "interval";
@@ -10320,7 +10356,13 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("schedule-interval-field").hidden = !interval;
       this.$("schedule-interval").disabled = !interval;
       this.$("schedule-interval").required = interval;
-      this.$("schedule-availability").textContent = this.$("schedule-repeat").value === "none" ? "Keep your Mac awake and Ribbon Field running. Missed prompts wait for you to choose Run now." : "Keep your Mac awake and Ribbon Field running. Missed runs are skipped. Each run waits for the previous run to finish.";
+      const windowed = this.supportsWindows && ["interval", "daily"].includes(this.$("schedule-repeat").value);
+      this.$("schedule-days").hidden = !windowed;
+      this.$("schedule-hours").hidden = !(windowed && interval);
+      for (const id of ["schedule-hours-start", "schedule-hours-end"]) this.$(id).disabled = !(windowed && interval);
+      const once = this.$("schedule-repeat").value === "none";
+      const late = durationLabel(this.editing?.starting_deadline_seconds ?? DEFAULT_STARTING_DEADLINE_SECONDS);
+      this.$("schedule-availability").textContent = !this.supportsWindows ? once ? "Keep your Mac awake and Ribbon Field running. Missed prompts wait for you to choose Run now." : "Keep your Mac awake and Ribbon Field running. Missed runs are skipped. Each run waits for the previous run to finish." : once ? `Ribbon Field must be running. A prompt delayed by sleep or a busy thread still starts up to ${late} late; after that it waits for you to choose Run now.` : `Ribbon Field must be running. A delayed run starts once, up to ${late} late and within its days and hours; later runs are skipped. Each run waits for the previous run to finish.`;
       if (!this.supportsRecurrence) this.$("schedule-availability").textContent += " Recurring jobs will be available after the runtime update completes.";
       this.previewTime();
     }
@@ -10469,6 +10511,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.node("p", item.target_thread_id ? "Existing thread · " + (this.getThread?.(item.target_thread_id)?.title || "Uses its settings at delivery") : `New thread · ${item.settings.model} · ${item.settings.effort || "Model default"} · ${item.settings.yolo ? "Full access" : "Workspace access"}`, "muted"),
         this.node("p", item.cwd, "muted")
       );
+      if (item.state === "waiting" && item.waiting_reason) card.append(this.node("p", item.waiting_reason, "muted"));
       if (item.error) card.append(this.node("p", item.error, "schedule-error"));
       if (item.last_run) {
         const last = item.last_run;
@@ -10530,7 +10573,7 @@ else globalThis.PermissionMenu = PermissionMenu;
     }
   }
   globalThis.ScheduledPromptsUI = ScheduledPromptsUI2;
-  if (typeof module !== "undefined") module.exports = { ScheduledPromptsUI: ScheduledPromptsUI2, localInput, scheduledTime, upcomingPrompts, repeatLabel };
+  if (typeof module !== "undefined") module.exports = { ScheduledPromptsUI: ScheduledPromptsUI2, localInput, scheduledTime, upcomingPrompts, repeatLabel, daysLabel, durationLabel };
 })();
 (function(root) {
   "use strict";
@@ -15851,7 +15894,7 @@ globalThis.agentCoordEventsConnected = false;
 const state = { config: null, sessions: [], organization: { repositories: [], projects: [] }, selected: null, detail: null, drafts: /* @__PURE__ */ new Map(), closing: /* @__PURE__ */ new Set(), pinning: /* @__PURE__ */ new Set(), updatingThreads: /* @__PURE__ */ new Set(), groupExpansion: /* @__PURE__ */ new Map(), phaseScroll: /* @__PURE__ */ new Map(), commandFeedback: /* @__PURE__ */ new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: "" };
 const persistentConversationCache = (() => {
   const DRAFT_KEY = "agent-coord.drafts.v1";
-  const DB_NAME = "agent-coord-conversations", STORE = "snapshots";
+  const DB_NAME = "agent-coord-conversation-snapshots", STORE = "snapshots";
   let dbPromise = null;
   function readSavedDrafts() {
     try {
@@ -15976,12 +16019,24 @@ function showError(error) {
 }
 $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 async function api(path, body, requestOptions = {}) {
+  const responseText = async (response, progress2) => {
+    if (!progress2 || !response.body?.getReader) return response.text();
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let text = "";
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      progress2();
+      text += decoder.decode(value, { stream: true });
+    }
+  };
   const submission = body !== void 0 && /^sessions\/([^/]+)\/(messages|queue)$/.exec(path);
   if (submission && !body.action) state.activity?.submission(decodeURIComponent(submission[1]), body);
   const viewMutation = body !== void 0 && (path === "views" || path.startsWith("views/"));
   if (viewMutation) ++listRequest;
-  const { entity, ...fetchOptions } = requestOptions;
+  const { entity, progress, ...fetchOptions } = requestOptions;
   const options = { cache: "no-store", ...fetchOptions };
+  if (body === void 0) options.headers = { ...options.headers, "X-Agent-Coord-Image-References": "1" };
   if (submission && !body.action) options.priority = "high";
   if (entity?.tag && (entity.value || entity.text)) options.headers = { ...options.headers, "If-None-Match": entity.tag };
   if (body !== void 0) Object.assign(options, { method: "POST", headers: { ...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token }, body: JSON.stringify(body) });
@@ -16007,6 +16062,8 @@ async function api(path, body, requestOptions = {}) {
       if (path === "activity/events" && state.config?.interactionContinuity && !options.keepalive && globalThis.navigator?.locks) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
+      noteRuntimeClock(response);
+      progress?.();
       if (response.status === 401 && location.protocol === "https:") location.reload();
       if (response.status === 304 && entity?.text) {
         const result2 = annotate(JSON.parse(entity.text), response, entity.metadata), metadata = responseMetadata(result2);
@@ -16016,8 +16073,8 @@ async function api(path, body, requestOptions = {}) {
       if (response.status === 304 && entity?.value) return entity.value;
       let result, text;
       try {
-        if (entity && "text" in entity) result = JSON.parse(text = await response.text());
-        else result = await response.json();
+        if (entity && "text" in entity) result = JSON.parse(text = await responseText(response, progress));
+        else result = progress ? JSON.parse(await responseText(response, progress)) : await response.json();
       } catch (error) {
         unreadable = true;
         console.warn("Unreadable API response", {
@@ -16045,6 +16102,13 @@ async function api(path, body, requestOptions = {}) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
+}
+const RUNTIME_CLOCK_RESOLUTION_SECONDS = 2;
+function noteRuntimeClock(response, now = Date.now() / 1e3) {
+  const runtime = Date.parse(response?.headers?.get?.("Date")) / 1e3;
+  if (!Number.isFinite(runtime)) return;
+  const offset = now - runtime;
+  state.runtimeClockOffset = Math.abs(offset) > RUNTIME_CLOCK_RESOLUTION_SECONDS ? offset : 0;
 }
 async function openMentionFile(ref) {
   const result = await api("files/preview", { root: ref.root, path: ref.path });
@@ -17152,6 +17216,10 @@ function sameConversation(first, second) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" + (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" + (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+      if (item.type === "userMessage") {
+        for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
+          parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
+      }
     }
     return parts;
   };
@@ -17323,10 +17391,16 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     const revision = entry.revision;
     const streamedItems = entry.streamedItems = /* @__PURE__ */ new Map();
     entry.streamedUsage = false;
+    entry.streamedWait = null;
     const attentionRevision = state.attentionMutations?.get(id)?.revision || 0;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15e3);
-    const options = { signal: controller.signal, priority: background ? "low" : "auto" };
+    let timeout = setTimeout(() => controller.abort(), 15e3);
+    const limit = setTimeout(() => controller.abort(), 12e4);
+    const progress = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), 15e3);
+    };
+    const options = { signal: controller.signal, priority: background ? "low" : "auto", progress };
     if (state.searchTarget?.thread === id || state.messageTarget?.thread === id) entry.completeHistory = entry.allTurns = true;
     const sessionOptions = entry.completeHistory ? options : { ...options, headers: { "X-Agent-Coord-History-View": "recent" } };
     let work, detail, unmodified = false;
@@ -17386,6 +17460,7 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
       throw error;
     } finally {
       clearTimeout(timeout);
+      clearTimeout(limit);
     }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
@@ -17415,6 +17490,11 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     }
     if (entry.streamedUsage && entry.detail?.work_thread) {
       detail.work_thread.usage = entry.detail.work_thread.usage;
+      overlaid = true;
+    }
+    const streamedWait = entry.streamedWait, responseWait = detail.work_thread?.execution;
+    if (streamedWait && detail.work_thread && (!responseWait?.turn_wait_turn_id || [responseWait.turn_wait_turn_id, detail.activeTurn].includes(streamedWait.turn_wait_turn_id))) {
+      detail.work_thread.execution = { ...responseWait, ...streamedWait };
       overlaid = true;
     }
     const recovering = !!entry.refreshError;
@@ -17926,7 +18006,14 @@ function renderCloseWhenDone() {
   button.disabled = !detail || state.detailRefreshing || state.closing.has(state.selected) || state.closeWhenDoneSaving?.has(state.selected) || request?.status === "closing" || pending && !armed || !armed && !detail.running;
   button.title = kept ? "Thread kept open: " + (request.error || "Automatic closure was cancelled.") : armed ? "Close after successful completion. Click to cancel. New input cancels automatic closure." : detail?.running ? "Close after successful completion; keep open for blockers, approvals, or required review." : "Start a task, then enable automatic closure after successful completion.";
 }
-function renderTurnElapsed(now = Date.now() / 1e3) {
+function timestampSeconds(value) {
+  return typeof value === "number" ? value > 1e12 ? value / 1e3 : value : Date.parse(value) / 1e3;
+}
+function elapsedDuration(seconds) {
+  return seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
+}
+const TURN_ELAPSED_SKEW_SECONDS = 5;
+function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset || 0)) {
   const element = $("turn-elapsed"), detail = state.detail, work = detail?.work_thread;
   const running = work?.browser_session ? detail.running : ["running", "needs input"].includes(work?.status);
   const turns = detail?.thread?.turns || [];
@@ -17934,16 +18021,25 @@ function renderTurnElapsed(now = Date.now() / 1e3) {
   const terminal = ["completed", "failed", "interrupted"].includes(turn?.status);
   const currentId = detail?.activeTurn || turn?.id;
   const value = work?.browser_session ? turn?.startedAt ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null) : work?.turn_started_at;
-  const started = typeof value === "number" ? value > 1e12 ? value / 1e3 : value : Date.parse(value) / 1e3;
-  const visible = !!state.selected && running && !terminal && Number.isFinite(started);
+  const started = timestampSeconds(value);
+  const waiting = !!detail?.requests?.length || work?.status === "needs input";
+  const visible = !!state.selected && running && !terminal && !waiting && Number.isFinite(started);
   element.hidden = !visible;
   if (!visible) {
     element.textContent = "";
     return;
   }
-  const seconds = Math.max(0, Math.floor(now - started));
-  const duration = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
-  element.textContent = (detail.requests?.length || work.status === "needs input" ? "Elapsed · " : "Working · ") + duration;
+  const wait = work.browser_session && currentId && work.execution?.turn_wait_turn_id === currentId ? work.execution : null;
+  const waited = Math.max(0, Number(wait?.turn_wait_seconds) || 0);
+  const openSince = wait?.turn_waiting_since == null ? NaN : timestampSeconds(wait.turn_waiting_since);
+  const end = Number.isFinite(openSince) ? Math.min(now, openSince) : now;
+  let seconds = Math.max(0, Math.floor(end - started - waited));
+  const timerKey = (work.browser_session ? currentId : work.turn_id) || null, shown = state.turnElapsedShown;
+  if (timerKey && shown?.key === timerKey && seconds < shown.seconds && shown.seconds - seconds <= TURN_ELAPSED_SKEW_SECONDS) seconds = shown.seconds;
+  state.turnElapsedShown = { key: timerKey, seconds };
+  element.textContent = "Working · " + elapsedDuration(seconds);
+  const excluded = Math.floor(waited);
+  element.title = !work.browser_session ? "Time since the current turn started, including time waiting for input" : "Active working time in the current turn, excluding time waiting for your input" + (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
 }
 function renderQueuedMessages() {
   const area = $("queued-messages"), id = state.selected;
@@ -17987,7 +18083,7 @@ function threadMoveUnavailable(thread) {
   return "";
 }
 function itemText(item) {
-  if (item.type === "userMessage") return (item.content || []).map((c) => c.text || (c.type === "localImage" || c.type === "image" && !ChatImageAttachments.isImageURL(c.url) ? "[Image]" : "")).filter(Boolean).join("\n");
+  if (item.type === "userMessage") return (item.content || []).map((c) => c.text || (c.type === "localImage" || c.type === "image" && !ChatImageAttachments.isImageURL(c.url) && !ChatImageAttachments.isImageReference(c.url) ? "[Image]" : "")).filter(Boolean).join("\n");
   if (item.type === "agentMessage") return item.text || "";
   if (item.type === "reasoning") return (item.summary || item.content || []).map((x) => typeof x === "string" ? x : x.text || "").join("\n");
   if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
@@ -18979,6 +19075,22 @@ function applyEvent(event) {
     }
     return;
   }
+  if (event.method === "turn/wait/updated") {
+    const fields = {
+      turn_wait_turn_id: event.params.turnId,
+      turn_wait_seconds: event.params.turnWaitSeconds,
+      turn_waiting_since: event.params.turnWaitingSince
+    };
+    if (cached) cached.streamedWait = fields;
+    const displayedTurn = (detail) => detail?.activeTurn || detail?.thread?.turns?.at(-1)?.id || detail?.work_thread?.turn_id;
+    const current = state.detail?.work_thread?.thread_id === event.params.threadId ? state.detail : null;
+    for (const detail of /* @__PURE__ */ new Set([cached?.detail, current])) {
+      if (detail?.work_thread && displayedTurn(detail) === event.params.turnId)
+        detail.work_thread.execution = { ...detail.work_thread.execution, ...fields };
+    }
+    if (current) renderTurnElapsed();
+    return;
+  }
   if (event.method === "thread/usage/updated") {
     if (cached) cached.streamedUsage = true;
     if (cached?.detail?.work_thread) cached.detail.work_thread.usage = event.params.usage;
@@ -19119,7 +19231,7 @@ function connect() {
     } catch {
     }
   }
-  const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0) + "&completion_after=" + state.config.completionCursor);
+  const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0) + "&completion_after=" + state.config.completionCursor + "&images=references");
   if (state.updateSubmissions) {
     const changed = (event) => {
       let watchKeys;
@@ -21234,6 +21346,7 @@ async function boot() {
     openThread: select,
     onError: showError,
     supportsRecurrence: state.config.recurringSchedules === true,
+    supportsWindows: state.config.scheduleWindows === true,
     onChange: () => renderList(),
     getThread: (id) => state.sessions.find((thread) => thread.thread_id === id) || (state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : null),
     getDraft: () => {

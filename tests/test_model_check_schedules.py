@@ -13,11 +13,11 @@ import subprocess
 import sys
 import unittest
 
-from agent_coord.message_delivery import SCHEDULED_PROMPT_LABEL, label_automatic_prompt
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agent_coord.message_delivery import SCHEDULED_PROMPT_LABEL, label_automatic_prompt
 from agent_coord.provider_transport import ProviderCommandRejected
 import test_schedules
 

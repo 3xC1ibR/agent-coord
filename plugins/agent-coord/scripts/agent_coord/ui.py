@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -300,6 +301,54 @@ def _validate_loopback(host: str) -> None:
         raise CoordinationError("Ribbon Field UI only binds to loopback addresses.")
 
 
+# Remote devices reach the runtime over Tailscale, often through a relay or a
+# cellular link. JSON compresses about fourfold; loopback reads skip the work.
+_COMPRESSIBLE_BYTES = 16 * 1024
+
+
+def accepts_gzip(header: str) -> bool:
+    """Whether Accept-Encoding permits gzip; an explicit gzip entry overrides a wildcard."""
+    qualities = {}
+    for entry in (header or "").split(","):
+        name, _, parameters = entry.strip().partition(";")
+        name = name.strip().lower()
+        if name not in {"gzip", "*"}:
+            continue
+        quality = 1.0
+        parameter = parameters.strip().lower().replace(" ", "")
+        if parameter.startswith("q="):
+            try:
+                quality = float(parameter[2:])
+            except ValueError:
+                quality = 0.0
+        qualities[name] = quality
+    return qualities.get("gzip", qualities.get("*", 0.0)) > 0
+
+
+def gzip_entity_tag(tag: str) -> str:
+    """The strong validator of a representation's gzip coding (RFC 9110 section 8.8.3.3)."""
+    return tag[:-1] + '-gzip"' if tag.endswith('"') else tag + "-gzip"
+
+
+_ENTITY_TAG = re.compile(r'\s*(?:W/)?("[\x21\x23-\x7e\x80-\xff]*")\s*(?:,|$)')
+
+
+def entity_tag_matches(header: str | None, tag: str) -> bool:
+    """Weakly compare If-None-Match with one selected representation's validator (RFC 9110 section 13.1.2)."""
+    header = (header or "").strip()
+    if header == "*":
+        return True
+    position = 0
+    while position < len(header):
+        match = _ENTITY_TAG.match(header, position)
+        if match is None:
+            return False
+        if match.group(1) == tag:
+            return True
+        position = match.end()
+    return False
+
+
 def browser_content_policy(path, status, content_type, origin, authorized):
     parsed = urlparse(path)
     query = parse_qs(parsed.query)
@@ -489,6 +538,8 @@ def _handler(
                 operation = "thread_detail"
             elif method == "GET" and path.startswith("/api/browser/conversations/") and path.endswith("/open"):
                 operation = "conversation_open"
+            elif method == "GET" and path.startswith("/api/browser/conversations/") and "/images/" in path:
+                operation = "conversation_image"
             elif method == "GET" and path.startswith("/api/browser/sessions/"):
                 operation = "conversation_read"
             self._metric_operation = operation
@@ -526,12 +577,24 @@ def _handler(
                 processing_ms = (time.monotonic() - self._metric_started) * 1000
                 store._writer.record_request(operation, processing_ms, int(status))
                 self._metric_operation = None
+            negotiable = (content_type.startswith("application/json") and getattr(self, "headers", None) is not None
+                          and self._remote_request())
+            # A 304 carries the validator its route already selected.
+            encoded = status != HTTPStatus.NOT_MODIFIED and self._gzip_selected(content_type, len(body))
+            if encoded:
+                body = gzip.compress(body, compresslevel=5, mtime=0)
+                entity_tag = entity_tag and gzip_entity_tag(entity_tag)
             try:
                 self.send_response(status.value)
                 if operation == "send_acceptance":
                     self.send_header("Server-Timing", f"submission;dur={processing_ms:.3f}")
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
+                if status != HTTPStatus.NOT_MODIFIED:
+                    self.send_header("Content-Length", str(len(body)))
+                if encoded:
+                    self.send_header("Content-Encoding", "gzip")
+                if negotiable:
+                    self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Cache-Control", cache_control)
                 if entity_tag:
                     self.send_header("ETag", entity_tag)
@@ -737,7 +800,7 @@ def _handler(
                 b'{"error":"not found"}',
             )
 
-        def _stream_events(self, sequence, completion_sequence):
+        def _stream_events(self, sequence, completion_sequence, image_references=False):
             with store.reading():
                 message_sequence = message_cursor(store)
                 send_sequence, _ = message_sends(store)
@@ -781,15 +844,43 @@ def _handler(
                         batch["events"].extend(changes)
                         batch["snoozes"] = snap["snoozes"]
                         batch["approvals"] = snap["approvals"]
-                    self._event_batch(batch)
+                    self._event_batch(batch, image_references)
             finally:
                 broadcaster.unsubscribe()
 
-        def _event_batch(self, batch: dict) -> None:
+        def _event_batch(self, batch: dict, image_references: bool = False) -> None:
+            if image_references:
+                from .conversation_images import externalize_event
+                batch["events"] = [externalize_event(event) for event in batch["events"]]
             cursor = f"{batch['seq']}:{batch['completionSeq']}"
             batch["serverSentAt"] = time.time() * 1000
             self.wfile.write(f"id: {cursor}\ndata: {json.dumps(batch)}\n\n".encode())
             self.wfile.flush()
+
+        def _gzip_selected(self, content_type: str, length: int) -> bool:
+            return (length >= _COMPRESSIBLE_BYTES and content_type.startswith("application/json")
+                    and getattr(self, "headers", None) is not None and self._remote_request()
+                    and accepts_gzip(self.headers.get("Accept-Encoding", "")))
+
+        def _selected_entity_tag(self, tag: str, length: int) -> str:
+            """The validator of the JSON coding this request would receive."""
+            return gzip_entity_tag(tag) if self._gzip_selected("application/json", length) else tag
+
+        def _conversation_images(self, payload: dict, thread_id: str) -> dict:
+            """Address attached images by route for clients that render image references.
+
+            Earlier clients render only inline data URLs, so they keep receiving them.
+            """
+            if self.headers.get("X-Agent-Coord-Image-References") != "1":
+                return payload
+            # A provider-backed history without a local transcript cannot serve
+            # an older turn's image on demand, so it stays inline.
+            if not (store.transcripts.has_thread(thread_id) or store.threads.is_browser_session(thread_id)):
+                return payload
+            from .conversation_images import externalize_detail, externalize_turn
+            if "turn" in payload and "thread" not in payload:
+                return {**payload, "turn": externalize_turn(payload["turn"], thread_id)}
+            return externalize_detail(payload, thread_id)
 
         def _json(self, status: HTTPStatus, payload: Any) -> None:
             self._send(status, "application/json; charset=utf-8", json.dumps(payload).encode())
@@ -845,6 +936,8 @@ def _handler(
                     event_cursor = browser_sessions.sequence
                 self._json(HTTPStatus.OK, {"token": csrf_token, "cwd": browser_sessions.cwd or os.getcwd(), "workspaceRoot": browser_sessions.cwd,
                                           "recurringSchedules": True,
+                                          # Recurrences accept days_of_week and active_hours.
+                                          "scheduleWindows": True,
                                           # The asks view checks this before offering kinds, notes, snooze and the log.
                                           "askKinds": True,
                                           # Records the user's reply to an open ask, for the mark every device shows.
@@ -973,8 +1066,9 @@ def _handler(
                     body, tag = browser_sessions.work_thread_inventory_response(archived=query.get("archived") == ["true"])
                 # A window that already holds this list skips the transfer and
                 # its own parse and render.
-                if self.headers.get("If-None-Match") == tag:
-                    self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=tag)
+                selected = self._selected_entity_tag(tag, len(body))
+                if entity_tag_matches(self.headers.get("If-None-Match"), selected):
+                    self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=selected)
                 else:
                     self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)
             elif route == "roles":
@@ -1034,6 +1128,37 @@ def _handler(
                     thread = browser_sessions.work_thread(thread_id)
                     thread["close_when_done"] = ThreadControl(store).status(thread_id)
                 self._json(HTTPStatus.OK, thread)
+            elif route.startswith("conversations/") and "/images/" in route:
+                # Conversation reads address attached images by digest; the
+                # bytes come from the same lossless turn, never a second copy.
+                from .conversation_images import resolve_image, valid_digest
+                parts = route.split("/")
+                if (len(parts) != 6 or parts[0] != "conversations" or parts[2] != "turns" or parts[4] != "images"
+                        or not unquote(parts[1]).strip() or not unquote(parts[3]).strip()):
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                    return
+                thread_id, turn_id, digest = unquote(parts[1]), unquote(parts[3]), parts[5]
+                if not valid_digest(digest):
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                    return
+
+                # A running turn may exist only in live provider state.
+                def read_conversation(identifier):
+                    with store.reading():
+                        return browser_sessions.open_conversation(identifier, recent=True)
+
+                with store.reading():
+                    found = resolve_image(thread_id, turn_id, digest, browser_sessions.read_turn_full, read_conversation)
+                tag = '"' + digest + '"'
+                # A remote device revalidates every reuse, so revoking its pairing
+                # also ends access to images it already holds.
+                policy = "private, no-cache" if self._remote_request() else "private, max-age=31536000, immutable"
+                if found is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "Image not found."})
+                elif entity_tag_matches(self.headers.get("If-None-Match"), tag):
+                    self._send(HTTPStatus.NOT_MODIFIED, found[0], b"", entity_tag=tag, cache_control=policy)
+                else:
+                    self._send(HTTPStatus.OK, found[0], found[1], entity_tag=tag, cache_control=policy)
             elif route.startswith("conversations/") and route.endswith("/open"):
                 parts = route.split("/")
                 if len(parts) != 3 or parts[0] != "conversations" or parts[2] != "open" or not unquote(parts[1]).strip():
@@ -1079,10 +1204,11 @@ def _handler(
                 # Focus, visibility and stream reconnects revalidate the open
                 # conversation. An unchanged one costs no transfer, parse or render.
                 from .inventory_projection import entity_tag
-                body = json.dumps(result).encode()
+                body = json.dumps(self._conversation_images(result, thread_id)).encode()
                 tag = entity_tag(body)
-                if self.headers.get("If-None-Match") == tag:
-                    self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=tag)
+                selected = self._selected_entity_tag(tag, len(body))
+                if entity_tag_matches(self.headers.get("If-None-Match"), selected):
+                    self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=selected)
                 else:
                     self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)
             elif route.startswith("sessions/") and route.endswith("/full") and "/turns/" in route:
@@ -1096,7 +1222,7 @@ def _handler(
                 if turn is None:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "Turn not found."})
                 else:
-                    self._json(HTTPStatus.OK, {"turn": turn})
+                    self._json(HTTPStatus.OK, self._conversation_images({"turn": turn}, thread_id))
             elif route.startswith("sessions/"):
                 # Opening a conversation asks for its recent view; upward pagination
                 # supplies before_seq and optional limit.
@@ -1134,7 +1260,7 @@ def _handler(
                         from .thread_control import ThreadControl
                         work = result["work_thread"]
                         work["close_when_done"] = ThreadControl(store).status(work["thread_id"])
-                self._json(HTTPStatus.OK, result)
+                self._json(HTTPStatus.OK, self._conversation_images(result, unquote(route[9:])))
             elif route == "events":
                 try:
                     cursor = (self.headers.get("Last-Event-ID") or query.get("after", ["0"])[0]).split(":")
@@ -1155,7 +1281,7 @@ def _handler(
                 try:
                     self.wfile.write(b"retry: 1500\n\n")
                     self.wfile.flush()
-                    self._stream_events(sequence, completion_sequence)
+                    self._stream_events(sequence, completion_sequence, query.get("images") == ["references"])
                 except sqlite3.OperationalError as exc:
                     if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
                         raise
