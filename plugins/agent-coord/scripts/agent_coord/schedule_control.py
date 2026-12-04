@@ -8,7 +8,7 @@ import uuid
 from .store import CoordinationError
 
 ACTIONS = {"create", "list", "read", "edit", "pause", "resume", "cancel", "run_now"}
-EDIT_FIELDS = {"message", "run_at", "timezone", "recurrence", "settings"}
+EDIT_FIELDS = {"message", "run_at", "timezone", "recurrence", "settings", "starting_deadline_seconds"}
 
 
 def validate_request(control, sender, payload):
@@ -103,7 +103,8 @@ def execute(worker, request, payload):
                      "authorized_schedule_id": payload.get("authorized_schedule_id"),
                      "yolo_authorized": payload.get("yolo_authorized", False)}
     if action == "create":
-        body = {key: payload[key] for key in ("message", "run_at", "timezone", "recurrence") if key in payload}
+        body = {key: payload[key] for key in ("message", "run_at", "timezone", "recurrence", "starting_deadline_seconds")
+                if key in payload}
         body["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "agent-coord:schedule:" + request["request_id"]))
         if payload["mode"] == "self":
             body["target_thread_id"] = sender
@@ -130,7 +131,8 @@ def execute(worker, request, payload):
             raise CoordinationError("Resuming or running another creator's yolo schedule requires yolo_authorized=true.")
     if action == "edit":
         item = schedules._describe(row)
-        body.update({key: item[key] for key in ("message", "run_at", "timezone", "recurrence", "mentions")})
+        body.update({key: item[key] for key in ("message", "run_at", "timezone", "recurrence", "mentions",
+                                                "starting_deadline_seconds")})
         if row["target_thread_id"]:
             body["target_thread_id"] = row["target_thread_id"]
             if "settings" in payload:

@@ -1,7 +1,7 @@
 "use strict";
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {ScheduledPromptsUI, localInput, scheduledTime, upcomingPrompts, repeatLabel} = require("../plugins/agent-coord/scripts/agent_coord/web/schedules.js");
+const {ScheduledPromptsUI, localInput, scheduledTime, upcomingPrompts, repeatLabel, daysLabel, durationLabel} = require("../plugins/agent-coord/scripts/agent_coord/web/schedules.js");
 
 class Element {
   constructor(tag = "input") { this.tag = tag; this.children = []; this.hidden = false; this.disabled = false; this.open = false; this.listeners = {}; this.dataset = {}; this.attributes = {}; }
@@ -447,4 +447,114 @@ test("hydrate seeds schedules without HTTP reads and live SSE suppresses backgro
   } finally {
     delete globalThis.agentCoordEventsConnected;
   }
+});
+
+const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+const ALL_DAYS = [...WEEKDAYS, "saturday", "sunday"];
+
+test("interval schedules save selected weekdays and active hours, and restore them for editing", async t => {
+  const c = setup(t); await c.ui.open();
+  c.$("schedule-repeat").value = "interval";
+  c.$("schedule-interval").value = "15";
+  c.ui.repeatChanged();
+  assert.equal(c.$("schedule-days").hidden, false);
+  assert.equal(c.$("schedule-hours").hidden, false);
+  assert.equal(c.$("schedule-hours-start").disabled, false);
+  for (const day of ["saturday", "sunday"]) c.$("schedule-day-" + day).checked = false;
+  c.$("schedule-hours-start").value = "08:00";
+  c.$("schedule-hours-end").value = "18:00";
+  c.ui.previewTime();
+  assert.match(c.$("schedule-preview").textContent, /Every 15 minutes · Mon–Fri · 08:00–18:00/);
+  await c.ui.save();
+  assert.deepEqual(c.calls.find(call => call.path === "schedules" && call.body).body.recurrence,
+    {frequency: "interval", minutes: 15, days_of_week: WEEKDAYS, active_hours: {start: "08:00", end: "18:00"}});
+  await c.ui.open(scheduled("window", {recurrence: {frequency: "interval", minutes: 30, days_of_week: ["friday"],
+    active_hours: {start: "22:00", end: "06:00"}}}));
+  assert.deepEqual(ALL_DAYS.filter(day => c.$("schedule-day-" + day).checked), ["friday"]);
+  assert.equal(c.$("schedule-hours-start").value, "22:00");
+  assert.equal(c.$("schedule-hours-end").value, "06:00");
+  await c.ui.open(scheduled("plain", {recurrence: {frequency: "interval", minutes: 30}}));
+  assert.deepEqual(ALL_DAYS.filter(day => c.$("schedule-day-" + day).checked), ALL_DAYS);
+  assert.equal(c.$("schedule-hours-start").value, "");
+});
+
+test("daily schedules offer days without hours; other frequencies offer neither", async t => {
+  const c = setup(t); await c.ui.open();
+  c.$("schedule-repeat").value = "daily"; c.ui.repeatChanged();
+  assert.equal(c.$("schedule-days").hidden, false);
+  assert.equal(c.$("schedule-hours").hidden, true);
+  c.$("schedule-day-tuesday").checked = false; c.$("schedule-day-thursday").checked = false;
+  c.$("schedule-hours-start").value = "08:00"; c.$("schedule-hours-end").value = "09:00";
+  assert.deepEqual(c.ui.recurrence(), {frequency: "daily", days_of_week: ["monday", "wednesday", "friday", "saturday", "sunday"]});
+  for (const frequency of ["weekdays", "weekly", "monthly", "none"]) {
+    c.$("schedule-repeat").value = frequency; c.ui.repeatChanged();
+    assert.equal(c.$("schedule-days").hidden, true, frequency);
+    assert.equal(c.$("schedule-hours").hidden, true, frequency);
+  }
+  assert.deepEqual(c.ui.recurrence(), null);
+  c.$("schedule-repeat").value = "weekly"; assert.deepEqual(c.ui.recurrence(), {frequency: "weekly"});
+});
+
+test("invalid days and active hours are reported inline without saving", async t => {
+  const c = setup(t); await c.ui.open();
+  c.$("schedule-repeat").value = "interval"; c.ui.repeatChanged();
+  for (const day of ALL_DAYS) c.$("schedule-day-" + day).checked = false;
+  await c.ui.save();
+  assert.match(c.$("schedule-error").textContent, /at least one day/);
+  c.$("schedule-day-monday").checked = true;
+  c.$("schedule-hours-start").value = "08:00";
+  await c.ui.save();
+  assert.match(c.$("schedule-error").textContent, /both active-hours times/);
+  c.$("schedule-hours-end").value = "08:00";
+  await c.ui.save();
+  assert.match(c.$("schedule-error").textContent, /different active-hours/);
+  assert.equal(c.calls.some(call => call.path === "schedules" && call.body), false);
+});
+
+test("an older runtime without window support hides the controls and saves plain recurrences", async t => {
+  const c = setup(t); c.ui.supportsWindows = false; await c.ui.open();
+  c.$("schedule-repeat").value = "interval"; c.$("schedule-interval").value = "15"; c.ui.repeatChanged();
+  assert.equal(c.$("schedule-days").hidden, true);
+  assert.equal(c.$("schedule-hours").hidden, true);
+  c.$("schedule-day-sunday").checked = false;
+  await c.ui.save();
+  assert.deepEqual(c.calls.find(call => call.path === "schedules" && call.body).body.recurrence, {frequency: "interval", minutes: 15});
+});
+
+test("repeat labels name selected days and hours", () => {
+  assert.equal(repeatLabel({frequency: "interval", minutes: 15, days_of_week: WEEKDAYS, active_hours: {start: "08:00", end: "18:00"}}),
+    "Every 15 minutes · Mon–Fri · 08:00–18:00");
+  assert.equal(repeatLabel({frequency: "daily", days_of_week: ["monday", "wednesday", "friday"]}), "Daily · Mon, Wed, Fri");
+  assert.equal(repeatLabel({frequency: "daily", days_of_week: ["saturday", "sunday"]}), "Daily · Sat, Sun");
+  assert.equal(daysLabel(["friday", "monday", "tuesday", "wednesday", "thursday"]), "Mon–Fri");
+  assert.equal(repeatLabel({frequency: "interval", minutes: 60, active_hours: {start: "22:00", end: "06:00"}}), "Every 60 minutes · 22:00–06:00");
+});
+
+test("waiting cards explain what holds the prompt; other states do not show a stale reason", t => {
+  const c = setup(t);
+  const reason = "A queued message in this conversation is paused for review. Resume or cancel it in the conversation to send this prompt.";
+  assert.match(textContent(c.ui.card(scheduled("held", {state: "waiting", target_thread_id: "thread", waiting_reason: reason}))), /paused for review/);
+  assert.doesNotMatch(textContent(c.ui.card(scheduled("done", {state: "completed", waiting_reason: reason}))), /paused for review/);
+});
+
+test("availability text describes the starting deadline instead of a one-minute allowance", async t => {
+  const c = setup(t); await c.ui.open();
+  c.$("schedule-repeat").value = "none"; c.ui.repeatChanged();
+  assert.match(c.$("schedule-availability").textContent, /up to 12 hours late/);
+  c.$("schedule-repeat").value = "interval"; c.ui.repeatChanged();
+  assert.match(c.$("schedule-availability").textContent, /within its days and hours/);
+});
+
+test("availability text uses the saved starting deadline and the older backend's policy", async t => {
+  const c = setup(t);
+  await c.ui.open(scheduled("short", {starting_deadline_seconds: 900}));
+  c.$("schedule-repeat").value = "none"; c.ui.repeatChanged();
+  assert.match(c.$("schedule-availability").textContent, /up to 15 minutes late/);
+  await c.ui.open(scheduled("default", {starting_deadline_seconds: null}));
+  assert.match(c.$("schedule-availability").textContent, /up to 12 hours late/);
+  c.ui.supportsWindows = false; c.ui.repeatChanged();
+  assert.match(c.$("schedule-availability").textContent, /Missed prompts wait for you to choose Run now/);
+  assert.equal(durationLabel(3600), "1 hour");
+  assert.equal(durationLabel(90), "90 seconds");
+  assert.equal(durationLabel(120), "2 minutes");
 });

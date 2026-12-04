@@ -936,6 +936,8 @@ def _handler(
                     event_cursor = browser_sessions.sequence
                 self._json(HTTPStatus.OK, {"token": csrf_token, "cwd": browser_sessions.cwd or os.getcwd(), "workspaceRoot": browser_sessions.cwd,
                                           "recurringSchedules": True,
+                                          # Recurrences accept days_of_week and active_hours.
+                                          "scheduleWindows": True,
                                           # The asks view checks this before offering kinds, notes, snooze and the log.
                                           "askKinds": True,
                                           # Records the user's reply to an open ask, for the mark every device shows.

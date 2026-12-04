@@ -4954,6 +4954,7 @@ async function boot() {
   state.activity = globalThis.ActivityCollector?.bind({window, document, state, api});
   state.schedules = new ScheduledPromptsUI({document, api, openThread: select, onError: showError,
     supportsRecurrence: state.config.recurringSchedules === true,
+    supportsWindows: state.config.scheduleWindows === true,
     onChange: () => renderList(),
     getThread: id => state.sessions.find(thread => thread.thread_id === id) ||
       (state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : null),

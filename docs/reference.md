@@ -795,7 +795,11 @@ Choose **Schedule…** beside Send to save a one-time text prompt. In an existin
 conversation, it sends your exact message back into that thread, preserving its
 history and using its workspace, model, reasoning, and permissions at delivery.
 A busy thread shows **Waiting for thread** until its current turn and queued
-messages finish; waiting schedules can still be edited or cancelled. A closed
+messages finish; the card states what holds it (a running turn, queued
+messages, a queued message paused for review, or another scheduled prompt).
+A queued message paused for review holds scheduled prompts in that
+conversation until you resume or cancel it, so automated input never overtakes
+your held message. Waiting schedules can still be edited or cancelled. A closed
 or unavailable destination fails visibly instead of creating another thread.
 
 Agents can use the `schedule_prompt` Agent Coord MCP tool when the user asks
@@ -814,16 +818,24 @@ no-approval settings as session YOLO mode; workspace access can pause for approv
 Saving a schedule does not start a model turn. Attachments are not supported.
 
 **Repeat** supports an interval in whole minutes, daily, weekdays, weekly, and
-monthly jobs. The selected date and time is the first run; calendar recurrences
+monthly jobs. Interval and daily jobs can run on selected **Days**; interval
+jobs can also run only during **Active from**–**Until** local hours. The window
+is half-open (08:00–18:00 includes 08:00 and excludes 18:00), uses the
+schedule's time zone across daylight-saving changes, and crosses midnight when
+the end is earlier than the start; such an overnight window belongs to the day
+on which it opens. A 15-minute job limited to Monday–Friday 08:00–18:00 runs
+from 08:00 to 17:45 and goes directly from Friday 17:45 to Monday 08:00. The
+first run must fall inside the selected days and hours. The selected date and time is the first run; calendar recurrences
 keep that local time in the displayed time zone, including after daylight-saving
 changes. Nonexistent spring-transition times are skipped, repeated fall times
 run once, and monthly runs use the last day in shorter months. Interval schedules
-use elapsed minutes. Each recurrence uses the same destination: an existing
+use elapsed minutes from the first run and skip occurrences outside the
+selected days and hours. Each recurrence uses the same destination: an existing
 thread retains its conversation, while a new-thread schedule creates a fresh
 thread each time. Multiple independent schedules can be saved.
 
-Recurring jobs never overlap their own previous run. Slow runs skip elapsed
-occurrences and continue at the next future time. **Pause** and **Cancel** stop
+Recurring jobs never overlap their own previous run. Slow or delayed runs skip
+elapsed occurrences and continue at the next future time. **Pause** and **Cancel** stop
 future deliveries while allowing a run already starting or running to finish.
 **Resume** continues at the next future occurrence without replaying downtime.
 Edit a paused job to adjust its prompt, schedule, or settings while keeping it
@@ -835,16 +847,28 @@ Open **Scheduled prompts** in the sidebar to edit or cancel a pending run and
 open its result thread. For new-thread schedules, the saved model and reasoning
 are checked again at launch; an unavailable setting fails visibly instead of
 choosing a substitute.
-The Mac must remain awake and Ribbon Field must remain running. Future schedules
-survive restarts. A time already past when the backend starts, or over one minute
-late during operation, becomes **Missed** and waits for **Run now** or rescheduling.
-Recurring jobs record missed runs and advance to the next future occurrence
-without a burst of catch-up work. The one-minute allowance covers ordinary dispatch delays, not a promise to wake
-the computer. Closing the browser tab does not stop the backend scheduler.
+Ribbon Field must be running for a prompt to start; it does not wake the Mac.
+Future schedules survive restarts. A prompt that has not been sent and is
+delayed by sleep, a backend update or restart, or a busy destination starts
+once when Ribbon Field can deliver it, up to its **starting deadline** after the
+scheduled time (12 hours by default). Recurring jobs also start a delayed run
+only within their selected days and active hours. Beyond either limit the run
+becomes **Missed** without being sent: a one-time prompt waits for **Run now**
+or rescheduling, and a recurring job records the missed run and advances to the
+next future occurrence. A delayed recurrence runs at most once, never as a
+burst of catch-up work. Agents can set `starting_deadline_seconds` (60 seconds
+to 7 days; `null` restores the default) when a prompt is only useful close to
+its time or remains useful for longer. Editing a schedule in the app preserves
+its deadline. When this version first opens an existing database, prompts
+already held for more than an hour become **Missed** instead of arriving
+unexpectedly; recurring jobs record that run and continue. The deadline is
+checked again immediately before the prompt is submitted, so a slow delivery
+cannot start after it or after the active hours end. Closing the browser tab does not stop the backend scheduler.
 
 Schedules persist in the coordination database. Atomic claims prevent concurrent
 runtimes from launching the same prompt; a retried save uses the same request ID.
-An interrupted dispatch is never automatically sent again. After a stopped
+The deadline applies only to prompts that provably have not been sent; an
+interrupted dispatch is never automatically sent again. After a stopped
 runtime's lease expires (up to two minutes after a crash), the worker reads the
 original turn's history and records its result when known; otherwise it shows
 **Needs review**, with a thread link when available. **Completed** means the
@@ -2413,8 +2437,14 @@ Read and mutations take `--schedule-id`; mutations require `--version` from a
 fresh list/read result. All commands accept `--request-id` and `--wait 0..30`.
 Creation requires `--mode self|new`, `--message`, `--run-at` (Unix seconds), and
 `--timezone`; new schedules require `--settings` JSON with cwd/client/model.
-Edit accepts partial message/time/timezone/recurrence/settings fields. Recurrence
-JSON `null` removes repetition. Run-now is available for missed prompts only.
+Edit accepts partial message/time/timezone/recurrence/settings fields and
+`--starting-deadline-seconds` (MCP `starting_deadline_seconds`, 60–604800;
+`null` restores the 12-hour default). Recurrence JSON `null` removes repetition.
+Recurrence JSON may add `days_of_week` (daily and interval) and `active_hours`
+(interval), for example
+`{"frequency":"interval","minutes":15,"days_of_week":["monday","tuesday","wednesday","thursday","friday"],"active_hours":{"start":"08:00","end":"18:00"}}`.
+List and read results include `start_deadline_at` and, while waiting,
+`waiting_reason`. Run-now is available for missed prompts only.
 
 Identity is inferred. The creating session may manage a schedule; a destination
 session may read it. Access to another creator's or UI-created schedule requires

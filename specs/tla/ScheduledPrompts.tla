@@ -107,9 +107,9 @@ Spend(field) == used' = [used EXCEPT ![field] = @ + 1]
 -----------------------------------------------------------------------------
 (* The scheduler thread: process_once, schedules.py:339-389.                *)
 
-\* schedules.py:359-381. A due row is claimed with its version. An existing
-\* conversation moves to "waiting"; an occurrence that passed while the
-\* application was unavailable moves to "missed" (line 370).
+\* schedules.py, process_once. A due row is claimed with its version. An
+\* existing conversation moves to "waiting"; an occurrence later than its
+\* starting deadline, or outside its recurrence window, moves to "missed".
 ClaimDue(s) ==
   /\ w.pc = "idle" /\ st[s] = "scheduled" /\ occ[s] < MaxOcc
   /\ \/ /\ st' = [st EXCEPT ![s] = "waiting"]
@@ -136,8 +136,23 @@ Recover(s) ==
             /\ st' = [st EXCEPT ![s] = outcome]
             /\ runs' = Recorded(s, outcome)
             /\ w' = Stale(s)
-            /\ UNCHANGED own
+            \* _recover takes ownership, so the delayed original worker can
+            \* neither send nor record another outcome.
+            /\ own' = [own EXCEPT ![s] = epoch]
   /\ UNCHANGED <<rs, occ, tid, active, turnState, nextTurn, q, cur, epoch, lock, used,
+                 sends, delivered, uncertain>>
+
+\* _expire_waiting. A waiting row whose starting deadline passed, or whose
+\* recurrence window closed, becomes "missed". Only the owning runtime does
+\* this, outside a dispatch, so no send has been attempted for the occurrence.
+\* The bound MaxMissed covers deadlines as well as downtime.
+ExpireWaiting(s) ==
+  /\ w.pc = "idle" /\ st[s] = "waiting" /\ own[s] = epoch
+  /\ used.missed < MaxMissed
+  /\ st' = [st EXCEPT ![s] = "missed"]
+  /\ runs' = Recorded(s, "missed")
+  /\ Spend("missed")
+  /\ UNCHANGED <<rs, occ, own, tid, active, turnState, nextTurn, q, cur, epoch, w, lock,
                  sends, delivered, uncertain>>
 
 \* _advance_recurring, schedules.py:269-298. A finished occurrence of an
@@ -192,11 +207,25 @@ DispatchClaim ==
 \*   Busy: a turn became active after DispatchRead (BrowserBusyError, 3494).
 \*   Refused: rejected before the submission boundary
 \*            (BrowserNotSubmittedError, 3336-3339; ProviderCommandRejected).
+\*   Expired: _admit, called by send immediately before turn/start, finds the
+\*            starting deadline or recurrence window passed; nothing is sent.
+\*   ClaimLost: _admit finds that another runtime settled the occurrence.
+\* Started and LostReply require _admit to pass: this runtime still owns the
+\* occurrence and it is not parked for review.
+Admitted(s) == own[s] = epoch /\ st[s] \in {"starting", "running", "completed", "failed"}
+
 DispatchSend ==
   /\ w.pc = "claimed"
   /\ lock' = FALSE
   /\ LET s == w.s  k == w.occ IN
-     \/ /\ active = NoTurn /\ nextTurn <= MaxTurns
+     \/ /\ ~Admitted(s)
+        /\ w' = Idle
+        /\ UNCHANGED <<active, turnState, q, nextTurn, sends, delivered, uncertain, used>>
+     \/ /\ Admitted(s) /\ used.missed < MaxMissed
+        /\ w' = [w EXCEPT !.pc = "expired"]
+        /\ Spend("missed")
+        /\ UNCHANGED <<active, turnState, q, nextTurn, sends, delivered, uncertain>>
+     \/ /\ Admitted(s) /\ active = NoTurn /\ nextTurn <= MaxTurns
         /\ active' = nextTurn
         /\ turnState' = [turnState EXCEPT ![nextTurn] = "running"]
         /\ q' = Append(q, [k |-> "started", t |-> nextTurn, ok |-> TRUE])
@@ -209,7 +238,7 @@ DispatchSend ==
            \/ /\ used.lost < MaxLostReplies
               /\ w' = [w EXCEPT !.pc = "lost"]
               /\ Spend("lost")
-     \/ /\ used.lost < MaxLostReplies
+     \/ /\ Admitted(s) /\ used.lost < MaxLostReplies
         /\ w' = [w EXCEPT !.pc = "lost"]
         /\ uncertain' = [uncertain EXCEPT ![s][k] = TRUE]
         /\ Spend("lost")
@@ -235,14 +264,16 @@ DispatchBind ==
   /\ UNCHANGED <<rs, occ, own, runs, active, turnState, nextTurn, q, cur, epoch, lock, used,
                  sends, delivered, uncertain>>
 
-\* The exception handler of _dispatch, schedules.py:445-453, with _set_state,
-\* 251-260, and _unsubmitted, 455-475. An uncertain send is always parked for review. A send that was
-\* provably not submitted follows RefusalPolicy.
+\* The exception handler of _dispatch with _uncertain and _unsubmitted. An
+\* uncertain send is always parked for review, by the runtime that still owns
+\* it, including over an outcome that event bound to another turn meanwhile;
+\* the turn is cleared so a later event cannot settle the review. A send that
+\* was provably not submitted follows RefusalPolicy.
 SetReview(s) ==
-  IF occ[s] = w.occ /\ st[s] \in {"waiting", "starting", "running", "review"}
+  IF occ[s] = w.occ /\ own[s] = epoch /\ st[s] \in {"starting", "running", "completed", "failed", "review"}
   THEN /\ st' = [st EXCEPT ![s] = "review"]
        /\ runs' = Recorded(s, "review")
-       /\ UNCHANGED tid
+       /\ tid' = [tid EXCEPT ![s] = NoTurn]
   ELSE UNCHANGED <<st, runs, tid>>
 
 \* Nothing was submitted, so no turn and no outcome recorded for this
@@ -252,14 +283,15 @@ Unsubmitted(s, state) ==
   IF occ[s] = w.occ /\ own[s] = epoch /\ st[s] \in {"starting", "running", "completed", "failed"}
   THEN /\ st' = [st EXCEPT ![s] = state]
        /\ tid' = [tid EXCEPT ![s] = NoTurn]
-       /\ runs' = IF state = "failed" THEN Recorded(s, "failed")
+       /\ runs' = IF state \in {"failed", "missed"} THEN Recorded(s, state)
                   ELSE [runs EXCEPT ![s][occ[s]] = "none"]
   ELSE UNCHANGED <<st, runs, tid>>
 
 DispatchFailed ==
-  /\ w.pc \in {"lost", "busy", "refused"}
+  /\ w.pc \in {"lost", "busy", "refused", "expired"}
   /\ LET s == w.s IN
-     IF w.pc = "lost" \/ RefusalPolicy = "review"
+     IF w.pc = "expired" THEN Unsubmitted(s, "missed")
+     ELSE IF w.pc = "lost" \/ RefusalPolicy = "review"
      THEN SetReview(s)
      ELSE Unsubmitted(s, IF w.pc = "busy" THEN "waiting" ELSE "failed")
   /\ w' = Idle
@@ -360,7 +392,7 @@ Crash ==
   /\ q' = <<>>
   /\ w' = Idle
   /\ lock' = FALSE
-  /\ uncertain' = IF w.pc \in {"claimed", "sent", "lost", "busy", "refused"}
+  /\ uncertain' = IF w.pc \in {"claimed", "sent", "lost", "busy", "refused", "expired"}
                   THEN [uncertain EXCEPT ![w.s][w.occ] = TRUE] ELSE uncertain
   /\ Spend("restart")
   /\ UNCHANGED <<st, rs, occ, own, tid, runs, active, turnState, nextTurn, cur, sends, delivered>>
@@ -419,7 +451,7 @@ Change(s) ==
 
 -----------------------------------------------------------------------------
 Worker ==
-  \/ \E s \in Schedules : ClaimDue(s) \/ Recover(s) \/ Advance(s) \/ DispatchRead(s)
+  \/ \E s \in Schedules : ClaimDue(s) \/ Recover(s) \/ Advance(s) \/ DispatchRead(s) \/ ExpireWaiting(s)
   \/ DispatchClaim \/ DispatchSend \/ DispatchBind \/ DispatchFailed
 
 Next ==
@@ -455,7 +487,7 @@ TypeOK ==
   /\ turnState \in [Turns -> {"unused", "running", "completed", "failed"}]
   /\ epoch \in 1..(MaxRestarts + 1)
   /\ lock \in BOOLEAN
-  /\ w.pc \in {"idle", "flush", "claimed", "sent", "lost", "busy", "refused"}
+  /\ w.pc \in {"idle", "flush", "claimed", "sent", "lost", "busy", "refused", "expired"}
 
 \* "Never retry an uncertain delivery" (schedules.py:1): the prompt of one
 \* occurrence crosses the provider boundary at most once.

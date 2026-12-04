@@ -39,6 +39,12 @@ class BrowserMessageQueue:
             if "dispatch_reviewed" not in columns:
                 db.execute("ALTER TABLE browser_message_queue ADD COLUMN dispatch_reviewed INTEGER NOT NULL DEFAULT 0")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS browser_queue_dispatch ON browser_message_queue(dispatch_id)")
+            # Per-conversation reads, including the scheduler's waiting check.
+            # Serves per-thread reads and the scheduler's bounded busy probes,
+            # which find a paused or other-runtime entry without visiting
+            # the thread's whole queue.
+            db.execute("""CREATE INDEX IF NOT EXISTS browser_queue_thread_owner_state
+                ON browser_message_queue(thread_id, owner, state)""")
 
     def list(self, thread_id):
         self.sessions._record(thread_id)

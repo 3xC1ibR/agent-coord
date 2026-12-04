@@ -3362,14 +3362,21 @@ class BrowserSessions:
 
     def send(self, thread_id: str, body: dict, *, start_only: bool = False, automatic: bool = False,
              preserve_text: bool = False, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
-             coordination_delivery=None, accepted_input=None, provenance_label: str | None = None) -> dict:
+             coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
+             admission=None) -> dict:
+        """Send input to a thread.
+
+        ``admission``, when given, is called immediately before a new turn is
+        submitted to the provider. An exception it raises proves that nothing
+        was submitted and surfaces as ``BrowserNotSubmittedError``.
+        """
         with self._thread_lock(thread_id):
             submission = {"started": False}
             try:
                 return self._send(thread_id, body, start_only=start_only, automatic=automatic,
                                   preserve_text=preserve_text, literal=literal, submission=submission, recovery=recovery,
                                   completed_turn_id=completed_turn_id, coordination_delivery=coordination_delivery,
-                                  accepted_input=accepted_input, provenance_label=provenance_label)
+                                  accepted_input=accepted_input, provenance_label=provenance_label, admission=admission)
             except BrowserBusyError:
                 raise
             except Exception as exc:
@@ -3394,7 +3401,8 @@ class BrowserSessions:
 
     def _send(self, thread_id: str, body: dict, *, start_only: bool, automatic: bool,
               preserve_text: bool, submission: dict, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
-              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None) -> dict:
+              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
+              admission=None) -> dict:
         # A new user turn must not overtake deferred completion/disconnect
         # bookkeeping and then be overwritten by that older state.
         if "quiet" in body and not isinstance(body["quiet"], bool):
@@ -3655,6 +3663,8 @@ class BrowserSessions:
                             params['_coordination_delivery'] = True
                         with self.lock:
                             self.delivery_inflight[thread_id] = {'token': token, 'batch': batch, 'turn_id': None}
+                    if admission is not None:
+                        admission()
                     submission["started"] = True
                     try:
                         with self.store._writer.measure_request("send.provider_start"):

@@ -10156,17 +10156,32 @@ else globalThis.PermissionMenu = PermissionMenu;
     }
     return date.getTime() / 1e3;
   }
+  const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const DAY_ABBREVIATIONS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  function daysLabel(days) {
+    const indexes = DAYS.map((day, index) => days.includes(day) ? index : -1).filter((index) => index >= 0);
+    const contiguous = indexes.length > 2 && indexes.every((day, position) => !position || day === indexes[position - 1] + 1);
+    return contiguous ? `${DAY_ABBREVIATIONS[indexes[0]]}–${DAY_ABBREVIATIONS[indexes.at(-1)]}` : indexes.map((index) => DAY_ABBREVIATIONS[index]).join(", ");
+  }
+  const DEFAULT_STARTING_DEADLINE_SECONDS = 12 * 3600;
+  function durationLabel(seconds) {
+    const [value, unit] = seconds % 3600 === 0 ? [seconds / 3600, "hour"] : seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
+    return `${value} ${unit}${value === 1 ? "" : "s"}`;
+  }
   function repeatLabel(recurrence) {
     if (!recurrence) return "";
-    if (recurrence.frequency === "interval") return `Every ${recurrence.minutes} ${recurrence.minutes === 1 ? "minute" : "minutes"}`;
-    return { daily: "Daily", weekdays: "Weekdays", weekly: "Weekly", monthly: "Monthly" }[recurrence.frequency] || "";
+    const base2 = recurrence.frequency === "interval" ? `Every ${recurrence.minutes} ${recurrence.minutes === 1 ? "minute" : "minutes"}` : { daily: "Daily", weekdays: "Weekdays", weekly: "Weekly", monthly: "Monthly" }[recurrence.frequency] || "";
+    const parts = [base2];
+    if (recurrence.days_of_week) parts.push(daysLabel(recurrence.days_of_week));
+    if (recurrence.active_hours) parts.push(`${recurrence.active_hours.start}–${recurrence.active_hours.end}`);
+    return parts.filter(Boolean).join(" · ");
   }
   function upcomingPrompts(items, { threadId, matches = () => true } = {}) {
     return items.filter((item) => ["scheduled", "waiting", "starting"].includes(item.state) && (!threadId || item.target_thread_id === threadId) && matches(item)).sort((a, b) => a.run_at - b.run_at || a.id.localeCompare(b.id));
   }
   class ScheduledPromptsUI2 {
-    constructor({ document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true }) {
-      Object.assign(this, { document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence });
+    constructor({ document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true, supportsWindows = true }) {
+      Object.assign(this, { document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence, supportsWindows });
       this.$ = (id) => document2.getElementById(id);
       this.catalogs = /* @__PURE__ */ new Map();
       this.items = [];
@@ -10199,6 +10214,9 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("schedule-time").oninput = () => this.previewTime();
       this.$("schedule-repeat").onchange = () => this.repeatChanged();
       this.$("schedule-interval").oninput = () => this.previewTime();
+      for (const id of [...DAYS.map((day) => "schedule-day-" + day), "schedule-hours-start", "schedule-hours-end"]) {
+        this.$(id).oninput = () => this.previewTime();
+      }
       this.$("schedule-form").onsubmit = (event) => {
         event.preventDefault();
         return this.save();
@@ -10246,6 +10264,10 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.$("schedule-repeat").value = item?.recurrence?.frequency || "none";
         this.$("schedule-repeat").disabled = !this.supportsRecurrence;
         this.$("schedule-interval").value = item?.recurrence?.minutes || 60;
+        const days = item?.recurrence?.days_of_week || DAYS;
+        for (const day of DAYS) this.$("schedule-day-" + day).checked = days.includes(day);
+        this.$("schedule-hours-start").value = item?.recurrence?.active_hours?.start || "";
+        this.$("schedule-hours-end").value = item?.recurrence?.active_hours?.end || "";
         this.repeatChanged();
         this.$("schedule-save").disabled = true;
         this.$("schedule-model").replaceChildren();
@@ -10310,12 +10332,23 @@ else globalThis.PermissionMenu = PermissionMenu;
       const frequency = this.$("schedule-repeat").value;
       if (frequency === "none") return null;
       if (!this.supportsRecurrence) throw new Error("Recurring jobs will be available after the runtime update completes.");
+      const result = { frequency };
       if (frequency === "interval") {
         const minutes = Number(this.$("schedule-interval").value);
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > 525600) throw new Error("Choose a repeat interval from 1 to 525600 whole minutes.");
-        return { frequency, minutes };
+        result.minutes = minutes;
       }
-      return { frequency };
+      if (!this.supportsWindows || !["interval", "daily"].includes(frequency)) return result;
+      const days = DAYS.filter((day) => this.$("schedule-day-" + day).checked);
+      if (!days.length) throw new Error("Choose at least one day.");
+      if (days.length < DAYS.length) result.days_of_week = days;
+      if (frequency === "interval") {
+        const start = this.$("schedule-hours-start").value, end = this.$("schedule-hours-end").value;
+        if (Boolean(start) !== Boolean(end)) throw new Error("Choose both active-hours times, or clear both to run all day.");
+        if (start && start === end) throw new Error("Choose different active-hours start and end times, or clear both to run all day.");
+        if (start) result.active_hours = { start, end };
+      }
+      return result;
     }
     repeatChanged() {
       const interval = this.$("schedule-repeat").value === "interval";
@@ -10323,7 +10356,13 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("schedule-interval-field").hidden = !interval;
       this.$("schedule-interval").disabled = !interval;
       this.$("schedule-interval").required = interval;
-      this.$("schedule-availability").textContent = this.$("schedule-repeat").value === "none" ? "Keep your Mac awake and Ribbon Field running. Missed prompts wait for you to choose Run now." : "Keep your Mac awake and Ribbon Field running. Missed runs are skipped. Each run waits for the previous run to finish.";
+      const windowed = this.supportsWindows && ["interval", "daily"].includes(this.$("schedule-repeat").value);
+      this.$("schedule-days").hidden = !windowed;
+      this.$("schedule-hours").hidden = !(windowed && interval);
+      for (const id of ["schedule-hours-start", "schedule-hours-end"]) this.$(id).disabled = !(windowed && interval);
+      const once = this.$("schedule-repeat").value === "none";
+      const late = durationLabel(this.editing?.starting_deadline_seconds ?? DEFAULT_STARTING_DEADLINE_SECONDS);
+      this.$("schedule-availability").textContent = !this.supportsWindows ? once ? "Keep your Mac awake and Ribbon Field running. Missed prompts wait for you to choose Run now." : "Keep your Mac awake and Ribbon Field running. Missed runs are skipped. Each run waits for the previous run to finish." : once ? `Ribbon Field must be running. A prompt delayed by sleep or a busy thread still starts up to ${late} late; after that it waits for you to choose Run now.` : `Ribbon Field must be running. A delayed run starts once, up to ${late} late and within its days and hours; later runs are skipped. Each run waits for the previous run to finish.`;
       if (!this.supportsRecurrence) this.$("schedule-availability").textContent += " Recurring jobs will be available after the runtime update completes.";
       this.previewTime();
     }
@@ -10472,6 +10511,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.node("p", item.target_thread_id ? "Existing thread · " + (this.getThread?.(item.target_thread_id)?.title || "Uses its settings at delivery") : `New thread · ${item.settings.model} · ${item.settings.effort || "Model default"} · ${item.settings.yolo ? "Full access" : "Workspace access"}`, "muted"),
         this.node("p", item.cwd, "muted")
       );
+      if (item.state === "waiting" && item.waiting_reason) card.append(this.node("p", item.waiting_reason, "muted"));
       if (item.error) card.append(this.node("p", item.error, "schedule-error"));
       if (item.last_run) {
         const last = item.last_run;
@@ -10533,7 +10573,7 @@ else globalThis.PermissionMenu = PermissionMenu;
     }
   }
   globalThis.ScheduledPromptsUI = ScheduledPromptsUI2;
-  if (typeof module !== "undefined") module.exports = { ScheduledPromptsUI: ScheduledPromptsUI2, localInput, scheduledTime, upcomingPrompts, repeatLabel };
+  if (typeof module !== "undefined") module.exports = { ScheduledPromptsUI: ScheduledPromptsUI2, localInput, scheduledTime, upcomingPrompts, repeatLabel, daysLabel, durationLabel };
 })();
 (function(root) {
   "use strict";
@@ -21306,6 +21346,7 @@ async function boot() {
     openThread: select,
     onError: showError,
     supportsRecurrence: state.config.recurringSchedules === true,
+    supportsWindows: state.config.scheduleWindows === true,
     onChange: () => renderList(),
     getThread: (id) => state.sessions.find((thread) => thread.thread_id === id) || (state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : null),
     getDraft: () => {

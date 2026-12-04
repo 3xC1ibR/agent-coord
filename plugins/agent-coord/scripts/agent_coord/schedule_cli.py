@@ -34,7 +34,11 @@ def add_parser(commands):
             command.add_argument('--message', required=action == 'create', help='Prompt text; - reads stdin.')
             command.add_argument('--run-at', type=float, required=action == 'create', help='Future Unix timestamp in seconds.')
             command.add_argument('--timezone', required=action == 'create', help='IANA time zone.')
-            command.add_argument('--recurrence', help='JSON recurrence object; null removes repetition when editing.')
+            command.add_argument('--recurrence', help='JSON recurrence object, e.g. {"frequency":"interval","minutes":15,'
+                                 '"days_of_week":["monday","tuesday","wednesday","thursday","friday"],'
+                                 '"active_hours":{"start":"08:00","end":"18:00"}}; null removes repetition when editing.')
+            command.add_argument('--starting-deadline-seconds',
+                                 help='Latest start after the scheduled time, 60-604800 seconds; null restores the 12-hour default.')
             command.add_argument('--settings', help='JSON provider settings; edits accept partial settings, including yolo.')
         if action in {'create', 'edit', 'resume', 'run-now'}:
             command.add_argument('--yolo-authorized', action='store_true', help='Confirm explicit user authorization for the resulting YOLO execution.')
@@ -45,13 +49,13 @@ def execute(arguments, store):
     payload = {'action': arguments.schedule_action.replace('-', '_'), 'session_id': arguments.from_session,
                'wait_seconds': arguments.wait}
     for key in ('request_id', 'schedule_id', 'authorized_schedule_id', 'version', 'mode',
-                'message', 'run_at', 'timezone', 'recurrence', 'settings'):
+                'message', 'run_at', 'timezone', 'recurrence', 'settings', 'starting_deadline_seconds'):
         value = getattr(arguments, key, None)
         if value is None:
             continue
         if key == 'message' and value == '-':
             value = read_input(100001)
-        elif key in {'settings', 'recurrence'}:
+        elif key in {'settings', 'recurrence', 'starting_deadline_seconds'}:
             try:
                 value = json.loads(value)
             except ValueError as exc:

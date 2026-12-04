@@ -698,6 +698,10 @@ body.monitor-page { display: block; height: auto; min-height: 100dvh; }
 #schedule-dialog, #schedules-dialog { width: min(var(--dialog-lg), calc(100vw - var(--space-8))); }
 .schedule-settings { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-3); }
 .schedule-settings select { width: 100%; min-width: 0; }
+.schedule-days { border: 0; padding: 0; margin: 0 0 var(--space-4); min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--text-sm); }
+.schedule-days legend { padding: 0; margin-bottom: var(--space-2); }
+.schedule-days label { flex-direction: row; align-items: center; gap: var(--space-1); margin: 0; min-height: var(--schedule-action-height); }
+.schedule-days input { width: auto; margin: 0; align-self: center; }
 #schedule-list { display: grid; gap: var(--space-3); max-height: 55vh; overflow: auto; margin-bottom: var(--schedule-gap); }
 .schedule-card { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: var(--space-3); overflow-wrap: anywhere; }
 .schedule-card h3 { margin: 0 0 var(--space-2); font-size: var(--text-base); white-space: pre-wrap; max-height: var(--pre-sm-max-h); overflow: auto; }
