@@ -2000,6 +2000,7 @@ def make_ui_server(
     browser_sessions: BrowserSessions | None = None,
     remote_access: RemoteAccess | None = None,
     admission_paused: bool = False,
+    retain_transport_on_close: bool = False,
 ) -> ThreadingHTTPServer:
     _validate_loopback(host)
     if not 0 <= port <= 65535:
@@ -2011,6 +2012,7 @@ def make_ui_server(
     sys.setswitchinterval(min(sys.getswitchinterval(), .001))
     server_type = LoopbackIPv6HTTPServer if ":" in host else LoopbackHTTPServer
     sessions = browser_sessions or BrowserSessions(store, cwd)
+    sessions.retain_transport_on_close = retain_transport_on_close
     if admission_paused:
         sessions.admission.pause()
     remote = remote_access or RemoteAccess(store.database_path)

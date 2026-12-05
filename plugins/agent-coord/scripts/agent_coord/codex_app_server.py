@@ -371,9 +371,9 @@ def _recovery_terms(record: dict) -> tuple[int, str | None, str | None] | None:
 
 
 class BrowserSessions:
-    def __init__(self, store: CoordinationStore, cwd: str | None = None, *, rpc_factory=CodexRPC, claude_factory=ClaudeRPC, antigravity_factory=AntigravityRPC, kimi_factory=KimiRPC, muse_factory=MuseRPC, retain_transport_on_close=False):
+    def __init__(self, store: CoordinationStore, cwd: str | None = None, *, rpc_factory=CodexRPC, claude_factory=ClaudeRPC, antigravity_factory=AntigravityRPC, kimi_factory=KimiRPC, muse_factory=MuseRPC):
         self.store = store
-        self.retain_transport_on_close = retain_transport_on_close
+        self.retain_transport_on_close = False
         self.cwd = str(Path(cwd).expanduser().resolve()) if cwd else None
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)

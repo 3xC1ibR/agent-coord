@@ -1070,17 +1070,17 @@ class CoordinatorProjection:
         # Retain ambiguous pipe writes and lost acknowledgements. Historical
         # receipts are repaired only with the original error and a closed channel.
         parameters = (json.dumps(LEGACY_ABSENT_PROCESS_RESULT),)
+        unresolved = "SELECT 1 FROM coordinator_commands WHERE outcome IN ('uncertain','writing') LIMIT 1"
         with self.store.reading(), self.store._connection() as db:
-            repair = db.execute("SELECT 1 FROM coordinator_commands WHERE " + LEGACY_CLOSED_WRITE + " LIMIT 1",
-                                parameters).fetchone()
+            uncertain = db.execute(unresolved).fetchone()
+            repair = uncertain and db.execute(
+                "SELECT 1 FROM coordinator_commands WHERE " + LEGACY_CLOSED_WRITE + " LIMIT 1", parameters
+            ).fetchone()
         if repair:
             with self.store.database_operation("coordinator.reconcile_closed_writes"), self.store._connection() as db:
                 db.execute("UPDATE coordinator_commands SET outcome='rejected', value_json='{}' WHERE "
                            + LEGACY_CLOSED_WRITE, parameters)
-        with self.store.reading(), self.store._connection() as db:
-            uncertain = db.execute(
-                "SELECT 1 FROM coordinator_commands WHERE outcome IN ('uncertain','writing') LIMIT 1"
-            ).fetchone()
+                uncertain = db.execute(unresolved).fetchone()
         with self._delivery_failure_lock:
             if uncertain:
                 self.delivery_error = (

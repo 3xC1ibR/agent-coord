@@ -1364,7 +1364,6 @@ class Runtime:
         return "committed", True
 
     def serve(self):
-        from .codex_app_server import BrowserSessions
         from .context import normalize_user_environment
         from .store import CoordinationStore
         from .ui import make_ui_server
@@ -1391,11 +1390,11 @@ class Runtime:
 
         # Server construction can itself unwind and close already restored adapters.
         # Their provider processes belong to the retained transport even at that point.
-        sessions = BrowserSessions(store, retain_transport_on_close=True)
         self.server = make_ui_server(store, host="127.0.0.1", port=0, admission_paused=True,
-                                     browser_sessions=sessions)
+                                     retain_transport_on_close=True)
         self._install_http_read_tracker()
         self.server.transfer_receiver = (self.instance, str(self.payload), self.token)
+        sessions = self.server.browser_sessions
         assert getattr(self.server, "runtime_admission_ready", False), "UI workers require admission integration"
 
         if not self.trial:

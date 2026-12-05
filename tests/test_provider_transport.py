@@ -417,6 +417,9 @@ class TransportTests(unittest.TestCase):
             writer.join(timeout=5)
             self.fail("Transport deadlocked under duplex pipe backpressure")
         self.assertEqual(outcomes[0]["outcome"], "written")
+        # The fixture exits after reading exactly one line. Reap it before
+        # teardown can try to signal a process group already exiting on macOS.
+        self.assertEqual(self.owner.processes["provider"].wait(timeout=5), 0)
         self.assertEqual(self.owner.dispatch({"action": "status"})["epoch"], 1)
 
     def test_timed_out_partial_frame_blocks_later_writes_without_killing_provider(self):
