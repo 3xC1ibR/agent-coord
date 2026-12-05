@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -2135,18 +2136,21 @@ class StreamedCommandOutputTests(unittest.TestCase):
                 release.wait(10)
             return write(journal, fd, data)
 
-        def replaced(*args):
-            value = read(*args)
-            if threading.current_thread().name == "cold" and len(replacements) < 2:
-                replacements.append(1)
-                self.save_now()
-                self.deltas_unsaved("new")
-                if len(replacements) == 2:
-                    writer = threading.Thread(target=self.deltas_unsaved, args=("PAUSED",))
-                    writers.append(writer)
-                    writer.start()
-                    stalled.wait(5)
-            return value
+        def replaced(thread_id, reader, path):
+            def replacing(live):  # The journal is replaced while it is read.
+                value = reader(live)
+                if threading.current_thread().name == "cold" and len(replacements) < 2:
+                    replacements.append(1)
+                    self.save_now()
+                    self.deltas_unsaved("new")
+                    self.settled()
+                    if len(replacements) == 2:
+                        writer = threading.Thread(target=self.deltas_unsaved, args=("PAUSED",))
+                        writers.append(writer)
+                        writer.start()
+                        self.assertTrue(stalled.wait(5))
+                return value
+            return read(thread_id, replacing, path)
 
         outcome = []
 
@@ -2631,6 +2635,110 @@ class StreamedCommandOutputTests(unittest.TestCase):
             handle = self.sessions.open_output(self.thread_id, self.turn_id, "exec-search")
         self.assertTrue(retired)
         self.assertFalse(self.live_path().exists())
+        self.assertIsNotNone(handle)
+        with handle:
+            self.assertEqual(handle.read().decode("utf-8"), raw)
+
+    @contextlib.contextmanager
+    def reused_inode_numbers(self, before_stat=None):
+        """os.stat and os.fstat as on a file system that gives a new file the inode number of
+        one freed just before (as Linux does; APFS does not). Yields ``replace(action)``: it
+        runs ``action``, which replaces the live journal; when the journal replaced is then
+        neither open nor linked anywhere, its replacement reports the freed number.
+        ``before_stat(path, caller, replace)`` runs before each os.stat."""
+        real_stat, real_fstat = os.stat, os.fstat
+        live, directory = self.live_path(), self.store.transcripts.directory_for(self.thread_id)
+        aliases = {}
+
+        def identity(status):
+            return status.st_dev, status.st_ino
+
+        def allocated(target):
+            for name in os.listdir("/dev/fd"):
+                try:
+                    if identity(real_fstat(int(name))) == target:
+                        return True
+                except (OSError, ValueError):
+                    pass
+            return any(identity(real_stat(path)) == target for path in directory.rglob("*") if path.is_file())
+
+        def aliased(status):
+            alias = aliases.get(identity(status))
+            if alias is None:
+                return status
+            values = list(status)
+            values[1], values[2] = alias[1], alias[0]
+            return os.stat_result(values)
+
+        def replace(action):
+            previous = identity(real_stat(live))
+            action()
+            current = identity(real_stat(live))
+            if current != previous and not allocated(previous):
+                aliases[current] = previous
+            return current != previous
+
+        def examined(path, *args, **kwargs):
+            if before_stat is not None:
+                before_stat(path, sys._getframe(1).f_code.co_name, replace)
+            return aliased(real_stat(path, *args, **kwargs))
+
+        with patch.object(os, "stat", examined), patch.object(os, "fstat", lambda fd: aliased(real_fstat(fd))):
+            yield replace
+
+    def test_a_journal_replaced_after_a_cold_read_reads_it_is_read_again_even_if_its_inode_number_is_reused(self):
+        # The live journal's path is examined while the journal read is open, so a
+        # replacement cannot take the read journal's inode number and be mistaken for it.
+        self.stream_text("alpha")
+        self.save_now()
+        self.deltas_unsaved("-init")
+        self.settled()
+        replaced = []
+
+        def replacement():
+            self.save_now()  # Retires the journal read; the rows now hold alpha-init.
+            self.deltas_unsaved("-zebra")
+            self.settled()
+
+        def after_the_read(path, caller, replace):
+            if not replaced and threading.current_thread().name == "cold" and Path(path) == self.live_path() \
+                    and caller in {"_with_live", "_read_live_once"}:
+                replaced.append(replace(replacement))
+
+        result = {}
+        with self.reused_inode_numbers(after_the_read):
+            reader = threading.Thread(target=lambda: result.update(item=self.cold_item()), name="cold")
+            reader.start()
+            reader.join(10)
+        self.assertEqual(replaced, [True])
+        self.assertEqual(result["item"]["aggregatedOutput"], "alpha-init-zebra")
+
+    def test_journals_replaced_after_recovery_reads_them_are_read_again_even_if_inode_numbers_are_reused(self):
+        transcripts = self.store.transcripts
+        raw = "A" * 80_000 + "genuine-middle" + "B" * 80_000
+        with patch.object(self.sessions, "_save_history"), \
+                patch.object(transcripts, "store_output", return_value=None):
+            self.stream_text("")
+            self.complete(raw)
+            self.settled()
+        self.reloaded()  # As the next process: no journal writer holds the live journal open.
+        live, listing, listings, replaced = self.live_path(), transcripts._journal_listing, [], []
+
+        def rewritten():
+            live.with_name("live.copy").write_bytes(live.read_bytes())
+            os.replace(live.with_name("live.copy"), live)
+
+        with self.reused_inode_numbers() as replace:
+            def listed(thread_id):
+                listings.append(thread_id)
+                if len(listings) == 2:  # Compared again after the journals were read.
+                    replaced.append(replace(rewritten))
+                return listing(thread_id)
+
+            with patch.object(transcripts, "_journal_listing", listed):
+                handle = self.sessions.open_output(self.thread_id, self.turn_id, "exec-search")
+        self.assertEqual(replaced, [True])
+        self.assertGreater(len(listings), 2)  # The replacement was noticed and the journals read again.
         self.assertIsNotNone(handle)
         with handle:
             self.assertEqual(handle.read().decode("utf-8"), raw)

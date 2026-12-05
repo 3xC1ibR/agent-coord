@@ -18,6 +18,7 @@ Directory layout per conversation:
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 from collections import deque
 import fcntl
@@ -1343,12 +1344,16 @@ class TranscriptStore:
                 return self._recover_entry(entry, current_turn, wanted, sizes, writers, counts, declared,
                                            started, restart, invalidate, written, crossed, revisions)
             listing = self._journal_listing(thread_id)
-            for path, _ in listing:
-                try:
-                    journal = open(path, "rb")
-                except FileNotFoundError:
-                    raise _JournalsChanged() from None
-                with journal:
+            # Every journal read stays open until the listing is compared again: a closed,
+            # replaced journal's inode number can be reused (as on Linux) by its replacement.
+            with contextlib.ExitStack() as held:
+                for path, identity in listing:
+                    try:
+                        journal = held.enter_context(open(path, "rb"))
+                    except FileNotFoundError:
+                        raise _JournalsChanged() from None
+                    if _file_identity(os.fstat(journal.fileno())) != identity:
+                        raise _JournalsChanged()  # Replaced between the listing and the open.
                     # A checkpoint reflects the recovery lines after it (frames whose writes
                     # failed before it was written): they are applied first.
                     checkpoint = None
@@ -1363,9 +1368,9 @@ class TranscriptStore:
                         current_turn = recover(entry)
                     if checkpoint is not None and len(sizes) < len(wanted):
                         current_turn = recover(checkpoint)
-            if self._journal_listing(thread_id) != listing:
-                # A save moved a journal aside or replaced it meanwhile: what was read may lack frames.
-                raise _JournalsChanged()
+                if self._journal_listing(thread_id) != listing:
+                    # A save moved a journal aside or replaced it meanwhile: what was read may lack frames.
+                    raise _JournalsChanged()
             for key in list(writers):
                 publish(key, last=True)
             return sizes
@@ -3021,12 +3026,9 @@ class TranscriptStore:
                 if not append_lock.acquire(timeout=LIVE_FLUSH_WAIT_SECONDS):
                     break
             try:
-                result, opened = self._read_live_once(thread_id, read)
                 try:
-                    current = _file_identity(os.stat(path))
-                except FileNotFoundError:
-                    current = None
-                except OSError:
+                    result, opened, current = self._read_live_once(thread_id, read, path)
+                except _JournalsChanged:
                     continue  # Unknown: read again.
                 if current == opened:
                     return result
@@ -3036,12 +3038,24 @@ class TranscriptStore:
         # Replaced during every attempt, by another process: the read fails and is retried.
         raise JournalBusy("The live journal is busy: it changed during every read, which is retried.")
 
-    def _read_live_once(self, thread_id: str, read):
-        """``read`` of the open live journal, and that journal's file identity."""
+    def _read_live_once(self, thread_id: str, read, path: Path):
+        """``read`` of the open live journal, that journal's file identity, and the identity of
+        the file ``path`` names after the read (None when none; _JournalsChanged when unknown).
+
+        The path is examined while the journal read is still open: once closed and replaced,
+        its inode number can be reused by the replacement (as on Linux), which would then
+        appear to be the file read."""
         live = self._open_live(thread_id)
         try:
             opened = _file_identity(os.fstat(live.fileno())) if live is not None else None
-            return read(live), opened
+            result = read(live)
+            try:
+                current = _file_identity(os.stat(path))
+            except FileNotFoundError:
+                current = None
+            except OSError:
+                raise _JournalsChanged() from None
+            return result, opened, current
         finally:
             if live is not None:
                 live.close()
