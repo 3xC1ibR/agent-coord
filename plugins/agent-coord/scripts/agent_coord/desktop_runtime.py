@@ -1364,6 +1364,7 @@ class Runtime:
         return "committed", True
 
     def serve(self):
+        from .codex_app_server import BrowserSessions
         from .context import normalize_user_environment
         from .store import CoordinationStore
         from .ui import make_ui_server
@@ -1388,10 +1389,13 @@ class Runtime:
             from .provider_transport import Client
             store.provider_transport = Client.connect(self.directory / "provider-transport", self.instance)
 
-        self.server = make_ui_server(store, host="127.0.0.1", port=0, admission_paused=True)
+        # Server construction can itself unwind and close already restored adapters.
+        # Their provider processes belong to the retained transport even at that point.
+        sessions = BrowserSessions(store, retain_transport_on_close=True)
+        self.server = make_ui_server(store, host="127.0.0.1", port=0, admission_paused=True,
+                                     browser_sessions=sessions)
         self._install_http_read_tracker()
         self.server.transfer_receiver = (self.instance, str(self.payload), self.token)
-        sessions = self.server.browser_sessions
         assert getattr(self.server, "runtime_admission_ready", False), "UI workers require admission integration"
 
         if not self.trial:
@@ -1592,6 +1596,10 @@ class Runtime:
                     handover_outcome = outcome
                     break
         finally:
+            sessions.runtime_handover = handover_outcome in {"committed", "rollback"} or not self.explicit_stop
+            if hasattr(sessions, "projection") and sessions.runtime_handover:
+                sessions.transport_handover = True
+            sessions.admission.pause()
             if handover_outcome == "committed":
                 drain_end = time.monotonic() + HTTP_RESPONSE_DRAIN_SECONDS
                 while time.monotonic() < drain_end:
@@ -1607,14 +1615,11 @@ class Runtime:
             control_thread.join()
             ui_thread.join()
             controller.server_close()
-            sessions.runtime_handover = handover_outcome in {"committed", "rollback"} or not self.explicit_stop
-            if hasattr(sessions, "projection") and sessions.runtime_handover:
-                sessions.transport_handover = True
-                if not projection_frozen:
-                    try:
-                        sessions.projection.freeze()
-                    except Exception as exc:
-                        self.error = str(exc)
+            if hasattr(sessions, "projection") and sessions.runtime_handover and not projection_frozen:
+                try:
+                    sessions.projection.freeze()
+                except Exception as exc:
+                    self.error = str(exc)
             try:
                 self.server.server_close()
             except (RuntimeError, OSError) as error:

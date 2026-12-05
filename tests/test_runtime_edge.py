@@ -435,6 +435,65 @@ class LiveTripleUpgradeBenchmarkTests(unittest.TestCase):
             err.close()
             raise RuntimeError(f"HTTP {err.code} on {method} {path}: {detail}") from None
 
+    def test_coordinator_restart_preserves_live_turn_through_listener_startup_failure(self):
+        # The first replacement restores adapters, then fails binding the UI.
+        # Its cleanup must leave the same native turn for the supervisor's retry.
+        entry = self.resources / "backend.py"
+        entry.rename(self.resources / "desktop_entry.py")
+        entry.write_text("""\
+import os, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+entry = Path(__file__).with_name('desktop_entry.py')
+marker = Path(os.environ['RIBBON_FAKE_ROOT']) / 'fail-next-listener'
+if '--runtime-serve' in sys.argv and marker.exists():
+    marker.unlink()
+    with patch('agent_coord.ui.LoopbackHTTPServer.server_bind', side_effect=OSError('injected bind failure')):
+        runpy.run_path(str(entry), run_name='__main__')
+else:
+    runpy.run_path(str(entry), run_name='__main__')
+""")
+        first = self._bootstrap(self.resources)
+        url = first["url"]
+        _, config = self._http_json(url, "GET", "api/browser/config")
+        token = config["token"]
+        _, created = self._http_json(url, "POST", "api/browser/sessions", token,
+                                     {"cwd": str(self.root), "client": "codex"})
+        path = "api/browser/sessions/" + created["session"]["thread_id"]
+        self._http_json(url, "POST", path + "/messages", token, {"message": "start"})
+        _, before = self._http_json(url, "GET", path, token)
+        turn = before["activeTurn"]
+        self.assertTrue(turn)
+        provider = int((self.root / "provider.pid").read_text())
+        marker = self.root / "fail-next-listener"
+        marker.touch()
+        os.kill(first["pid"], signal.SIGTERM)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                record = runtime.discover(self.database, timeout=1)
+            except runtime.RuntimeOwnerUnavailableError:
+                record = None
+            if record and record["pid"] != first["pid"] and not marker.exists():
+                break
+            time.sleep(.05)
+        else:
+            self.fail("Supervisor did not restore the coordinator after the listener failure")
+        self.assertEqual(record["transport"]["pid"], first["transport"]["pid"])
+        _, restored = self._http_json(url, "GET", path, token)
+        self.assertEqual(restored["activeTurn"], turn)
+        self.assertEqual(int((self.root / "provider.pid").read_text()), provider)
+        os.kill(provider, 0)
+        (self.root / "release-held-work").touch()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            _, detail = self._http_json(url, "GET", path, token)
+            if not detail.get("activeTurn"):
+                break
+            time.sleep(.05)
+        self.assertEqual([(item["id"], item["status"]) for item in detail["thread"]["turns"]],
+                         [(turn, "completed")])
+
     def test_three_consecutive_live_upgrades_zero_errors_and_sub_250ms_cutover(self):
         first = self._bootstrap(self.resources)
         edge_url = first["url"]

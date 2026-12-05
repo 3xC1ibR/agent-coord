@@ -1073,6 +1073,47 @@ class ProjectionTests(unittest.TestCase):
             self.assertEqual(tuple(command), ("rejected", "{}"))
             self.assertIsNone(db.execute("SELECT 1 FROM coordinator_channels WHERE channel=?", (channel,)).fetchone())
 
+    def test_absent_process_write_receipts_are_terminal_across_broker_versions(self):
+        for outcome, error in (("uncertain", "Provider transport is unavailable; delivery requires review."),
+                               ("rejected", "Provider channel is unavailable. No bytes were written.")):
+            with self.subTest(outcome=outcome), patch.object(self.client, "call", return_value={
+                    "outcome": outcome, "result": {"error": error}}) as transport:
+                with self.assertRaises(ProviderCommandRejected):
+                    self.projection.write("closed-codex", {"id": 9, "method": "model/list"})
+                self.projection.recover_commands()
+                transport.assert_called_once()
+                self.assertIsNone(self.projection.delivery_error)
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT outcome,value_json FROM coordinator_commands")],
+                             [("rejected", "{}")] * 2)
+
+    def test_reconciliation_repairs_only_proven_unwritten_closed_channel_commands(self):
+        legacy = json.dumps({"error": "Provider transport is unavailable; delivery requires review."})
+        partial = json.dumps({"error": "Provider pipe write did not finish; delivery is uncertain."})
+        rows = (("unwritten", "closed", "write", "uncertain", legacy),
+                ("partial", "closed", "write", "uncertain", partial),
+                ("in-flight", "closed", "write", "writing", legacy),
+                ("close", "closed", "close", "uncertain", legacy),
+                ("open-channel", "running", "write", "uncertain", legacy),
+                ("unknown-channel", "absent", "write", "uncertain", legacy))
+        with self.store._connection() as db:
+            db.executemany("INSERT INTO coordinator_channels VALUES (?, 'codex', NULL, 'main', 123, ?)",
+                           (("closed", 1), ("running", 0)))
+            db.executemany("INSERT INTO coordinator_commands VALUES (?,?,?,'{ \"data\": \"input\" }',?,?)", rows)
+        with patch.object(self.client, "call") as transport:
+            self.projection.recover_commands()
+            self.assertIsNotNone(self.projection.delivery_error)
+            with self.store._connection() as db:
+                for identity, _, _, state, evidence in rows:
+                    result = db.execute("SELECT outcome,value_json,result_json FROM coordinator_commands WHERE command_id=?",
+                                        (identity,)).fetchone()
+                    expected = ("rejected", "{}") if identity == "unwritten" else (state, '{ "data": "input" }')
+                    self.assertEqual(tuple(result), (*expected, evidence))
+                db.execute("DELETE FROM coordinator_commands WHERE command_id != 'unwritten'")
+            self.projection.recover_commands()
+            self.assertIsNone(self.projection.delivery_error)
+            transport.assert_not_called()
+
     def test_restart_recovers_rejected_open_without_replay_or_inert_channel(self):
         self.projection.checkpoint()
         channel = "claude:rejected-launch"

@@ -39,6 +39,10 @@ PAYLOAD_FORMAT = 3
 WATERMARK_INTERVAL_SECONDS = 5.0
 RECEIPT_MAINTENANCE_INTERVAL_SECONDS = 10.0
 RETAINED_RECEIPT_TAIL = 2000
+# Older transport owners emitted this exact write receipt before looking up stdin.
+LEGACY_ABSENT_PROCESS_RESULT = {"error": "Provider transport is unavailable; delivery requires review."}
+LEGACY_CLOSED_WRITE = """operation='write' AND outcome='uncertain' AND result_json=?
+    AND channel IN (SELECT channel FROM coordinator_channels WHERE closed=1)"""
 
 BROWSER_FIELDS = (
     "sequence",
@@ -1001,6 +1005,9 @@ class CoordinatorProjection:
                 unstarted_channels = self._unstarted_channels()
             if channel in unstarted_channels:
                 state = "rejected"
+        if operation == "write" and state == "uncertain" and detail == LEGACY_ABSENT_PROCESS_RESULT:
+            # A retained older broker can still answer a new command after cutover.
+            state = "rejected"
         if state not in {"written", "rejected"}:
             state = "uncertain"
         result_json = retained_result if retained_result is not None else json.dumps(detail)
@@ -1052,7 +1059,7 @@ class CoordinatorProjection:
                     self.deliver(
                         row["command_id"], row["channel"], row["operation"], json.loads(row["value_json"])
                     )
-                except ProviderLaunchRejected:
+                except ProviderCommandRejected:
                     pass
                 continue
             deadline = time.monotonic() + 10
@@ -1060,6 +1067,16 @@ class CoordinatorProjection:
                 time.sleep(0.02)
                 outcome = self.client.call("outcome", command_id=row["command_id"])
             self._record_outcome(row["command_id"], row["channel"], row["operation"], outcome)
+        # Retain ambiguous pipe writes and lost acknowledgements. Historical
+        # receipts are repaired only with the original error and a closed channel.
+        parameters = (json.dumps(LEGACY_ABSENT_PROCESS_RESULT),)
+        with self.store.reading(), self.store._connection() as db:
+            repair = db.execute("SELECT 1 FROM coordinator_commands WHERE " + LEGACY_CLOSED_WRITE + " LIMIT 1",
+                                parameters).fetchone()
+        if repair:
+            with self.store.database_operation("coordinator.reconcile_closed_writes"), self.store._connection() as db:
+                db.execute("UPDATE coordinator_commands SET outcome='rejected', value_json='{}' WHERE "
+                           + LEGACY_CLOSED_WRITE, parameters)
         with self.store.reading(), self.store._connection() as db:
             uncertain = db.execute(
                 "SELECT 1 FROM coordinator_commands WHERE outcome IN ('uncertain','writing') LIMIT 1"

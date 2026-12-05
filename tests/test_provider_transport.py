@@ -166,6 +166,25 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.command("input", "write", {"data": "once\n"}), result)
         self.assertEqual(count, ["write"])
 
+    def test_write_without_a_process_is_rejected_and_never_replayed(self):
+        frame = {"data": "send once\n"}
+        for identity in ("never-opened", "closed"):
+            if identity == "closed":
+                self.open()
+                self.command("close", "close", {})
+                self.owner.dispatch({"action": "status"})
+            self.assertNotIn("provider", self.owner.processes)
+            with patch("agent_coord.provider_transport.os.write") as write:
+                receipt = self.command(identity, "write", frame)
+                self.assertEqual(receipt["outcome"], "rejected")
+                self.assertEqual(self.command(identity, "write", frame), receipt)
+                self.assertEqual(self.owner.dispatch({"action": "outcome", "command_id": identity,
+                                                      **self.claim}), receipt)
+                with patch.object(Client, "call", return_value=receipt):
+                    with self.assertRaises(ProviderCommandRejected):
+                        Client({}, "first", 1).command("provider", "write", frame)
+                write.assert_not_called()
+
     def test_restart_marks_incomplete_delivery_and_lost_pipes(self):
         with tempfile.TemporaryDirectory() as directory:
             journal = Journal(directory)
@@ -411,7 +430,7 @@ class TransportTests(unittest.TestCase):
         self.assertIsNone(self.owner.processes["provider"].poll())
         self.assertEqual(self.command("large", "write", data), result)
         later = self.command("later", "write", {"data": "later\n"})
-        self.assertEqual(later["outcome"], "uncertain")
+        self.assertEqual(later["outcome"], "rejected")
         self.assertIn("unresolved delivery", later["result"]["error"])
         status = self.owner.dispatch({"action": "status"})
         self.assertEqual(status["channels"][0]["state"], "write-uncertain")
@@ -503,8 +522,9 @@ class TransportTests(unittest.TestCase):
     def test_closed_channel_preserves_prior_uncertain_command_receipts(self):
         with self.owner.journal.db:
             self.owner.journal.db.execute("INSERT INTO channels VALUES ('provider','{}',?,'lost')", (os.getpid(),))
-        previous = {operation: self.command("old-" + operation, operation, value)
-                    for operation, value in (("write", {"data": "once\n"}), ("close", {}))}
+        with patch.object(self.owner, "_command", side_effect=TransportError("Lost acknowledgement")):
+            previous = {operation: self.command("old-" + operation, operation, value)
+                        for operation, value in (("write", {"data": "once\n"}), ("close", {}))}
         self.assertTrue(all(result["outcome"] == "uncertain" for result in previous.values()))
         receipts = [tuple(row) for row in self.owner.journal.db.execute("SELECT * FROM commands ORDER BY command_id")]
         with self.owner.journal.db:
@@ -515,7 +535,7 @@ class TransportTests(unittest.TestCase):
                              {"outcome": "written", "result": {"closed": True}})
             for operation, value in (("write", {"data": "once\n"}), ("close", {})):
                 self.assertEqual(self.command("old-" + operation, operation, value), previous[operation])
-            self.assertEqual(self.command("new-write", "write", {"data": "later\n"})["outcome"], "uncertain")
+            self.assertEqual(self.command("new-write", "write", {"data": "later\n"})["outcome"], "rejected")
             signals.assert_not_called()
             group_signals.assert_not_called()
         self.assertEqual([tuple(row) for row in self.owner.journal.db.execute(

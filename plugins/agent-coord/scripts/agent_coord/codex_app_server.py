@@ -371,8 +371,9 @@ def _recovery_terms(record: dict) -> tuple[int, str | None, str | None] | None:
 
 
 class BrowserSessions:
-    def __init__(self, store: CoordinationStore, cwd: str | None = None, *, rpc_factory=CodexRPC, claude_factory=ClaudeRPC, antigravity_factory=AntigravityRPC, kimi_factory=KimiRPC, muse_factory=MuseRPC):
+    def __init__(self, store: CoordinationStore, cwd: str | None = None, *, rpc_factory=CodexRPC, claude_factory=ClaudeRPC, antigravity_factory=AntigravityRPC, kimi_factory=KimiRPC, muse_factory=MuseRPC, retain_transport_on_close=False):
         self.store = store
+        self.retain_transport_on_close = retain_transport_on_close
         self.cwd = str(Path(cwd).expanduser().resolve()) if cwd else None
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
@@ -4601,6 +4602,8 @@ class BrowserSessions:
         with self.changed:
             if self.closed:
                 return
+            if self.retain_transport_on_close and hasattr(self, "projection"):
+                self.runtime_handover = self.transport_handover = True
             self.closed = True
             self.changed.notify_all()
             with self.events_changed:
@@ -4621,7 +4624,7 @@ class BrowserSessions:
     def _close_components(self) -> None:
         self.external_history_reader.shutdown()
         projection = getattr(self, "projection", None)
-        if projection is not None and not getattr(self, "transport_handover", False):
+        if projection is not None:
             projection.stopped.set()
             if projection.worker is not None:
                 projection.worker.join(timeout=5)

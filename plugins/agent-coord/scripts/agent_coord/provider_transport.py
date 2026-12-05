@@ -607,7 +607,7 @@ class Owner:
         try:
             result = self._command(channel, operation, value)
         except Exception as error:
-            outcome = "rejected" if operation == "open" and isinstance(error, ProviderLaunchRejected) else "uncertain"
+            outcome = "rejected" if isinstance(error, ProviderCommandRejected) else "uncertain"
             result = {"error": str(error)}
             with self.journal.lock, self.journal.db:
                 self.journal.db.execute("UPDATE commands SET outcome=?,result=? WHERE command_id=?",
@@ -620,7 +620,8 @@ class Owner:
 
     def _command(self, channel, operation, value):
         if self.stopping.is_set():
-            raise TransportError("Provider transport stopped before command delivery.")
+            refusal = ProviderCommandRejected if operation == "write" else TransportError
+            raise refusal("Provider transport stopped before command delivery.")
         if operation == "open":
             specification = encode(value)
             if len(specification.encode()) > MAX_SPECIFICATION_BYTES:
@@ -658,6 +659,8 @@ class Owner:
             return {"pid": process.pid, "attached": False}
         process = self.processes.get(channel)
         if process is None:
+            if operation == "write":
+                raise ProviderCommandRejected("Provider channel is unavailable. No bytes were written.")
             if operation == "close":
                 with self.journal.lock:
                     state = self.journal.db.execute("SELECT state FROM channels WHERE channel=?", (channel,)).fetchone()
@@ -667,16 +670,20 @@ class Owner:
                         return {"closed": True}
             raise TransportError("Provider transport is unavailable; delivery requires review.")
         if operation == "write":
-            data = value["data"].encode("utf-8")
+            try:
+                data = value["data"].encode("utf-8")
+            except (AttributeError, KeyError, TypeError, UnicodeError) as error:
+                raise ProviderCommandRejected("Invalid provider frame.") from error
             if len(data) > MAX_FRAME or not data.endswith(b"\n"):
-                raise TransportError("Invalid provider frame.")
+                raise ProviderCommandRejected("Invalid provider frame.")
             with self.journal.lock:
                 state = self.journal.db.execute("SELECT state FROM channels WHERE channel=?", (channel,)).fetchone()
                 if state is None or state["state"] != "running":
-                    raise TransportError("Provider channel has unresolved delivery; further frames are refused.")
-            descriptor, written = process.stdin.fileno(), 0
+                    raise ProviderCommandRejected("Provider channel has unresolved delivery; further frames are refused.")
+            written = 0
             deadline = time.monotonic() + WRITE_TIMEOUT
             try:
+                descriptor = process.stdin.fileno()
                 while written < len(data):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or self.stopping.is_set():
@@ -690,7 +697,9 @@ class Owner:
                     if count <= 0:
                         raise TransportError("Provider pipe closed during delivery.")
                     written += count
-            except Exception:
+            except Exception as error:
+                if not written and isinstance(error, (TransportError, OSError, ValueError)):
+                    raise ProviderCommandRejected("Provider pipe accepted no bytes.") from error
                 # Never concatenate a later command onto a partially delivered
                 # frame. The provider stays alive; explicit recovery is required.
                 with self.journal.lock, self.journal.db:
@@ -898,8 +907,9 @@ class Client:
     def command(self, channel, operation, value, *, command_id=None):
         result = self.call("command", channel=channel, operation=operation, value=value,
                            command_id=command_id or uuid.uuid4().hex)
-        if operation == "open" and result["outcome"] == "rejected":
-            raise ProviderLaunchRejected(result["result"]["error"])
+        if result["outcome"] == "rejected":
+            rejection = ProviderLaunchRejected if operation == "open" else ProviderCommandRejected
+            raise rejection(result["result"]["error"])
         if result["outcome"] != "written":
             raise TransportError("Provider delivery is uncertain; inspect the retained command outcome.")
         return result["result"]
