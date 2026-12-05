@@ -575,6 +575,32 @@ class BrowserHTTPTests(unittest.TestCase):
 
         self.assertEqual(self.request(f"/api/browser/sessions/{thread}/turns/missing-turn/full")[0], 404)
 
+    def test_complete_command_output_is_streamed_from_its_file_in_ranges(self):
+        thread = self.request("/api/browser/sessions", {"cwd": str(self.root), "name": "Output"})[1]["session"]["thread_id"]
+        output = "".join(f"line {index} — ✓\n" for index in range(20000))
+        turn = {"id": "turn-output", "status": "completed", "items": [
+            {"id": "exec-1", "type": "commandExecution", "command": "rg x", "aggregatedOutput": output}]}
+        self.sessions._remember_thread({"id": thread, "turns": [turn], "status": {"type": "idle"}})
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread))
+        status, expanded = self.request(f"/api/browser/sessions/{thread}/turns/turn-output/full")
+        self.assertEqual(status, 200)
+        item = expanded["turn"]["items"][0]
+        encoded = output.encode("utf-8")
+        self.assertEqual(item["outputRetention"]["storedBytes"], len(encoded))
+        self.assertLess(len(item["aggregatedOutput"]), 70000)
+        route = f"/api/browser/sessions/{thread}/turns/turn-output/items/exec-1/output"
+        with urllib.request.urlopen(self.url + route, timeout=3) as response:
+            self.assertEqual(response.headers["Content-Type"], "text/plain; charset=utf-8")
+            self.assertEqual(int(response.headers["X-Agent-Coord-Output-Bytes"]), len(encoded))
+            self.assertEqual(response.read(), encoded)
+        with urllib.request.urlopen(self.url + route + "?offset=100&length=50", timeout=3) as response:
+            self.assertEqual(response.read(), encoded[100:150])
+        self.assertEqual(self.request(f"/api/browser/sessions/{thread}/turns/turn-output/items/missing/output")[0], 404)
+        self.assertEqual(self.request(f"/api/browser/sessions/{thread}/turns/other/items/exec-1/output")[0], 404)
+        self.assertEqual(self.request(f"/api/browser/sessions/{thread}/items/exec-1/output")[0], 404)
+        self.assertEqual(self.request(route + "?offset=-1")[0], 400)
+        self.assertEqual(self.request(route + "?unknown=1")[0], 400)
+
     def test_skill_catalog_requires_csrf_and_restricts_workspace_without_starting_a_turn(self):
         body = {"client": "codex", "cwd": str(self.root)}
         with patch.object(self.sessions.rpc, "request", return_value={"data": []}) as rpc:

@@ -95,6 +95,28 @@ class MuseWorkflowTests(unittest.TestCase):
         self.assertTrue(self.sessions.muse.release(thread))
         self.assertTrue(connection.closed)
 
+    def test_foreground_completion_does_not_end_background_output(self):
+        thread, connection = self.start()
+        original = connection.turn
+        self.workflow(thread, original)
+        self.event(thread, "turn/completed", turnId=original, terminal="completed")
+        self.sessions.send(thread, {"message": "Report progress."})
+        current = connection.turn
+        self.event(thread, "item/updated", item={"itemId": "command", "turnId": original, "kind": "toolCall",
+            "tool": "bash", "revision": 1, "status": "inProgress", "visibleOutput": ""})
+        for _ in range(100):
+            self.event(thread, "item/delta", itemId="command", field="output", delta="w" * 1000)
+        self.complete(thread, current)
+        self.event(thread, "item/delta", itemId="command", field="output", delta="END")
+        self.event(thread, "item/completed", item={"itemId": "command", "turnId": original, "kind": "toolCall",
+            "tool": "bash", "revision": 2, "status": "completed"})
+        path = self.sessions.output_file(thread, original, "command")
+        self.assertEqual(path.read_text(encoding="utf-8"), "w" * 100_000 + "END")
+        item = next(item for item in self.sessions.read(thread)["thread"]["turns"][0]["items"]
+                    if item["id"] == "command")
+        self.assertEqual(item["outputRetention"]["characters"], 100_003)
+        self.assertEqual(item["outputRetention"]["storedBytes"], 100_003)
+
     def test_workflow_failure_settles_without_reopening_the_finished_turn(self):
         thread, connection = self.start()
         original = connection.turn

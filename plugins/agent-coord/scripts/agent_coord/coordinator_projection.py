@@ -2,9 +2,10 @@
 
 ``self.projection_lock`` serializes transport channel/cursor transitions and is
 strictly separate from ``BrowserSessions.lock``. Streaming frames update
-in-memory active-turn mirrors under a brief ``sessions.lock`` hold (< 0.1 ms)
-and append to ``TranscriptStore.append_live(thread_id, event)`` without touching
-SQLite, packing state, or running zlib compression. Durable SQLite checkpoints
+in-memory active-turn mirrors under a brief ``sessions.lock`` hold (< 0.1 ms);
+the session journals what it applied (``TranscriptStore.journal_live``) and Claude
+frames are appended to ``TranscriptStore.append_transport`` for adapter restore,
+without touching SQLite, packing state, or running zlib compression. Durable SQLite checkpoints
 occur only on lifecycle boundaries (channel open/close, turn start/completion,
 approval request/resolution, outbound RPC registration, or a 5-second idle
 cursor watermark), always serializing outside ``sessions.lock``.
@@ -28,6 +29,7 @@ import zlib
 from .browser_persistence import capture_writes
 from .attention import completed_summary, save_summary
 from .history_persistence import saved_turn_status
+from .output_retention import frame_outputs
 from .provider_transport import ProviderCommandRejected, ProviderLaunchRejected, TransportError
 from .store import CoordinationError
 
@@ -66,6 +68,9 @@ CLAUDE_FIELDS = (
     "stream_messages",
     "idle_triggers",
 )
+
+# Frames longer than this may carry a complete command output (agent-coord-0c5i).
+JOURNAL_FRAME_CHARACTERS = 256 * 1024
 
 CODEX_STREAMING_METHODS = frozenset(
     {
@@ -294,6 +299,9 @@ class CoordinatorProjection:
         with sessions.lock:
             browser = {name: copy.deepcopy(getattr(sessions, name)) for name in BROWSER_FIELDS}
             if not durable:
+                render_outputs = getattr(sessions, "_render_outputs_locked", None)
+                if render_outputs is not None:
+                    render_outputs()
                 browser["histories"] = copy.deepcopy(sessions.histories)
             events = [] if durable else list(sessions.events)
             watchdog = {
@@ -496,7 +504,7 @@ class CoordinatorProjection:
                     "confirmed": claude.confirmed_blocks.get(tid) or set()}
             # Frames the saved state already reflects, and frames the transport
             # redelivers after the durable cursor, must not apply twice.
-            reconstructed = self.store.transcripts.reconstruct_live_turn(
+            reconstructed = self.store.transcripts.replay_transport_turn(
                 tid, base_turn=claude.turns.get(tid), stream_state=stream_state, stream_seed=seed,
                 after_sequence=covered, through_sequence=row["cursor"],
             )
@@ -650,6 +658,11 @@ class CoordinatorProjection:
         )
 
     def _finish_checkpoint(self, completions: dict, cursor: int) -> None:
+        if getattr(self, "_transport_covered", False):
+            self._transport_covered = False
+            if getattr(self, "_transport_written", False):
+                self._transport_written = False
+                self.store.transcripts.truncate_transport()
         for identity, outcome in completions.items():
             self.sessions.claude.discard_persisted_completion(identity, outcome)
         self.durable_cursor = cursor
@@ -725,6 +738,8 @@ class CoordinatorProjection:
             db.execute("DELETE FROM coordinator_events WHERE sequence <= ?", (rows[-1][0] - 1500,))
 
     def _save(self, db, encoded: bytes, cursor: int):
+        # Once committed, the saved adapter state reflects every journaled transport frame.
+        self._transport_covered = True
         pending_pubs = self._drain_pending_publications()
         if pending_pubs:
             self._publish_rows(db, pending_pubs)
@@ -740,10 +755,12 @@ class CoordinatorProjection:
     def _prepare_dirty_history_plans(self) -> list[tuple[str, int, dict]]:
         with self.sessions.lock:
             dirty_ids = [tid for tid in self.sessions.dirty_histories if tid in self.sessions.histories]
-            snapshots = {tid: self.sessions._snapshot_for_save_locked(tid) for tid in dirty_ids}
+            save_snapshot = getattr(self.sessions, "_save_snapshot_locked", self.sessions._snapshot_for_save_locked)
+            snapshots = {tid: save_snapshot(tid) for tid in dirty_ids}
         prepared = []
         for tid, (snap, rev) in snapshots.items():
-            plan = self.store.transcripts.prepare_turns_write(tid, snap)
+            # The projection waits for the journal; it holds no lock a journal writer needs.
+            plan = self.store.transcripts.prepare_turns_write(tid, snap, journal_wait=None)
             # Computed outside the transaction, as direct history saves do.
             plan["completion_summary"] = completed_summary(snap)
             prepared.append((tid, rev, plan))
@@ -762,6 +779,7 @@ class CoordinatorProjection:
             with self.sessions.lock:
                 if self.sessions.history_revisions.get(tid) == rev:
                     self.sessions.dirty_histories.discard(tid)
+                self.sessions._release_unopened_history_locked(tid)
             if plan.get("finalized_turns"):
                 self.store.search_store.enqueue_turns(tid, plan["finalized_turns"])
 
@@ -1142,7 +1160,8 @@ class CoordinatorProjection:
                 first_entry["provider"], first_event["stream"], first_message
             ) and not self._opens_provider_turn(first_entry, first_message):
                 streaming_count = 0
-                live_appends: list[tuple[str, dict]] = []
+                # Claude frames for the transport journal, which a restored adapter replays.
+                transport_appends: list[tuple[str, dict]] = []
                 in_memory_events: list[dict] = []
                 for event, message in decoded:
                     entry = self.channels.get(event["channel"])
@@ -1158,8 +1177,9 @@ class CoordinatorProjection:
                         self._dirty_cursor = True
                         continue
                     tid = self._resolve_event_thread_id(entry, message)
-                    if tid and tid in self.sessions.loaded and tid not in self.sessions.histories:
+                    if tid and self.sessions._captures_history(tid) and tid not in self.sessions.histories:
                         self.sessions._load_history_unlocked(tid)
+                    event, message = self._bounded_frame(entry, event, message)
 
                     self.in_event.active = True
                     self.in_event.publications = []
@@ -1189,8 +1209,7 @@ class CoordinatorProjection:
                         # An outbound command or commit waiter during a stream frame commits durably.
                         if in_memory_events:
                             self.sessions.publish_batch(in_memory_events)
-                        for prior_tid, raw_event in live_appends:
-                            self.store.transcripts.append_live(prior_tid, raw_event)
+                        self._append_transport(transport_appends)
                         prepared_plans = self._prepare_dirty_history_plans()
                         completions, encoded = self._encode_checkpoint(pending_plans=prepared_plans)
                         reserved_pubs: list[dict] = []
@@ -1212,8 +1231,6 @@ class CoordinatorProjection:
                                 self.sessions.abort_reserved_events(reserved_pubs)
                             raise
                         self._finalize_dirty_history_plans(prepared_plans)
-                        if tid and event["stream"] == "stdout" and isinstance(message, dict):
-                            self.store.transcripts.append_live(tid, event)
                         self.cursor = event["sequence"]
                         if reserved_pubs:
                             self.sessions.commit_reserved_events(reserved_pubs)
@@ -1227,19 +1244,87 @@ class CoordinatorProjection:
                         return decoded[streaming_count:] or None
 
                     in_memory_events.extend(self.in_event.publications)
-                    if tid and event["stream"] == "stdout" and isinstance(message, dict):
-                        live_appends.append((tid, event))
+                    if tid and entry.get("provider") == "claude" and event["stream"] == "stdout" \
+                            and isinstance(message, dict):
+                        transport_appends.append((tid, event))
                     self.cursor = event["sequence"]
                     self._dirty_cursor = True
 
                 if in_memory_events:
                     self.sessions.publish_batch(in_memory_events)
-                for tid, raw_event in live_appends:
-                    self.store.transcripts.append_live(tid, raw_event)
+                self._append_transport(transport_appends)
                 return decoded[streaming_count:] or None
 
             # Boundary event path (turn/started, turn/completed, approvals, eof, RPC reply).
             return self._commit_boundary_event(decoded)
+
+    def _bounded_frame(self, entry, event, message):
+        """Shorten an oversized Codex item or turn frame before it is applied and journaled.
+
+        The live journal then holds the bounded frame, with the stored output's
+        size, instead of a copy of the complete output.
+        """
+        data = event.get("data")
+        if (entry.get("provider") != "codex" or event.get("stream") != "stdout" or not isinstance(message, dict)
+                or not isinstance(data, str) or len(data) <= JOURNAL_FRAME_CHARACTERS):
+            return event, message
+        retain = getattr(self.sessions, "retained_provider_message", None)
+        retained = retain(message) if retain is not None else message
+        if retained is message:
+            return event, message
+        flush = getattr(self.sessions, "flush_streaming_outputs", None)
+        tid = self._resolve_event_thread_id(entry, message)
+        started = self._frame_streaming_items(retained)
+        if not self._frame_outputs_stored(retained):
+            # The complete frame is applied: the session stores its output again and, failing
+            # that, journals the output on evidence lines before the shortened frame.
+            return event, message
+        # Streaming outputs the bounded frame starts must be on disk before it is acknowledged.
+        if started and flush is not None and tid and flush(tid, items=started) is False:
+            # Applied complete, as above; the journal keeps the outputs it starts on evidence
+            # lines while no file holds them.
+            keep = getattr(self.sessions, "journal_frame_evidence", None)
+            if keep is not None:
+                params = message.get("params") if isinstance(message.get("params"), dict) else {}
+                keep(frame_outputs(params, {item_id for _, item_id in started}))
+            return event, message
+        return {**event, "data": json.dumps(retained, ensure_ascii=False, separators=(",", ":"))}, retained
+
+    def _append_transport(self, appends: list[tuple[str, dict]]) -> None:
+        """Journal applied Claude frames until the adapter state that reflects them is saved."""
+        for tid, event in appends:
+            self.store.transcripts.append_transport(tid, event)
+            self._transport_written = True
+
+    @staticmethod
+    def _frame_streaming_items(message: dict) -> set:
+        """(turn, item) identities of shortened outputs a frame leaves streaming."""
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+        turn_id = str(params.get("turnId") or turn.get("id") or "")
+        items = [params["item"]] if isinstance(params.get("item"), dict) else []
+        items.extend(entry for entry in turn.get("items") or [] if isinstance(entry, dict))
+        return {(turn_id, str(entry.get("id"))) for entry in items
+                if isinstance(entry.get("outputRetention"), dict) and "storedBytes" not in entry["outputRetention"]
+                and "contentSha256" not in entry["outputRetention"]}
+
+    @staticmethod
+    def _frame_outputs_stored(message: dict) -> bool:
+        """Whether every complete output a provider frame carries has a stored copy.
+
+        A record with ``contentSha256`` describes a complete value that could not be
+        stored; streaming outputs are written by their own files.
+        """
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        item, turn = params.get("item"), params.get("turn")
+        items = [item] if isinstance(item, dict) else []
+        if isinstance(turn, dict):
+            items.extend(entry for entry in turn.get("items") or [] if isinstance(entry, dict))
+        for entry in items:
+            record = entry.get("outputRetention")
+            if isinstance(record, dict) and "contentSha256" in record and "storedBytes" not in record:
+                return False
+        return True
 
     def _opens_provider_turn(self, entry, message) -> bool:
         """Whether a Claude frame starts a response while no turn is active.
@@ -1265,16 +1350,19 @@ class CoordinatorProjection:
         entry = self.channels.get(event["channel"])
         if entry is None:
             raise TransportError("Event belongs to a transport missing from the saved adapter state.")
-        opens_turn = self._opens_provider_turn(entry, message)
         tid = self._resolve_event_thread_id(entry, message)
-        if tid and tid in self.sessions.loaded and tid not in self.sessions.histories:
+        if tid and self.sessions._captures_history(tid) and tid not in self.sessions.histories:
             self.sessions._load_history_unlocked(tid)
 
         before = self.state(durable=True)
         before_applied = self.applied_sequence
+        event, message = self._bounded_frame(entry, event, message)
+        render_outputs = getattr(self.sessions, "_render_outputs_locked", None)
         with self.sessions.lock:
             before_events = list(self.sessions.events)
             before_has_tid = tid in self.sessions.histories if tid else False
+            if before_has_tid and render_outputs is not None:
+                render_outputs(tid)
             before_tid_history = copy.deepcopy(self.sessions.histories[tid]) if before_has_tid else None
         try:
             with capture_writes() as writes:
@@ -1317,10 +1405,6 @@ class CoordinatorProjection:
 
             # Flush any finalized/dirty turns to TranscriptStore outside sessions.lock before SQLite commit.
             prepared_plans = self._prepare_dirty_history_plans()
-            if tid and event["stream"] == "stdout" and isinstance(message, dict):
-                method = message.get("method")
-                if method == "turn/started" or opens_turn:
-                    self.store.transcripts.append_live(tid, event)
 
             with self.store._writer.measure_request("provider.prepare_event_checkpoint"):
                 completions, encoded = self._encode_checkpoint(pending_plans=prepared_plans)
@@ -1376,9 +1460,16 @@ class CoordinatorProjection:
             if tid:
                 with self.sessions.lock:
                     if before_has_tid:
+                        # A restored record that no longer matches its output file is not
+                        # served: downloads verify the size and SHA-256 of the open file.
                         self.sessions.histories[tid] = before_tid_history
                     else:
                         self.sessions.histories.pop(tid, None)
+                    journal_state = getattr(self.sessions, "_journal_state", None)
+                    if journal_state is not None:
+                        # The journal forgets the undone frame too; it is applied again.
+                        self.store.transcripts.rewind_live(tid, state=journal_state(tid))
+                self.store.transcripts.drain_live(tid)
             raise
         finally:
             self.unloaded_observation = None
@@ -1461,6 +1552,10 @@ class CoordinatorProjection:
                 raise TransportError("Provider projection did not reach its transaction boundary.")
         if self.error:
             raise TransportError("Provider projection is not healthy: " + self.error)
+        # Streaming output files are published so the next runtime continues them.
+        checkpoint_outputs = getattr(self.sessions, "checkpoint_streaming_outputs", None)
+        if checkpoint_outputs is not None:
+            checkpoint_outputs()
         with self.sessions.events_changed:
             tail_events = [
                 (event["seq"], json.dumps(event))
@@ -1471,3 +1566,8 @@ class CoordinatorProjection:
             with self._publication_lock:
                 self._pending_publications.extend(tail_events)
         self.checkpoint(inline=True)
+        # What that commit queued for the live journals (retirements, new journals) is written
+        # now, so this runtime changes no journal after the next one begins.
+        drain_all_live = getattr(self.store.transcripts, "drain_all_live", None)
+        if drain_all_live is not None:
+            drain_all_live()

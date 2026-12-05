@@ -31,6 +31,7 @@ from agent_coord.history_persistence import (
     saved_turn_status,
 )
 from agent_coord.history_window import RECENT_TURNS, recent_view
+from agent_coord.output_retention import RETAINED_CHARACTERS, RETENTION_FIELD, bounded_display
 from agent_coord.store import CoordinationStore
 
 
@@ -58,6 +59,30 @@ def large_history(identity="conversation", size=512 * 1024):
             },
         ],
     }
+
+
+def saved_form(history):
+    """The saved form of a history: long command outputs are shortened and stored as files."""
+    expected = copy.deepcopy(history)
+    for turn in expected.get("turns") or []:
+        for item in turn.get("items") or []:
+            output = item.get("aggregatedOutput")
+            if isinstance(output, str) and len(output) > RETAINED_CHARACTERS:
+                display, record = bounded_display(output)
+                record["storedBytes"] = len(output.encode("utf-8"))
+                record["storedSha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
+                item.update({"aggregatedOutput": display, RETENTION_FIELD: record})
+    return expected
+
+
+def assert_outputs_stored(test, store, identity, history):
+    for turn in history.get("turns") or []:
+        for item in turn.get("items") or []:
+            output = item.get("aggregatedOutput")
+            if isinstance(output, str) and len(output) > RETAINED_CHARACTERS:
+                digest = hashlib.sha256(output.encode("utf-8")).hexdigest()
+                path = store.transcripts.stored_output_path(identity, turn["id"], item["id"], digest)
+                test.assertEqual(path.read_text(encoding="utf-8"), output)
 
 
 def _store_legacy_chunked(db: sqlite3.Connection, thread_id: str, history: dict) -> str:
@@ -111,14 +136,17 @@ class HistoryPersistenceFacadeTests(unittest.TestCase):
 
         history = large_history()
         save_history(self.store, "conversation", history)
-        self.assertEqual(read_history(self.store, "conversation"), history)
+        self.assertEqual(read_history(self.store, "conversation"), saved_form(history))
+        assert_outputs_stored(self, self.store, "conversation", history)
         self.assertEqual(saved_turn_status(self.store, "conversation", "old"), "completed")
         self.assertEqual(saved_turn_status(self.store, "conversation", "latest"), "inProgress")
 
     def test_incremental_turn_append_writes_only_changed_turns(self):
         history = large_history(size=256 * 1024)
         first = self.persistence.save("conversation", history)
-        self.assertGreater(first["published_bytes"], 256 * 1024)
+        # The 512K-character output is stored once as a file; the saved row is bounded.
+        self.assertLess(first["published_bytes"], 2 * RETAINED_CHARACTERS)
+        assert_outputs_stored(self, self.store, "conversation", history)
         repeated = self.persistence.save("conversation", copy.deepcopy(history))
         self.assertEqual(repeated["unchanged_snapshots"], 1)
 
@@ -126,14 +154,15 @@ class HistoryPersistenceFacadeTests(unittest.TestCase):
         history["turns"][-1]["status"] = "completed"
         changed = self.persistence.save("conversation", history)
         self.assertLess(changed["published_bytes"], 4096)
-        self.assertEqual(read_history(self.store, "conversation"), history)
+        self.assertEqual(read_history(self.store, "conversation"), saved_form(history))
 
     def test_publish_history_commits_within_caller_transaction(self):
         history = large_history(size=64 * 1024)
         prepared = prepare_history(history)
         with self.store._connection() as db:
             self.assertTrue(publish_history(db, "conversation", prepared))
-        self.assertEqual(read_history(self.store, "conversation"), history)
+        self.assertEqual(read_history(self.store, "conversation"), saved_form(history))
+        assert_outputs_stored(self, self.store, "conversation", history)
 
     def test_derived_callback_failure_does_not_reject_committed_history(self):
         def failed(identity, prepared):
@@ -193,11 +222,13 @@ class BrowserHistoryPersistenceTests(unittest.TestCase):
         self.assertTrue(self.sessions.persistence.flush(timeout=3))
         with self.sessions.lock:
             self.sessions.histories.pop(self.identity)
-        self.assertEqual(self.sessions._history(self.identity)["turns"], history["turns"])
-        self.assertEqual(self.sessions.read(self.identity, snapshot=True)["thread"]["turns"], history["turns"])
+        saved = saved_form(history)["turns"]
+        assert_outputs_stored(self, self.store, self.identity, history)
+        self.assertEqual(self.sessions._history(self.identity)["turns"], saved)
+        self.assertEqual(self.sessions.read(self.identity, snapshot=True)["thread"]["turns"], saved)
         for adapter in (self.sessions.claude, self.sessions.antigravity, self.sessions.kimi, self.sessions.muse):
             read = getattr(adapter, "_read_history", None) or adapter._history
-            self.assertEqual(read(self.identity)["turns"], history["turns"], type(adapter).__name__)
+            self.assertEqual(read(self.identity)["turns"], saved, type(adapter).__name__)
 
     def test_activity_and_routing_read_complete_history(self):
         from agent_coord.activity_api import read_activity_history

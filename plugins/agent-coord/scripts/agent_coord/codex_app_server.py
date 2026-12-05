@@ -29,10 +29,14 @@ from .browser_queue import BrowserMessageQueue
 from .thread_inventory import WAKE_PAUSES, has_table, wake_acknowledged, wake_attention_key, wake_fields
 from .inventory_projection import entity_tag, list_card
 from .conversation_residency import Resident, releasable
-from .history_window import RECENT_TURNS, abridge_turn, recent_view
+from .history_window import RECENT_TURNS, recent_view
 from .history_persistence import (HistoryPersistence, SavedHistoryWindows, ensure_schema as ensure_history_schema,
                                   prepare_history, publish_history, read_history, stage_history)
-from .transcript_store import migrate_if_needed
+from .transcript_store import LIVE_MARK_FIELD, JournalBusy, migrate_if_needed
+from .output_retention import (RECEIVED_DIGEST_FIELD, RETAINED_FIELDS, RETENTION_FIELD, REVISION_FIELD,
+                               OutputAccumulator, apply_display, handle_digest,
+                               is_display, mark_stored, oversized, promote_checkpoint, retain_item, retain_turn,
+                               frame_outputs, unmark_stored, unstored_output_items, stale_output_refresh)
 from .browser_persistence import BrowserPersistence
 from .thread_usage import codex_totals
 from .app_agent_failures import notify_agent_failure
@@ -327,6 +331,45 @@ INVENTORY_REUSE_SECONDS = 1.0
 RESIDENCY_INTERVAL_SECONDS = 60.0
 
 
+# Streamed deltas are usually a few kilobytes; one large event triggers a
+# recount, and the oldest events leave the ring until it fits the budget.
+LARGE_EVENT_CHARACTERS = 16 * 1024
+EVENT_REPLAY_CHARACTERS = 32 * 1024 * 1024
+
+
+def event_characters(event: dict) -> int:
+    """Approximate characters of an event's text payload, without serializing it."""
+    params = event.get("params")
+    if not isinstance(params, dict):
+        return 256
+    size = 256
+    delta = params.get("delta")
+    if isinstance(delta, str):
+        size += len(delta)
+    for container in (params.get("item"), params.get("turn")):
+        if isinstance(container, dict):
+            for value in container.values():
+                if isinstance(value, str):
+                    size += len(value)
+            for item in container.get("items") or () if isinstance(container.get("items"), list) else ():
+                if isinstance(item, dict):
+                    size += sum(len(value) for value in item.values() if isinstance(value, str))
+    return size
+
+
+def _recovery_terms(record: dict) -> tuple[int, str | None, str | None] | None:
+    """(characters, SHA-256, revision) by which an unpublished output may be recovered: the
+    digest of a complete value or of a stream received whole, else the revision streamed."""
+    characters = record.get("characters")
+    expected = record.get("contentSha256") or record.get(RECEIVED_DIGEST_FIELD)
+    revision = record.get(REVISION_FIELD)
+    expected = expected if isinstance(expected, str) else None
+    revision = revision if isinstance(revision, str) else None
+    if not isinstance(characters, int) or (expected is None and revision is None):
+        return None
+    return characters, expected, revision
+
+
 class BrowserSessions:
     def __init__(self, store: CoordinationStore, cwd: str | None = None, *, rpc_factory=CodexRPC, claude_factory=ClaudeRPC, antigravity_factory=AntigravityRPC, kimi_factory=KimiRPC, muse_factory=MuseRPC):
         self.store = store
@@ -345,6 +388,25 @@ class BrowserSessions:
         self.thread_locks: dict[str, threading.RLock] = {}
         self.starting_notification_context: dict[str, dict] = {}
         self.histories: dict[str, dict] = {}
+        # thread_id -> (turn_id, item_id) -> accumulator for streaming command output.
+        self.output_accumulators: dict[str, dict[tuple[str, str], OutputAccumulator]] = {}
+        # Output file I/O deferred until the session lock is released.
+        self.output_io_lock = threading.Lock()
+        self.due_output_writers: list = []
+        self.pending_output_files: list = []
+        # id(writer) -> pending entry, for finished writers a caller is publishing now.
+        self.publishing_output_files: dict[int, tuple] = {}
+        # Writers of outputs resumed without their beginning, kept as evidence outside the lock.
+        self.evidence_output_writers: list = []
+        # Per applying thread: complete outputs the next frame's journal entry keeps as evidence
+        # (see journal_frame_evidence).
+        self.frame_evidence = threading.local()
+        # (device, inode, size, mtime) -> SHA-256 of output files already verified for download.
+        self.verified_outputs: dict[tuple, str] = {}
+        # Committed saves settle the live journal (see TranscriptStore.settle_live).
+        store.transcripts.live_saved = self.settle_live_journal
+        store.transcripts.live_failed = self.journal_failed
+        store.transcripts.outputs_recovered = self.record_recovered_outputs
         self.dirty_histories: set[str] = set()
         self.history_revisions: dict[str, int] = {}
         self.saved_history_windows = SavedHistoryWindows()
@@ -614,6 +676,7 @@ class BrowserSessions:
             self.sequence += 1
             event = {"seq": self.sequence, "method": method, "params": params, **extra}
             self.events.append(event)
+            self._limit_event_replay_locked((event,))
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -630,10 +693,19 @@ class BrowserSessions:
                 self.sequence += 1
                 assigned.append({"seq": self.sequence, **raw})
             self.events.extend(assigned)
+            self._limit_event_replay_locked(assigned)
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
         return assigned
+
+    def _limit_event_replay_locked(self, added) -> None:
+        """Keep the replay ring within a character budget; a client behind it is reset."""
+        if not any(event_characters(event) > LARGE_EVENT_CHARACTERS for event in added):
+            return
+        total = sum(event_characters(event) for event in self.events)
+        while len(self.events) > 1 and total > EVENT_REPLAY_CHARACTERS:
+            total -= event_characters(self.events.popleft())
 
     def reserve_event_sequences(self, raw_events: list[dict]) -> list[dict]:
         """Reserve monotonic sequence numbers before durable commit; holdSSE frontier until committed."""
@@ -661,6 +733,7 @@ class BrowserSessions:
                 self.events = deque(merged[-1500:], maxlen=1500)
             if events[-1]["seq"] > self.sequence:
                 self.sequence = events[-1]["seq"]
+            self._limit_event_replay_locked(events)
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -690,6 +763,7 @@ class BrowserSessions:
                 self.events = deque(merged[-1500:], maxlen=1500)
             if events[-1]["seq"] > self.sequence:
                 self.sequence = events[-1]["seq"]
+            self._limit_event_replay_locked(events)
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -886,20 +960,59 @@ class BrowserSessions:
         return build.result()
 
     def _event(self, message: dict) -> None:
+        try:
+            self._handle_event(message)
+        finally:
+            if self.due_output_writers or self.pending_output_files or self.evidence_output_writers:
+                self._complete_output_io()
+
+    def _handle_event(self, message: dict) -> None:
         method, params = message["method"], message.get("params") or {}
         if method == "turn/completed" and self.closed:
             # Capture intent at receipt, before asynchronous persistence. A
             # controlled shutdown is not an unexpected provider interruption.
             params = {**params, "controlledShutdown": True}
         thread_id = params.get("threadId")
+        outputs = list(getattr(self.frame_evidence, "outputs", None) or ())
+        self.frame_evidence.outputs = None
         if thread_id and method.startswith(("turn/", "item/")):
+            # Oversized outputs are shortened and written to their files before
+            # the session lock, so publication, history and journal stay bounded.
+            complete_params = params
+            params = self._retain_event_output(thread_id, method, params)
             with self.lock:
-                needs_preload = thread_id in self.loaded and thread_id not in self.histories
+                captures = self._captures_history(thread_id)
+                needs_preload = captures and thread_id not in self.histories
             if needs_preload:
                 self._load_history_unlocked(thread_id)
+            if captures:
+                self.store.transcripts.examine_live(thread_id)  # Its I/O never holds the session lock.
+            unstored = unstored_output_items(params) if params is not complete_params else []
+            # A complete output that could not be stored exists only in this frame. The
+            # shortened frame is journaled after the output's evidence lines, so journal
+            # recovery can publish it; a save commits only once the journal holds both.
+            if unstored:
+                kept = {output[:2] for output in outputs}
+                outputs += [output for output in frame_outputs(complete_params, set(unstored))
+                            if output[:2] not in kept]
+        try:
+            self._apply_event(message, method, params, thread_id, outputs)
+        finally:
+            if thread_id:
+                self.store.transcripts.drain_live(thread_id)  # What the frame queued, in order.
+
+    def _apply_event(self, message, method, params, thread_id, outputs=()) -> None:
         public, review_stage = self.reviews.public_event(method, params) if hasattr(self, "reviews") else (params, False)
         live_journal_frame = None
         with self.lock:
+            if params.get("outputRefresh"):
+                # A refresh of streamed output never reopens an item that has since finished
+                # and never replaces a display of more received output.
+                item = params.get("item") if isinstance(params.get("item"), dict) else {}
+                current = self._history_item(self.histories.get(thread_id), str(params.get("turnId") or ""),
+                                             str(item.get("id")))
+                if stale_output_refresh(current, item):
+                    return
             # A late completion for an older turn must not end a newer turn.
             if (method == "turn/completed" and self.active.get(thread_id)
                     and self.active[thread_id] != params.get("turn", {}).get("id")):
@@ -931,8 +1044,24 @@ class BrowserSessions:
                     if self.loaded_clients.get(loaded_id) != "codex":
                         continue
                     self.turn_revisions[loaded_id] = self.turn_revisions.get(loaded_id, 0) + 1
-            if thread_id in self.loaded:
+            if self._captures_history(thread_id):
+                transcripts = self.store.transcripts
+                state = self._journal_state(thread_id)
+                incoming = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+                turn_id = params.get("turnId") or incoming.get("id")
+                # The frame's turn before the frame, for a checkpoint the frame follows.
+                before = state({turn_id}) if transcripts.journal_needs_checkpoint(thread_id, turn_id) else None
                 live_journal_frame = self._capture_history(method, params)
+                if live_journal_frame is not None and method == "item/commandExecution/outputDelta":
+                    accumulator = (self.output_accumulators.get(thread_id) or {}).get(
+                        (str(turn_id or ""), str(params.get("itemId"))))
+                    if accumulator is not None:
+                        # Names the output revision this delta extends, as its records do.
+                        live_journal_frame = {**live_journal_frame, REVISION_FIELD: accumulator.revision}
+                if live_journal_frame is not None:
+                    # Queued in application order; written once the lock is released.
+                    transcripts.journal_live(thread_id, live_journal_frame, outputs=outputs, state=state,
+                                             before=before)
             if (method == "item/completed" and params.get("item", {}).get("type") == "userMessage"
                     and self.starting_notification_context.get(thread_id, {}).get("origin") == "user"
                     and params.get("turnId")):
@@ -970,11 +1099,13 @@ class BrowserSessions:
             disconnected = set()
             disconnected_turns = {}
             if method == "thread/closed" and thread_id:
+                self._finish_outputs_locked(thread_id)
                 self._save_history(thread_id)
                 disconnected.add(thread_id)
             if method == "bridge/disconnected":
                 disconnected = {t for t in self.loaded if self.loaded_clients.get(t) == "codex"}
                 for loaded_id in disconnected:
+                    self._finish_outputs_locked(loaded_id)
                     self._save_history(loaded_id)
             if disconnected:
                 if not self.closed:
@@ -1031,8 +1162,6 @@ class BrowserSessions:
                     self.persistence.submit(lambda: self._persist_event(method, saved_params, disconnected, disconnected_turns),
                                             key=thread_id, coalesce="usage" if method == "thread/tokenUsage/updated" else None,
                                             required=method != "thread/tokenUsage/updated")
-        if live_journal_frame is not None and getattr(self, "projection", None) is None and thread_id:
-            self.store.transcripts.append_live(thread_id, live_journal_frame)
 
     def _queue_public_output(self, method, params):
         """Queue bounded public records, never copies of tool transcripts."""
@@ -1273,7 +1402,14 @@ class BrowserSessions:
         except RuntimeError:
             pass  # Closing; the next open recovers it.
 
+    def _refresh_provider_outputs(self, thread_id: str) -> None:
+        """Have an adapter that publishes streamed output in batches show all of it before a read."""
+        refresh = getattr(getattr(self, "muse", None), "refresh_outputs", None)
+        if refresh is not None:
+            refresh(thread_id)
+
     def history_snapshot(self, thread_id: str) -> dict:
+        self._refresh_provider_outputs(thread_id)
         self._load_history_unlocked(thread_id)
         with self.lock:
             snap, _ = self._snapshot_for_save_locked(thread_id)
@@ -1284,6 +1420,7 @@ class BrowserSessions:
         history = self.histories.get(thread_id)
         if history is None:
             history = {"id": thread_id, "turns": []}
+        self._render_outputs_locked(thread_id)
         meta = {key: copy.deepcopy(value) for key, value in history.items() if key != "turns"}
         turns = list(history.get("turns") or [])
         if turns:
@@ -1296,6 +1433,55 @@ class BrowserSessions:
             ]
         meta["turns"] = turns
         return meta, self.history_revisions.get(thread_id, 0)
+
+    def _save_snapshot_locked(self, thread_id: str) -> tuple[dict, int]:
+        """A snapshot to save, naming the last live journal entry it reflects.
+
+        Taken under the session lock, which orders journal entries: the save commits only
+        once the journal holds every entry through that mark, and then settles the journal.
+        """
+        snapshot, revision = self._snapshot_for_save_locked(thread_id)
+        snapshot[LIVE_MARK_FIELD] = self.store.transcripts.live_mark(thread_id, self._journal_state(thread_id))
+        return snapshot, revision
+
+    def _captures_history(self, thread_id) -> bool:
+        """Whether the conversation's provider events update its resident history and live
+        journal: an open conversation, or a Claude conversation whose kept-alive process
+        works without being open (a background turn), so readers see what it produces."""
+        if not thread_id:
+            return False
+        if thread_id in self.loaded:
+            return True
+        claude = getattr(self, "claude", None)
+        return claude is not None and thread_id in (getattr(claude, "connections", None) or {})
+
+    def _release_unopened_history_locked(self, thread_id: str) -> None:
+        """Drop the resident history of a conversation captured without being open once its
+        saved rows hold it all; the next event or open reads it again."""
+        history = self.histories.get(thread_id)
+        claude = getattr(self, "claude", None)
+        if (history is None or thread_id in self.loaded or thread_id in self.dirty_histories
+                or claude is None or thread_id not in (getattr(claude, "connections", None) or {})
+                or thread_id in self.active or thread_id in self.output_accumulators
+                or any(turn.get("status") == "inProgress" for turn in history.get("turns") or [])):
+            return
+        self.histories.pop(thread_id, None)
+
+    def _journal_state(self, thread_id: str):
+        """Copies of the conversation's turns as they are now, for live journal checkpoints;
+        called under the session lock. With None: every unfinished turn and the last turn."""
+        def state(turn_ids):
+            self._render_outputs_locked(thread_id)
+            turns = (self.histories.get(thread_id) or {}).get("turns") or []
+            if turn_ids is None:
+                chosen = [turn for index, turn in enumerate(turns)
+                          if index == len(turns) - 1 or turn.get("status") == "inProgress"]
+            else:
+                wanted = {str(turn_id) for turn_id in turn_ids}
+                chosen = [turn for turn in turns if str(turn.get("id")) in wanted]
+            return [retain_turn(copy.deepcopy(turn), None) if oversized(turn) else copy.deepcopy(turn)
+                    for turn in chosen]
+        return state
 
     def _history(self, thread_id: str) -> dict:
         if thread_id not in self.histories:
@@ -1323,11 +1509,12 @@ class BrowserSessions:
         with self.store._writer.measure_request("history.snapshot"), self.lock:
             if thread_id not in self.dirty_histories:
                 return
-            snapshot, revision = self._snapshot_for_save_locked(thread_id)
+            snapshot, revision = self._save_snapshot_locked(thread_id)
         yield from self.history_persistence.save_steps(thread_id, snapshot)
         with self.lock:
             if self.history_revisions.get(thread_id) == revision:
                 self.dirty_histories.discard(thread_id)
+            self._release_unopened_history_locked(thread_id)
         terminal_turns = {turn["id"]: turn["status"] for turn in snapshot.get("turns", [])
                           if turn.get("status") in {"completed", "failed", "interrupted"}}
         for provider in (self.claude, self.antigravity):
@@ -1347,6 +1534,10 @@ class BrowserSessions:
             known_turns = {turn.get("id") for turn in self.histories[thread_id].get("turns", [])}
         needs_timing = any(turn.get("id") not in known_turns for turn in thread.get("turns", []))
         working = copy.deepcopy(thread)
+        if isinstance(working.get("turns"), list) and any(oversized(turn) for turn in working["turns"]):
+            transcripts = self.store.transcripts
+            store = lambda turn_id, item_id, text: transcripts.store_output(thread_id, turn_id, item_id, text)
+            working["turns"] = [retain_turn(turn, store) for turn in working["turns"]]
         if needs_timing:
             restore_timing(self.store, working)
         with self.lock:
@@ -1392,6 +1583,12 @@ class BrowserSessions:
             set_time(incoming_turn, "completedAt", turn.get("completedAt") or now)
         if turn.get("startedAt") is not None:
             set_time(incoming_turn, "startedAt", turn["startedAt"])
+        if method == "turn/completed":
+            # Streamed outputs end with their turn; completion items below may replace them.
+            self._finish_outputs_locked(params["threadId"], turn_id)
+            for item in turn.get("items") or []:
+                # Output a handover checkpoint already holds completely is the stored output.
+                promote_checkpoint(item.get(RETENTION_FIELD) if isinstance(item, dict) else None)
         turn.update({key: value for key, value in incoming_turn.items() if key != "items"})
         params["turnStartedAt"] = turn.get("startedAt")
         items = list(incoming_turn.get("items") or [])
@@ -1405,17 +1602,379 @@ class BrowserSessions:
                 self._record_item_tool(params["threadId"], item)
             else:
                 existing.update(copy.deepcopy(item))
+                if RETENTION_FIELD not in item and any(
+                        field in item and (item[field] is None or isinstance(item[field], str))
+                        for field in RETAINED_FIELDS):
+                    existing.pop(RETENTION_FIELD, None)  # Replaced, or restarted empty (null).
         item = next((i for i in turn["items"] if i["id"] == params.get("itemId")), None)
         if item and isinstance(params.get("delta"), str):
-            field = {"item/agentMessage/delta": "text", "item/commandExecution/outputDelta": "aggregatedOutput"}.get(method)
-            if field:
-                item[field] = (item.get(field) or "") + params["delta"]
+            if method == "item/commandExecution/outputDelta":
+                self._append_output_locked(params["threadId"], turn_id, item, params["delta"])
+            elif method == "item/agentMessage/delta":
+                item["text"] = (item.get("text") or "") + params["delta"]
         if method in {"turn/started", "turn/completed"}:
             thread["status"] = {"type": "active" if method == "turn/started" else "idle"}
         if method == "turn/completed" or (method == "item/completed" and turn.get("status") != "inProgress" and params["threadId"] not in self.active):
             self._save_history(params["threadId"])
-            return None
+        # Journaled too, so the journal never holds a turn at an earlier state than its row.
         return {"method": method, "params": params}
+
+    def _output_store(self, thread_id: str):
+        transcripts = self.store.transcripts
+        return lambda turn_id, item_id, text: transcripts.store_output(thread_id, turn_id, item_id, text, replace=True)
+
+    def _take_accumulator(self, thread_id: str, turn_id: str, item_id) -> OutputAccumulator | None:
+        with self.lock:
+            accumulators = self.output_accumulators.get(thread_id)
+            accumulator = accumulators.pop((turn_id, str(item_id)), None) if accumulators else None
+            if accumulators is not None and not accumulators:
+                self.output_accumulators.pop(thread_id, None)
+        return accumulator
+
+    def _retain_event_output(self, thread_id: str, method: str, params: dict) -> dict:
+        """Shorten oversized item outputs in a provider event; the argument is not changed.
+
+        A completion is paired with the accumulator of the same turn and item,
+        whose file it reuses when the outputs are identical.
+        """
+        store = self._output_store(thread_id)
+        item = params.get("item")
+        if isinstance(item, dict):
+            turn_id = str(params.get("turnId") or "")
+            if method != "item/completed":
+                seeded = self._seed_output(thread_id, turn_id, item)
+                if seeded is not None:
+                    return {**params, "item": seeded}
+            accumulator = None
+            if method == "item/completed" and item.get("id") is not None:
+                accumulator = self._take_accumulator(thread_id, turn_id, item["id"])
+            retained = retain_item(item, lambda item_id, text: store(turn_id, item_id, text), accumulator)
+            return params if retained is item else {**params, "item": retained}
+        turn = params.get("turn")
+        if not isinstance(turn, dict) or not isinstance(turn.get("items"), list):
+            return params
+        turn_id = str(turn.get("id") or "")
+        items, changed = [], False
+        for entry in turn["items"]:
+            if method != "turn/completed" and isinstance(entry, dict):
+                seeded = self._seed_output(thread_id, turn_id, entry)
+                if seeded is not None:
+                    items.append(seeded)
+                    changed = True
+                    continue
+            accumulator = (self._take_accumulator(thread_id, turn_id, entry["id"])
+                           if method == "turn/completed" and isinstance(entry, dict) and entry.get("id") is not None
+                           else None)
+            retained = retain_item(entry, lambda item_id, text: store(turn_id, item_id, text), accumulator)
+            changed = changed or retained is not entry
+            items.append(retained)
+        return {**params, "turn": {**turn, "items": items}} if changed else params
+
+    def _seed_output(self, thread_id: str, turn_id: str, item: dict) -> dict | None:
+        """Restart streaming from an unfinished snapshot's output; later deltas continue it.
+
+        The snapshot is authoritative: what streamed before it is replaced, also by a snapshot
+        without output (null), which restarts the item's output empty.
+        """
+        value = item.get("aggregatedOutput")
+        if item.get("id") is None or "aggregatedOutput" not in item \
+                or not (value is None or isinstance(value, str)) or is_display(item, value):
+            return None
+        item_id, transcripts = str(item["id"]), self.store.transcripts
+        with self.lock:
+            resident = thread_id in self.histories
+            known = (turn_id, item_id) in (self.output_accumulators.get(thread_id) or {})
+        if not resident or (not value and not known):
+            return None
+        restarted, value = value is None, value or ""
+        previous = self._take_accumulator(thread_id, turn_id, item_id)
+        if previous is not None and previous.matches(value):
+            # The same snapshot again: streaming continues in the same file.
+            accumulator = previous
+            display, record = accumulator.render()
+        else:
+            if previous is not None:
+                previous.abandon()
+            accumulator = OutputAccumulator(lambda: transcripts.output_writer(thread_id, turn_id, item_id))
+            accumulator.append(value)
+            display, record = accumulator.render()
+        writer = accumulator.due_writer()
+        with self.lock:
+            self.output_accumulators.setdefault(thread_id, {})[(turn_id, item_id)] = accumulator
+        if writer is not None:
+            with self.output_io_lock:
+                self.due_output_writers.append(writer)
+        seeded = {**item, "aggregatedOutput": None if restarted and not display else display}
+        if record is None:
+            seeded.pop(RETENTION_FIELD, None)
+        else:
+            seeded[RETENTION_FIELD] = record
+        return seeded
+
+    def retained_provider_message(self, message: dict) -> dict:
+        """Return a provider message with oversized outputs shortened and stored."""
+        params = message.get("params")
+        method = message.get("method")
+        if not isinstance(params, dict) or not isinstance(method, str) or not method.startswith(("turn/", "item/")):
+            return message
+        thread_id = params.get("threadId")
+        retained = self._retain_event_output(thread_id, method, params) if thread_id else params
+        return message if retained is params else {**message, "params": retained}
+
+    def _append_output_locked(self, thread_id: str, turn_id: str, item: dict, delta: str) -> None:
+        """Accumulate streamed command output in linear time with a bounded display."""
+        item_id = str(item["id"])
+        accumulators = self.output_accumulators.setdefault(thread_id, {})
+        accumulator = accumulators.get((turn_id, item_id))
+        if accumulator is None:
+            transcripts = self.store.transcripts
+            accumulator = accumulators[(turn_id, item_id)] = OutputAccumulator.resume(
+                item.get("aggregatedOutput"), item.get(RETENTION_FIELD),
+                lambda: transcripts.output_writer(thread_id, turn_id, item_id))
+        accumulator.append(delta)
+        writer = accumulator.due_writer()
+        if writer is not None:
+            with self.output_io_lock:
+                self.due_output_writers.append(writer)
+        if accumulator.due():
+            apply_display(item, "aggregatedOutput", *accumulator.render())
+
+    @staticmethod
+    def _history_item(history: dict | None, turn_id: str, item_id: str) -> dict | None:
+        for turn in reversed((history or {}).get("turns") or []):
+            if str(turn.get("id") or "") == turn_id:
+                return next((item for item in reversed(turn.get("items") or [])
+                             if isinstance(item, dict) and str(item.get("id")) == item_id), None)
+        return None
+
+    def _render_outputs_locked(self, thread_id: str | None = None) -> None:
+        """Bring the displays of streaming outputs up to date before a read copies them."""
+        groups = (list(self.output_accumulators.items()) if thread_id is None
+                  else [(thread_id, self.output_accumulators.get(thread_id))])
+        for identity, accumulators in groups:
+            if not accumulators:
+                continue
+            history = self.histories.get(identity)
+            for (turn_id, item_id), accumulator in accumulators.items():
+                if accumulator.unrendered:
+                    item = self._history_item(history, turn_id, item_id)
+                    if item is not None:
+                        apply_display(item, "aggregatedOutput", *accumulator.render())
+
+    def _finish_outputs_locked(self, thread_id: str, turn_id: str | None = None) -> None:
+        """Give outputs still streaming their final displays; their files publish after the lock.
+
+        With ``turn_id`` only that turn's outputs end; otherwise every output of the thread.
+        """
+        remaining = self.output_accumulators.pop(thread_id, None)
+        if not remaining:
+            return
+        if turn_id is None:
+            accumulators = remaining
+        else:
+            accumulators = {key: value for key, value in remaining.items() if key[0] == turn_id}
+            kept = {key: value for key, value in remaining.items() if key[0] != turn_id}
+            if kept:
+                self.output_accumulators[thread_id] = kept
+        history = self.histories.get(thread_id)
+        for (turn_id, item_id), accumulator in accumulators.items():
+            writer, accumulator.writer = accumulator.writer, None
+            if writer is not None and not accumulator.complete:
+                # Output resumed without its beginning is kept as evidence, after the lock.
+                with self.output_io_lock:
+                    self.evidence_output_writers.append(writer)
+                writer = None
+            display, record = accumulator.render()
+            if record is not None and writer is not None:
+                record["storedBytes"] = writer.size
+            item = self._history_item(history, turn_id, item_id)
+            if item is not None:
+                apply_display(item, "aggregatedOutput", display, record)
+            if writer is not None:
+                with self.output_io_lock:
+                    self.pending_output_files.append(
+                        (thread_id, turn_id, item_id, writer, record.get(REVISION_FIELD) if record else None))
+
+    def _complete_output_io(self) -> None:
+        """Flush due output batches and publish finished files, outside the session lock."""
+        with self.output_io_lock:
+            writers, self.due_output_writers = self.due_output_writers, []
+            # Each finished writer is claimed by one caller and stays listed until published,
+            # so a journal truncation flushes it first.
+            finished, self.pending_output_files = self.pending_output_files, []
+            for entry in finished:
+                self.publishing_output_files[id(entry[3])] = entry
+            evidence, self.evidence_output_writers = self.evidence_output_writers, []
+        saved: set[str] = set()
+        for writer in writers:
+            try:
+                # Descriptors are closed between batches, so many outputs never hold many open files.
+                writer.release()
+            except OSError:
+                logging.getLogger(__name__).exception("Could not write streamed command output")
+        for writer in evidence:
+            writer.abandon(keep=True)
+        for thread_id, turn_id, item_id, writer, revision in finished:
+            try:
+                stored = writer.finish()
+            except OSError:
+                logging.getLogger(__name__).exception("Could not publish streamed command output")
+                stored = None
+            with self.output_io_lock:
+                self.publishing_output_files.pop(id(writer), None)
+            with self.lock:
+                item = self._history_item(self.histories.get(thread_id), turn_id, item_id)
+                record = item.get(RETENTION_FIELD) if item is not None else None
+                # Only the revision this writer finished, still awaiting its digest, describes the file;
+                # a later revision of the item, even one of the same length, keeps its own output.
+                if (not isinstance(record, dict) or revision is None or record.get(REVISION_FIELD) != revision
+                        or "storedSha256" in record or "contentSha256" in record
+                        or record.get("storedBytes") != writer.size):
+                    continue
+                # The SHA-256 is known once the file is published; a download needs it.
+                if stored is not None:
+                    mark_stored(record, *stored)
+                else:
+                    unmark_stored(record)
+                saved.add(thread_id)
+        for thread_id in saved:
+            # The saved row must record the published digest, or a cold read cannot serve the file.
+            self._save_history(thread_id)
+
+    def flush_streaming_outputs(self, thread_id: str | None = None, items=None) -> bool:
+        """Write every buffered streamed byte to its output file (before the journal is truncated).
+
+        Returns False when any output could not be written.
+        """
+        with self.lock:
+            if items is not None:
+                accumulators = self.output_accumulators.get(thread_id) or {}
+                writers = [accumulators[key].writer for key in items
+                           if key in accumulators and accumulators[key].writer is not None]
+            else:
+                writers = [accumulator.writer
+                           for identity, accumulators in self.output_accumulators.items()
+                           if thread_id is None or identity == thread_id
+                           for accumulator in accumulators.values() if accumulator.writer is not None]
+        if items is None:
+            with self.output_io_lock:
+                # Finished outputs waiting to be published hold buffered bytes too.
+                writers += [entry[3] for entry in
+                            [*self.pending_output_files, *self.publishing_output_files.values()]
+                            if thread_id is None or entry[0] == thread_id]
+        flushed = True
+        for writer in writers:
+            try:
+                writer.release()
+            except OSError:
+                if writer.published:
+                    continue  # Published concurrently; every byte is in its file.
+                logging.getLogger(__name__).exception("Could not write streamed command output")
+                flushed = False
+        return flushed
+
+    def record_recovered_outputs(self, thread_id: str, outputs: dict) -> None:
+        """Record outputs journal recovery published, on resident items still describing them.
+
+        ``outputs`` maps (turn, item) to (size, SHA-256, characters, revision), where the
+        revision is the record's ``outputRevision`` (None for a complete value, which is
+        identified by its digest). An item whose record has since changed, describes
+        another revision or names another digest, is left alone.
+        """
+        with self.lock:
+            history = self.histories.get(thread_id)
+            for (turn_id, item_id), (size, digest, characters, revision) in outputs.items():
+                item = self._history_item(history, turn_id, item_id)
+                record = item.get(RETENTION_FIELD) if isinstance(item, dict) else None
+                if not isinstance(record, dict) or record.get(REVISION_FIELD) != revision:
+                    continue
+                # Every new revision carries its own revision or digest; a record with
+                # neither is the saved record the recovery read.
+                expected = record.get("contentSha256") or record.get(RECEIVED_DIGEST_FIELD)
+                if ("storedSha256" not in record and record.get("characters") == characters
+                        and expected in (None, digest)
+                        and (turn_id, item_id) not in (self.output_accumulators.get(thread_id) or {})):
+                    mark_stored(record, size, digest)
+
+    def journal_frame_evidence(self, outputs) -> None:
+        """Keep (turn, item, complete output) on evidence lines of the journal entry of the next
+        frame this thread applies, for outputs no file holds yet."""
+        self.frame_evidence.outputs = list(outputs)
+
+    def journal_failed(self, thread_id: str) -> None:
+        """A live journal write failed: save, which first writes a new journal of the session's
+        turns (see TranscriptStore.live_mark), so the journal is current again."""
+        with self.lock:
+            if thread_id in self.histories:
+                self._save_history(thread_id)
+
+    def settle_live_journal(self, thread_id: str, mark: int, *, keep: bool = False) -> None:
+        """After rows reflecting the journal through ``mark`` committed, retire what they make
+        redundant (see TranscriptStore.settle_live).
+
+        A journal holding streamed characters that no output file holds yet is moved aside,
+        not removed.
+        """
+        written = self.flush_streaming_outputs(thread_id)
+        transcripts = self.store.transcripts
+        transcripts.examine_live(thread_id)
+        with self.lock:
+            keep = keep or not (written and self._outputs_written_locked(thread_id))
+            transcripts.settle_live(thread_id, mark, state=self._journal_state(thread_id), keep=keep)
+        # Written by the journal writer, never by the persistence worker calling here.
+        transcripts.request_drain(thread_id)
+
+    def _outputs_written_locked(self, thread_id: str) -> bool:
+        """Whether every shortened output of the thread's unfinished turns is in a published file.
+
+        Otherwise the live journal holds characters that only this process's unpublished file
+        has (which a restarted process never adopts), and is moved aside rather than removed.
+        """
+        for turn in (self.histories.get(thread_id) or {}).get("turns") or []:
+            if turn.get("status") != "inProgress":
+                continue
+            for item in turn.get("items") or []:
+                if not isinstance(item, dict) or "aggregatedOutput" not in item:
+                    continue  # Other providers' outputs are written by their own adapters.
+                record = item.get(RETENTION_FIELD)
+                if not isinstance(record, dict) or "storedBytes" in record:
+                    continue
+                if "contentSha256" in record:
+                    return False
+                if record.get("omittedCharacters"):
+                    return False  # Streaming, or finished in a file not yet published.
+        return True
+
+    def checkpoint_streaming_outputs(self) -> None:
+        """Publish every streaming output so far, for a handover; streaming continues from it.
+
+        Records carry the checkpoint so the next runtime continues the same file.
+        """
+        with self.lock:
+            entries = [(thread_id, turn_id, item_id, accumulator)
+                       for thread_id, accumulators in self.output_accumulators.items()
+                       for (turn_id, item_id), accumulator in accumulators.items()]
+        checkpointed = []
+        for thread_id, turn_id, item_id, accumulator in entries:
+            try:
+                if accumulator.checkpoint() is not None:
+                    checkpointed.append((thread_id, turn_id, item_id, accumulator))
+            except OSError:
+                logging.getLogger(__name__).exception("Could not checkpoint streamed command output")
+        with self.lock:
+            for thread_id, turn_id, item_id, accumulator in checkpointed:
+                item = self._history_item(self.histories.get(thread_id), turn_id, item_id)
+                if item is not None:
+                    apply_display(item, "aggregatedOutput", *accumulator.render())
+                    self._dirty_history(thread_id)
+
+    def _abandon_outputs(self) -> None:
+        with self.lock:
+            groups, self.output_accumulators = self.output_accumulators, {}
+        for accumulators in groups.values():
+            for accumulator in accumulators.values():
+                accumulator.abandon()
+        self._complete_output_io()
 
     TOOL_ITEMS = {"commandExecution": "run", "fileChange": "edit", "mcpToolCall": "tool", "webSearch": "read"}
 
@@ -2342,6 +2901,9 @@ class BrowserSessions:
                                             minimum_idle_seconds=self.store.stale_after_seconds)
                 history = {**native, **{key: value for key, value in result["thread"].items() if key != "turns"}}
                 restore_timing(self.store, history)
+                if isinstance(history.get("turns"), list):
+                    history["turns"] = [self.store.transcripts._retained(thread_id, turn, reading=False)
+                                        for turn in history["turns"]]
                 prepared_history = prepare_history(history)
                 stage_history(self.store, prepared_history)
                 # No database writer lock spans a provider request. Recheck the
@@ -2840,6 +3402,7 @@ class BrowserSessions:
         limit: int = RECENT_TURNS,
     ) -> dict:
         """Read a conversation; ``recent`` / ``before_seq`` returns a bounded window."""
+        self._refresh_provider_outputs(thread_id)
         if not self.store.threads.is_browser_session(thread_id):
             return self._read_external_snapshot(
                 self.work_thread(thread_id),
@@ -2883,12 +3446,120 @@ class BrowserSessions:
                     "reviews": self.reviews.list(thread_id),
                     "queuedMessages": self.queue.list(thread_id)}
 
+    def _output_record(self, thread_id: str, turn_id: str, item_id: str) -> dict | None:
+        """The retention record that decides whether an item's stored output may be served.
+
+        A resident item decides: its own published record, or the saved record of a
+        recovered file whose SHA-256 is the digest the resident item names. The
+        saved turn alone decides only for items that are not resident.
+        """
+        resident = None
+        with self.lock:
+            item = self._history_item(self.histories.get(thread_id), turn_id, item_id)
+            if isinstance(item, dict):
+                record = item.get(RETENTION_FIELD)
+                streaming = (turn_id, item_id) in (self.output_accumulators.get(thread_id) or {})
+                turn = next((entry for entry in reversed((self.histories.get(thread_id) or {}).get("turns") or [])
+                             if str(entry.get("id") or "") == turn_id), {})
+                if streaming or (item.get("status") == "inProgress" and turn.get("status") == "inProgress"):
+                    return None  # A running output has no complete file yet.
+                # The resident item decides; its record names the file only once it is published,
+                # or names the digest a recovered file must have.
+                if isinstance(record, dict) and isinstance(record.get("storedSha256"), str):
+                    return dict(record)
+                resident = _recovery_terms(record) if isinstance(record, dict) else None
+                if resident is None:
+                    return None
+        transcripts = self.store.transcripts
+        if resident is None and hasattr(transcripts, "read_turn_current"):
+            # Not resident: the live journal of an earlier process may hold a later revision
+            # than the saved row, which then never decides.
+            try:
+                saved = transcripts.read_turn_current(thread_id, turn_id) or {}
+            except (JournalBusy, OSError):
+                return None  # Unavailable for now: the request fails cleanly and may be repeated.
+        else:
+            saved = transcripts.read_turn_full(thread_id, turn_id) or {}
+        item = next((entry for entry in reversed(saved.get("items") or [])
+                     if isinstance(entry, dict) and str(entry.get("id")) == item_id), None)
+        if resident is None and isinstance(item, dict) and item.get("status") == "inProgress" \
+                and saved.get("status") == "inProgress":
+            return None  # A running output has no complete file yet.
+        record = item.get(RETENTION_FIELD) if isinstance(item, dict) else None
+        if isinstance(record, dict) and isinstance(record.get("storedSha256"), str) and (
+                resident is None or record["storedSha256"] == resident[1] or (
+                    resident[1] is None and (record.get("characters"), record.get(REVISION_FIELD))
+                    == (resident[0], resident[2]))):
+            return record
+        # An output no save published (its file write failed, or reading a kept journal failed
+        # when its turn ended) is published from the kept journals: once its SHA-256 matches,
+        # or, without one, once one stream of the revision its record names is whole.
+        terms = resident or (_recovery_terms(record) if isinstance(record, dict) else None)
+        if terms is None:
+            return None
+        characters, expected, revision = terms
+        if expected is not None:
+            recover = getattr(transcripts, "recover_output", None)
+            size = recover(thread_id, turn_id, item_id, characters, expected) if recover is not None else None
+            return None if size is None else {"storedBytes": size, "storedSha256": expected}
+        recover = getattr(transcripts, "recover_revision_output", None)
+        published = recover(thread_id, turn_id, item_id, characters, revision) if recover is not None else None
+        return None if published is None else {"storedBytes": published[0], "storedSha256": published[1]}
+
+    def open_output(self, thread_id: str, turn_id: str, item_id: str):
+        """Open the stored complete output of one item for reading, or return None.
+
+        The open file must have exactly the size and SHA-256 its record names; the
+        check applies to the descriptor the caller reads, so a replacement after
+        the check cannot be served.
+        """
+        self.work_thread(thread_id, history=False)
+        record = self._output_record(thread_id, turn_id, item_id)
+        size, expected = (record or {}).get("storedBytes"), (record or {}).get("storedSha256")
+        if not isinstance(size, int) or not isinstance(expected, str):
+            return None
+        try:
+            handle = open(self.store.transcripts.stored_output_path(thread_id, turn_id, item_id, expected), "rb")
+        except OSError:
+            return None
+        try:
+            stat = os.fstat(handle.fileno())
+            if stat.st_size != size:
+                handle.close()
+                return None
+            key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            with self.output_io_lock:
+                verified = self.verified_outputs.get(key)
+            if verified is None:
+                verified = handle_digest(handle)
+                with self.output_io_lock:
+                    if len(self.verified_outputs) >= 64:
+                        self.verified_outputs.clear()
+                    self.verified_outputs[key] = verified
+            if verified != expected:
+                handle.close()
+                return None
+            return handle
+        except OSError:
+            handle.close()
+            return None
+
+    def output_file(self, thread_id: str, turn_id: str, item_id: str) -> Path | None:
+        """The path of an item's verified stored output, or None (see ``open_output``)."""
+        handle = self.open_output(thread_id, turn_id, item_id)
+        if handle is None:
+            return None
+        handle.close()
+        return Path(handle.name)
+
     def read_turn_full(self, thread_id: str, turn_id: str) -> dict | None:
         """Read one complete turn (full tool outputs) from resident state or turns.full.jsonl."""
+        self._refresh_provider_outputs(thread_id)
         self.work_thread(thread_id, history=False)
         with self.lock:
             resident = self.histories.get(thread_id)
             if resident is not None:
+                self._render_outputs_locked(thread_id)
                 found = next((t for t in reversed(resident.get("turns") or []) if t.get("id") == turn_id), None)
                 if found is not None:
                     return copy.deepcopy(found)
@@ -2922,6 +3593,9 @@ class BrowserSessions:
                     pending = self.external_history_reader.submit(self._stored_thread, thread_id)
                 thread = pending.result()
                 thread["historyUnavailable"] = False
+                # Native history of an unowned conversation is shortened, not stored.
+                if isinstance(thread.get("turns"), list):
+                    thread["turns"] = [retain_turn(turn) for turn in thread["turns"]]
             except (CoordinationError, OSError) as exc:
                 thread["historyError"] = "Saved conversation history could not be read: " + str(exc)
         if recent or before_seq is not None:
@@ -2961,6 +3635,7 @@ class BrowserSessions:
                 runtime_state = self._thread_runtime_state(thread_id)
                 revision = self.turn_revisions.get(thread_id, 0)
                 if resident is not None:
+                    self._render_outputs_locked(thread_id)
                     turns = resident.get("turns") or []
                     if recent or before_seq is not None:
                         end = len(turns) if before_seq is None else max(0, min(len(turns), before_seq))
@@ -3124,6 +3799,7 @@ class BrowserSessions:
         from .supervision import overrides as supervision_overrides
         from .thread_control import ThreadControl
 
+        self._refresh_provider_outputs(thread_id)
         with self.store.reading():
             is_browser = self.store.threads.is_browser_session(thread_id)
             if is_browser:
@@ -3970,6 +4646,9 @@ class BrowserSessions:
             if self.loaded_clients.get(thread_id) != "codex" and not getattr(self, "transport_handover", False):
                 self._event({"method": "thread/closed", "params": {"threadId": thread_id}})
         self.queue.close()
+        # Streaming outputs are published as checkpoints the next runtime continues or finishes.
+        self.checkpoint_streaming_outputs()
+        self._abandon_outputs()
         with self.history_lock:
             if self.history_rpc is not None:
                 self.history_rpc.close()

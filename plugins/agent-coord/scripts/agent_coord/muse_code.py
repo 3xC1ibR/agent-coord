@@ -5,6 +5,9 @@ isolates cancellation and the host-wide sandbox. No model API or SDK dependency.
 """
 from __future__ import annotations
 
+from .output_retention import (RETAINED_CHARACTERS, RETENTION_FIELD, OutputAccumulator, apply_display,
+                               bounded_display, finished_display, is_display, mark_stored, retain_item,
+                               retention_record)
 from .history_persistence import read_history
 
 import copy
@@ -42,15 +45,87 @@ def command_id():
     return str(uuid.UUID(int=(value & ~(3 << 62)) | (2 << 62)))
 
 
+MUSE_OUTPUT_FIELDS = ("visibleOutput",)
+OUTPUT_PUBLISH_SECONDS = 0.1
+# Shown as a tool result when an item has no visible output.
+MUSE_FALLBACK_FIELDS = ("failureReason", "fallbackText")
+
+
+def retain_native_output(native: dict, accumulator: OutputAccumulator | None, store=None, writer_factory=None):
+    """Bound a native Muse item's output fields (agent-coord-0c5i).
+
+    Returns the item to keep and the accumulator that continues its stream, if
+    any. ``store(item_id, text)`` writes a finished item's complete output.
+    An unfinished snapshot that carries its output is authoritative: the
+    stream restarts from it unless it is exactly what already streamed. A
+    snapshot marked ``truncated`` carries a preview: the stream, not the
+    preview, is the complete output.
+    """
+    finished = native.get("status") not in {None, "inProgress"}
+    value = native.get("visibleOutput")
+    preview = bool(native.get("truncated"))
+    if preview and isinstance(value, str) and accumulator is not None and accumulator.total:
+        if finished:
+            streamed = accumulator.total
+            _, streamed_record = finished_display(accumulator)
+            accumulator = None
+            display, record = bounded_display(value)
+            record = record or retention_record(len(value), len(value), 0, None)
+            if streamed_record is not None and "storedBytes" in streamed_record:
+                mark_stored(record, streamed_record["storedBytes"], streamed_record["storedSha256"])
+                record["storedCharacters"] = streamed
+            native = {**native, "visibleOutput": display, RETENTION_FIELD: record}
+        else:
+            native = {**native}
+            apply_display(native, "visibleOutput", *accumulator.render())
+    elif finished:
+        native = retain_item(native, None if preview else store, accumulator, fields=MUSE_OUTPUT_FIELDS)
+        accumulator = None
+    elif isinstance(value, str) and not is_display(native, value) and not preview:
+        if accumulator is None or not accumulator.matches(value):
+            if accumulator is not None:
+                accumulator.abandon()
+            accumulator = OutputAccumulator(writer_factory)
+            accumulator.append(value)
+        native = {**native}
+        apply_display(native, "visibleOutput", *accumulator.render())
+    elif accumulator is not None:
+        native = {**native}
+        apply_display(native, "visibleOutput", *accumulator.render())
+    value = native.get("visibleOutput")
+    if isinstance(value, str) and len(value) > RETAINED_CHARACTERS and not is_display(native, value):
+        # A preview is shown shortened and described, so no later step takes the display for
+        # raw output; it is not stored as a complete output.
+        display, record = bounded_display(value)
+        native = {**native, "visibleOutput": display, RETENTION_FIELD: record}
+    # The tool result shows the first non-empty of these fields; only it is
+    # described by the retention record and stored.
+    shown = None if native.get("visibleOutput") else next(
+        (field for field in MUSE_FALLBACK_FIELDS if native.get(field)), None)
+    for field in MUSE_FALLBACK_FIELDS:
+        text = native.get(field)
+        if not isinstance(text, str) or len(text) <= RETAINED_CHARACTERS or is_display(native, text):
+            continue
+        if field == shown and RETENTION_FIELD not in native:
+            native = retain_item(native, store if finished else None, None, fields=(field,))
+        else:
+            native = {**native, field: bounded_display(text)[0]}
+    return native, accumulator
+
+
 class _MuseReplayCollector:
     """Reconstruct completed turns from Muse session/resume, view/page, or replay streams."""
 
-    def __init__(self, thread_id: str, item_converter):
+    def __init__(self, thread_id: str, item_converter, transcripts=None):
         self.thread_id = thread_id
         self.item_converter = item_converter
+        # Replayed outputs are kept complete in the local transcript when one is supplied.
+        self.transcripts = transcripts
         self._turn_order: list[str] = []
         self._turns: dict[str, dict] = {}
         self._native_items: dict[str, dict] = {}
+        # Streamed tool output accumulates with a bounded display (agent-coord-0c5i).
+        self._outputs: dict[str, OutputAccumulator] = {}
 
     def _ensure_turn(self, turn_id: str) -> dict:
         turn = self._turns.get(turn_id)
@@ -104,6 +179,12 @@ class _MuseReplayCollector:
         previous = self._native_items.get(native["itemId"])
         if previous is not None and native.get("revision", 0) < previous.get("revision", 0):
             return
+        if previous is not native:
+            native, accumulator = retain_native_output(
+                native, self._outputs.pop(native["itemId"], None), self._store(turn_id),
+                self._writer_factory(turn_id, native["itemId"]))
+            if accumulator is not None:
+                self._outputs[native["itemId"]] = accumulator
         stored = copy.deepcopy(native)
         stored["turnId"] = turn_id
         self._native_items[stored["itemId"]] = stored
@@ -121,6 +202,18 @@ class _MuseReplayCollector:
             turn["items"].append(converted)
         else:
             turn["items"][existing_index] = converted
+
+    def _store(self, turn_id):
+        transcripts, thread_id = self.transcripts, self.thread_id
+        if transcripts is None:
+            return None
+        return lambda item_id, text: transcripts.store_output(thread_id, turn_id, item_id, text)
+
+    def _writer_factory(self, turn_id, item_id):
+        transcripts, thread_id = self.transcripts, self.thread_id
+        if transcripts is None or not turn_id:
+            return None
+        return lambda: transcripts.output_writer(thread_id, turn_id, item_id, inline_flush=True)
 
     def observe_event(self, message: dict) -> None:
         if not isinstance(message, dict):
@@ -140,7 +233,17 @@ class _MuseReplayCollector:
             field = params.get("field", "text")
             if field == "output":
                 field = "visibleOutput"
-            if field in {"text", "visibleOutput", "args"}:
+            if field == "visibleOutput":
+                accumulator = self._outputs.get(native["itemId"])
+                if accumulator is None:
+                    accumulator = self._outputs[native["itemId"]] = OutputAccumulator.resume(
+                        native.get(field), native.get(RETENTION_FIELD),
+                        self._writer_factory(native.get("turnId"), native["itemId"]))
+                accumulator.append(params.get("delta", ""))
+                if not accumulator.due():
+                    return
+                apply_display(native, field, *accumulator.render())
+            elif field in {"text", "args"}:
                 native[field] = native.get(field, "") + params.get("delta", "")
             elif re.fullmatch(r"summary\.\d+", field):
                 index = int(field.split(".")[1])
@@ -189,6 +292,14 @@ class _MuseReplayCollector:
                 )
 
     def finalize(self) -> list[dict]:
+        outputs, self._outputs = self._outputs, {}
+        for item_id, accumulator in outputs.items():
+            # Outputs that never completed keep what was replayed.
+            display, record = finished_display(accumulator)
+            native = self._native_items.get(item_id)
+            if native is not None:
+                apply_display(native, "visibleOutput", display, record)
+                self.observe_native_item(native, fallback_turn_id=native.get("turnId"))
         completed_turns: list[dict] = []
         for turn_id in self._turn_order:
             turn = self._turns[turn_id]
@@ -329,6 +440,13 @@ class MuseRPC:
         self.store, self.on_event, self.connection_factory = store, on_event, connection_factory
         self.connections, self.options, self.native, self.generations = {}, {}, {}, {}
         self.turns, self.completed, self.items, self.requests, self.settings = {}, {}, {}, {}, {}
+        # (thread_id, item_id) -> (accumulator, turn_id) for streaming tool output.
+        self.output_accumulators = {}
+        self.due_output_writers = []
+        # (thread_id, item_id) -> monotonic time the streamed display was last published.
+        self.output_published = {}
+        # Orders the displays of streamed outputs, so a delayed refresh never replaces a newer one.
+        self.last_output_sequence = 0
         self.seen = {}
         self.ready, self.terminal_turns, self.background_turns = set(), {}, {}
         self.request_history, self.answered, self.settled = {}, set(), set()
@@ -645,6 +763,7 @@ class MuseRPC:
     def reconcile_history(self, thread_id, history):
         """Reconcile a caller-owned mirror without reading persisted history."""
         with self.lock:
+            self._render_outputs_locked(thread_id)
             active = self.turns.get(thread_id)
             updates = dict(self.background_turns.get(thread_id, {}))
             for latest in (self.completed.get(thread_id), active):
@@ -751,7 +870,7 @@ class MuseRPC:
             connection.initialize()
             collector = None
             if saved_native:
-                collector = _MuseReplayCollector(thread_id, self._item)
+                collector = _MuseReplayCollector(thread_id, self._item, self.store.transcripts)
                 self._replay_collectors[thread_id] = collector
                 try:
                     result = self._command(connection, "session/resume", sessionId=saved_native,
@@ -1019,11 +1138,130 @@ class MuseRPC:
         self._shutdown(thread_id)
         return True
 
+    def _retain_snapshot(self, thread_id, params):
+        """Bound a native item snapshot's output outside the adapter lock.
+
+        Returns the item to apply, or None for a stale revision. Output files
+        are written here, so the adapter lock never waits on the disk.
+        """
+        native = copy.deepcopy(params["item"])
+        if not isinstance(native, dict) or native.get("kind") == "userMessage" or not native.get("itemId"):
+            return native
+        item_id = native["itemId"]
+        with self.lock:
+            previous = self.items.get(thread_id, {}).get(item_id)
+            if previous and native.get("revision", 0) <= previous.get("revision", 0):
+                return None
+            turn = self.turns.get(thread_id)
+            identity = native.get("turnId") or params.get("turnId") or (turn or {}).get("id")
+            entry = self.output_accumulators.pop((thread_id, item_id), None)
+        if not identity:
+            if entry is not None:
+                entry[0].abandon()
+            return native
+        transcripts = self.store.transcripts
+        native, accumulator = retain_native_output(
+            native, entry[0] if entry else None,
+            lambda key, text: transcripts.store_output(thread_id, identity, key, text, replace=True),
+            lambda: transcripts.output_writer(thread_id, identity, item_id))
+        if accumulator is not None:
+            writer = accumulator.due_writer()
+            if writer is not None:
+                try:
+                    writer.flush()
+                except OSError:
+                    logging.getLogger(__name__).exception("Could not write streamed Muse output")
+            with self.lock:
+                self.output_accumulators[(thread_id, item_id)] = (accumulator, identity)
+        else:
+            with self.lock:
+                self.output_published.pop((thread_id, item_id), None)
+        return native
+
+    def _replace_turn_item(self, thread_id, turn_id, native, turn=None):
+        """Show ``native`` in its turn, keeping the turn's settled status for the item."""
+        if turn is None:
+            turn = self.turns.get(thread_id)
+            if not turn or turn["id"] != turn_id:
+                turn = self.background_turns.get(thread_id, {}).get(turn_id)
+        if not turn:
+            return
+        item = self._item(native)
+        index = next((i for i, old in enumerate(turn["items"]) if old["id"] == item["id"]), None)
+        if index is not None:
+            turn["items"][index] = {**item, "status": turn["items"][index].get("status", item["status"])}
+
+    def _render_outputs_locked(self, thread_id):
+        """Show every streamed character received so far; deltas between renders are batched."""
+        for (owner, item_id), (accumulator, turn_id) in self.output_accumulators.items():
+            native = self.items.get(owner, {}).get(item_id) if owner == thread_id else None
+            if native is not None and accumulator.unrendered:
+                apply_display(native, "visibleOutput", *accumulator.render())
+                self._replace_turn_item(thread_id, turn_id, native)
+
+    def _output_sequence(self, native):
+        """Number a tool item's display in the order it was captured. Called under the lock."""
+        if native.get("kind") not in {"agentMessage", "reasoning", "workflow"}:
+            self.last_output_sequence = max(self.last_output_sequence + 1, time.time_ns())
+            native["outputSequence"] = self.last_output_sequence
+        return native
+
+    def refresh_outputs(self, thread_id):
+        """Publish streamed output received since the last display, so a read shows all of it.
+
+        The events are marked ``outputRefresh``; one that arrives after its item
+        finished is ignored.
+        """
+        if not self.output_accumulators:
+            return
+        refreshed = []
+        with self.lock:
+            for (owner, item_id), (accumulator, turn_id) in self.output_accumulators.items():
+                native = self.items.get(owner, {}).get(item_id) if owner == thread_id else None
+                if native is None or not accumulator.unrendered:
+                    continue
+                apply_display(native, "visibleOutput", *accumulator.render())
+                self.output_published[(owner, item_id)] = time.monotonic()
+                self._replace_turn_item(thread_id, turn_id, native)
+                refreshed.append((turn_id, self._item(self._output_sequence(native))))
+        for turn_id, item in refreshed:
+            self._emit("item/started", thread_id, turnId=turn_id, item=copy.deepcopy(item), outputRefresh=True)
+
+    def _take_outputs(self, thread_id, turn_id):
+        """Detach the streamed outputs of a turn's unfinished items. Called under the lock."""
+        taken = []
+        for key in [key for key, entry in self.output_accumulators.items()
+                    if key[0] == thread_id and entry[1] == turn_id]:
+            accumulator, _ = self.output_accumulators.pop(key)
+            self.output_published.pop(key, None)
+            taken.append((key[1], accumulator))
+        return taken
+
+    @staticmethod
+    def _publish_outputs(taken):
+        """Publish detached outputs outside the lock; return their final displays and records."""
+        return [(item_id, *finished_display(accumulator)) for item_id, accumulator in taken]
+
+    def _apply_outputs(self, thread_id, turn, finished):
+        """Show published outputs in their items and turn. Called under the lock."""
+        for item_id, display, record in finished:
+            native = self.items.get(thread_id, {}).get(item_id)
+            if native is None:
+                continue
+            apply_display(native, "visibleOutput", display, record)
+            self._replace_turn_item(thread_id, turn["id"], native, turn)
+
     def _finish(self, thread_id, status, error=None):
+        with self.lock:
+            current = self.turns.get(thread_id)
+            taken = self._take_outputs(thread_id, current["id"]) if current else []
+        # Output files are published before the turn ends, outside the adapter lock.
+        finished = self._publish_outputs(taken)
         with self.lock:
             turn = self.turns.pop(thread_id, None)
             if not turn:
                 return
+            self._apply_outputs(thread_id, turn, finished)
             turn_event = self.turn_events.pop(turn["id"], None)
             if turn_event is not None:
                 turn_event.set()
@@ -1067,8 +1305,13 @@ class MuseRPC:
             args = json.loads(args)
         except (TypeError, ValueError):
             pass
-        return {**item, "type": "mcpToolCall", "tool": native.get("tool") or native.get("label") or kind,
-                "arguments": args, "result": native.get("visibleOutput") or native.get("failureReason") or native.get("fallbackText", "")}
+        converted = {**item, "type": "mcpToolCall", "tool": native.get("tool") or native.get("label") or kind,
+                     "arguments": args, "result": native.get("visibleOutput") or native.get("failureReason") or native.get("fallbackText", "")}
+        if native.get(RETENTION_FIELD) and converted["result"]:
+            converted[RETENTION_FIELD] = native[RETENTION_FIELD]
+        if isinstance(native.get("outputSequence"), int):
+            converted["outputSequence"] = native["outputSequence"]
+        return converted
 
     def _message(self, thread_id, generation, message):
         if self.generations.get(thread_id) is not generation:
@@ -1144,11 +1387,28 @@ class MuseRPC:
             self._persist_session_state(thread_id)
 
     def _update_item(self, thread_id, method, params):
+        try:
+            self._apply_item_update(thread_id, method, params)
+        finally:
+            # Output batches are written after the adapter lock is released.
+            with self.lock:
+                writers, self.due_output_writers = self.due_output_writers, []
+            for writer in writers:
+                try:
+                    writer.flush()
+                except OSError:
+                    logging.getLogger(__name__).exception("Could not write streamed Muse output")
+
+    def _apply_item_update(self, thread_id, method, params):
         persist_needed = False
+        snapshot = None
+        if method != "item/delta":
+            snapshot = self._retain_snapshot(thread_id, params)
+            if snapshot is None:
+                return
         with self.lock:
             items = self.items[thread_id]
-            native = (items.get(params.get("itemId")) if method == "item/delta"
-                      else copy.deepcopy(params["item"]))
+            native = items.get(params.get("itemId")) if method == "item/delta" else snapshot
             if not native or native["kind"] == "userMessage":
                 return
             turn = self.turns.get(thread_id)
@@ -1161,7 +1421,27 @@ class MuseRPC:
                 field = params.get("field", "text")
                 if field == "output":
                     field = "visibleOutput"
-                if field in {"text", "visibleOutput", "args"}:
+                if field == "visibleOutput":
+                    # Linear accumulation; the item is republished only when its display is rebuilt.
+                    key = (thread_id, native["itemId"])
+                    entry = self.output_accumulators.get(key)
+                    if entry is None:
+                        item_id, transcripts = native["itemId"], self.store.transcripts
+                        entry = self.output_accumulators[key] = (OutputAccumulator.resume(
+                            native.get(field), native.get(RETENTION_FIELD),
+                            lambda: transcripts.output_writer(thread_id, identity, item_id)), identity)
+                    entry[0].append(params["delta"])
+                    writer = entry[0].due_writer()
+                    if writer is not None:
+                        self.due_output_writers.append(writer)
+                    # Displays are republished in batches, and at least every
+                    # OUTPUT_PUBLISH_SECONDS while output keeps arriving.
+                    now = time.monotonic()
+                    if not entry[0].due() and now - self.output_published.get(key, 0.0) < OUTPUT_PUBLISH_SECONDS:
+                        return
+                    self.output_published[key] = now
+                    apply_display(native, field, *entry[0].render())
+                elif field in {"text", "args"}:
                     native[field] = native.get(field, "") + params["delta"]
                 elif re.fullmatch(r"summary\.\d+", field):
                     index = int(field.split(".")[1])
@@ -1180,7 +1460,7 @@ class MuseRPC:
                 native["turnId"] = identity
                 items[native["itemId"]] = native
                 persist_needed = native.get("kind") == "workflow" or method == "item/started"
-            item = self._item(native)
+            item = self._item(self._output_sequence(native))
             index = next((i for i, old in enumerate(turn["items"]) if old["id"] == item["id"]), None)
             if index is None:
                 turn["items"].append(item)
@@ -1300,6 +1580,14 @@ class MuseRPC:
             connection.close()
         if handover:
             return
+        with self.lock:
+            # Background output ends with the connection; its files are published.
+            taken = [(turn, self._take_outputs(thread_id, turn["id"]))
+                     for turn in list(self.background_turns.get(thread_id, {}).values())]
+        finished = [(turn, self._publish_outputs(entries)) for turn, entries in taken]
+        with self.lock:
+            for turn, outputs in finished:
+                self._apply_outputs(thread_id, turn, outputs)
         for turn in self.background_turns.get(thread_id, {}).values():
             for item in turn["items"]:
                 if item.get("status") == "inProgress":
@@ -1314,3 +1602,27 @@ class MuseRPC:
             self._shutdown(thread_id)
             if not handover:
                 self._finish(thread_id, "interrupted")
+        with self.lock:
+            entries, self.output_accumulators = self.output_accumulators, {}
+            self.output_published.clear()
+        if handover:
+            # The next runtime continues each streaming file from this checkpoint.
+            checkpointed = []
+            for (thread_id, item_id), (accumulator, turn_id) in entries.items():
+                try:
+                    if accumulator.checkpoint() is None:
+                        continue
+                except OSError:
+                    logging.getLogger(__name__).exception("Could not checkpoint streamed Muse output")
+                    continue
+                checkpointed.append((thread_id, item_id, turn_id, accumulator.render()))
+            with self.lock:
+                for thread_id, item_id, turn_id, (display, record) in checkpointed:
+                    native = self.items.get(thread_id, {}).get(item_id)
+                    if native is not None:
+                        apply_display(native, "visibleOutput", display, record)
+                        self._replace_turn_item(thread_id, turn_id, native)
+            for thread_id in {thread_id for thread_id, *_ in checkpointed}:
+                self._persist_session_state(thread_id)
+        for accumulator, _ in entries.values():
+            accumulator.abandon()

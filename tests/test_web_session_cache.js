@@ -59,6 +59,7 @@ function setup() {
   vm.runInContext(source.slice(source.indexOf("function reconcileAttentionSnapshot("), source.indexOf("async function markThreadHandled(")), c);
   vm.runInContext(source.slice(source.indexOf("function conversationEntry("), source.indexOf("function renderThread(")), c);
   vm.runInContext(source.slice(source.indexOf("function goHome("), source.indexOf('$("back-home").onclick')), c);
+  vm.runInContext(source.slice(source.indexOf("const OUTPUT_HEAD_CHARACTERS"), source.indexOf("function storedOutputControl(")), c);
   vm.runInContext(source.slice(source.indexOf("function applyEvent("), source.indexOf("let listTimer")), c);
   return c;
 }

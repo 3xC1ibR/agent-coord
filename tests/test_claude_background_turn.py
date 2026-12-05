@@ -162,8 +162,9 @@ class ClaudeBackgroundTurnTests(unittest.TestCase):
         self.sessions.histories.pop(stale, None)
         self.sessions._read_snapshot(stale)
         self.assertTrue(self.sessions.persistence.flush())
+        transcripts.drain_live(stale)  # Retired by the journal writer.
         live = transcripts.directory_for(stale) / "live.jsonl"
-        self.assertEqual(live.stat().st_size, 0)
+        self.assertFalse(live.exists())
         self.assertEqual(transcripts.turn_status(stale, "recovered-msg_window"), "completed")
         # The committed marker does not schedule further writes once the journal is empty.
         self.sessions.histories.pop(stale, None)
@@ -192,8 +193,9 @@ class ClaudeBackgroundTurnTests(unittest.TestCase):
         self.assertEqual(turns[-1]["id"], "recovered-msg_stale")
         self.assertEqual(turns[-1]["status"], "completed")
         self.assertTrue(self.sessions.persistence.flush())
+        transcripts.drain_live(stale)  # Retired by the journal writer.
         live = transcripts.directory_for(stale) / "live.jsonl"
-        self.assertEqual(live.stat().st_size, 0)
+        self.assertFalse(live.exists())
         self.assertEqual(transcripts.turn_status(stale, "recovered-msg_stale"), "completed")
 
 

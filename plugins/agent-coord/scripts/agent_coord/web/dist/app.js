@@ -17215,7 +17215,7 @@ function sameConversation(first, second) {
     let parts = (turn.id || "") + ":" + (turn.status || "") + ":" + (turn.error?.message || "") + ":" + items.length;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" + (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" + (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+      parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" + (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" + (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.outputRetention?.characters ?? "") + ":" + (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
       if (item.type === "userMessage") {
         for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
           parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
@@ -18533,6 +18533,98 @@ function earlierTurnsControl(count) {
   };
   return button;
 }
+const OUTPUT_HEAD_CHARACTERS = 16384, OUTPUT_TAIL_CHARACTERS = 49152, OUTPUT_TRIM_CHARACTERS = 16384;
+function outputOmissionNotice(characters) {
+  return "\n\n[" + characters.toLocaleString("en-US") + " characters omitted]\n\n";
+}
+function codePointLength(text) {
+  let count = text.length;
+  for (let index = 0; index < text.length - 1; index++) {
+    const code = text.charCodeAt(index);
+    if (code >= 55296 && code <= 56319) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 56320 && next <= 57343) {
+        count--;
+        index++;
+      }
+    }
+  }
+  return count;
+}
+function leadingCodePoints(text, count) {
+  let index = 0;
+  for (let seen = 0; seen < count && index < text.length; seen++) {
+    const code = text.charCodeAt(index);
+    index += code >= 55296 && code <= 56319 && index + 1 < text.length ? 2 : 1;
+  }
+  return text.slice(0, index);
+}
+function trailingCodePoints(text, count) {
+  let index = text.length;
+  for (let seen = 0; seen < count && index > 0; seen++) {
+    const code = text.charCodeAt(index - 1);
+    index -= code >= 56320 && code <= 57343 && index > 1 ? 2 : 1;
+  }
+  return text.slice(index);
+}
+const outputMeasures = /* @__PURE__ */ new WeakMap();
+function appendCommandOutput(item, delta) {
+  const output = item.aggregatedOutput || "", retention = item.outputRetention;
+  let measure = outputMeasures.get(item);
+  if (measure && measure.length !== output.length) measure = null;
+  const added = codePointLength(delta);
+  if (!retention?.omittedCharacters) {
+    const characters = (measure ? measure.characters : codePointLength(output)) + added;
+    const limit = OUTPUT_HEAD_CHARACTERS + OUTPUT_TAIL_CHARACTERS;
+    if (characters <= limit) {
+      item.aggregatedOutput = output + delta;
+      outputMeasures.set(item, { length: item.aggregatedOutput.length, characters });
+      return;
+    }
+    const combined = output + delta, omitted2 = characters - limit;
+    const head = leadingCodePoints(combined, OUTPUT_HEAD_CHARACTERS);
+    item.aggregatedOutput = head + outputOmissionNotice(omitted2) + trailingCodePoints(combined, OUTPUT_TAIL_CHARACTERS);
+    item.outputRetention = {
+      characters,
+      headCharacters: OUTPUT_HEAD_CHARACTERS,
+      tailCharacters: OUTPUT_TAIL_CHARACTERS,
+      omittedCharacters: omitted2
+    };
+    outputMeasures.set(item, { length: item.aggregatedOutput.length, characters, headLength: head.length });
+    return;
+  }
+  const notice = outputOmissionNotice(retention.omittedCharacters);
+  const at = measure?.headLength ?? leadingCodePoints(output, retention.headCharacters).length;
+  if (output.slice(at, at + notice.length) !== notice) {
+    const combined = output + delta, shownCharacters = (measure ? measure.characters : codePointLength(output)) + added;
+    const tailCharacters2 = Math.min(shownCharacters, OUTPUT_TAIL_CHARACTERS);
+    const characters = retention.characters + added, omitted2 = Math.max(0, characters - tailCharacters2);
+    item.aggregatedOutput = outputOmissionNotice(omitted2) + trailingCodePoints(combined, tailCharacters2);
+    item.outputRetention = { ...retention, characters, headCharacters: 0, tailCharacters: tailCharacters2, omittedCharacters: omitted2 };
+    outputMeasures.set(item, { length: item.aggregatedOutput.length, characters, headLength: 0 });
+    return;
+  }
+  let tail = output.slice(at + notice.length) + delta, tailCharacters = retention.tailCharacters + added;
+  let omitted = retention.omittedCharacters;
+  if (tailCharacters > OUTPUT_TAIL_CHARACTERS + OUTPUT_TRIM_CHARACTERS) {
+    tail = trailingCodePoints(tail, OUTPUT_TAIL_CHARACTERS);
+    omitted += tailCharacters - OUTPUT_TAIL_CHARACTERS;
+    tailCharacters = OUTPUT_TAIL_CHARACTERS;
+  }
+  item.aggregatedOutput = output.slice(0, at) + outputOmissionNotice(omitted) + tail;
+  item.outputRetention = { ...retention, characters: retention.characters + added, tailCharacters, omittedCharacters: omitted };
+  outputMeasures.set(item, { length: item.aggregatedOutput.length, characters: retention.characters + added, headLength: at });
+}
+function storedOutputControl(item, turn) {
+  const retention = item.outputRetention;
+  if (retention?.storedBytes == null || !retention.storedSha256 || item.id == null || turn?.id == null || !state.selected) return null;
+  const megabytes = retention.storedBytes / 1048576;
+  const size = megabytes >= 1 ? megabytes.toFixed(1) + " MB" : Math.max(1, Math.round(retention.storedBytes / 1024)) + " KB";
+  const link = node("a", "Download complete output (" + size + ")", "quiet tool-complete");
+  link.href = base + sessionPath(state.selected) + "/turns/" + encodeURIComponent(turn.id) + "/items/" + encodeURIComponent(item.id) + "/output";
+  link.download = "command-output.txt";
+  return link;
+}
 function completeOutputControl(turn) {
   const button = node("button", "Show full output", "quiet tool-complete");
   button.type = "button";
@@ -18633,7 +18725,7 @@ function renderTimeline() {
       content = (hash >>> 0).toString(36) + "." + serialized.length;
       toolHashes.set(item, content);
     }
-    return content + ":" + (item.text?.length ?? -1) + ":" + (item.aggregatedOutput?.length ?? -1);
+    return content + ":" + (item.text?.length ?? -1) + ":" + (item.aggregatedOutput?.length ?? -1) + ":" + (item.outputRetention?.characters ?? -1);
   };
   const previousMessages = conversation.messageNodes || /* @__PURE__ */ new Map(), messageNodes = /* @__PURE__ */ new Map();
   let previousMessageMinute = null;
@@ -18773,6 +18865,8 @@ function renderTimeline() {
           detail.append(summary);
           if (item.statusReason) detail.append(node("p", item.statusReason));
           detail.append(node("pre", text));
+          const stored = storedOutputControl(item, turn);
+          if (stored) detail.append(stored);
           if (item.abridged) detail.append(completeOutputControl(turn));
         }
         if (["completed", "failed", "interrupted"].includes(turn.status)) {
@@ -19174,7 +19268,7 @@ function applyEvent(event) {
       turn.items.push(item);
     }
     if (item && method === "item/agentMessage/delta") item.text = (item.text || "") + params.delta;
-    if (item && method === "item/commandExecution/outputDelta") item.aggregatedOutput = (item.aggregatedOutput || "") + params.delta;
+    if (item && method === "item/commandExecution/outputDelta") appendCommandOutput(item, params.delta);
   }
   scheduleTimelineRender({ userMessage: params.item?.type === "userMessage" });
 }

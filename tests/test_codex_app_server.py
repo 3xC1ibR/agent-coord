@@ -2207,7 +2207,10 @@ class DatabaseContentionTests(unittest.TestCase):
         self.assertEqual(public[1][0], "turn/completed")
         saved = read_history(self.store, identity)
         items = {item["id"]: item for item in saved["turns"][0]["items"]}
-        self.assertEqual(items["tool"]["aggregatedOutput"], output)
+        # History keeps a bounded display; the complete output is its own file.
+        self.assertEqual(items["tool"]["outputRetention"]["characters"], len(output))
+        self.assertLess(len(items["tool"]["aggregatedOutput"]), 70000)
+        self.assertEqual(self.sessions.output_file(identity, turn["id"], "tool").read_text(), output)
         self.assertEqual(items["answer"]["text"], answer)
 
     def test_one_conversation_backlog_does_not_block_other_model_changes_or_sends(self):

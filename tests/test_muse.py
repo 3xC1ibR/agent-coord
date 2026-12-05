@@ -339,6 +339,196 @@ class MuseTests(unittest.TestCase):
         self.event(thread, "item/delta", itemId="tool", field="output", delta=" two")
         self.assertEqual(self.sessions.read(thread)["thread"]["turns"][-1]["items"][-1]["result"], "one two")
 
+    def test_streamed_tool_output_is_bounded_and_kept_complete(self):
+        # agent-coord-0c5i: each delta republished the whole output so far.
+        thread = self.create()
+        connection = self.start(thread)
+        turn = connection.turn
+        self.event(thread, "item/started", item={"itemId": "tool", "kind": "toolCall", "tool": "bash",
+            "turnId": turn, "revision": 1, "status": "inProgress", "visibleOutput": ""})
+        published = []
+        original = self.sessions.muse._emit
+        with patch.object(self.sessions.muse, "_emit", side_effect=lambda *args, **kwargs: (
+                published.append(args[0]), original(*args, **kwargs))):
+            pieces = ["line ✓ " * 100 + "\n" for _ in range(3000)]
+            for piece in pieces:
+                self.event(thread, "item/delta", itemId="tool", field="output", delta=piece)
+        complete = "".join(pieces)
+        self.assertLess(len(published), len(complete) // 4096)
+        live = self.sessions.read(thread)["thread"]["turns"][-1]["items"][-1]
+        self.assertLess(len(live["result"]), 70000)
+        self.assertGreater(live["outputRetention"]["characters"], len(complete) - 8192)
+        self.complete(thread)
+        final = next(item for item in self.sessions.read(thread)["thread"]["turns"][-1]["items"] if item["id"] == "tool")
+        self.assertEqual(final["outputRetention"]["characters"], len(complete))
+        self.assertTrue(final["result"].endswith(complete[-1000:]))
+        stored = self.sessions.output_file(thread, turn, "tool")
+        self.assertEqual(stored.read_text(encoding="utf-8"), complete)
+        self.assertEqual(final["outputRetention"]["storedBytes"], stored.stat().st_size)
+
+    def tool(self, thread, turn, revision=1, status="inProgress", **fields):
+        self.event(thread, "item/completed" if status != "inProgress" else "item/updated", item={
+            "itemId": "tool", "kind": "toolCall", "tool": "bash", "turnId": turn, "revision": revision,
+            "status": status, **fields})
+
+    def tool_item(self, thread):
+        return next(item for item in self.sessions.read(thread)["thread"]["turns"][-1]["items"] if item["id"] == "tool")
+
+    def stored_output(self, thread, turn):
+        path = self.sessions.output_file(thread, turn, "tool")
+        return None if path is None else path.read_text(encoding="utf-8")
+
+    def test_snapshot_only_tool_output_is_bounded_and_kept_complete(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        complete = "snapshot ✓\n" * 10_000
+        self.tool(thread, turn, status="completed", visibleOutput=complete)
+        item = self.tool_item(thread)
+        self.assertLess(len(item["result"]), 70_000)
+        self.assertEqual(item["outputRetention"]["characters"], len(complete))
+        self.assertEqual(self.stored_output(thread, turn), complete)
+
+    def test_oversized_running_snapshot_continues_with_deltas(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        prefix = "prefix ✓\n" * 12_000
+        self.tool(thread, turn, visibleOutput=prefix)
+        self.event(thread, "item/delta", itemId="tool", field="output", delta="END")
+        self.assertTrue(self.tool_item(thread)["result"].endswith("END"), "reads show every received character")
+        self.tool(thread, turn, revision=2, status="completed")
+        self.assertEqual(self.stored_output(thread, turn), prefix + "END")
+        self.assertEqual(self.tool_item(thread)["outputRetention"]["characters"], len(prefix) + 3)
+
+    def test_reads_show_output_received_after_the_last_published_display(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        self.tool(thread, turn, visibleOutput="")
+        self.event(thread, "item/delta", itemId="tool", field="output", delta="d" * 10_000)
+        self.event(thread, "item/delta", itemId="tool", field="output", delta="END")
+        self.assertTrue(self.tool_item(thread)["result"].endswith("END"))
+        recent = self.sessions.open_conversation(thread)
+        self.assertIn("END", json.dumps(recent))
+        full = self.sessions.read_turn_full(thread, turn)
+        self.assertTrue(next(item for item in full["items"] if item["id"] == "tool")["result"].endswith("END"))
+        # A refresh rendered before later output arrived never replaces the longer display.
+        self.sessions._event({"method": "item/started", "params": {"threadId": thread, "turnId": turn,
+            "outputRefresh": True, "item": {"id": "tool", "type": "mcpToolCall", "status": "inProgress",
+                                            "result": "d" * 10_000}}})
+        self.assertTrue(self.tool_item(thread)["result"].endswith("END"))
+        # A refresh captured before a correction of the same length is stale.
+        stale = {"id": "tool", "type": "mcpToolCall", "status": "inProgress", "result": "s" * 10_003,
+                 "outputSequence": self.tool_item(thread)["outputSequence"] - 1}
+        self.sessions._event({"method": "item/started", "params": {"threadId": thread, "turnId": turn,
+            "outputRefresh": True, "item": stale}})
+        self.assertTrue(self.tool_item(thread)["result"].endswith("END"))
+        # A refresh that arrives after the item finished does not reopen it.
+        self.tool(thread, turn, revision=2, status="completed")
+        self.sessions._event({"method": "item/started", "params": {"threadId": thread, "turnId": turn,
+            "outputRefresh": True, "item": {"id": "tool", "type": "mcpToolCall", "status": "inProgress", "result": "x"}}})
+        self.assertEqual(self.tool_item(thread)["status"], "completed")
+
+    def test_authoritative_snapshot_replaces_what_streamed(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        self.tool(thread, turn, visibleOutput="")
+        for _ in range(100):
+            self.event(thread, "item/delta", itemId="tool", field="output", delta="a" * 1000)
+        self.tool(thread, turn, revision=2, visibleOutput="B" * 100_000)
+        self.event(thread, "item/delta", itemId="tool", field="output", delta="END")
+        self.tool(thread, turn, revision=3, status="completed")
+        item = self.tool_item(thread)
+        self.assertTrue(item["result"].startswith("B" * 1000))
+        self.assertEqual(self.stored_output(thread, turn), "B" * 100_000 + "END")
+
+    def test_truncated_completion_keeps_the_streamed_output(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        self.tool(thread, turn, visibleOutput="")
+        streamed = "".join(f"row {index} ✓\n" for index in range(10_000))
+        for start in range(0, len(streamed), 4096):
+            self.event(thread, "item/delta", itemId="tool", field="output", delta=streamed[start:start + 4096])
+        self.tool(thread, turn, revision=2, status="completed", visibleOutput="preview", truncated=True)
+        item = self.tool_item(thread)
+        self.assertEqual(item["result"], "preview")
+        self.assertEqual(item["outputRetention"]["storedCharacters"], len(streamed))
+        self.assertEqual(self.stored_output(thread, turn), streamed)
+
+    def test_large_truncated_preview_never_replaces_the_streamed_output(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        self.tool(thread, turn, visibleOutput="")
+        for _ in range(200):
+            self.event(thread, "item/delta", itemId="tool", field="output", delta="A" * 1000)
+        self.tool(thread, turn, revision=2, visibleOutput="Q" * 500_000, truncated=True)
+        self.assertLess(len(self.sessions.muse.items[thread]["tool"]["visibleOutput"]), 70_000)
+        self.tool(thread, turn, revision=3, status="completed", visibleOutput="P" * 80_000, truncated=True)
+        item = self.tool_item(thread)
+        self.assertLess(len(item["result"]), 70_000)
+        self.assertEqual(item["outputRetention"]["storedCharacters"], 200_000)
+        self.assertEqual(self.stored_output(thread, turn), "A" * 200_000)
+
+    def test_retention_record_describes_the_field_shown_as_the_result(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        self.tool(thread, turn, status="failed", failureReason="unavailable", fallbackText="f" * 100_000)
+        item = self.tool_item(thread)
+        self.assertEqual(item["result"], "unavailable")
+        self.assertNotIn("outputRetention", item)
+        self.assertIsNone(self.stored_output(thread, turn))
+
+    def test_fallback_text_is_bounded_and_kept_complete(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        fallback = "fallback ✓\n" * 50_000
+        self.tool(thread, turn, status="failed", fallbackText=fallback, failureReason="x" * 200_000)
+        item = self.tool_item(thread)
+        self.assertLess(len(item["result"]), 70_000)
+        self.assertLess(len(json.dumps(self.sessions.read(thread))), 400_000)
+        native = self.sessions.muse.items[thread]["tool"]
+        self.assertLess(len(native["fallbackText"]) + len(native["failureReason"]), 140_000)
+
+    def test_replayed_history_keeps_complete_tool_output(self):
+        from agent_coord.muse_code import _MuseReplayCollector
+        thread = self.create()
+        complete = "replayed ✓\n" * 10_000
+        collector = _MuseReplayCollector(thread, MuseRPC._item, self.store.transcripts)
+        collector.observe_native_item({"itemId": "tool", "kind": "toolCall", "tool": "bash", "turnId": "old",
+                                       "revision": 1, "status": "completed", "visibleOutput": complete})
+        collector.observe_native_item({"itemId": "streamed", "kind": "toolCall", "tool": "bash", "turnId": "old",
+                                       "revision": 1, "status": "inProgress", "visibleOutput": ""})
+        for _ in range(100):
+            collector.observe_event({"method": "item/delta", "params": {
+                "itemId": "streamed", "field": "output", "delta": "z" * 1000}})
+        collector.observe_event({"method": "turn/completed", "params": {"turnId": "old", "terminal": "completed"}})
+        turns = collector.finalize()
+        items = {item["id"]: item for item in turns[0]["items"]}
+        self.assertEqual(items["tool"]["outputRetention"]["characters"], len(complete))
+        def paths(thread_id, turn_id, item_id):
+            return self.store.transcripts.stored_output_path(
+                thread_id, turn_id, item_id, items[item_id]["outputRetention"]["storedSha256"])
+        self.assertEqual(paths(thread, "old", "tool").read_text(encoding="utf-8"), complete)
+        self.assertEqual(items["streamed"]["outputRetention"]["storedBytes"], 100_000)
+        self.assertEqual(paths(thread, "old", "streamed").read_text(encoding="utf-8"), "z" * 100_000)
+
+    def test_handover_close_leaves_no_open_output_file(self):
+        thread = self.create()
+        turn = self.start(thread).turn
+        self.tool(thread, turn, visibleOutput="")
+        for _ in range(300):
+            self.event(thread, "item/delta", itemId="tool", field="output", delta="h" * 4000)
+        outputs = self.store.transcripts.directory_for(thread) / "outputs"
+        self.assertTrue(list(outputs.glob("*.partial")))
+        with patch("agent_coord.muse_code.transport_handover_active", return_value=True):
+            self.sessions.muse.close()
+        self.assertEqual(list(outputs.glob("*.partial")), [])
+        self.assertEqual(self.sessions.muse.output_accumulators, {})
+        # The streamed output is published as a checkpoint the next runtime continues.
+        record = self.sessions.muse.items[thread]["tool"]["outputRetention"]
+        self.assertEqual(record["checkpointCharacters"], 1_200_000)
+        self.assertNotIn("storedBytes", record)
+        path = self.store.transcripts.stored_output_path(thread, turn, "tool", record["checkpointSha256"])
+        self.assertEqual(path.read_text(encoding="utf-8"), "h" * 1_200_000)
+
     def test_permission_changes_restart_host_and_preserve_native_id(self):
         thread = self.create()
         self.assertNotIn(thread, self.sessions.muse.connections)

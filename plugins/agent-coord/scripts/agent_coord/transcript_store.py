@@ -2,22 +2,32 @@
 
 Directory layout per conversation:
   <db_dir>/transcripts/<safe_id[:2]>/<safe_id>/
-    live.jsonl          Append-only delta journal for the single running turn;
-                        truncated to zero bytes immediately on turn completion.
+    live.jsonl          Append-only journal of the frames applied to turns that no
+                        committed save reflects yet, each turn from a checkpoint of
+                        its state; retired once a save reflects every turn in it.
+    transport.jsonl     Claude transport frames since the provider projection last
+                        saved its adapter state, replayed when the projection restores.
     turns.compact.jsonl One UTF-8 JSON line per finalized turn, pre-abridged
                         with byte coordinates into turns.full.jsonl.
-    turns.full.jsonl    Append-only lossless finalized turns.
+    turns.full.jsonl    Append-only finalized turns. Command outputs longer than
+                        the retained display are shortened (see output_retention).
+    outputs/<digest>.txt
+                        One complete command output per turn and item, written
+                        once in order.
     meta.json           Small top-level thread metadata excluding turns.
 """
 from __future__ import annotations
 
 import copy
+from collections import deque
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -26,10 +36,345 @@ from pathlib import Path
 from typing import Any
 
 from .history_window import RECENT_TURNS, abridge_turn
+from .output_retention import (EVIDENCE_CHUNK_CHARACTERS, OUTPUT_DIRECTORY, RECEIVED_DIGEST_FIELD, RETAINED_FIELDS,
+                               RETENTION_FIELD, REVISION_FIELD, OutputAccumulator, OutputFile, apply_display, is_display, mark_stored, output_path, oversized, promote_checkpoint,
+                               published_path, retain_item, retain_turn, stale_output_refresh, store_complete_output)
+
+# Journal lines that are not provider frames begin with these keys. JSON encodes a line
+# break inside a frame as an escape, so a line start is never inside a frame.
+# A checkpoint sets the state of the turns it lists. Every journal this version writes
+# begins with one, so the journal holds each of its turns from a known state onward; a
+# journal that does not is an earlier version's (see TranscriptStore._merge_live_tail).
+JOURNAL_CHECKPOINT_PREFIX = b'{"journalCheckpoint":'
+# An evidence line holds a bounded part of a complete output stored nowhere else
+# ("turn", "item", "offset", "text"). Display readers pass over it unread.
+JOURNAL_EVIDENCE_PREFIX = b'{"journalEvidence":'
+# A recovery line holds the raw frame of an entry whose write failed, after the checkpoint
+# of the new journal reflecting it (see TranscriptStore._rotate_live). Display readers pass
+# over it unread; output recovery applies it before that checkpoint.
+JOURNAL_RECOVERY_PREFIX = b'{"journalRecovery":'
+# A save snapshot names the number of the last live journal entry it reflects under this
+# key (see TranscriptStore.live_mark); prepare_turns_write removes it.
+LIVE_MARK_FIELD = "__liveJournalMark__"
+# Bytes this process journals for a conversation before a committed save starts a new
+# journal holding only the turns that changed after that save.
+LIVE_ROTATION_BYTES = 8 << 20
+# After a save, a journal holding this many frames after its checkpoint, at least as many
+# bytes as that checkpoint, is replaced by a new checkpoint: a cold read replays a bounded
+# number of frames, and a journal is written at most about twice.
+LIVE_REPLAY_FRAMES = 32
+# Bytes of unwritten journal entries and outputs held for the next new journal after a
+# failed write; the oldest are dropped past it (and logged), so a failing disk never grows
+# memory without bound.
+LIVE_CARRIED_BYTES = 32 << 20
+# After consecutive failed new journals, another is attempted by the next frame once the
+# carried bytes have doubled or this delay has passed, doubling with each failure: work
+# linear in what is received, however the frames are paced. A save may always repair.
+LIVE_RETRY_SECONDS = 1.0
+# Seconds a history save waits for the journal to hold every frame its snapshot reflects;
+# it then retries later (see JournalBusy) rather than hold the shared persistence worker.
+LIVE_FLUSH_WAIT_SECONDS = 0.05
+# Bytes read from each journal line before deciding whether to decode it.
+JOURNAL_LINE_PEEK_BYTES = 64
+JOURNAL_SKIP_BYTES = 1 << 16
+# Journal recovery decodes a longer line only when it names an item being recovered.
+JOURNAL_DECODE_BYTES = 1 << 20
+# Attempts a reader makes to read rows and journal of one journal file (see read_window).
+LIVE_READ_ATTEMPTS = 3
+
+
+class _JournalsChanged(Exception):
+    """A journal was moved aside or replaced while output recovery read the journals."""
+
+
+class JournalBusy(sqlite3.OperationalError):
+    """The live journal does not yet hold every frame a save reflects; the save retries."""
+
+    def __init__(self, message: str = "The live journal is busy being written; the save is retried.") -> None:
+        super().__init__(message)
+        # Classified with SQLITE_BUSY, so BrowserPersistence retries the save after a short delay.
+        self.sqlite_errorcode = 5
+
+
+def _journal_frames(journal, *, evidence: bool, needles: tuple[bytes, ...] = (), admit=None):
+    """Decode complete journal lines from the current position, one at a time.
+
+    Evidence and recovery lines are passed over in bounded reads, or with ``evidence`` are
+    yielded.
+    With ``needles`` a line longer than JOURNAL_DECODE_BYTES is decoded only when
+    ``admit`` accepts the set of needles it contains (by default, any); it is otherwise
+    passed over in bounded reads.
+    """
+    while True:
+        start = journal.tell()
+        line = journal.readline(JOURNAL_LINE_PEEK_BYTES)
+        if not line:
+            return
+        if not evidence and (line.startswith(JOURNAL_EVIDENCE_PREFIX) or line.startswith(JOURNAL_RECOVERY_PREFIX)):
+            if not _skip_line(journal, line):
+                return
+            continue
+        if not line.endswith(b"\n"):
+            if needles and not line.startswith(JOURNAL_EVIDENCE_PREFIX):
+                line += journal.readline(JOURNAL_DECODE_BYTES)
+                if not line.endswith(b"\n"):
+                    found = _scan_line(journal, line, needles)
+                    if found is None:
+                        return  # A line still being appended.
+                    if not (admit(found) if admit is not None else found):
+                        continue
+                    journal.seek(start)
+                    line = journal.readline()
+            else:
+                line += journal.readline()
+            if not line.endswith(b"\n"):
+                return  # A line still being appended.
+        try:
+            parsed = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            yield parsed
+
+
+def _skip_line(journal, line: bytes) -> bool:
+    """Read past the rest of a line in bounded parts; False when it is not yet complete."""
+    while not line.endswith(b"\n"):
+        line = journal.readline(JOURNAL_SKIP_BYTES)
+        if not line:
+            return False
+    return True
+
+
+_WRAPPED_DATA = re.compile(rb'"data"\s*:\s*"')
+
+
+def _wrapped_frame(head: bytes) -> bool:
+    """Whether a journal line is an earlier version's transport frame, whose provider line is
+    the JSON string ``data`` among scalar fields (a display frame nests objects before any)."""
+    brace = head.find(b"{", 1)
+    return _WRAPPED_DATA.search(head[:brace] if brace > 0 else head) is not None
+
+
+def _scan_line(journal, head: bytes, needles: tuple[bytes, ...]) -> set[bytes] | None:
+    """Read past the rest of a line; the ``needles`` it contains, or None when incomplete.
+
+    Needles naming a field inside a JSON-encoded string (beginning with an escaped quote)
+    count only in an earlier version's transport frame: elsewhere that text is the content
+    of some output, not a field of the frame.
+    """
+    if not _wrapped_frame(head):
+        needles = tuple(needle for needle in needles if not needle.startswith(b'\\"'))
+    else:
+        needles = tuple(needle for needle in needles if needle.startswith(b'\\"'))
+    if not needles:
+        return set() if _skip_line(journal, head) else None
+    keep = max(len(needle) for needle in needles) - 1
+    found = {needle for needle in needles if needle in head}
+    carry = head[-keep:] if keep else b""
+    while True:
+        block = journal.readline(JOURNAL_SKIP_BYTES)
+        if not block:
+            return None
+        data = carry + block
+        found.update(needle for needle in needles if needle not in found and needle in data)
+        if block.endswith(b"\n"):
+            return found
+        carry = data[-keep:] if keep else b""
+
+
+_IDENTIFIER_FIELDS = ("id", "itemId", "turnId", "item", "turn")
+
+
+def _delta_revision(entry: dict, current: str | None) -> str:
+    """The output revision a journaled delta extends: the one it names; otherwise (an
+    earlier version's delta) the stream's current revision, or one named after the delta."""
+    revision = entry.get(REVISION_FIELD)
+    if isinstance(revision, str):
+        return revision
+    return current if current is not None else f"journal-{entry.get('observed_at')}"
+
+
+def _identifier_needles(value: str) -> tuple[bytes, ...]:
+    """How an identifier appears as a field of a journal line: a JSON member naming it, and
+    that member inside a JSON-encoded string (an earlier version's transport frame holds
+    the provider's line as ``data``). Output text quoting the same member never matches the
+    first form, whose quotes such text has escaped."""
+    needles = []
+    for field in _IDENTIFIER_FIELDS:
+        for separator in (":", ": ", " :", " : "):  # As JSON encoders separate members.
+            member = json.dumps(field) + separator + json.dumps(value, ensure_ascii=False)
+            needles.append(member.encode("utf-8", "surrogatepass"))
+            needles.append(json.dumps(member, ensure_ascii=False)[1:-1].encode("utf-8", "surrogatepass"))
+    return tuple(needles)
+
+
+def _holds_evidence(journal) -> bool:
+    """Whether an open journal holds evidence lines; read from its start in bounded blocks."""
+    mark = b"\n" + JOURNAL_EVIDENCE_PREFIX
+    carry = b"\n"
+    journal.seek(0)
+    while True:
+        block = journal.read(1 << 20)
+        if not block:
+            return False
+        data = carry + block
+        if mark in data:
+            return True
+        carry = data[-(len(mark) - 1):]
+
+
+def _journal_file_frames(path: Path, needles: tuple[bytes, ...] = (), admit=None):
+    """Every frame and evidence line of a journal file, from its start, one at a time."""
+    try:
+        journal = open(path, "rb")
+    except OSError:
+        return
+    with journal:
+        yield from _journal_frames(journal, evidence=True, needles=needles, admit=admit)
+
+
+def _end_with_complete_line(fd: int) -> None:
+    """Remove an incomplete last line (a write that stopped inside it) from a journal opened
+    for appending. Readers never apply such a line; a later frame must not complete it."""
+    size = end = os.fstat(fd).st_size
+    while end > 0:
+        start = max(0, end - JOURNAL_SKIP_BYTES)
+        block = os.pread(fd, end - start, start)
+        index = block.rfind(b"\n")
+        if index >= 0:
+            end = start + index + 1
+            break
+        end = start
+    if end != size:
+        os.ftruncate(fd, end)
+
+
+def _output_checkpoint(line: bytes) -> bytes | None:
+    """A checkpoint line reduced to the output items still running in its turns, where a
+    stream continued by the frames after it begins; with its newline, or None when it cannot
+    be read. Finished items' outputs are not continued by deltas."""
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    turns = [{**{key: field for key, field in turn.items() if key != "items"},
+              "items": [item for item in turn.get("items") or [] if isinstance(item, dict)
+                        and item.get("status") in (None, "inProgress")
+                        and (RETENTION_FIELD in item or any(field in item for field in RETAINED_FIELDS))]}
+             for turn in value.get("turns") or [] if isinstance(turn, dict)]
+    return _encode_line({**value, "turns": turns})
+
+
+def _listed(directory: Path, prefix: str, suffix: str) -> list[Path]:
+    """The files of ``directory`` named ``prefix``...``suffix``. Unlike a glob, a directory that
+    cannot be listed raises (OSError) rather than appearing empty; a missing one is empty."""
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return []
+    return [directory / name for name in names if name.startswith(prefix) and name.endswith(suffix)]
+
+
+def _remove_abandoned_staging(directory: Path) -> None:
+    """Remove the staged new journals (``<name>.<pid>.<id>.new``) of processes no longer running."""
+    try:
+        staged = [*directory.glob("live.jsonl.*.new"), *directory.glob("transport.jsonl.*.new")]
+    except OSError:
+        return
+    for path in staged:
+        try:
+            pid = int(path.name.split(".")[2])
+        except (IndexError, ValueError):
+            continue
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+            continue  # Still running: it may yet put the journal in place.
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _file_identity(status) -> tuple | None:
+    return (status.st_dev, status.st_ino) if status is not None else None
+
+
+def _encode_line(value: dict) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "surrogatepass")
+
+
+def _frame_turn_id(frame: dict) -> str | None:
+    params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
+    turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+    turn_id = params.get("turnId") or turn.get("id")
+    return str(turn_id) if turn_id else None
+
+
+class _LiveJournal:
+    """One conversation's live journal writer, in the order its frames were applied.
+
+    Entries are queued under the lock that orders application (the session lock) and
+    written in that order under the conversation's append lock. Fields other than ``fd``
+    are guarded by TranscriptStore._live_lock.
+    """
+    __slots__ = ("queue", "queued", "written", "present", "changed", "bytes", "checkpoint", "frames",
+                 "state", "evidence",
+                 "fd", "identity", "torn", "failed", "repair", "carried", "carried_lines", "carried_bytes", "failed_rotations", "retry_bytes", "retry_at", "path")
+
+    def __init__(self) -> None:
+        self.queue: deque = deque()  # (number, kind, line, outputs, keep)
+        self.queued = 0  # Entries numbered so far.
+        self.written = 0  # The last entry written, or abandoned after a failed write.
+        # Turns whose state the current journal holds from one of its checkpoints.
+        self.present: set[str] = set()
+        # turn id -> number of its last entry that no committed save is known to reflect.
+        self.changed: dict[str, int] = {}
+        self.bytes = 0  # Bytes queued for the current journal by this process.
+        self.checkpoint = 0  # Bytes of its leading checkpoint line.
+        self.frames = 0  # Entries queued after that checkpoint.
+        # "absent" (no journal), "current" (begins with a checkpoint), "earlier" (an earlier
+        # version's journal) or None (not yet examined).
+        self.state: str | None = None
+        self.evidence: bool | None = None  # Whether the current journal holds evidence lines.
+        self.fd: int | None = None
+        self.path: str | None = None  # The journal's path, once used.
+        self.identity: tuple | None = None  # (st_dev, st_ino) of this journal's file, once known.
+        self.torn = False  # The journal ends inside a line (a failed or interrupted write).
+        # The first entry not written since the last new journal: that journal lacks it, so
+        # later frames are not written to it and saves through it wait for a new journal.
+        self.failed: int | None = None
+        # The queued new journal that will hold every entry after ``failed`` (until written).
+        self.repair: int | None = None
+        # Evidence of entries not written, for the next new journal: (turn, item) -> output;
+        # a later revision of an output replaces an earlier one.
+        self.carried: dict = {}
+        # Frames not written after a failed write: their raw content is written to the next new
+        # journal as recovery lines (see _rotate_live), whose checkpoint reflects them.
+        self.carried_lines: deque = deque()
+        self.carried_bytes = 0  # Memory of carried outputs' text and carried_lines.
+        # Consecutive new journals that failed after more than their checkpoint was written.
+        # After the first, a frame queues the next only once twice as much is carried
+        # (retry_bytes): such retries rewrite what is carried, so their work stays linear.
+        self.failed_rotations = 0
+        self.retry_bytes = 0
+        self.retry_at = 0.0
+
+# Journal recovery flushes all of its writers once this many characters are buffered.
+JOURNAL_RECOVERY_BUFFER_CHARACTERS = 4 << 20
 from .timeline_clock import seconds
 
 _SAFE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,119}")
 _MAX_COALESCED_PREAD = 64 * 1024 * 1024
+_FULL_READ_BATCH_BYTES = 16 * 1024 * 1024
 _NO_META = object()
 
 THREAD_TURNS_SCHEMA = """
@@ -145,6 +490,11 @@ def _quick_turn_stamp(turn: dict) -> tuple:
             part_text = content[0].get("text")
             if isinstance(part_text, str):
                 first_part = part_text[:48]
+        record = item.get(RETENTION_FIELD)
+        # A shortened display can keep its length and ends while its output grows.
+        record_stamp = ((record.get("characters"), record.get("storedBytes"), record.get("storedSha256"),
+                         record.get("storedCharacters"), record.get("checkpointBytes"))
+                        if isinstance(record, dict) else None)
         result_val = item.get("result")
         result_stamp: Any = None
         if isinstance(result_val, str):
@@ -161,6 +511,7 @@ def _quick_turn_stamp(turn: dict) -> tuple:
                 len(content) if isinstance(content, list) else None,
                 first_part,
                 result_stamp,
+                record_stamp,
             )
         )
     return (
@@ -217,16 +568,32 @@ def _pread_ranges(fd: int, ranges: list[tuple[int, int]], *, max_gap: int = 6553
     return out
 
 
-def _close_live_fds(live_fds: dict[str, int], lock: threading.Lock) -> None:
+def _chain_first(first, rest):
+    yield first
+    yield from rest
+
+
+def _merge_item(existing: dict, item: dict) -> None:
+    """Update a reconstructed item; a complete output, or none (null), clears an earlier
+    shortening record."""
+    existing.update(copy.deepcopy(item))
+    if RETENTION_FIELD not in item and any(field in item and (item[field] is None or isinstance(item[field], str))
+                                           for field in RETAINED_FIELDS):
+        existing.pop(RETENTION_FIELD, None)
+
+
+def _close_live_fds(journals: dict, transport_fds: dict, lock: threading.Lock) -> None:
     with lock:
-        descriptors = list(live_fds.values())
-        live_fds.clear()
+        descriptors = [journal.fd for journal in journals.values() if journal.fd is not None]
+        for journal in journals.values():
+            journal.fd = None
+        descriptors += list(transport_fds.values())
+        transport_fds.clear()
     for fd in descriptors:
         try:
             os.close(fd)
         except OSError:
             pass
-
 
 
 class _ClaudeJournalReplay:
@@ -464,6 +831,186 @@ class _ClaudeJournalReplay:
         tools = [item for item in self.turn.get("items", []) if item.get("type") == "mcpToolCall"]
         return self.stop_reason == "end_turn" and all(item.get("status") in {"completed", "failed"} for item in tools)
 
+def _unique_turns(turns: list) -> list:
+    """Turns with distinct ids, the first of each kept."""
+    seen: set = set()
+    unique = []
+    for turn in turns:
+        if isinstance(turn, dict) and turn.get("id") not in seen:
+            seen.add(turn.get("id"))
+            unique.append(turn)
+    return unique
+
+
+class _TurnReplay:
+    """Apply journaled frames to one turn as the live session applied them.
+
+    Streamed command output accumulates with a bounded display; the complete output is
+    the live session's to write, not a reader's.
+    """
+
+    def __init__(self, turn: dict) -> None:
+        self.turn = turn
+        self.items: dict[str, dict] = {
+            item["id"]: item for item in turn.get("items", []) if isinstance(item, dict) and item.get("id")
+        }
+        self.outputs: dict[str, OutputAccumulator] = {}
+        self.claude = _ClaudeJournalReplay(turn, self.items)
+        self.activity = False  # Whether any frame was turn activity (for a single replayed turn).
+
+    def _restart_output(self, item: dict) -> None:
+        """A snapshot naming an item's output restarts it (as when live), unless it displays
+        the revision being streamed; later deltas continue from the snapshot. A snapshot
+        without the field (metadata only) leaves the stream as it is."""
+        accumulator = self.outputs.get(item["id"])
+        if accumulator is None or "aggregatedOutput" not in item:
+            return
+        record = item.get(RETENTION_FIELD)
+        if not (is_display(item, item.get("aggregatedOutput")) and accumulator.revision is not None
+                and isinstance(record, dict) and record.get(REVISION_FIELD) == accumulator.revision):
+            del self.outputs[item["id"]]
+
+    def _add(self, item: dict) -> None:
+        existing = self.items.get(item["id"])
+        if existing is None:
+            copied = copy.deepcopy(item)
+            self.turn.setdefault("items", []).append(copied)
+            self.items[item["id"]] = copied
+        else:
+            _merge_item(existing, item)
+
+    def apply(self, payload: dict, entry: dict, *, single: bool = False) -> None:
+        """Apply one provider frame; ``single`` frames name no turn and belong to this one."""
+        turn = self.turn
+        method = payload.get("method")
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        if (isinstance(method, str) and method.startswith(("turn/", "item/"))
+                or payload.get("type") in ("user", "assistant", "stream_event")
+                and not payload.get("parent_tool_use_id")):
+            self.activity = True
+        if method in {"turn/started", "turn/completed"}:
+            incoming = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            if single:
+                if method == "turn/completed" and incoming.get("id") and turn.get("id") \
+                        and incoming["id"] != turn["id"]:
+                    return  # A late completion of an earlier turn never ends this one (as when live).
+                if incoming.get("id"):
+                    turn["id"] = incoming["id"]
+                elif params.get("turnId"):
+                    turn["id"] = params["turnId"]
+            for key, value in incoming.items():
+                if key != "items":
+                    turn[key] = copy.deepcopy(value)
+            for item in incoming.get("items") or []:
+                if isinstance(item, dict) and item.get("id"):
+                    if method != "turn/completed":
+                        self._restart_output(item)
+                    self._add(retain_item(item, None, self.outputs.pop(item["id"], None)
+                                          if method == "turn/completed" else None))
+        elif method in {"item/started", "item/completed", "item/updated"}:
+            if single and params.get("turnId") and not turn.get("id"):
+                turn["id"] = params["turnId"]
+            item = params.get("item")
+            if isinstance(item, dict) and item.get("id"):
+                item_id = item["id"]
+                if params.get("outputRefresh"):
+                    current = self.items.get(item_id)
+                    if current is not None and item_id in self.outputs:
+                        current = {**current, RETENTION_FIELD: {"characters": self.outputs[item_id].total}}
+                    if stale_output_refresh(current, item):
+                        return  # Not applied when live either.
+                if method != "item/completed":
+                    self._restart_output(item)
+                self._add(retain_item(item, None, self.outputs.pop(item_id, None)
+                                      if method == "item/completed" else None))
+        elif method in {"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/delta"}:
+            if single and params.get("turnId") and not turn.get("id"):
+                turn["id"] = params["turnId"]
+            item_id = params.get("itemId")
+            delta = params.get("delta")
+            target = self.items.get(item_id) if isinstance(item_id, str) else None
+            if target is not None and isinstance(delta, str):
+                field = ("aggregatedOutput" if method == "item/commandExecution/outputDelta"
+                         else params.get("field", "text"))
+                if field == "aggregatedOutput":
+                    accumulator = self.outputs.get(item_id)
+                    if accumulator is None:
+                        record = target.get(RETENTION_FIELD)
+                        accumulator = self.outputs[item_id] = OutputAccumulator.resume(
+                            target.get(field), record)
+                        accumulator.revision = record.get(REVISION_FIELD) if isinstance(record, dict) \
+                            and isinstance(record.get(REVISION_FIELD), str) else None
+                    # The revision the live process streamed, which its records name.
+                    accumulator.revision = _delta_revision(entry, accumulator.revision)
+                    accumulator.append(delta)
+                elif field in {"text", "visibleOutput"}:
+                    target[field] = (target.get(field) or "") + delta
+        elif method == "session/update":
+            self._session_update(params)
+        elif payload.get("type") in ("stream_event", "assistant", "user"):
+            self.claude.observe(payload, entry.get("observed_at"))
+
+    def _session_update(self, params: dict) -> None:
+        turn = self.turn
+        update = params.get("update") if isinstance(params.get("update"), dict) else {}
+        kind = update.get("sessionUpdate")
+        if kind in ("user_message_chunk", "agent_message_chunk", "agent_thought_chunk",
+                    "tool_call", "tool_call_update", "plan"):
+            self.activity = True
+        if kind in {"agent_message_chunk", "agent_thought_chunk"}:
+            content = update.get("content") if isinstance(update.get("content"), dict) else {}
+            text_chunk = content.get("text")
+            if content.get("type") == "text" and isinstance(text_chunk, str):
+                item_type = "agentMessage" if kind == "agent_message_chunk" else "reasoning"
+                turn_items = turn.setdefault("items", [])
+                last_item = turn_items[-1] if turn_items else None
+                if not isinstance(last_item, dict) or last_item.get("type") != item_type:
+                    new_id = f"live-{len(turn_items)}"
+                    last_item = ({"id": new_id, "type": "agentMessage", "text": ""} if item_type == "agentMessage"
+                                 else {"id": new_id, "type": "reasoning", "summary": [""]})
+                    turn_items.append(last_item)
+                    self.items[new_id] = last_item
+                if item_type == "agentMessage":
+                    last_item["text"] = (last_item.get("text") or "") + text_chunk
+                else:
+                    summary = last_item.setdefault("summary", [""])
+                    summary[0] = (summary[0] or "") + text_chunk
+        elif kind in {"tool_call", "tool_call_update"}:
+            call_id = update.get("toolCallId")
+            if isinstance(call_id, str) and call_id:
+                existing = self.items.get(call_id)
+                if existing is None:
+                    existing = {"id": call_id, "type": "mcpToolCall",
+                                "tool": str(update.get("title") or "tool")[:1000],
+                                "arguments": {}, "status": "inProgress"}
+                    turn.setdefault("items", []).append(existing)
+                    self.items[call_id] = existing
+                if "rawInput" in update:
+                    existing["arguments"] = update["rawInput"]
+                if "rawOutput" in update or "content" in update:
+                    existing["result"] = update.get("rawOutput", update.get("content"))
+                if "status" in update:
+                    existing["status"] = {"pending": "inProgress", "in_progress": "inProgress"}.get(
+                        update["status"], update["status"])
+
+    def finish(self) -> dict:
+        """The turn with streamed outputs displayed and every output bounded."""
+        for item_id, accumulator in self.outputs.items():
+            target = self.items.get(item_id)
+            if target is not None:
+                apply_display(target, "aggregatedOutput", *accumulator.render())
+        self.outputs.clear()
+        # Tool results assigned whole (ACP rawOutput, Claude tool results) are bounded too.
+        # Items are updated in place: replay state may refer to them.
+        if oversized(self.turn):
+            for item in self.turn.get("items") or []:
+                retained = retain_item(item)
+                if retained is not item:
+                    item.clear()
+                    item.update(retained)
+        return self.turn
+
+
 class TranscriptStore:
     """Sharded JSONL transcript storage indexed by SQLite byte offsets."""
 
@@ -472,7 +1019,27 @@ class TranscriptStore:
         self.database_path = Path(store.database_path).expanduser().resolve()
         self.root = transcript_root(self.database_path)
         self._live_lock = threading.Lock()
-        self._live_fds: dict[str, int] = {}
+        # Each conversation's live journal writer (see _LiveJournal).
+        self._journals: dict[str, _LiveJournal] = {}
+        # Serializes one conversation's journal writes, rotation and retirement, so its entries
+        # are written in order and a complete output's evidence parts stay contiguous.
+        # Taken before _live_lock.
+        self._live_append_locks: dict[str, threading.Lock] = {}
+        # Signalled when journal entries are written; flush_live waits on it.
+        self._live_written = threading.Condition(self._live_lock)
+        # Conversations whose queued entries the journal writer thread writes (see request_drain).
+        self._drain_requests: dict[str, None] = {}
+        self._drain_thread: threading.Thread | None = None
+        # Session callback (thread_id): a journal write failed; save so a new journal is written.
+        self.live_failed = None
+        # Claude transport journals written since the projection last saved its adapter state.
+        self._transport_fds: dict[str, int] = {}
+        self._transport_torn: set[str] = set()
+        self._archive_stamps: dict[str, int] = {}  # Directory -> number of its last journal moved aside.
+        # Orders appends to transport journals with merges of an earlier version's frames.
+        self._transport_lock = threading.Lock()
+        # After close(), a journal descriptor is closed after each write instead of kept.
+        self._live_closed = False
         self._write_lock = threading.Lock()
         self._thread_write_locks: dict[str, threading.Lock] = {}
         # thread_id -> list of (turn_id, status, compact_offset, compact_len, full_offset, full_len, stamp)
@@ -487,7 +1054,8 @@ class TranscriptStore:
         # seconds}. Recovers message times for journals written before
         # frames carried observed_at.
         self.live_message_times = None
-        self._finalizer = weakref.finalize(self, _close_live_fds, self._live_fds, self._live_lock)
+        self._finalizer = weakref.finalize(self, _close_live_fds, self._journals, self._transport_fds,
+                                          self._live_lock)
 
     @property
     def store(self) -> Any:
@@ -505,109 +1073,1415 @@ class TranscriptStore:
         return self.root / safe_id[:2].lower() / safe_id
 
     def close(self) -> None:
-        _close_live_fds(self._live_fds, self._live_lock)
+        """Write queued journal entries, then close the journal descriptors.
+
+        A write after this opens and closes its descriptor itself.
+        """
+        self.drain_all_live()
+        with self._live_lock:
+            self._live_closed = True
+            locks = list(self._live_append_locks.items())
+        for thread_id, append_lock in locks:
+            with append_lock, self._live_lock:
+                journal = self._journals.get(thread_id)
+                if journal is not None:
+                    self._release_descriptor(journal)
+        _close_live_fds({}, self._transport_fds, self._live_lock)
 
     # ------------------------------------------------------------------
-    # Live in-progress turn delta journal (live.jsonl)
+    # Complete command outputs (outputs/<digest>.txt)
     # ------------------------------------------------------------------
 
-    def append_live(self, thread_id: str, event: dict) -> None:
-        """Append a streaming frame to live.jsonl with zero SQLite locks or fsync."""
-        if not thread_id:
-            return
-        if isinstance(event, dict) and "observed_at" not in event:
-            # Receipt time recovers message and turn times after a crash or
-            # for provider work that was never committed as a turn.
-            event = {**event, "observed_at": round(time.time(), 3)}
-        encoded = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "surrogatepass")
-        with self._live_lock:
-            fd = self._live_fds.get(thread_id)
-            if fd is None:
-                directory = self.directory_for(thread_id)
-                directory.mkdir(parents=True, exist_ok=True)
-                fd = os.open(directory / "live.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-                self._live_fds[thread_id] = fd
-            os.write(fd, encoded)
+    def output_path(self, thread_id: str, turn_id: str, item_id: str) -> Path:
+        return output_path(self.directory_for(thread_id), turn_id, item_id)
 
-    def truncate_live(self, thread_id: str) -> None:
-        """Truncate live.jsonl to 0 bytes and release its descriptor on turn commit."""
-        if not thread_id:
-            return
-        with self._live_lock:
-            fd = self._live_fds.pop(thread_id, None)
-            if fd is not None:
-                try:
-                    os.ftruncate(fd, 0)
-                finally:
-                    os.close(fd)
-                return
-        live_path = self.directory_for(thread_id) / "live.jsonl"
+    def output_writer(self, thread_id: str, turn_id: str, item_id: str, *,
+                      inline_flush: bool = False) -> OutputFile:
+        """Create an append-only writer published at the item's output path.
+
+        A live session flushes it outside its locks; ``inline_flush`` is for
+        callers that hold no lock and never flush.
+        """
+        return OutputFile(self.output_path(thread_id, turn_id, item_id), inline_flush=inline_flush)
+
+    def stored_output_path(self, thread_id: str, turn_id: str, item_id: str, digest: str) -> Path:
+        """The published output of an item with this SHA-256."""
+        return published_path(self.output_path(thread_id, turn_id, item_id), digest)
+
+    def store_output(self, thread_id: str, turn_id: str, item_id: str, text: str, **_) -> tuple[int, str] | None:
+        """Publish one complete output at its content address; return its size and SHA-256, or None.
+
+        No other revision's file is replaced, so a reader or a late writer never
+        changes an output another record names.
+        """
+        path = self.output_path(thread_id, turn_id, item_id)
         try:
-            if live_path.exists() and live_path.stat().st_size > 0:
-                fd = os.open(live_path, os.O_WRONLY)
-                try:
-                    os.ftruncate(fd, 0)
-                finally:
-                    os.close(fd)
+            return store_complete_output(path, text)
+        except OSError:
+            return None
+
+    def _store_journal_outputs(self, thread_id: str, turns: dict[int, Any]) -> bool:
+        """Before the live journal can be truncated, write shortened outputs it holds completely.
+
+        A shortened item without a stored file (after a handover, a crash or a
+        failed write) gets one when the journal's frames for it add up to
+        exactly the characters its record counts. ``turns`` is updated with
+        copies; the caller's objects are not changed. Returns False when an
+        output could not be written, so the journal is kept as evidence.
+        """
+        copied: set[int] = set()
+
+        def replace_record(seq, index, record):
+            if seq not in copied:
+                turns[seq] = {**turns[seq], "items": list(turns[seq]["items"])}
+                copied.add(seq)
+            item = turns[seq]["items"][index]
+            turns[seq]["items"][index] = {**item, RETENTION_FIELD: record}
+
+        wanted: dict[tuple[str, str], tuple[int, int, tuple[int, str | None], str | None]] = {}
+        for seq, turn in list(turns.items()):
+            # Only a finished turn's commit truncates the journal.
+            if not isinstance(turn, dict) or turn.get("status") == "inProgress":
+                continue
+            for index, item in enumerate(turn.get("items") or []):
+                record = item.get(RETENTION_FIELD) if isinstance(item, dict) else None
+                if not (isinstance(record, dict) and record.get("omittedCharacters") and "storedBytes" not in record
+                        and item.get("id") is not None and isinstance(record.get("characters"), int)):
+                    continue
+                promoted = dict(record)
+                if promote_checkpoint(promoted):
+                    # A handover checkpoint already holds every character of this finished output.
+                    replace_record(seq, index, promoted)
+                    continue
+                wanted[(str(turn.get("id") or ""), str(item["id"]))] = (
+                    seq, index, (record["characters"], record.get("contentSha256") or record.get(RECEIVED_DIGEST_FIELD)),
+                    record.get(REVISION_FIELD))
+        if not wanted or not self._has_nonempty_live(thread_id):
+            return True
+        sizes = self._write_journal_outputs(thread_id, {key: (*value[2], value[3]) for key, value in wanted.items()})
+        for key, stored in sizes.items():
+            seq, index, _, _ = wanted[key]
+            replace_record(seq, index, mark_stored(dict(turns[seq]["items"][index][RETENTION_FIELD]), *stored))
+        recovered = getattr(self, "outputs_recovered", None)
+        if sizes and recovered is not None:
+            # A live session records the published outputs too, so they are served while resident.
+            recovered(thread_id, {key: (*stored, wanted[key][2][0], wanted[key][3]) for key, stored in sizes.items()})
+        return len(sizes) == len(wanted)
+
+    def recover_output(self, thread_id: str, turn_id: str, item_id: str, characters: int,
+                       digest: str) -> int | None:
+        """Publish an output stored only in kept journals; its size, or None.
+
+        The journals moved aside and the live journal are read in bounded parts; an
+        output is published only when its characters and SHA-256 match.
+        """
+        path = self.stored_output_path(thread_id, turn_id, item_id, digest)
+        try:
+            return path.stat().st_size  # Published already; the caller verifies it.
         except OSError:
             pass
+        key = (str(turn_id), str(item_id))
+        sizes = self._write_journal_outputs(thread_id, {key: (characters, digest)})
+        return sizes[key][0] if key in sizes else None
 
-    def read_live_events(self, thread_id: str) -> list[dict]:
-        """Read buffered frames from live.jsonl for crash/handover recovery."""
-        live_path = self.directory_for(thread_id) / "live.jsonl"
-        try:
-            raw = live_path.read_bytes()
-        except FileNotFoundError:
-            return []
-        except OSError:
-            return []
-        if not raw:
-            return []
-        events: list[dict] = []
-        for line in raw.splitlines(keepends=True):
-            if not line.endswith(b"\n"):
-                break
+    def recover_revision_output(self, thread_id: str, turn_id: str, item_id: str, characters: int,
+                                revision: str) -> tuple[int, str] | None:
+        """Publish an output whose record names no SHA-256 but the revision streamed; its size
+        and SHA-256, or None. Published only when one stream of that revision is whole (see
+        _write_journal_outputs_once), as when its turn ended."""
+        key = (str(turn_id), str(item_id))
+        return self._write_journal_outputs(thread_id, {key: (characters, None, revision)}).get(key)
+
+    def _journal_files(self, thread_id: str) -> list[Path]:
+        """The kept journals, oldest first, then the live journal: one stream of frames."""
+        return [path for path, _ in self._journal_listing(thread_id)]
+
+    def _journal_listing(self, thread_id: str) -> list[tuple[Path, tuple]]:
+        """The kept journals and the live journal, each with its file identity, each file once.
+
+        OSError other than a missing file: recovery must not proceed without a journal."""
+        directory = self.directory_for(thread_id)
+        kept = [*_listed(directory / OUTPUT_DIRECTORY, "journal-", ".jsonl"),
+                *_listed(directory, "journal-", ".preserved.jsonl")]
+
+        def stamp(path: Path) -> int:
             try:
-                parsed = json.loads(line.decode("utf-8", "replace"))
-            except ValueError:
+                return int(path.name.split("-", 1)[1].split(".", 1)[0])
+            except (IndexError, ValueError):
+                return 0
+        files, seen = [], set()
+        for path in [*sorted(kept, key=stamp), directory / "live.jsonl"]:
+            try:
+                identity = _file_identity(os.stat(path))
+            except FileNotFoundError:
                 continue
-            if isinstance(parsed, dict):
-                events.append(parsed)
-        return events
+            if identity in seen:
+                continue  # Another name of a journal already read (a rotation that failed after linking it).
+            seen.add(identity)
+            files.append((path, identity))
+        return files
 
-    def reconstruct_live_turn(self, thread_id: str, base_turn: dict | None = None, *,
+    def _write_journal_outputs(self, thread_id: str,
+                               wanted: dict[tuple[str, str], tuple]) -> dict[tuple[str, str], tuple[int, str]]:
+        """Write the outputs of ``wanted`` items from journaled frames (see _write_journal_outputs_once).
+
+        The journals are read again when one was moved aside or replaced while they were read;
+        none is published when one cannot be read: without it, recovery could join revisions.
+        """
+        for _ in range(LIVE_READ_ATTEMPTS):
+            try:
+                return self._write_journal_outputs_once(thread_id, wanted)
+            except _JournalsChanged:
+                continue
+            except OSError:
+                logging.getLogger(__name__).exception("Could not read the journals of %s", thread_id)
+                return {}
+        return {}
+
+    def _write_journal_outputs_once(self, thread_id: str,
+                                    wanted: dict[tuple[str, str], tuple]) -> dict[tuple[str, str], tuple[int, str]]:
+        """Write the outputs of ``wanted`` items from journaled frames; return published sizes and SHA-256.
+
+        ``wanted`` names each output's character count, its SHA-256 when known and,
+        optionally, its output revision; a reconstruction is published only when they
+        match (the revision its latest delta names, see _delta_revision). Without a SHA-256 only a
+        stream the journal holds from its ``item/started`` frame, made of deltas alone,
+        is published: a complete value, or deltas without their start, may belong to
+        another revision of the same length. So may a stream continued past a checkpoint
+        showing the item shortened as a revision other than its latest delta names: without a
+        SHA-256 the display cannot tell revisions apart.
+        """
+        writers: dict[tuple[str, str], OutputFile] = {}
+        counts: dict[tuple[str, str], int] = {}
+        # Items whose reconstruction begins with a complete value rather than streamed deltas.
+        complete_values: set[tuple[str, str]] = set()
+        # Items whose evidence parts have not yet reached the total characters they declare.
+        declared: dict[tuple[str, str], int] = {}
+        # Items whose stream the journal holds from its item/started frame.
+        started: set[tuple[str, str]] = set()
+        # Items whose stream continued past a checkpoint showing another revision shortened.
+        crossed: set[tuple[str, str]] = set()
+        # The output revision the latest delta of each stream names.
+        revisions: dict[tuple[str, str], str | None] = {}
+
+        # Published outputs; later revisions of the same item are not read.
+        sizes: dict[tuple[str, str], tuple[int, str]] = {}
+
+        def publish(key, *, last=False) -> None:
+            """Publish the reconstruction of ``key`` if it is complete and matches. Without a
+            SHA-256 only the item's ``last`` stream is: an earlier one, replaced by a later
+            start, may be another revision of the same length."""
+            writer = writers.pop(key, None)
+            if writer is None:
+                return
+            characters, expected, *named = wanted[key]
+            if expected is None and not last:
+                writer.abandon()
+                return
+            revision = named[0] if named else None
+            if expected is None and revision is not None and revisions.get(key) != revision:
+                writer.abandon()  # Another revision of the output, which may have the same length.
+                return
+            if counts.get(key) == characters and key not in declared \
+                    and (expected is not None
+                         or (key in started and key not in complete_values and key not in crossed)):
+                digest = writer.digest() if expected is not None else None
+                if expected is None or (digest is not None and digest.hex() == expected):
+                    try:
+                        sizes[key] = writer.finish()
+                        return
+                    except OSError:
+                        return
+            writer.abandon()
+
+        def invalidate(key):
+            publish(key)  # A matching revision that ended before this frame is kept.
+            counts[key] = None
+            declared.pop(key, None)
+        # Writers holding buffered bytes since the last budgeted flush.
+        buffering: set[tuple[str, str]] = set()
+        # Buffered characters across all writers; every writer is flushed past this budget.
+        buffered = [0]
+
+        def written(key, text):
+            buffering.add(key)
+            buffered[0] += len(text)
+            if buffered[0] >= JOURNAL_RECOVERY_BUFFER_CHARACTERS:
+                # Descriptors are released so many outputs never hold many open files.
+                for name in buffering:
+                    if name in writers:
+                        writers[name].release()
+                buffering.clear()
+                buffered[0] = 0
+
+        def restart(key, text, *, complete=True, superseded=False):
+            if superseded and key in writers:
+                writers.pop(key).abandon()  # Not the item's output where this state begins.
+            publish(key)  # A matching revision that ended before this one began is kept.
+            writers[key] = OutputFile(self.output_path(thread_id, *key))
+            writers[key].write(text)
+            counts[key] = len(text)
+            declared.pop(key, None)
+            started.discard(key)
+            crossed.discard(key)
+            revisions.pop(key, None)
+            if complete:
+                complete_values.add(key)
+            else:
+                complete_values.discard(key)
+
+        current_turn = ""
+        # A long line is decoded only when it names a wanted item and that item's turn; others
+        # are passed over in bounded reads (see _journal_frames).
+        pairs = [(_identifier_needles(turn_id), _identifier_needles(item_id)) for turn_id, item_id in wanted]
+        needles = tuple({needle for pair in pairs for names in pair for needle in names})
+
+        def admit(found: set) -> bool:
+            return any(not found.isdisjoint(turn) and not found.isdisjoint(item) for turn, item in pairs)
+        try:
+            def recover(entry):
+                return self._recover_entry(entry, current_turn, wanted, sizes, writers, counts, declared,
+                                           started, restart, invalidate, written, crossed, revisions)
+            listing = self._journal_listing(thread_id)
+            for path, _ in listing:
+                try:
+                    journal = open(path, "rb")
+                except FileNotFoundError:
+                    raise _JournalsChanged() from None
+                with journal:
+                    # A checkpoint reflects the recovery lines after it (frames whose writes
+                    # failed before it was written): they are applied first.
+                    checkpoint = None
+                    for entry in _journal_frames(journal, evidence=True, needles=needles, admit=admit):
+                        if len(sizes) == len(wanted):
+                            break
+                        if checkpoint is not None and not entry.get("journalRecovery"):
+                            current_turn, checkpoint = recover(checkpoint), None
+                        if entry.get("journalCheckpoint"):
+                            checkpoint = entry
+                            continue
+                        current_turn = recover(entry)
+                    if checkpoint is not None and len(sizes) < len(wanted):
+                        current_turn = recover(checkpoint)
+            if self._journal_listing(thread_id) != listing:
+                # A save moved a journal aside or replaced it meanwhile: what was read may lack frames.
+                raise _JournalsChanged()
+            for key in list(writers):
+                publish(key, last=True)
+            return sizes
+        finally:
+            for writer in writers.values():
+                if not writer.closed:
+                    writer.abandon()
+
+    @staticmethod
+    def _recover_entry(entry, current_turn, wanted, sizes, writers, counts, declared, started,
+                       restart, invalidate, written, crossed, revisions) -> str:
+        """Apply one journal line to output recovery; return the turn later frames continue."""
+        if entry.get("journalRecovery"):
+            # A frame whose write failed, or the checkpoint before the first such frame; the
+            # checkpoint it follows reflects them (and is applied after them).
+            frame = entry.get("frame")
+            if not isinstance(frame, dict) or frame.get("journalEvidence"):
+                return current_turn
+            return TranscriptStore._recover_entry(frame, current_turn, wanted, sizes, writers, counts, declared,
+                                                  started, restart, invalidate, written, crossed, revisions)
+        if entry.get("journalCheckpoint"):
+            # A turn as it was before the frames that follow. An item whose output the checkpoint
+            # holds exactly (none, or not shortened) begins its stream here, replacing any being
+            # recovered: that is not the item's output at this point. A shortened display does
+            # not, and a stream continues past it.
+            for turn in entry.get("turns") or []:
+                if not isinstance(turn, dict):
+                    continue
+                for item in turn.get("items") or []:
+                    key = (str(turn.get("id") or ""), str(item.get("id"))) if isinstance(item, dict) else None
+                    record = item.get(RETENTION_FIELD) if isinstance(item, dict) else None
+                    if key in writers and record is not None and (
+                            not isinstance(record, dict) or record.get(REVISION_FIELD) is None
+                            or record.get(REVISION_FIELD) != revisions.get(key)):
+                        # Shortened as some revision this stream may not be: without a SHA-256
+                        # its display cannot tell them apart.
+                        crossed.add(key)
+                    if key not in wanted or key in sizes or item.get(RETENTION_FIELD) is not None:
+                        continue
+                    values = [item.get(field) for field in RETAINED_FIELDS if isinstance(item.get(field), str)]
+                    if len(values) > 1 or any(field in item and not isinstance(item.get(field), (str, type(None)))
+                                              for field in RETAINED_FIELDS):
+                        continue
+                    text = values[0] if values else ""
+                    restart(key, text, complete=False, superseded=True)
+                    started.add(key)
+                    if text:
+                        written(key, text)
+            return current_turn
+        if entry.get("journalEvidence"):
+            # One bounded part of a complete output stored nowhere else.
+            key = (str(entry.get("turn") or ""), str(entry.get("item")))
+            text, offset = entry.get("text"), entry.get("offset")
+            total = entry.get("characters")
+            if key not in wanted or key in sizes or not isinstance(text, str) or not isinstance(offset, int):
+                return current_turn
+            if offset == 0 and isinstance(total, int):
+                restart(key, text)
+                declared[key] = total
+            elif key in declared and counts.get(key) == offset:
+                writers[key].write(text)
+                counts[key] += len(text)
+            else:
+                invalidate(key)
+                return current_turn
+            written(key, text)
+            if counts[key] == declared[key]:
+                declared.pop(key)
+            return current_turn
+        payload = entry
+        if "stream" in entry and "data" in entry:
+            if entry.get("stream") != "stdout" or not isinstance(entry["data"], str):
+                return current_turn
+            try:
+                payload = json.loads(entry["data"])
+            except ValueError:
+                return current_turn
+        if not isinstance(payload, dict) or not isinstance(payload.get("params"), dict):
+            return current_turn
+        method, params = payload.get("method"), payload["params"]
+        turn = params.get("turn") if isinstance(params.get("turn"), dict) else None
+        current_turn = str(params.get("turnId") or (turn or {}).get("id") or current_turn)
+        if method == "item/commandExecution/outputDelta" and isinstance(params.get("delta"), str):
+            key = (current_turn, str(params.get("itemId")))
+            if key not in wanted or key in sizes:
+                return current_turn
+            if key in declared:
+                invalidate(key)  # The parts of a complete value ended before their total.
+            if counts.get(key, 0) is not None:
+                if key not in writers:
+                    restart(key, "", complete=False)
+                revisions[key] = _delta_revision(entry, revisions.get(key))
+                writers[key].write(params["delta"])
+                counts[key] += len(params["delta"])
+                written(key, params["delta"])
+            return current_turn
+        items = [params["item"]] if isinstance(params.get("item"), dict) else []
+        items += [item for item in (turn or {}).get("items") or [] if isinstance(item, dict)]
+        for item in items:
+            key = (current_turn, str(item.get("id")))
+            if key not in wanted or key in sizes or (params.get("outputRefresh") and key in writers):
+                continue
+            if method == "item/started" and not any(
+                    isinstance(item.get(field), str) and item[field] for field in RETAINED_FIELDS):
+                # The stream begins here, before any output.
+                if key in declared:
+                    invalidate(key)
+                restart(key, "", complete=False)
+                started.add(key)
+                continue
+            for field in RETAINED_FIELDS:
+                value = item.get(field)
+                if isinstance(value, str) and is_display(item, value):
+                    record = item.get(RETENTION_FIELD)
+                    if isinstance(record, dict) and "contentSha256" in record and "storedBytes" not in record:
+                        # The display of a complete value that could not be stored: its
+                        # evidence line holds the value, and its digest is checked.
+                        break
+                    # A shortened frame superseded the stream; the journal cannot supply it.
+                    invalidate(key)
+                    break
+                if isinstance(value, str):
+                    # A complete value in a frame supersedes everything before it.
+                    restart(key, value)
+                    written(key, value)
+                    break
+        return current_turn
+
+    def _retained(self, thread_id: str, turn, *, reading: bool = True):
+        """Shorten an oversized saved turn, first writing its complete outputs once.
+
+        A reader never replaces an existing output file: a newer revision may have written it.
+        """
+        if not oversized(turn):
+            return turn
+        return retain_turn(turn, lambda turn_id, item_id, text: self.store_output(
+            thread_id, turn_id, item_id, text, keep_existing=reading))
+
+    # ------------------------------------------------------------------
+    # Live journal (live.jsonl)
+    #
+    # Fault handling follows the storage fault contract in output_retention: an entry
+    # whose write fails is carried in memory (bounded by LIVE_CARRIED_BYTES) and written
+    # with the next new journal, whose checkpoint reflects it. A save commits only once
+    # that journal is written (rows are never ahead of the journal a reader merges over
+    # them); it is retried with the persistence worker's delay. Consecutive failed new
+    # journals are retried as the carried bytes double or, with a delay that doubles too,
+    # time passes (see LIVE_RETRY_SECONDS). Output recovery publishes nothing it cannot
+    # verify: a journal it cannot list, examine or read makes it publish nothing rather
+    # than join revisions, and a later download request tries again.
+    # ------------------------------------------------------------------
+
+    def _journal(self, thread_id: str) -> _LiveJournal:
+        """The thread's journal writer; under _live_lock."""
+        journal = self._journals.get(thread_id)
+        if journal is None:
+            journal = self._journals[thread_id] = _LiveJournal()
+        return journal
+
+    def journal_needs_checkpoint(self, thread_id: str, turn_id: str | None) -> bool:
+        """Whether the next frame of ``turn_id`` is journaled after a checkpoint of its turn.
+
+        Called under the session lock before the frame is applied, without I/O; the caller
+        then passes the turn as it is before the frame to journal_live.
+        """
+        if not thread_id or not turn_id:
+            return False
+        with self._live_lock:
+            journal = self._journals.get(thread_id)
+            return (journal is None or journal.state != "current" or self._behind(journal)
+                    or str(turn_id) not in journal.present)
+
+    def journal_live(self, thread_id: str, frame: dict, *, state, before=None, outputs=()) -> None:
+        """Queue a frame just applied to the conversation's history, in application order.
+
+        Called under the lock that orders the conversation's application (the session
+        lock), after the frame is applied, without I/O; drain_live writes it.
+        ``state(turn_ids)`` returns copies of those turns as they are now, or with None every
+        unfinished turn and the last turn. ``before`` holds the frame's turn as it was before
+        the frame (an empty list when the turn did not exist), when journal_needs_checkpoint
+        said so. ``outputs`` are (turn, item, complete output) stored nowhere else; their
+        evidence lines are written before the frame.
+
+        A turn the journal does not yet hold is journaled as a checkpoint of its state before
+        the frame, followed by the frame itself, so the journal keeps the frame's raw content
+        and output recovery sees where a stream began. A journal that is absent, of an earlier
+        version, or behind after a failed write is replaced by a new one beginning that way.
+        """
+        turn_id = _frame_turn_id(frame)
+        if not thread_id or not turn_id:
+            return
+        observed = round(time.time(), 3)
+        outputs = tuple(outputs)
+        line = _encode_line({**frame, "observed_at": observed})
+        with self._live_lock:
+            journal = self._journal(thread_id)
+            replace = journal.state != "current" or self._behind(journal)
+            if before is None and (replace or turn_id not in journal.present):
+                if not replace:
+                    # Present when the caller asked; queued as is.
+                    journal.present.add(turn_id)
+                else:
+                    # The journal fell behind after the caller asked: the next save, or the
+                    # next frame, starts a new journal from the session's state.
+                    journal.queued += 1
+                    journal.queue.append((journal.queued, "append", line, outputs, False))
+                    journal.changed[turn_id] = journal.queued
+                    return
+            if replace:
+                # A new journal holding the turns it must; the frame's turn as before the frame.
+                earlier = journal.state != "current"
+                self._queue_rotation_locked(journal, set(journal.changed), state, outputs,
+                                            earlier=earlier, keep=True, before=(turn_id, before), frame=line)
+                return
+            lines = []
+            if turn_id not in journal.present:
+                if before:
+                    lines.append(_encode_line({"journalCheckpoint": True, "observed_at": observed, "turns": before}))
+                journal.present.add(turn_id)
+            lines.append(line)
+            data = b"".join(lines)
+            journal.queued += 1
+            journal.queue.append((journal.queued, "append", data, outputs, False))
+            journal.bytes += len(data) + sum(len(text) for _, _, text in outputs)
+            journal.frames += 1
+            journal.changed[turn_id] = journal.queued
+
+    def _queue_rotation_locked(self, journal: _LiveJournal, turn_ids: set, state, outputs=(), *,
+                               earlier: bool = False, keep: bool = False, before=None,
+                               frame: bytes = b"") -> None:
+        """Queue a new journal whose checkpoint holds ``turn_ids`` as ``state`` returns them now
+        (with ``earlier``, also every unfinished turn and the last turn); under _live_lock.
+
+        ``before`` is (turn id, its turns before ``frame``): that turn is held as it was
+        before the frame, which follows the checkpoint.
+        """
+        skip = {before[0]} if before is not None else set()
+        turns = state(set(turn_ids) - skip)
+        if earlier:
+            turns = _unique_turns(state(None) + turns)
+        turns = [turn for turn in turns if str(turn.get("id")) not in skip]
+        if before is not None:
+            turns += list(before[1] or ())
+        line = _encode_line({"journalCheckpoint": True, "observed_at": round(time.time(), 3), "turns": turns})
+        journal.queued += 1
+        journal.queue.append((journal.queued, "rotate", line + frame, tuple(outputs), keep))
+        journal.present = {str(turn["id"]) for turn in turns if isinstance(turn, dict) and turn.get("id")}
+        journal.present |= skip
+        journal.changed = {turn_id: journal.queued for turn_id in journal.present}
+        journal.state, journal.bytes = "current", len(line) + len(frame)
+        # A failed write stays recorded until this journal is written (see drain_live).
+        journal.repair = journal.queued if journal.failed is not None else None
+        journal.checkpoint, journal.frames = len(line), 1 if frame else 0
+
+    def rewind_live(self, thread_id: str, *, state) -> None:
+        """Replace the journal's unsaved turns with ``state``'s copies, after the session undid
+        frames it had journaled (a failed projected commit); under the session lock."""
+        with self._live_lock:
+            journal = self._journals.get(thread_id)
+            if journal is not None and journal.state == "current":
+                self._queue_rotation_locked(journal, set(journal.changed), state)
+
+    def live_mark(self, thread_id: str, state=None) -> int:
+        """The number of the conversation's last queued journal entry; under the session lock.
+
+        A save snapshot taken under that lock reflects every entry through it. A journal
+        behind after a failed write is first replaced by one holding ``state``'s turns, so
+        the save commits only once a journal reflecting it is written.
+        """
+        with self._live_lock:
+            journal = self._journals.get(thread_id)
+            if journal is None:
+                return 0
+            if state is not None and journal.state == "current" and self._behind(journal, saving=True):
+                self._queue_rotation_locked(journal, set(journal.changed), state, keep=True)
+            return journal.queued
+
+    @staticmethod
+    def _flushed(journal: _LiveJournal, mark: int) -> bool:
+        """Whether every entry through ``mark`` is written; under _live_lock."""
+        return journal.written >= mark and (journal.failed is None or journal.failed > mark)
+
+    @staticmethod
+    def _behind(journal: _LiveJournal, saving: bool = False) -> bool:
+        """Whether a write failed and no new journal is queued to hold what it missed, and one
+        may be queued: by a save (retried with its own delay), or once enough is carried or
+        enough time has passed (see LIVE_RETRY_SECONDS)."""
+        return journal.failed is not None and journal.repair is None and (
+            saving or journal.carried_bytes >= journal.retry_bytes or time.monotonic() >= journal.retry_at)
+
+    @staticmethod
+    def _unreachable(journal: _LiveJournal, mark: int) -> bool:
+        """Whether no queued entry will make the journal hold every entry through ``mark``."""
+        return journal.failed is not None and journal.failed <= mark \
+            and (journal.repair is None or journal.repair > mark)
+
+    def flush_live(self, thread_id: str, mark: int, *, wait: float | None = None) -> bool:
+        """Whether the journal holds every entry through ``mark``.
+
+        With ``wait`` None the caller writes queued entries itself (the applying thread).
+        Otherwise the journal writer writes them and the caller waits at most ``wait``
+        seconds, so a stalled journal never holds a shared worker.
+        """
+        with self._live_lock:
+            journal = self._journals.get(thread_id)
+            if journal is None or self._flushed(journal, mark):
+                return True
+            if self._unreachable(journal, mark):
+                return False  # Written only by a new journal; see live_mark.
+        if wait is None:
+            self.drain_live(thread_id)
+            with self._live_lock:
+                return self._flushed(journal, mark)
+        deadline = time.monotonic() + wait
+        self.request_drain(thread_id)
+        with self._live_written:
+            while not self._flushed(journal, mark):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._unreachable(journal, mark):
+                    return False
+                self._live_written.wait(remaining)
+            return True
+
+    def settle_live(self, thread_id: str, mark: int, *, state, keep: bool = False) -> None:
+        """Record that committed rows reflect the journal's entries through ``mark``.
+
+        Called under the session lock after the commit, without I/O (the caller examined
+        the journal first); the journal writer performs what it queues. Turns changed by no
+        later entry are saved; a journal whose turns are all saved is retired (moved aside
+        when ``keep`` or when it holds evidence, else removed). A large journal, or one with
+        many frames after its checkpoint that need not be kept, is replaced by one holding
+        only the turns changed since, as ``state`` returns them now.
+        """
+        with self._live_lock:
+            journal = self._journal(thread_id)
+            journal.changed = {turn_id: number for turn_id, number in journal.changed.items() if number > mark}
+            if journal.state == "earlier" and not journal.changed:
+                # An earlier version's journal holds frames applied after its rows were saved;
+                # the session's history read it, so the rows now reflect it. It is kept: its
+                # frames may hold the only copy of an output.
+                journal.queued += 1
+                journal.queue.append((journal.queued, "retire", b"", (), True))
+                journal.state = "absent"
+                return
+            if journal.state != "current" or journal.failed is not None:
+                return  # The next frame or save starts a new journal, or one is queued.
+            if not journal.changed:
+                journal.queued += 1
+                journal.queue.append((journal.queued, "retire", b"", (), keep))
+                journal.state, journal.present, journal.bytes = "absent", set(), 0
+                journal.checkpoint = journal.frames = 0
+            elif journal.bytes >= LIVE_ROTATION_BYTES or (
+                    not keep and journal.frames >= LIVE_REPLAY_FRAMES and journal.bytes >= 2 * journal.checkpoint):
+                self._queue_rotation_locked(journal, set(journal.changed), state, keep=keep)
+
+    def request_drain(self, thread_id: str) -> None:
+        """Have the journal writer thread write the conversation's queued entries."""
+        start = None
+        with self._live_lock:
+            journal = self._journals.get(thread_id)
+            if journal is None or (not journal.queue and journal.written >= journal.queued):
+                return
+            self._drain_requests[thread_id] = None
+            if self._drain_thread is None:
+                start = self._drain_thread = threading.Thread(
+                    target=self._drain_requested, name="live-journal-writer", daemon=True)
+        if start is not None:
+            start.start()
+
+    def _drain_requested(self) -> None:
+        """The journal writer: write requested conversations' entries, then exit when idle."""
+        while True:
+            with self._live_lock:
+                if not self._drain_requests:
+                    self._drain_thread = None
+                    return
+                thread_id = next(iter(self._drain_requests))
+                del self._drain_requests[thread_id]
+            try:
+                self.drain_live(thread_id)
+            except Exception:
+                logging.getLogger(__name__).exception("Could not write the live journal of %s", thread_id)
+
+    def drain_live(self, thread_id: str, *, wait: float | None = None) -> bool:
+        """Write the conversation's queued journal entries in order; whether none remain.
+
+        Call it without holding the session lock. ``wait`` bounds the wait for another
+        writer of the conversation (None: unbounded); that writer then writes them.
+
+        After a write fails, later frames are not written to that journal (it lacks a frame
+        they follow); the next new journal holds their turns, and their evidence.
+        """
+        with self._live_lock:
+            journal = self._journals.get(thread_id)
+            if journal is None or (not journal.queue and journal.written >= journal.queued):
+                return True  # Nothing queued or being written.
+        append_lock = self._live_append_lock(thread_id)
+        if not append_lock.acquire(timeout=-1 if wait is None else wait):
+            return False
+        failures: list[int] = []
+        try:
+            while True:
+                with self._live_lock:
+                    journal = self._journals.get(thread_id)
+                    if journal is None or not journal.queue:
+                        return True
+                    entries = list(journal.queue)
+                    journal.queue.clear()
+                    failed = journal.failed
+                verified = False  # The descriptor's identity is checked once per batch.
+                for number, kind, line, outputs, keep in entries:
+                    try:
+                        if kind == "append":
+                            if failed is not None:
+                                self._carry(journal, outputs, line)  # Written with the next journal.
+                            else:
+                                self._append_entry(thread_id, journal, line, outputs, verified)
+                                verified = True
+                        elif kind == "rotate":
+                            self._rotate_live(thread_id, journal, line,
+                                              (*journal.carried.values(), *outputs), keep,
+                                              recovery=journal.carried_lines)
+                            journal.carried.clear()
+                            journal.carried_lines.clear()
+                            journal.carried_bytes = journal.retry_bytes = journal.failed_rotations = 0
+                            journal.retry_at = 0.0
+                            failed = None
+                        else:
+                            self._retire_live(thread_id, journal, keep)
+                        if kind != "append":
+                            verified = False
+                    except OSError:
+                        verified = False
+                        logging.getLogger(__name__).exception("Could not write the live journal of %s", thread_id)
+                        if kind != "retire":
+                            failed = number if failed is None else failed
+                            # A new journal's frame too (its checkpoint lines are not carried).
+                            self._carry(journal, outputs, line)
+                        if kind == "rotate":
+                            # One failure is retried by the next frame; consecutive ones once the
+                            # carried bytes have doubled, as each attempt encodes what it carries.
+                            journal.failed_rotations += 1
+                            journal.retry_bytes = 2 * journal.carried_bytes if journal.failed_rotations > 1 else 0
+                            journal.retry_at = time.monotonic() + LIVE_RETRY_SECONDS * (
+                                1 << min(journal.failed_rotations - 1, 30))
+                    if failed is not None and failed == number and kind != "retire":
+                        failures.append(number)
+                    with self._live_written:
+                        if failed is None and journal.failed is not None and journal.failed < number:
+                            journal.failed = None  # A new journal holds everything before it.
+                        elif failed is not None and (journal.failed is None or journal.failed > failed):
+                            journal.failed = failed
+                        if kind == "rotate" and journal.repair is not None and journal.repair <= number:
+                            journal.repair = None  # Written, or failed: then a new one is queued.
+                        journal.written = number
+                        self._live_written.notify_all()
+        finally:
+            append_lock.release()
+            if failures and self.live_failed is not None:
+                # The session saves soon, which first writes a new journal (see live_mark).
+                try:
+                    self.live_failed(thread_id)
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not schedule a new live journal")
+
+    @staticmethod
+    def _carry(journal: _LiveJournal, outputs, line: bytes = b"") -> None:
+        """Hold an unwritten entry's outputs and frames for the next new journal, within
+        LIVE_CARRIED_BYTES (the oldest are dropped past it)."""
+        for output in outputs:
+            previous = journal.carried.pop(tuple(output[:2]), None)  # Kept in order of the latest revision.
+            if previous is not None:
+                journal.carried_bytes -= sys.getsizeof(previous[2])
+            journal.carried[tuple(output[:2])] = output
+            journal.carried_bytes += sys.getsizeof(output[2])  # Memory held: up to 4 bytes a character.
+        if line:
+            # Frames, and the output items of the checkpoint before the first: where an output's
+            # stream begins. Later checkpoints of failed new journals are rebuilt by the next one.
+            first = not journal.carried_lines
+            parts = []
+            for frame in line.split(b"\n"):
+                if not frame.startswith(JOURNAL_CHECKPOINT_PREFIX):
+                    parts.append(frame + b"\n" if frame else b"")
+                elif first:
+                    seed = _output_checkpoint(frame)
+                    if seed:
+                        journal.carried_lines.append(seed)  # Separately: the oldest is dropped first.
+                        journal.carried_bytes += len(seed)
+            line = b"".join(parts)
+            if line:
+                journal.carried_lines.append(line)
+                journal.carried_bytes += len(line)
+        while journal.carried_bytes > LIVE_CARRIED_BYTES and (journal.carried_lines or journal.carried):
+            if journal.carried_lines:
+                journal.carried_bytes -= len(journal.carried_lines.popleft())
+            else:
+                journal.carried_bytes -= sys.getsizeof(journal.carried.pop(next(iter(journal.carried)))[2])
+            logging.getLogger(__name__).warning(
+                "Dropped journal content held after failed writes beyond %d bytes", LIVE_CARRIED_BYTES)
+
+    def drain_all_live(self) -> None:
+        """Write every conversation's queued journal entries (before a handover or shutdown),
+        and wait for those the journal writer has taken but not yet finished."""
+        with self._live_lock:
+            pending = [thread_id for thread_id, journal in self._journals.items()
+                       if journal.queue or journal.written < journal.queued]
+        for thread_id in pending:
+            self.drain_live(thread_id)
+
+    def examine_live(self, thread_id: str) -> None:
+        """Learn, once, whether the conversation's journal is absent, this version's or an
+        earlier version's. Callers do so before taking the session lock; a journal not yet
+        examined when a frame is journaled is replaced by a new one, and kept."""
+        with self._live_lock:
+            journal = self._journal(thread_id)
+            if journal.state is not None:
+                return
+        examined = self._examine_live(thread_id)
+        with self._live_lock:
+            if journal.state is None:
+                journal.state = examined
+
+    def _examine_live(self, thread_id: str) -> str:
+        """Whether the journal is absent, this version's or an earlier version's. New journals
+        a stopped process staged and never put in place are removed."""
+        _remove_abandoned_staging(self.directory_for(thread_id))
+        try:
+            with open(self.directory_for(thread_id) / "live.jsonl", "rb") as live:
+                head = live.read(len(JOURNAL_CHECKPOINT_PREFIX))
+        except FileNotFoundError:
+            return "absent"
+        except OSError:
+            return "earlier"  # Replaced by a new journal; moved aside, never removed.
+        if not head:
+            return "absent"
+        return "current" if head == JOURNAL_CHECKPOINT_PREFIX else "earlier"
+
+    def _live_append_lock(self, thread_id: str) -> threading.Lock:
+        with self._live_lock:
+            return self._live_append_locks.setdefault(thread_id, threading.Lock())
+
+    @staticmethod
+    def _evidence_lines(outputs, observed: float):
+        """Encoded evidence lines, one bounded part at a time."""
+        for turn_id, item_id, text in outputs:
+            for offset in range(0, len(text), EVIDENCE_CHUNK_CHARACTERS):
+                yield _encode_line({"journalEvidence": True, "observed_at": observed, "turn": turn_id,
+                                    "item": item_id, "characters": len(text), "offset": offset,
+                                    "text": text[offset:offset + EVIDENCE_CHUNK_CHARACTERS]})
+
+    def _append_entry(self, thread_id: str, journal: _LiveJournal, line: bytes, outputs,
+                      verified: bool = False, recovery=()) -> None:
+        """Append the entry (see _write_entry); under the append lock.
+
+        An entry of several pieces that fails is removed whole (the journal is truncated to
+        where it began), so a retry never writes any of its pieces twice.
+        """
+        fd = self._live_descriptor(thread_id, journal, verified)
+        try:
+            start = os.fstat(fd).st_size if recovery or outputs or line.startswith(JOURNAL_CHECKPOINT_PREFIX) \
+                else None
+            try:
+                self._write_entry(journal, fd, line, outputs, recovery)
+            except OSError:
+                if start is not None:
+                    try:
+                        os.ftruncate(fd, start)
+                        journal.torn = False
+                    except OSError:
+                        pass
+                raise
+        finally:
+            if self._live_closed:
+                self._release_descriptor(journal)
+
+    def _write_entry(self, journal: _LiveJournal, fd: int, line: bytes, outputs, recovery=()) -> None:
+        """Write an entry: its checkpoint lines; recovery lines holding the raw frames they
+        reflect whose writes failed (see _carry); the evidence of its outputs; its frame.
+
+        Each piece is written in turn, so a failing disk fails on the first; what is carried
+        is never re-encoded as one buffer.
+        """
+        split = 0  # The entry's leading checkpoint lines, possibly all of it.
+        while line.startswith(JOURNAL_CHECKPOINT_PREFIX, split):
+            split = line.index(b"\n", split) + 1
+        if split:
+            self._write_live(journal, fd, line[:split])
+        for entry in recovery:
+            for frame in entry.split(b"\n"):
+                if frame:
+                    self._write_live(journal, fd, JOURNAL_RECOVERY_PREFIX + b'true,"frame":' + frame + b"}\n")
+        if outputs:
+            journal.evidence = True  # Recorded first: kept even if a later part fails.
+            # Encoded one part at a time, after the checkpoint and before the frame that displays them.
+            for evidence in self._evidence_lines(outputs, round(time.time(), 3)):
+                self._write_live(journal, fd, evidence)
+        if line[split:]:
+            self._write_live(journal, fd, line[split:])
+
+    def _live_descriptor(self, thread_id: str, journal: _LiveJournal, verified: bool = False) -> int:
+        """The journal's descriptor, once it is known to still be the conversation's journal.
+
+        ``verified``: the descriptor was checked earlier in the same batch of entries.
+
+        Never created here: a journal begins with the checkpoint _rotate_live writes. A
+        missing, emptied, or replaced journal (by another process) fails the write, and the
+        next new journal holds what it missed.
+        """
+        path = journal.path
+        if path is None:
+            path = journal.path = str(self.directory_for(thread_id) / "live.jsonl")
+        fd = journal.fd
+        if fd is not None:
+            if verified:
+                return fd
+            try:
+                # The descriptor's identity was recorded when it was opened (or staged).
+                if _file_identity(os.stat(path)) == journal.identity:
+                    return fd
+            except FileNotFoundError:
+                pass
+            self._release_descriptor(journal)
+            raise FileNotFoundError("The live journal was replaced by another process.")
+        fd = os.open(path, os.O_RDWR | os.O_APPEND)
+        try:
+            status = os.fstat(fd)
+            if not status.st_size:
+                raise FileNotFoundError("The live journal was emptied.")
+            if journal.identity is not None and journal.identity != _file_identity(status):
+                raise FileNotFoundError("The live journal was replaced by another process.")
+            # Left by an earlier process or a failed write.
+            journal.torn = os.pread(fd, 1, status.st_size - 1) != b"\n"
+        except OSError:
+            os.close(fd)
+            raise
+        journal.fd, journal.identity = fd, _file_identity(status)
+        return fd
+
+    @staticmethod
+    def _release_descriptor(journal: _LiveJournal) -> None:
+        fd, journal.fd = journal.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _write_live(journal: _LiveJournal, fd: int, data: bytes) -> None:
+        if journal.torn:
+            data = b"\n" + data  # A later line is never joined to an unfinished one.
+        view = memoryview(data)
+        try:
+            while view:
+                view = view[os.write(fd, view):]
+        except OSError:
+            journal.torn = True
+            raise
+        journal.torn = False
+
+    def _rotate_live(self, thread_id: str, journal: _LiveJournal, line: bytes, outputs, keep: bool,
+                     recovery=()) -> None:
+        """Start a new journal with a checkpoint line; under the append lock.
+
+        The previous journal is moved aside when it holds evidence or ``keep``, or when it
+        is not this journal's file (another process wrote it); when it cannot be, the
+        checkpoint is appended to it instead, which readers apply the same way.
+        """
+        directory = self.directory_for(thread_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        live = directory / "live.jsonl"
+        self._release_descriptor(journal)
+        aside = self._set_aside(thread_id, journal, keep, link=True)
+        if aside is not None:
+            staged = directory / f"live.jsonl.{os.getpid()}.{uuid.uuid4().hex}.new"
+            try:
+                fd = os.open(staged, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+            except OSError:
+                if aside is not True:
+                    self._remove_link(aside, live)
+                raise
+            try:
+                journal.torn = False
+                self._write_entry(journal, fd, line, outputs, recovery)
+                identity = _file_identity(os.fstat(fd))
+                os.replace(staged, live)
+            except OSError:
+                os.close(fd)
+                try:
+                    staged.unlink()
+                except OSError:
+                    pass
+                if aside is not True:
+                    self._remove_link(aside, live)  # The live journal still holds what it names.
+                if not live.exists():
+                    raise
+                # Written but not put in place: the checkpoint is appended to the journal instead.
+                logging.getLogger(__name__).warning("Could not replace the live journal of %s; appending", thread_id)
+            else:
+                journal.evidence, journal.identity = bool(outputs), identity
+                if self._live_closed:
+                    os.close(fd)
+                else:
+                    journal.fd = fd
+                return
+        # Readers apply a checkpoint anywhere in a journal; continue the one in place.
+        journal.identity = None
+        self._append_entry(thread_id, journal, line, outputs, recovery=recovery)
+
+    @staticmethod
+    def _remove_link(link: Path, live: Path) -> None:
+        """Remove a second name of the live journal made for a replacement that failed."""
+        try:
+            if _file_identity(os.stat(link)) == _file_identity(os.stat(live)):
+                os.unlink(link)
+        except OSError:
+            pass  # Recovery reads each journal once (see _journal_files).
+
+    def _retire_live(self, thread_id: str, journal: _LiveJournal, keep: bool) -> None:
+        """Remove the journal whose turns committed rows all reflect, or move it aside.
+
+        A journal kept (``keep`` or holding evidence) is renamed directly beside the outputs,
+        where recovery reads it. Only this journal's own file is retired: a file another
+        process wrote since is renamed back, or kept beside the outputs if it cannot be.
+        """
+        self._release_descriptor(journal)
+        directory = self.directory_for(thread_id)
+        live = directory / "live.jsonl"
+        kept = keep or bool(journal.evidence)
+        if journal.identity is not None:
+            try:
+                if _file_identity(os.stat(live)) != journal.identity:
+                    # Another process's journal (it started one since): left alone.
+                    with self._live_lock:
+                        journal.state = None  # Examined again when next needed.
+                    journal.identity = None
+                    return
+            except FileNotFoundError:
+                journal.identity, journal.evidence = None, False
+                return
+            except OSError:
+                pass  # Verified after the rename below.
+        try:
+            target = self._move_aside(live) if kept else \
+                directory / f"live.jsonl.{os.getpid()}.{uuid.uuid4().hex}.retired"
+            if target is not None and not kept:
+                os.rename(live, target)
+        except FileNotFoundError:
+            target = False
+        except OSError:
+            target = None
+        if target is False:
+            journal.identity, journal.evidence = None, False
+            return
+        if target is None and kept and journal.identity is None:
+            # An earlier version's journal (never this process's file): left in place, its
+            # frames would be applied again onto rows that already reflect them.
+            target = self._copy_aside(live, directory / OUTPUT_DIRECTORY / f"journal-{self._archive_stamp(directory)}.jsonl")
+            if target is None:
+                try:
+                    # Neither moved nor copied aside: removed. The rows reflect it; only the
+                    # complete download of an output it alone holds becomes unavailable.
+                    live.unlink()
+                    logging.getLogger(__name__).warning(
+                        "Removed the live journal of %s, which could not be kept", thread_id)
+                    target = False
+                except FileNotFoundError:
+                    target = False
+                except OSError:
+                    pass
+        if target is False:
+            journal.identity, journal.evidence = None, False
+            return
+        if target is None:
+            with self._live_lock:
+                # Kept in place: later frames continue this process's journal; another's is
+                # examined again when next needed.
+                journal.state = "current" if journal.identity is not None else None
+            return
+        try:
+            identity = _file_identity(os.stat(target))
+        except OSError:
+            identity = None
+        if journal.identity is not None and identity != journal.identity:
+            # Another process's journal: restored unless that process started a new one.
+            try:
+                os.link(target, live)
+                os.unlink(target)
+            except OSError:
+                if not kept:
+                    self._move_aside(target)
+            with self._live_lock:
+                journal.state = None  # Examined again when next needed.
+            journal.identity = None
+            return
+        if not kept:
+            if journal.evidence is None and self._file_holds_evidence(target):
+                self._move_aside(target)
+            else:
+                target.unlink(missing_ok=True)
+        journal.identity, journal.evidence = None, False
+
+    @staticmethod
+    def _file_holds_evidence(path: Path) -> bool:
+        try:
+            with open(path, "rb") as existing:
+                return _holds_evidence(existing)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
+    def _move_aside(self, path: Path, *, link: bool = False) -> Path | None:
+        """Move (or link) a journal file beside the outputs, where recovery reads it; where it
+        went, or None when it could not be. FileNotFoundError when ``path`` is gone."""
+        directory = path.parent
+        stamp = self._archive_stamp(directory)
+        for destination in (directory / OUTPUT_DIRECTORY / f"journal-{stamp}.jsonl",
+                            directory / f"journal-{stamp}.preserved.jsonl"):
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if link:
+                    os.link(path, destination)
+                else:
+                    os.rename(path, destination)
+                return destination
+            except FileNotFoundError:
+                if not path.exists():
+                    raise
+                logging.getLogger(__name__).exception("Could not move the live journal to %s", destination.name)
+            except OSError:
+                logging.getLogger(__name__).exception("Could not move the live journal to %s", destination.name)
+        return None
+
+    def _archive_stamp(self, directory: Path) -> int:
+        """The number naming the next journal moved aside in ``directory``: after every earlier
+        one, whatever the clock does (recovery reads them in this order)."""
+        with self._live_lock:
+            last = self._archive_stamps.get(str(directory))
+        if last is None:
+            last = 0
+            for path in [*(directory / OUTPUT_DIRECTORY).glob("journal-*.jsonl"),
+                         *directory.glob("journal-*.preserved.jsonl")]:
+                try:
+                    last = max(last, int(path.name.split("-", 1)[1].split(".", 1)[0]))
+                except (IndexError, ValueError):
+                    pass
+        with self._live_lock:
+            last = max(last, self._archive_stamps.get(str(directory), 0))
+            stamp = self._archive_stamps[str(directory)] = max(time.time_ns(), last + 1)
+        return stamp
+
+    @staticmethod
+    def _copy_aside(path: Path, destination: Path) -> Path | None:
+        """Copy a journal that cannot be renamed beside the outputs, then remove it; where it
+        went, or None (the journal stays in place, uncopied)."""
+        try:
+            fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError:
+            logging.getLogger(__name__).exception("Could not copy the live journal to %s", destination.name)
+            return None
+        try:
+            with open(path, "rb") as source:
+                for block in iter(lambda: source.read(1 << 20), b""):
+                    view = memoryview(block)
+                    while view:
+                        view = view[os.write(fd, view):]
+            os.fsync(fd)
+            os.unlink(path)
+            return destination
+        except OSError:
+            logging.getLogger(__name__).exception("Could not copy the live journal to %s", destination.name)
+            destination.unlink(missing_ok=True)
+            return None
+        finally:
+            os.close(fd)
+
+    def _set_aside(self, thread_id: str, journal: _LiveJournal, keep: bool, *, link: bool):
+        """Link the live journal beside the outputs when it holds evidence, ``keep``, or is not
+        this journal's file. The link made; True when none is needed; None when the journal
+        cannot be replaced (it must be kept and could not be linked)."""
+        live = self.directory_for(thread_id) / "live.jsonl"
+        try:
+            identity = _file_identity(os.stat(live))
+        except FileNotFoundError:
+            return True
+        except OSError:
+            identity = None
+        if journal.identity is not None and identity != journal.identity:
+            keep = True  # Another process's journal: its frames stay readable for recovery.
+        if not keep:
+            holds = journal.evidence
+            if holds is None:
+                holds = self._file_holds_evidence(live)
+            if not holds:
+                return True
+        try:
+            return self._move_aside(live, link=True)
+        except FileNotFoundError:
+            return True
+
+    # ------------------------------------------------------------------
+    # Claude transport journal (transport.jsonl), for the provider projection
+    # ------------------------------------------------------------------
+
+    def append_transport(self, thread_id: str, frame: dict) -> None:
+        """Append a Claude transport frame applied since the projection last saved its adapter.
+
+        Written by the projection's one applying thread.
+        """
+        if not thread_id:
+            return
+        line = _encode_line({**frame, "observed_at": frame.get("observed_at", round(time.time(), 3))})
+        with self._transport_lock:
+            self._append_transport_line(thread_id, line)
+
+    def _append_transport_line(self, thread_id: str, line: bytes) -> None:
+        """Append one encoded line to the transport journal; under _transport_lock."""
+        with self._live_lock:
+            fd = self._transport_fds.get(thread_id)
+        if fd is None:
+            directory = self.directory_for(thread_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            fd = os.open(directory / "transport.jsonl", os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                _end_with_complete_line(fd)  # An earlier process may have stopped inside a line.
+            except OSError:
+                os.close(fd)
+                raise
+            with self._live_lock:
+                self._transport_fds[thread_id] = fd
+        if thread_id in self._transport_torn:
+            _end_with_complete_line(fd)
+            self._transport_torn.discard(thread_id)
+        view = memoryview(line)
+        try:
+            while view:
+                view = view[os.write(fd, view):]
+        except OSError:
+            self._transport_torn.add(thread_id)
+            raise
+        self._transport_torn.discard(thread_id)
+
+    def truncate_transport(self) -> None:
+        """Empty the transport journals once the projection saved adapter state reflecting them."""
+        with self._live_lock:
+            descriptors = list(self._transport_fds.items())
+            self._transport_fds.clear()
+        for thread_id, fd in descriptors:
+            try:
+                os.ftruncate(fd, 0)
+                self._transport_torn.discard(thread_id)
+            except OSError:
+                logging.getLogger(__name__).exception("Could not empty the transport journal of %s", thread_id)
+            finally:
+                os.close(fd)
+
+    def _transport_frames(self, thread_id: str):
+        """Frames to replay into a restored Claude adapter, from the transport journal."""
+        directory = self.directory_for(thread_id)
+        self._adopt_earlier_transport(thread_id, directory)
+        try:
+            journal = open(directory / "transport.jsonl", "rb")
+        except FileNotFoundError:
+            return
+        with journal:
+            yield from _journal_frames(journal, evidence=False)
+
+    def _adopt_earlier_transport(self, thread_id: str, directory: Path) -> None:
+        """Copy the transport frames an earlier version's runtime wrote to the live journal
+        into the transport journal, so restores still replay them after it is retired.
+
+        Without a transport journal, one is created holding them. Otherwise only frames
+        after its last sequence are appended: an earlier runtime (after a rollback) applied
+        them since. Replay skips frames the saved adapter state already reflects.
+        """
+        transport = directory / "transport.jsonl"
+        latest = None
+        exists = transport.exists()
+        if exists:
+            with open(transport, "rb") as existing:
+                for frame in _journal_frames(existing, evidence=False):
+                    if isinstance(frame.get("sequence"), int):
+                        latest = frame["sequence"] if latest is None else max(latest, frame["sequence"])
+        try:
+            live = open(directory / "live.jsonl", "rb")
+        except FileNotFoundError:
+            return
+        with live:
+            frames = (frame for frame in _journal_frames(live, evidence=False)
+                      if "stream" in frame and "data" in frame
+                      and (latest is None or (isinstance(frame.get("sequence"), int) and frame["sequence"] > latest)))
+            if exists:
+                with self._transport_lock:
+                    for frame in frames:
+                        self._append_transport_line(thread_id, _encode_line(frame))
+                return
+            staged = directory / f"transport.jsonl.{os.getpid()}.{uuid.uuid4().hex}.new"
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+            adopted = False
+            try:
+                for frame in frames:
+                    adopted = True
+                    line = memoryview(_encode_line(frame))
+                    while line:
+                        line = line[os.write(fd, line):]
+                os.fsync(fd)
+            except BaseException:
+                os.close(fd)
+                staged.unlink(missing_ok=True)
+                raise
+            os.close(fd)
+        try:
+            if adopted:
+                os.link(staged, transport)  # Never replaces a transport journal written meanwhile.
+        except FileExistsError:
+            pass
+        finally:
+            staged.unlink(missing_ok=True)
+
+    def replay_transport_turn(self, thread_id: str, base_turn: dict | None = None, *,
                               stream_state: dict | None = None, stream_seed: dict | None = None,
                               after_sequence: int | None = None,
                               through_sequence: int | None = None) -> dict | None:
-        """Reconstruct a turn from turn activity in the provider journal.
+        """Bring a restored Claude adapter turn up to date from the transport journal.
 
-        ``stream_state``, when supplied, receives the Claude stream position
-        after replay so a restored live adapter continues the current message.
-        ``stream_seed`` is the checkpointed position that replay continues.
-        ``after_sequence`` and ``through_sequence`` bound the transport frames
-        replayed: frames the base turn reflects and frames the transport will
-        deliver again are skipped. Frames without a sequence are kept.
+        ``after_sequence`` and ``through_sequence`` bound the transport frames replayed:
+        frames the saved adapter state reflects and frames the transport delivers again are
+        skipped. ``stream_seed`` is the saved stream position replay continues, and
+        ``stream_state`` receives the position after it.
         """
-        events = self.read_live_events(thread_id)
-        if isinstance(after_sequence, int) or isinstance(through_sequence, int):
-            low = after_sequence if isinstance(after_sequence, int) else float("-inf")
-            high = through_sequence if isinstance(through_sequence, int) else float("inf")
-            events = [entry for entry in events
-                      if not isinstance(entry.get("sequence"), int) or low < entry["sequence"] <= high]
-        if not events:
+        low = after_sequence if isinstance(after_sequence, int) else float("-inf")
+        high = through_sequence if isinstance(through_sequence, int) else float("inf")
+        frames = (frame for frame in self._transport_frames(thread_id)
+                  if not isinstance(frame.get("sequence"), int) or low < frame["sequence"] <= high)
+        return self._replay_single_turn(thread_id, frames, base_turn, stream_state=stream_state,
+                                        stream_seed=stream_seed)
+
+    # ------------------------------------------------------------------
+    # Journal readers
+    # ------------------------------------------------------------------
+
+    def append_live(self, thread_id: str, event: dict) -> None:
+        """Append one provider frame as an earlier version's journal held it (no checkpoint).
+
+        For reading and recovering such journals; this version journals through journal_live.
+        """
+        directory = self.directory_for(thread_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        line = _encode_line({**event, "observed_at": event.get("observed_at", round(time.time(), 3))})
+        with self._live_append_lock(thread_id):
+            fd = os.open(directory / "live.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
+            with self._live_lock:
+                journal = self._journals.get(thread_id)
+                if journal is not None and journal.state != "current":
+                    journal.state = None  # Examined again when next needed.
+
+    def reconstruct_live_turn(self, thread_id: str, base_turn: dict | None = None, *,
+                              stream_state: dict | None = None, stream_seed: dict | None = None) -> dict | None:
+        """Apply an earlier version's journal of one turn's frames to ``base_turn``."""
+        journal = self._open_live(thread_id)
+        if journal is None:
             return base_turn
-        turn: dict[str, Any] = copy.deepcopy(base_turn) if isinstance(base_turn, dict) else {
-            "id": None,
-            "status": "inProgress",
-            "items": [],
-        }
-        items_by_id: dict[str, dict] = {
-            item["id"]: item for item in turn.get("items", []) if isinstance(item, dict) and item.get("id")
-        }
-        claude = _ClaudeJournalReplay(turn, items_by_id)
-        claude.seed(stream_seed)
-        has_turn_activity = False
-        for entry in events:
+        with journal:
+            return self._replay_single_turn(thread_id, _journal_frames(journal, evidence=False), base_turn,
+                                            stream_state=stream_state, stream_seed=stream_seed)
+
+    def read_live_events(self, thread_id: str) -> list[dict]:
+        """Every frame of the live journal (tests and diagnostics)."""
+        journal = self._open_live(thread_id)
+        if journal is None:
+            return []
+        with journal:
+            return list(_journal_frames(journal, evidence=False))
+
+    def _journal_turns(self, thread_id: str, journal) -> list[dict] | None:
+        """The turns an open journal holds, as last applied; None for an earlier version's journal.
+
+        Each turn is rebuilt from its latest checkpoint and the frames after it, never
+        merged with a saved copy.
+        """
+        journal.seek(0)
+        if journal.read(len(JOURNAL_CHECKPOINT_PREFIX)) != JOURNAL_CHECKPOINT_PREFIX:
+            return None
+        journal.seek(0)
+        replays: dict[str, _TurnReplay] = {}
+        for entry in _journal_frames(journal, evidence=False):
+            if entry.get("journalCheckpoint"):
+                for turn in entry.get("turns") or []:
+                    if isinstance(turn, dict) and turn.get("id"):
+                        replays[str(turn["id"])] = _TurnReplay(turn)
+                continue
+            turn_id = _frame_turn_id(entry)
+            if turn_id is None:
+                continue
+            replay = replays.get(turn_id)
+            if replay is None:  # Never written: a journal holds each turn from a checkpoint.
+                replay = replays[turn_id] = _TurnReplay({"id": turn_id, "status": "inProgress", "items": []})
+            replay.apply(entry, entry)
+        return [replay.finish() for replay in replays.values()]
+
+    def _replay_single_turn(self, thread_id: str, events, base_turn: dict | None, *,
+                            stream_state: dict | None = None, stream_seed: dict | None = None) -> dict | None:
+        """Apply provider frames to one turn, as an earlier version's journal and the
+        transport journal hold them (frames of one turn, from a base turn saved elsewhere)."""
+        first = next(events, None)
+        if first is None:
+            return base_turn
+        replay = _TurnReplay(copy.deepcopy(base_turn) if isinstance(base_turn, dict) else
+                             {"id": None, "status": "inProgress", "items": []})
+        replay.claude.seed(stream_seed)
+        for entry in _chain_first(first, events):
             payload = entry
             if "stream" in entry and "data" in entry:
                 if entry.get("stream") != "stdout":
@@ -616,115 +2490,15 @@ class TranscriptStore:
                     payload = json.loads(entry["data"]) if isinstance(entry["data"], str) else entry["data"]
                 except ValueError:
                     continue
-            if not isinstance(payload, dict):
-                continue
-            method = payload.get("method")
-            params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
-            if (isinstance(method, str) and method.startswith(("turn/", "item/"))
-                    or payload.get("type") in ("user", "assistant", "stream_event")
-                    and not payload.get("parent_tool_use_id")):
-                has_turn_activity = True
-            if method in {"turn/started", "turn/completed"}:
-                incoming = params.get("turn") if isinstance(params.get("turn"), dict) else {}
-                if incoming.get("id"):
-                    turn["id"] = incoming["id"]
-                elif params.get("turnId"):
-                    turn["id"] = params["turnId"]
-                for key, value in incoming.items():
-                    if key != "items":
-                        turn[key] = copy.deepcopy(value)
-                for item in incoming.get("items") or []:
-                    if isinstance(item, dict) and item.get("id"):
-                        existing = items_by_id.get(item["id"])
-                        if existing is None:
-                            copied = copy.deepcopy(item)
-                            turn.setdefault("items", []).append(copied)
-                            items_by_id[item["id"]] = copied
-                        else:
-                            existing.update(copy.deepcopy(item))
-            elif method in {"item/started", "item/completed", "item/updated"}:
-                if params.get("turnId") and not turn.get("id"):
-                    turn["id"] = params["turnId"]
-                item = params.get("item")
-                if isinstance(item, dict) and item.get("id"):
-                    item_id = item["id"]
-                    existing = items_by_id.get(item_id)
-                    if existing is None:
-                        copied = copy.deepcopy(item)
-                        turn.setdefault("items", []).append(copied)
-                        items_by_id[item_id] = copied
-                    else:
-                        existing.update(copy.deepcopy(item))
-            elif method in {"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/delta"}:
-                if params.get("turnId") and not turn.get("id"):
-                    turn["id"] = params["turnId"]
-                item_id = params.get("itemId")
-                delta = params.get("delta")
-                target = items_by_id.get(item_id) if isinstance(item_id, str) else None
-                if target is not None and isinstance(delta, str):
-                    field = (
-                        "aggregatedOutput"
-                        if method == "item/commandExecution/outputDelta"
-                        else params.get("field", "text")
-                    )
-                    if field in {"text", "aggregatedOutput", "visibleOutput"}:
-                        target[field] = (target.get(field) or "") + delta
-            elif method == "session/update":
-                update = params.get("update") if isinstance(params.get("update"), dict) else {}
-                kind = update.get("sessionUpdate")
-                if kind in ("user_message_chunk", "agent_message_chunk", "agent_thought_chunk",
-                            "tool_call", "tool_call_update", "plan"):
-                    has_turn_activity = True
-                if kind in {"agent_message_chunk", "agent_thought_chunk"}:
-                    content = update.get("content") if isinstance(update.get("content"), dict) else {}
-                    text_chunk = content.get("text")
-                    if content.get("type") == "text" and isinstance(text_chunk, str):
-                        item_type = "agentMessage" if kind == "agent_message_chunk" else "reasoning"
-                        turn_items = turn.setdefault("items", [])
-                        last_item = turn_items[-1] if turn_items else None
-                        if not isinstance(last_item, dict) or last_item.get("type") != item_type:
-                            new_id = f"live-{len(turn_items)}"
-                            last_item = (
-                                {"id": new_id, "type": "agentMessage", "text": ""}
-                                if item_type == "agentMessage"
-                                else {"id": new_id, "type": "reasoning", "summary": [""]}
-                            )
-                            turn_items.append(last_item)
-                            items_by_id[new_id] = last_item
-                        if item_type == "agentMessage":
-                            last_item["text"] = (last_item.get("text") or "") + text_chunk
-                        else:
-                            summary = last_item.setdefault("summary", [""])
-                            summary[0] = (summary[0] or "") + text_chunk
-                elif kind in {"tool_call", "tool_call_update"}:
-                    call_id = update.get("toolCallId")
-                    if isinstance(call_id, str) and call_id:
-                        existing = items_by_id.get(call_id)
-                        if existing is None:
-                            existing = {
-                                "id": call_id,
-                                "type": "mcpToolCall",
-                                "tool": str(update.get("title") or "tool")[:1000],
-                                "arguments": {},
-                                "status": "inProgress",
-                            }
-                            turn.setdefault("items", []).append(existing)
-                            items_by_id[call_id] = existing
-                        if "rawInput" in update:
-                            existing["arguments"] = update["rawInput"]
-                        if "rawOutput" in update or "content" in update:
-                            existing["result"] = update.get("rawOutput", update.get("content"))
-                        if "status" in update:
-                            existing["status"] = {"pending": "inProgress", "in_progress": "inProgress"}.get(
-                                update["status"], update["status"]
-                            )
-            elif payload.get("type") in ("stream_event", "assistant", "user"):
-                claude.observe(payload, entry.get("observed_at"))
+            if isinstance(payload, dict):
+                replay.apply(payload, entry, single=True)
+        turn = replay.finish()
+        claude = replay.claude
         if stream_state is not None and claude.ordinal:
             stream_state.update(claude.stream_state())
         if not turn.get("id"):
             # Providers also journal configuration and usage before the first prompt.
-            if not has_turn_activity and base_turn is None:
+            if not replay.activity and base_turn is None:
                 return None
             # Provider work that no Ribbon Field turn recorded, such as an
             # earlier backend dropping a Claude background-task wake. A stable
@@ -918,11 +2692,23 @@ class TranscriptStore:
         self._index_cache[thread_id] = entries
         return entries
 
-    def prepare_turns_write(self, thread_id: str, history: Any) -> dict[str, Any]:
+    def prepare_turns_write(self, thread_id: str, history: Any, *,
+                            journal_wait: float | None = LIVE_FLUSH_WAIT_SECONDS) -> dict[str, Any]:
         """Write new/updated JSONL turn records on disk outside any SQLite transaction.
 
-        Returns a commit plan consumed by ``commit_turns_index(db, plan)``.
+        Returns a commit plan consumed by ``commit_turns_index(db, plan)``. A snapshot
+        naming its live journal mark (``LIVE_MARK_FIELD``) is written only once the
+        journal holds every frame it reflects, so committed rows are never ahead of the
+        journal; JournalBusy is raised when that takes longer than ``journal_wait``.
         """
+        mark = history.pop(LIVE_MARK_FIELD, None) if isinstance(history, dict) else None
+        if isinstance(mark, int) and not self.flush_live(thread_id, mark, wait=journal_wait):
+            raise JournalBusy()
+        plan = self._prepare_turns_write(thread_id, history)
+        plan["live_mark"] = mark
+        return plan
+
+    def _prepare_turns_write(self, thread_id: str, history: Any) -> dict[str, Any]:
         directory = self.directory_for(thread_id)
         if not isinstance(history, dict):
             self._write_meta(directory, thread_id, {"__raw_history__": history})
@@ -944,7 +2730,6 @@ class TranscriptStore:
 
         existing = self._load_index_cache(thread_id)
         existing_count = len(existing)
-        small_history = len(turns) <= 8 and existing_count <= 8
 
         first_changed = min(len(turns), existing_count)
         for seq in range(first_changed):
@@ -1001,6 +2786,10 @@ class TranscriptStore:
 
         full_path = directory / "turns.full.jsonl"
         compact_path = directory / "turns.compact.jsonl"
+        # Complete outputs are written before the append lock is taken.
+        retained_turns = {seq: self._retained(thread_id, turns[seq], reading=False)
+                          for seq in range(first_changed, len(turns))}
+        journal_outputs_stored = self._store_journal_outputs(thread_id, retained_turns)
         full_fd = os.open(full_path, os.O_WRONLY | os.O_CREAT, 0o600)
         compact_fd = os.open(compact_path, os.O_WRONLY | os.O_CREAT, 0o600)
         try:
@@ -1017,6 +2806,10 @@ class TranscriptStore:
                 started_at = seconds(turn.get("startedAt"))
                 completed_at = seconds(turn.get("completedAt"))
 
+                # Rows never carry an oversized output; the stamp still
+                # describes the caller's turn so unchanged turns are not rewritten.
+                stamp = _quick_turn_stamp(turn)
+                turn = retained_turns[seq]
                 full_line = (json.dumps(turn, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
                     "utf-8", "surrogatepass"
                 )
@@ -1038,7 +2831,6 @@ class TranscriptStore:
                 compact_cursor += compact_length
                 compact_chunks.append(compact_line)
 
-                stamp = _quick_turn_stamp(turn)
                 upserts.append(
                     (
                         thread_id,
@@ -1076,6 +2868,8 @@ class TranscriptStore:
             "new_cache": new_entries,
             "finalized_turns": finalized_turns,
             "all_finalized": all(t.get("status") != "inProgress" for t in turns),
+            # An output the journal holds but could not be written keeps the journal as evidence.
+            "keep_live": not journal_outputs_stored,
         }
 
     def commit_turns_index(self, db: sqlite3.Connection, plan: dict[str, Any]) -> bool:
@@ -1114,23 +2908,45 @@ class TranscriptStore:
         return bool(plan["changed"])
 
     def finalize_turns_commit(self, plan: dict[str, Any]) -> None:
-        """Update in-memory caches and truncate live.jsonl after SQLite commits."""
+        """Update in-memory caches after SQLite commits, and settle the live journal."""
         thread_id = plan["thread_id"]
         self.write_generation += 1
         if plan["raw_only"]:
             self._index_cache.pop(thread_id, None)
-            self.truncate_live(thread_id)
-            return
-        self._index_cache[thread_id] = plan["new_cache"]
-        self._record_coverage(thread_id, self._read_meta(thread_id))
-        if plan.get("upserts") or plan.get("all_finalized"):
-            self.truncate_live(thread_id)
+        else:
+            self._index_cache[thread_id] = plan["new_cache"]
+            self._record_coverage(thread_id, self._read_meta(thread_id))
+        self._live_saved(plan)
+
+    def _live_saved(self, plan: dict[str, Any]) -> None:
+        """Settle the live journal once committed rows reflect the plan's snapshot.
+
+        A live session settles a snapshot it marked (see settle_live). A history saved
+        without a session reflects an earlier version's journal it was read with, which
+        is then retired; this version's journals are settled only by their session.
+        """
+        thread_id = plan["thread_id"]
+        mark, saved = plan.get("live_mark"), getattr(self, "live_saved", None)
+        if isinstance(mark, int) and saved is not None:
+            saved(thread_id, mark, keep=bool(plan.get("keep_live")))
+        elif mark is None and (plan.get("upserts") or plan.get("all_finalized") or plan.get("raw_only")):
+            self.examine_live(thread_id)
+            with self._live_lock:
+                journal = self._journal(thread_id)
+                if journal.state != "earlier":
+                    return
+                journal.queued += 1
+                # Kept: its frames may hold the only copy of an output.
+                journal.queue.append((journal.queued, "retire", b"", (), True))
+                journal.state = "absent"
+            self.drain_live(thread_id)
 
     def save_turns(self, thread_id: str, history: Any, *, on_commit_db=None) -> dict[str, Any]:
         """Incrementally append new/updated turns to JSONL and upsert thread_turns."""
         with self._thread_lock(thread_id):
             plan = self.prepare_turns_write(thread_id, history)
-            if plan["upserts"] or plan["raw_only"] or on_commit_db is not None or plan["truncate_from"] < len(self._index_cache.get(thread_id, ())):
+            if plan["upserts"] or plan["raw_only"] or on_commit_db is not None \
+                    or plan["truncate_from"] < len(self._index_cache.get(thread_id, ())):
                 with self.store.database_operation("transcript.save", priority="background"), self.store._connection() as db:
                     changed = self.commit_turns_index(db, plan)
                     if on_commit_db is not None:
@@ -1138,8 +2954,7 @@ class TranscriptStore:
                 self.finalize_turns_commit(plan)
             else:
                 changed = bool(plan["changed"])
-                if plan.get("all_finalized"):
-                    self.truncate_live(thread_id)
+                self._live_saved(plan)  # The committed rows already reflect the snapshot.
 
         if plan.get("finalized_turns"):
             search = getattr(self.store, "search_store", None)
@@ -1180,6 +2995,74 @@ class TranscriptStore:
         active_turn_id: str | None = None,
     ) -> dict | None:
         """Read a window of turns via one coalesced os.pread() with zero Python locks."""
+        if before_seq is not None or live_turn is not None:
+            return self._read_window(thread_id, None, before_seq=before_seq, limit=limit,
+                                     live_turn=live_turn, active_turn_id=active_turn_id)
+        return self._with_live(thread_id, lambda live: self._read_window(
+            thread_id, live, before_seq=before_seq, limit=limit, live_turn=live_turn,
+            active_turn_id=active_turn_id))
+
+    def _with_live(self, thread_id: str, read):
+        """Read rows and the live journal consistently.
+
+        The journal is opened before the rows are read and read to its end after them.
+        A journal is replaced or removed only after committed rows reflect it, and a save
+        commits only once the journal holds what it reflects; so when the same journal file
+        is current before and after the read, the journal holds at least what the rows
+        reflect. Otherwise the read is repeated; the last attempt holds the conversation's
+        append lock, under which this process neither replaces nor removes its journal. It
+        waits for that lock a bounded time (a stalled journal write holds it), then fails as
+        busy and is retried.
+        """
+        path = self.directory_for(thread_id) / "live.jsonl"
+        for attempt in range(LIVE_READ_ATTEMPTS):
+            if attempt == LIVE_READ_ATTEMPTS - 1:
+                append_lock = self._live_append_lock(thread_id)
+                if not append_lock.acquire(timeout=LIVE_FLUSH_WAIT_SECONDS):
+                    break
+            try:
+                result, opened = self._read_live_once(thread_id, read)
+                try:
+                    current = _file_identity(os.stat(path))
+                except FileNotFoundError:
+                    current = None
+                except OSError:
+                    continue  # Unknown: read again.
+                if current == opened:
+                    return result
+            finally:
+                if attempt == LIVE_READ_ATTEMPTS - 1:
+                    append_lock.release()
+        # Replaced during every attempt, by another process: the read fails and is retried.
+        raise JournalBusy("The live journal is busy: it changed during every read, which is retried.")
+
+    def _read_live_once(self, thread_id: str, read):
+        """``read`` of the open live journal, and that journal's file identity."""
+        live = self._open_live(thread_id)
+        try:
+            opened = _file_identity(os.fstat(live.fileno())) if live is not None else None
+            return read(live), opened
+        finally:
+            if live is not None:
+                live.close()
+
+    def _open_live(self, thread_id: str):
+        """The open live journal, or None when there is none.
+
+        Any other failure fails the read: a history read without its journal would omit
+        frames, and saving it would make the omission permanent.
+        """
+        try:
+            return open(self.directory_for(thread_id) / "live.jsonl", "rb")
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def _holds_frames(live) -> bool:
+        """Whether an open journal holds anything; a failure fails the read (see _open_live)."""
+        return live is not None and os.fstat(live.fileno()).st_size > 0
+
+    def _read_window(self, thread_id: str, live, *, before_seq, limit, live_turn, active_turn_id) -> dict | None:
         with self.store.reading(), self.store._connection() as db:
             if not self._schema_ready:
                 has_table = db.execute(
@@ -1229,7 +3112,7 @@ class TranscriptStore:
             return raw_val if isinstance(raw_val, dict) else None
         live_recovered = None
         if before_seq is None and live_turn is None:
-            live_recovered = self._has_nonempty_live(thread_id)
+            live_recovered = self._holds_frames(live)
         if not rows and meta is None and live_turn is None and not live_recovered:
             return None
 
@@ -1247,9 +3130,11 @@ class TranscriptStore:
                 if active_turn_id and row["turn_id"] == active_turn_id and live_turn is None:
                     full_turn = self._pread_full_row(directory, row["full_offset"], row["full_length"])
                     if full_turn is not None:
-                        turns.append(full_turn)
+                        turns.append(self._retained(thread_id, full_turn))
                         continue
-                turns.append(json.loads(raw_line.decode("utf-8", "surrogatepass")))
+                compact = json.loads(raw_line.decode("utf-8", "surrogatepass"))
+                # In-progress rows are saved unabridged; older ones can carry raw outputs.
+                turns.append(self._retained(thread_id, compact) if row["status"] == "inProgress" else compact)
 
         if before_seq is None and live_turn is not None:
             live_copy = copy.deepcopy(live_turn)
@@ -1263,7 +3148,8 @@ class TranscriptStore:
                     remaining += dropped
         elif before_seq is None and live_recovered:
             before_len = len(turns)
-            turns = self._merge_live_tail(thread_id, turns)
+            turns = self._merge_live_tail(thread_id, turns, live,
+                                          earlier=bool(remaining) and ordered and ordered[0]["turn_seq"])
             if len(turns) > limit:
                 dropped = len(turns) - limit
                 turns = turns[dropped:]
@@ -1310,10 +3196,25 @@ class TranscriptStore:
             )
         if row is None:
             return None
-        return self._pread_full_row(self.directory_for(thread_id), row["full_offset"], row["full_length"])
+        return self._retained(thread_id, self._pread_full_row(
+            self.directory_for(thread_id), row["full_offset"], row["full_length"]))
+
+    def read_turn_current(self, thread_id: str, turn_id: str) -> dict | None:
+        """One turn as last recorded: the live journal's copy when it holds the turn (it reflects
+        at least what the row does; see _with_live), otherwise the saved row."""
+        def read(live):
+            saved = self.read_turn_full(thread_id, turn_id)
+            if live is None:
+                return saved
+            turns = self._merge_live_tail(thread_id, [saved] if saved is not None else [], live)
+            return next((turn for turn in turns if str(turn.get("id") or "") == turn_id), saved)
+        return self._with_live(thread_id, read)
 
     def read_full_history(self, thread_id: str) -> dict | None:
         """Reconstruct complete lossless history from turns.full.jsonl + meta.json."""
+        return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live))
+
+    def _read_full_history(self, thread_id: str, live) -> dict | None:
         with self.store.reading(), self.store._connection() as db:
             has_table = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_turns'"
@@ -1330,7 +3231,7 @@ class TranscriptStore:
         meta = self._read_meta(thread_id)
         if meta is not None and "__raw_history__" in meta:
             return copy.deepcopy(meta["__raw_history__"])
-        has_live = self._has_nonempty_live(thread_id)
+        has_live = self._holds_frames(live)
         if not rows and meta is None and not has_live:
             return None
 
@@ -1339,14 +3240,23 @@ class TranscriptStore:
             full_path = self.directory_for(thread_id) / "turns.full.jsonl"
             fd = os.open(full_path, os.O_RDONLY)
             try:
-                slices = _pread_ranges(fd, [(r["full_offset"], r["full_length"]) for r in rows])
+                # Rows are read in batches of bounded size and shortened as they
+                # are decoded, so legacy raw outputs are never all resident at once.
+                batch: list[tuple[int, int]] = []
+                batch_bytes = 0
+                for index, row in enumerate(rows):
+                    batch.append((row["full_offset"], row["full_length"]))
+                    batch_bytes += row["full_length"]
+                    if batch_bytes < _FULL_READ_BATCH_BYTES and index + 1 < len(rows):
+                        continue
+                    for raw_line in _pread_ranges(fd, batch):
+                        turns.append(self._retained(thread_id, json.loads(raw_line.decode("utf-8", "surrogatepass"))))
+                    batch, batch_bytes = [], 0
             finally:
                 os.close(fd)
-            for raw_line in slices:
-                turns.append(json.loads(raw_line.decode("utf-8", "surrogatepass")))
 
         if has_live:
-            turns = self._merge_live_tail(thread_id, turns)
+            turns = self._merge_live_tail(thread_id, turns, live)
 
         history: dict[str, Any] = copy.deepcopy(meta) if meta is not None else {"id": thread_id}
         history["turns"] = turns
@@ -1358,19 +3268,50 @@ class TranscriptStore:
         except OSError:
             return False
 
-    def _merge_live_tail(self, thread_id: str, turns: list[dict]) -> list[dict]:
-        base = turns[-1] if turns and turns[-1].get("status") == "inProgress" else None
-        reconstructed = self.reconstruct_live_turn(thread_id, base_turn=base)
-        if reconstructed is None:
-            return turns
-        rec_id = reconstructed.get("id")
-        for idx, existing in enumerate(turns):
-            if existing.get("id") == rec_id:
-                if existing.get("status") not in {"completed", "failed", "interrupted"}:
-                    turns[idx] = reconstructed
+    def _merge_live_tail(self, thread_id: str, turns: list[dict], journal, *, earlier=None) -> list[dict]:
+        """Rows with the turns an open live journal holds in place of their saved copies.
+
+        A journal turn reflects at least what its row does (see _with_live), so it replaces
+        the row whole. ``earlier`` is the first sequence of a window of rows: a journal turn
+        saved before it is not shown in the window. An earlier version's journal holds
+        frames applied after the rows were saved, replayed onto the last unfinished row.
+        """
+        journal_turns = self._journal_turns(thread_id, journal)
+        if journal_turns is None:
+            base = turns[-1] if turns and turns[-1].get("status") == "inProgress" else None
+            journal.seek(0)
+            reconstructed = self._replay_single_turn(thread_id, _journal_frames(journal, evidence=False), base)
+            if reconstructed is None:
                 return turns
-        turns.append(reconstructed)
+            journal_turns = [reconstructed]
+            for existing in turns:
+                if existing.get("id") == reconstructed.get("id") \
+                        and existing.get("status") in {"completed", "failed", "interrupted"}:
+                    return turns
+        index = {turn.get("id"): position for position, turn in enumerate(turns)}
+        missing = [turn for turn in journal_turns if turn.get("id") not in index]
+        hidden = self._saved_before(thread_id, [turn.get("id") for turn in missing], earlier) if earlier else set()
+        for turn in journal_turns:
+            position = index.get(turn.get("id"))
+            if position is not None:
+                turns[position] = turn
+            elif turn.get("id") not in hidden:
+                turns.append(turn)
         return turns
+
+    def _saved_before(self, thread_id: str, turn_ids: list, first_seq: int) -> set:
+        """Which of ``turn_ids`` are saved at sequences before ``first_seq``."""
+        if not turn_ids:
+            return set()
+        with self.store.reading(), self.store._connection() as db:
+            try:
+                rows = db.execute(
+                    f"""SELECT turn_id FROM thread_turns WHERE thread_id = ? AND turn_seq < ?
+                        AND turn_id IN ({','.join('?' * len(turn_ids))})""",
+                    (thread_id, first_seq, *map(str, turn_ids))).fetchall()
+            except sqlite3.OperationalError:
+                return set()
+        return {row[0] for row in rows}
 
     def turn_status(self, thread_id: str, turn_id: str) -> str | None:
         with self.store.reading(), self.store._connection() as db:

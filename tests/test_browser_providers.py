@@ -335,7 +335,9 @@ class ProviderTests(unittest.TestCase):
         self.emit(thread, {"type": "result", "subtype": "success"})
         try:
             self.assertIn(thread, self.sessions.claude.completed)
-            self.assertEqual(read_history(self.store, thread)['turns'][-1]['status'], 'inProgress')
+            # No saved row records the completion yet; the live journal already holds it.
+            turn_id = read_history(self.store, thread)['turns'][-1]['id']
+            self.assertNotEqual(self.store.transcripts.turn_status(thread, turn_id), 'completed')
             with patch.object(self.sessions, "_await_persistence", side_effect=AssertionError("Read waited for persistence")), \
                     patch("agent_coord.claude_code.read_history", side_effect=AssertionError("Read reloaded saved history")):
                 detail = self.sessions.read(thread)

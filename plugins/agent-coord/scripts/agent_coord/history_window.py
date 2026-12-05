@@ -60,7 +60,8 @@ def recent_view(
 ) -> dict:
     """Return a new thread with a bounded window of turns; the argument is not changed.
 
-    A running turn stays complete: its streamed deltas extend the full fields.
+    A running turn is not abridged: its streamed deltas extend the full fields,
+    whose command outputs are already bounded by ``output_retention``.
     """
     turns = thread.get("turns") or []
     end = len(turns) if before_seq is None else max(0, min(len(turns), before_seq))

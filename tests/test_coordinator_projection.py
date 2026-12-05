@@ -22,6 +22,7 @@ from agent_coord.coordinator_projection import CoordinatorProjection, pack, unpa
 from agent_coord.history_persistence import read_history
 from agent_coord.provider_transport import ProviderCommandRejected, ProviderLaunchRejected
 from agent_coord.store import CoordinationError, CoordinationStore
+from agent_coord.transcript_store import JournalBusy, _journal_file_frames
 
 
 class ProjectionCodex(FakeCodex):
@@ -103,6 +104,13 @@ class ProjectionTests(unittest.TestCase):
         self.projection.attach("codex", 123, self.sessions._event, provider="codex")
         self.turn_id = self.sessions.active[self.identity]
 
+    def kept_evidence(self, item_id):
+        """The output kept on evidence lines of the conversation's journals, in order."""
+        transcripts = self.store.transcripts
+        return "".join(entry["text"] for path in transcripts._journal_files(self.identity)
+                       for entry in _journal_file_frames(path)
+                       if entry.get("journalEvidence") and entry.get("item") == item_id)
+
     def event(self, sequence, method, **params):
         return {"sequence": sequence, "channel": "codex", "stream": "stdout",
                 "data": json.dumps({"method": method, "params": {
@@ -163,15 +171,132 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.projection.cursor, 4)
 
         live_events = self.store.transcripts.read_live_events(self.identity)
-        self.assertEqual(len(live_events), 4)
+        self.assertTrue(live_events[0]["journalCheckpoint"])  # The turn before its first journaled frame.
+        self.assertEqual(len([event for event in live_events if not event.get("journalCheckpoint")]), 4)
 
         # Boundary turn/completed commits finalized turn to TranscriptStore and truncates live.jsonl.
         completed = {"id": self.turn_id, "status": "completed", "items": [
             {"id": "output", "type": "agentMessage", "text": "Hello world"}]}
         self.projection.project(self.event(5, "turn/completed", turn=completed))
         self.assertGreater(self.store.database_metrics()["completed_scopes"], after_scopes)
+        self.store.transcripts.drain_live(self.identity)  # Retired by the journal writer.
         self.assertEqual(self.store.transcripts.read_live_events(self.identity), [])
         self.assertEqual(read_history(self.store, self.identity)["turns"][-1]["items"][-1]["text"], "Hello world")
+
+    def test_a_save_never_commits_ahead_of_the_journal_and_the_frame_is_shown_once(self):
+        self.projection.project_batch([
+            self.event(1, "item/started", item={"id": "output", "type": "agentMessage", "text": ""}),
+            self.event(2, "item/agentMessage/delta", itemId="output", delta="alpha"),
+        ])
+        self.projection.checkpoint()
+        transcripts = self.store.transcripts
+        original = type(transcripts)._write_live
+        applied, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def paused(journal, fd, data):
+            if b"-omega" in data:
+                applied.set()  # The slice's frame is applied; its journal write has not finished.
+                release.wait(5)
+            return original(journal, fd, data)
+
+        with patch.object(type(transcripts), "_write_live", staticmethod(paused)):
+            slice_ = threading.Thread(target=self.projection.project_batch, args=([
+                self.event(3, "item/agentMessage/delta", itemId="output", delta="-omega")],))
+            slice_.start()
+            self.assertTrue(applied.wait(5))
+            with self.sessions.lock:
+                self.sessions._dirty_history(self.identity)
+            # The save waits a bounded time for the journal, then is retried; it never commits first.
+            with self.assertRaises(JournalBusy):
+                list(self.sessions._persist_history(self.identity))
+            self.assertTrue(slice_.is_alive())
+            release.set()
+            slice_.join(5)
+        list(self.sessions._persist_history(self.identity))
+        fresh = CoordinationStore(Path(self.temporary.name) / "state.sqlite3")
+        try:
+            items = read_history(fresh, self.identity)["turns"][-1]["items"]
+        finally:
+            fresh.transcripts.close()
+        self.assertEqual(next(item for item in items if item["id"] == "output")["text"], "alpha-omega")
+
+    def test_freeze_returns_only_after_journal_work_the_writer_has_taken_is_finished(self):
+        # The next runtime begins when freeze returns; a retirement still running here would
+        # remove the journal it writes.
+        transcripts = self.store.transcripts
+        self.projection.project(self.event(1, "item/started", item={
+            "id": "command", "type": "commandExecution", "status": "inProgress", "aggregatedOutput": ""}))
+        self.projection.checkpoint(inline=True)
+        transcripts.drain_live(self.identity)
+        self.projection.project(self.event(2, "item/commandExecution/outputDelta", itemId="command", delta="alpha"))
+        self.assertTrue(self.sessions.persistence.flush())
+        retire, drain_all = transcripts._retire_live, transcripts.drain_all_live
+        reached, release, finished = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled(*args):
+            reached.set()
+            release.wait(5)
+            return retire(*args)
+
+        def once_the_writer_has_taken_it():
+            self.assertTrue(reached.wait(5))  # The queue is empty; the retirement is in progress.
+            return drain_all()
+
+        def freeze():
+            self.projection.freeze()
+            finished.set()
+
+        with patch.object(transcripts, "_retire_live", stalled), \
+                patch.object(transcripts, "drain_all_live", once_the_writer_has_taken_it):
+            worker = threading.Thread(target=freeze)
+            worker.start()
+            self.assertTrue(reached.wait(6))
+            self.assertFalse(finished.wait(0.5))
+            release.set()
+            self.assertTrue(finished.wait(5))
+            worker.join(5)
+
+    def test_output_no_save_published_is_downloadable_after_the_cursor_commits(self):
+        corrected = "B" * 80_000 + "MIDDLE-MARK" + "B" * 80_000
+        transcripts = self.store.transcripts
+        original = transcripts._append_entry
+        reached, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def paused(thread_id, journal, line, outputs, *rest):
+            if outputs:
+                reached.set()  # Applied; its evidence is not yet journaled.
+                release.wait(5)
+            return original(thread_id, journal, line, outputs, *rest)
+
+        from agent_coord.output_retention import OutputFile
+        with patch.object(OutputFile, "_open_locked", side_effect=OSError("cannot create")), \
+                patch.object(transcripts, "_append_entry", side_effect=paused):
+            batch = threading.Thread(target=self.projection.project_batch, args=([
+                self.event(1, "item/completed", item={"id": "exec", "type": "commandExecution",
+                                                      "aggregatedOutput": corrected, "status": "completed"}),
+                self.event(2, "turn/completed", turn={"id": self.turn_id, "status": "completed", "items": []})],))
+            batch.start()
+            self.assertTrue(reached.wait(5))
+            with self.sessions.lock:
+                self.sessions._dirty_history(self.identity)
+            # The completed turn is not committed before the journal holds its only output.
+            with self.assertRaises(JournalBusy):
+                list(self.sessions._persist_history(self.identity))
+            release.set()
+            batch.join(5)
+        self.assertEqual(self.projection.cursor, 2)
+        for resident in (True, False):
+            with self.subTest(resident=resident):
+                if not resident:
+                    with self.sessions.lock:
+                        self.sessions.histories.pop(self.identity, None)
+                handle = self.sessions.open_output(self.identity, self.turn_id, "exec")
+                self.assertIsNotNone(handle)
+                with handle:
+                    self.assertEqual(handle.read().decode("utf-8"), corrected)
 
     def test_cross_track_contract_stderr_eof_owns_provider_and_all_five_provider_reattach(self):
         stderr_chunks = []
@@ -495,6 +620,170 @@ class ProjectionTests(unittest.TestCase):
             count = db.execute("SELECT COUNT(*) FROM coordinator_commands WHERE channel='history' AND outcome='written'").fetchone()[0]
         self.assertEqual(count, 2)
 
+    def test_oversized_command_completion_is_journaled_bounded_with_its_stored_output(self):
+        from agent_coord.coordinator_projection import JOURNAL_FRAME_CHARACTERS
+        from agent_coord.output_retention import RETENTION_FIELD
+        piece = "rg: 日本語 ✓ 🙂 match\n" * 400
+        complete = piece * 60
+        self.assertGreater(len(complete), JOURNAL_FRAME_CHARACTERS)
+        batch = [self.event(1, "item/started", item={"id": "exec", "type": "commandExecution",
+                                                     "aggregatedOutput": None, "status": "inProgress"})]
+        batch += [self.event(2 + index, "item/commandExecution/outputDelta", itemId="exec", delta=piece)
+                  for index in range(60)]
+        batch.append(self.event(62, "item/completed", item={"id": "exec", "type": "commandExecution",
+                                                            "aggregatedOutput": complete, "status": "completed"}))
+        self.projection.project_batch(batch)
+        stored = self.sessions.output_file(self.identity, self.turn_id, "exec")
+        self.assertEqual(stored.read_text(encoding="utf-8"), complete)
+        live = self.store.transcripts.read_live_events(self.identity)
+        self.assertLess(max(len(json.dumps(event, ensure_ascii=False)) for event in live), JOURNAL_FRAME_CHARACTERS)
+        turn = self.store.transcripts.reconstruct_live_turn(self.identity)
+        item = next(item for item in turn["items"] if item["id"] == "exec")
+        self.assertEqual(item[RETENTION_FIELD]["characters"], len(complete))
+        self.assertEqual(item[RETENTION_FIELD]["storedBytes"], stored.stat().st_size)
+
+    def test_oversized_completion_is_kept_as_evidence_when_its_output_cannot_be_stored(self):
+        from agent_coord.coordinator_projection import JOURNAL_FRAME_CHARACTERS
+        piece = "rg: 日本語 ✓ 🙂 match\n" * 400
+        corrected = piece * 30 + "corrected middle ✓\n" + piece * 30
+        batch = [self.event(1, "item/started", item={"id": "exec", "type": "commandExecution",
+                                                     "aggregatedOutput": None, "status": "inProgress"})]
+        batch += [self.event(2 + index, "item/commandExecution/outputDelta", itemId="exec", delta=piece)
+                  for index in range(60)]
+        batch.append(self.event(62, "item/completed", item={"id": "exec", "type": "commandExecution",
+                                                            "aggregatedOutput": corrected, "status": "completed"}))
+        with patch.object(self.store.transcripts, "store_output", return_value=None):
+            self.projection.project_batch(batch)
+        transcripts = self.store.transcripts
+        # The correction exists only in the journal: it is kept on bounded evidence lines.
+        self.assertEqual(self.kept_evidence("exec"), corrected)
+        # Readers of the display receive the shortened frame, never the complete one.
+        shown = transcripts.read_live_events(self.identity)
+        self.assertLess(max(len(json.dumps(event, ensure_ascii=False)) for event in shown), JOURNAL_FRAME_CHARACTERS)
+        completed = [event for event in shown if event.get("method") == "item/completed"]
+        self.assertEqual([frame["params"]["item"]["id"] for frame in completed], ["exec"])
+
+    def test_a_completion_below_the_frame_threshold_is_journaled_shortened(self):
+        piece = "rg: 日本語 ✓ 🙂 match\n" * 400
+        corrected = piece * 10 + "corrected middle ✓\n" + piece * 10
+        batch = [self.event(1, "item/started", item={"id": "exec", "type": "commandExecution",
+                                                     "aggregatedOutput": None, "status": "inProgress"})]
+        batch.append(self.event(2, "item/completed", item={"id": "exec", "type": "commandExecution",
+                                                           "aggregatedOutput": corrected, "status": "completed"}))
+        with patch.object(self.store.transcripts, "store_output", return_value=None):
+            self.projection.project_batch(batch)
+        transcripts = self.store.transcripts
+        self.assertEqual(self.kept_evidence("exec"), corrected)
+        shown = transcripts.read_live_events(self.identity)
+        self.assertLess(max(len(json.dumps(event, ensure_ascii=False)) for event in shown), 100_000)
+
+    def test_a_completion_stored_on_retry_is_journaled_shortened(self):
+        from agent_coord.coordinator_projection import JOURNAL_FRAME_CHARACTERS
+        complete = ("rg: 日本語 ✓ 🙂 match\n" * 400) * 40
+        batch = [self.event(1, "item/started", item={"id": "exec", "type": "commandExecution",
+                                                     "aggregatedOutput": None, "status": "inProgress"}),
+                 self.event(2, "item/completed", item={"id": "exec", "type": "commandExecution",
+                                                       "aggregatedOutput": complete, "status": "completed"})]
+        transcripts = self.store.transcripts
+        original = transcripts.store_output
+        attempts = []
+
+        def store_output(*args, **kwargs):
+            attempts.append(1)
+            return None if len(attempts) == 1 else original(*args, **kwargs)
+
+        with patch.object(transcripts, "store_output", side_effect=store_output):
+            self.projection.project_batch(batch)
+        self.assertGreaterEqual(len(attempts), 2)
+        shown = transcripts.read_live_events(self.identity)
+        self.assertLess(max(len(json.dumps(event, ensure_ascii=False)) for event in shown), JOURNAL_FRAME_CHARACTERS)
+        self.assertEqual(self.kept_evidence("exec"), "")
+
+    def test_oversized_in_progress_snapshot_is_journaled_bounded(self):
+        from agent_coord.coordinator_projection import JOURNAL_FRAME_CHARACTERS
+        snapshot = "rg: 日本語 ✓ 🙂 match\n" * 40_000
+        self.projection.project_batch([self.event(1, "item/started", item={
+            "id": "exec", "type": "commandExecution", "aggregatedOutput": snapshot, "status": "inProgress"})])
+        live = self.store.transcripts.read_live_events(self.identity)
+        self.assertLess(max(len(json.dumps(event, ensure_ascii=False)) for event in live), JOURNAL_FRAME_CHARACTERS)
+
+    def test_starting_snapshot_reaches_disk_before_its_bounded_frame_is_journaled(self):
+        snapshot = "head ✓\n" * 20_000 + "UNIQUE-MIDDLE-MARKER" + "tail ✓\n" * 40_000
+        self.projection.project_batch([self.event(1, "item/started", item={
+            "id": "exec", "type": "commandExecution", "aggregatedOutput": snapshot, "status": "inProgress"})])
+        outputs = self.store.transcripts.directory_for(self.identity) / "outputs"
+        written = "".join(path.read_text(encoding="utf-8") for path in outputs.glob("*.partial"))
+        self.assertEqual(written, snapshot)
+
+    def test_a_starting_snapshot_that_cannot_reach_disk_is_kept_as_evidence_and_released(self):
+        snapshot = "head ✓\n" * 20_000 + "UNIQUE-MIDDLE-MARKER" + "tail ✓\n" * 40_000
+        with patch.object(type(self.sessions), "flush_streaming_outputs", return_value=False):
+            self.projection.project_batch([self.event(1, "item/started", item={
+                "id": "exec", "type": "commandExecution", "aggregatedOutput": snapshot, "status": "inProgress"})])
+        # The complete snapshot is not referenced once the frame is journaled.
+        self.assertIsNone(getattr(self.sessions.frame_evidence, "outputs", None))
+        self.assertEqual(self.kept_evidence("exec"), snapshot)
+
+    def test_terminal_correction_that_cannot_be_stored_is_kept_in_the_journal(self):
+        from agent_coord import output_retention
+        piece = "A" * 4000
+        corrected = piece * 30 + "CORRECTED-MIDDLE" + piece * 30
+        batch = [self.event(1, "item/started", item={"id": "exec", "type": "commandExecution",
+                                                     "aggregatedOutput": None, "status": "inProgress"})]
+        batch += [self.event(2 + index, "item/commandExecution/outputDelta", itemId="exec", delta=piece)
+                  for index in range(60)]
+        batch.append(self.event(62, "turn/completed", turn={"id": self.turn_id, "status": "completed", "items": [
+            {"id": "exec", "type": "commandExecution", "aggregatedOutput": corrected, "status": "completed"}]}))
+        with patch.object(output_retention.OutputFile, "_open_locked", side_effect=OSError("cannot create")):
+            self.projection.project_batch(batch)
+        self.store.transcripts.drain_live(self.identity)  # Moved aside by the journal writer.
+        directory = self.store.transcripts.directory_for(self.identity)
+        journals = [directory / "live.jsonl"] + list((directory / "outputs").glob("journal-*.jsonl"))
+        kept = "".join(path.read_text(encoding="utf-8") for path in journals if path.exists())
+        self.assertIn("CORRECTED-MIDDLE", kept)
+
+    def test_terminal_correction_after_a_retired_journal_is_kept(self):
+        from agent_coord import output_retention
+        piece = "A" * 4000
+        self.projection.project_batch(
+            [self.event(1, "item/started", item={"id": "exec", "type": "commandExecution",
+                                                 "aggregatedOutput": None, "status": "inProgress"})]
+            + [self.event(2 + index, "item/commandExecution/outputDelta", itemId="exec", delta=piece)
+               for index in range(40)])
+        # A save reflecting every journaled frame retires the journal while the turn runs.
+        with self.sessions.lock:
+            self.sessions._dirty_history(self.identity)
+        list(self.sessions._persist_history(self.identity))
+        self.store.transcripts.drain_live(self.identity)  # Retired by the journal writer.
+        self.assertFalse((self.store.transcripts.directory_for(self.identity) / "live.jsonl").exists())
+        corrected = piece * 20 + "CORRECTED-MIDDLE" + piece * 20
+        with patch.object(output_retention.OutputFile, "_open_locked", side_effect=OSError("cannot create")):
+            self.projection.project_batch([self.event(50, "turn/completed", turn={
+                "id": self.turn_id, "status": "completed", "items": [{
+                    "id": "exec", "type": "commandExecution", "aggregatedOutput": corrected,
+                    "status": "completed"}]})])
+        self.store.transcripts.drain_live(self.identity)  # Moved aside by the journal writer.
+        directory = self.store.transcripts.directory_for(self.identity)
+        journals = [directory / "live.jsonl"] + list((directory / "outputs").glob("journal-*.jsonl"))
+        self.assertIn("CORRECTED-MIDDLE", "".join(path.read_text(encoding="utf-8")
+                                                 for path in journals if path.exists()))
+
+    def test_a_starting_snapshot_flushes_only_its_own_output(self):
+        from agent_coord import output_retention
+        released = []
+        original = output_retention.OutputFile.release
+
+        def release(writer):
+            released.append(writer.path.name)
+            return original(writer)
+
+        with patch.object(output_retention.OutputFile, "release", release):
+            for index in range(12):
+                self.projection.project_batch([self.event(1 + index, "item/started", item={
+                    "id": f"exec-{index}", "type": "commandExecution",
+                    "aggregatedOutput": f"snapshot {index} ✓\n" * 30_000, "status": "inProgress"})])
+        self.assertLessEqual(len(released), 2 * 12)
+
     def test_replaying_committed_delta_has_no_second_effect_and_watermark_persists_cursor(self):
         self.projection.project(self.event(1, "item/started", item={"id": "output", "type": "agentMessage", "text": ""}))
         delta = self.event(2, "item/agentMessage/delta", itemId="output", delta="once")
@@ -614,6 +903,30 @@ class ProjectionTests(unittest.TestCase):
         self.projection.project(late)  # The transport redelivers it after the durable cursor.
         self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha beta")
 
+    def test_restore_replays_claude_frames_the_saved_adapter_state_does_not_reflect(self):
+        tid, frame = self.claude_wake_channel()
+        with self.sessions.lock:
+            self.sessions.loaded.add(tid)  # Open in the browser: its history is saved as it changes.
+        text = lambda value: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": value}}
+        for event in ({"type": "message_start", "message": {"id": "msg_rows"}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      text("Alpha")):
+            self.projection.project(frame(event))
+        self.projection.checkpoint()  # The adapter's saved state contains "Alpha".
+        transport = self.store.transcripts.directory_for(tid) / "transport.jsonl"
+        self.assertFalse(transport.exists() and transport.stat().st_size)
+        self.projection.project(frame(text(" beta")))
+        self.assertIn(" beta", transport.read_text(encoding="utf-8"))
+        with self.sessions.lock:
+            self.sessions._dirty_history(tid)
+        list(self.sessions._persist_history(tid))  # History saves never touch the transport journal.
+        self.assertIn(" beta", transport.read_text(encoding="utf-8"))
+        self.projection._persist_watermark()  # The cursor passes " beta"; the adapter state does not.
+        self.projection.load()
+        self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha beta")
+        self.projection.project(frame(text("!")))
+        self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha beta!")
+
     def test_failed_wake_commit_is_retried_as_a_boundary(self):
         tid, frame = self.claude_wake_channel()
         opening = frame({"type": "message_start", "message": {"id": "msg_retry"}})
@@ -625,6 +938,46 @@ class ProjectionTests(unittest.TestCase):
         saved = self.saved_claude_state()
         self.assertEqual(saved["turns"][tid]["id"], self.sessions.claude.turns[tid]["id"])
         self.assertEqual(self.store.threads.get(tid)["turn_id"], self.sessions.claude.turns[tid]["id"])
+
+    def test_a_background_turn_of_an_unopened_claude_conversation_is_shown_to_cold_readers(self):
+        tid, frame = self.claude_wake_channel()
+        for event in ({"type": "message_start", "message": {"id": "msg_late"}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+                                                                            "text": "Background output"}}):
+            self.projection.project(frame(event))
+        self.projection._persist_watermark()
+        self.assertNotIn(tid, self.sessions.loaded)
+        for view in (self.store.transcripts.read_window(tid), self.store.transcripts.read_full_history(tid)):
+            self.assertIsNotNone(view)
+            self.assertEqual(view["turns"][-1]["items"][-1]["text"], "Background output")
+
+    def test_restores_after_an_upgrade_replay_frames_an_earlier_versions_journal_held(self):
+        tid, frame = self.claude_wake_channel()
+        text = lambda value: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": value}}
+        for event in ({"type": "message_start", "message": {"id": "msg_upgrade"}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      text("Alpha")):
+            self.projection.project(frame(event))
+        self.projection.checkpoint()  # The adapter's saved state holds "Alpha".
+        self.projection.project(frame(text(" beta")))
+        self.projection._persist_watermark()  # The cursor passes " beta"; the adapter state does not.
+        # As an earlier version left it: its live journal held the transport frames.
+        directory = self.store.transcripts.directory_for(tid)
+        transport = directory / "transport.jsonl"
+        frames = [json.loads(line) for line in transport.read_text(encoding="utf-8").splitlines() if line]
+        self.assertTrue(any(" beta" in frame["data"] for frame in frames))
+        self.store.transcripts.truncate_transport()
+        transport.unlink()
+        (directory / "live.jsonl").unlink(missing_ok=True)
+        for earlier in frames:
+            self.store.transcripts.append_live(tid, earlier)
+        self.projection.load()
+        self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha beta")
+        self.projection.project(frame(text(" gamma")))
+        self.projection._persist_watermark()
+        self.projection.load()
+        self.assertEqual(self.sessions.claude.turns[tid]["items"][0]["text"], "Alpha beta gamma")
 
     def test_restored_claude_turn_continues_the_message_the_journal_started(self):
         tid, frame = self.claude_wake_channel()

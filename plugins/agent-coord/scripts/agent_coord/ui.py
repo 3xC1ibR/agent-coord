@@ -628,6 +628,41 @@ def _handler(
                     raise
                 self.close_connection = True
 
+        def _send_output_file(self, handle, offset: int, length: int | None) -> None:
+            """Stream a byte range of a verified open stored output without reading it into memory."""
+            with handle:
+                size = os.fstat(handle.fileno()).st_size
+                start = min(offset, size)
+                count = size - start if length is None else min(length, size - start)
+                operation = getattr(self, "_metric_operation", None)
+                if operation:
+                    store._writer.record_request(operation, (time.monotonic() - self._metric_started) * 1000, 200)
+                    self._metric_operation = None
+                try:
+                    self.send_response(HTTPStatus.OK.value)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(count))
+                    self.send_header("X-Agent-Coord-Output-Bytes", str(size))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    for name, value in browser_content_policy(getattr(self, "path", ""), HTTPStatus.OK,
+                                                              "text/plain", "", False).items():
+                        self.send_header(name, value)
+                    self.end_headers()
+                    handle.seek(start)
+                    remaining = count
+                    while remaining > 0:
+                        chunk = handle.read(min(remaining, 1 << 20))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                except OSError as exc:
+                    if exc.errno not in _CLIENT_DISCONNECT_ERRNOS:
+                        raise
+                    self.close_connection = True
+
         def do_GET(self) -> None:
             self._start_metrics("GET")
             if not self._valid_host():
@@ -1211,6 +1246,27 @@ def _handler(
                     self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=selected)
                 else:
                     self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)
+            elif route.startswith("sessions/") and route.endswith("/output") and "/items/" in route:
+                # A complete command output, streamed from its file in bounded chunks.
+                parts = route.split("/")
+                if (len(parts) != 7 or parts[0] != "sessions" or parts[2] != "turns" or parts[4] != "items"
+                        or parts[6] != "output"):
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                    return
+                if set(query) - {"offset", "length"} or any(len(v) != 1 for v in query.values()):
+                    raise CoordinationError("Command output accepts optional offset and length parameters.")
+                try:
+                    offset = int(query.get("offset", ["0"])[0])
+                    length = int(query["length"][0]) if "length" in query else None
+                except ValueError as exc:
+                    raise CoordinationError("Command output offset and length must be integers.") from exc
+                if offset < 0 or (length is not None and length < 0):
+                    raise CoordinationError("Command output offset and length must not be negative.")
+                handle = browser_sessions.open_output(unquote(parts[1]), unquote(parts[3]), unquote(parts[5]))
+                if handle is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "The complete output is not stored."})
+                else:
+                    self._send_output_file(handle, offset, length)
             elif route.startswith("sessions/") and route.endswith("/full") and "/turns/" in route:
                 parts = route.split("/")
                 if len(parts) != 5 or parts[0] != "sessions" or parts[2] != "turns" or parts[4] != "full":

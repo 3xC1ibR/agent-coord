@@ -384,7 +384,7 @@ class TranscriptStoreTests(unittest.TestCase):
         self.journal_background_wake(tid)
         history = self.transcripts.read_full_history(tid)
         self.transcripts.save_turns(tid, history)
-        self.assertEqual((self.transcripts.directory_for(tid) / "live.jsonl").stat().st_size, 0)
+        self.assertFalse((self.transcripts.directory_for(tid) / "live.jsonl").exists())
         turns = self.transcripts.read_full_history(tid)["turns"]
         self.assertEqual([t["id"] for t in turns], ["recovered-msg_a"])
 
@@ -421,11 +421,11 @@ class TranscriptStoreTests(unittest.TestCase):
         self.assertEqual(recovered["turns"][0]["id"], "live-1")
         self.assertEqual(recovered["turns"][0]["items"][0]["text"], "Hello Stage 3")
 
-        # Finalizing the turn truncates live.jsonl immediately to 0 bytes.
+        # Saving the history read with an earlier version's journal retires the journal.
         finalized = copy.deepcopy(recovered)
         finalized["turns"][0]["status"] = "completed"
         self.transcripts.save_turns(tid, finalized)
-        self.assertEqual(live_path.stat().st_size, 0)
+        self.assertFalse(live_path.exists())
 
     def test_migration_compacts_legacy_database_verifies_parity_and_is_idempotent(self):
         db_path = self.root / "legacy.sqlite3"
