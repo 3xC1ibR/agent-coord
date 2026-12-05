@@ -35,6 +35,13 @@ CORPUS_THREADS = 2000
 DEEP_THREAD_TURNS = 350
 CONCURRENT_STREAMING_TURNS = 10
 
+# p95 milliseconds for the same workload. Only the hosted macOS matrix job
+# opts into its measured runner envelope. See docs/responsiveness.md.
+P95_LIMITS_MS = {
+    "standard": {"open_latency": 15, "send_accept_latency": 15, "search_latency": 50, "writer_hold": 5},
+    "github-macos-15": {"open_latency": 25, "send_accept_latency": 35, "search_latency": 50, "writer_hold": 7},
+}
+
 
 class _BenchmarkCodexRPC:
     """In-memory provider double for deterministic offline contention measurement."""
@@ -222,7 +229,29 @@ def _seed_corpus(store: CoordinationStore, sessions: BrowserSessions, root: Path
     return deep_id, seeded_ids, streaming_ids + send_ids
 
 
-def measure(seconds: float = 10.0, writers: int = 6) -> dict:
+def budget_failures(report: dict, limits: dict[str, int]) -> list[str]:
+    breaches = []
+    if report["error_count"]:
+        breaches.append("workload errors")
+    if report["streaming_state_sqlite_writes"]:
+        breaches.append(f"streaming turns wrote to state.sqlite3 ({report['streaming_state_sqlite_writes']} scopes)")
+    if not report["streamed_frames"]:
+        breaches.append("no frames streamed during concurrent workload")
+    if report["metrics"]["admission_timeouts"]:
+        breaches.append("writer admission timeout")
+    if report["completed_receipts"] != report["send_accept_latency"]["samples"]:
+        breaches.append("completed receipt count differs from accepted send count")
+
+    for metric, limit in limits.items():
+        distribution = report[metric]
+        if not distribution["samples"]:
+            breaches.append(f"no {metric} samples")
+        elif distribution["p95_ms"] > limit:
+            breaches.append(f"{metric} p95 ({distribution['p95_ms']} ms) exceeds {limit} ms")
+    return breaches
+
+
+def measure(seconds: float = 10.0, writers: int = 6, *, latency_profile: str = "standard") -> dict:
     sys.setswitchinterval(min(sys.getswitchinterval(), 0.001))
     with tempfile.TemporaryDirectory(prefix="database_contention_") as directory:
         root = Path(directory).resolve()
@@ -501,6 +530,14 @@ def measure(seconds: float = 10.0, writers: int = 6) -> dict:
 
             elapsed_seconds = round(time.monotonic() - started, 3)
             metrics = store.database_metrics()
+            # All measured sends have distinct request IDs. Check the durable
+            # result outside the timed interval on the dedicated send targets.
+            with store.reading(), store._connection() as db:
+                completed_receipts = db.execute(
+                    """SELECT COUNT(*) FROM browser_submission_receipts
+                       WHERE state = 'completed' AND thread_id IN (SELECT value FROM json_each(?))""",
+                    (json.dumps(send_ids),),
+                ).fetchone()[0]
             search_status = store.search_store.status()
             state_bytes = store.database_path.stat().st_size
         finally:
@@ -515,23 +552,11 @@ def measure(seconds: float = 10.0, writers: int = 6) -> dict:
     search_dist = _distribution(search_latencies)
     writer_hold = metrics["writer_hold"]
 
-    breaches = []
-    if failures:
-        breaches.append("workload errors")
-    if streaming_sqlite_writes != 0:
-        breaches.append(f"streaming turns wrote to state.sqlite3 ({streaming_sqlite_writes} scopes)")
-    if open_dist["p95_ms"] > 15.0:
-        breaches.append(f"open p95 ({open_dist['p95_ms']} ms) exceeds 15 ms")
-    if send_dist["p95_ms"] > 15.0:
-        breaches.append(f"send_accept p95 ({send_dist['p95_ms']} ms) exceeds 15 ms")
-    if search_dist["p95_ms"] > 50.0:
-        breaches.append(f"search p95 ({search_dist['p95_ms']} ms) exceeds 50 ms")
-    if writer_hold["p95_ms"] > 5.0:
-        breaches.append(f"writer_hold p95 ({writer_hold['p95_ms']} ms) exceeds 5 ms")
-    if metrics["admission_timeouts"]:
-        breaches.append("writer admission timeout")
-
-    return {
+    limits = P95_LIMITS_MS[latency_profile]
+    report = {
+        "latency_profile": latency_profile,
+        "p95_limits_ms": limits,
+        "completed_receipts": completed_receipts,
         "schema_version": 2,
         "source_revision": os.environ.get("GITHUB_SHA"),
         "source_fingerprint": desktop_runtime.schema_fingerprint(),
@@ -560,8 +585,9 @@ def measure(seconds: float = 10.0, writers: int = 6) -> dict:
         "errors": failures[:20],
         "error_count": len(failures),
         "metrics": metrics,
-        "budget_failures": breaches,
     }
+    report["budget_failures"] = budget_failures(report, limits)
+    return report
 
 
 def main() -> int:
@@ -570,10 +596,11 @@ def main() -> int:
     parser.add_argument("--writers", type=int, default=6)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--latency-profile", choices=P95_LIMITS_MS, default="standard")
     args = parser.parse_args()
     if not 1 <= args.seconds <= 3600 or not 1 <= args.writers <= 64:
         parser.error("seconds must be 1-3600 and writers 1-64")
-    result = measure(args.seconds, args.writers)
+    result = measure(args.seconds, args.writers, latency_profile=args.latency_profile)
     encoded = json.dumps(result, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

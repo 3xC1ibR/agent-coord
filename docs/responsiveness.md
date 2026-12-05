@@ -446,19 +446,31 @@ python3 scripts/measure_database_contention.py --seconds 15 --writers 6 \
   --check --output build/database-performance.json
 ```
 
-CI runs this workload with six foreground writers, a bounded background writer
-and two independent readers. It fails on overlapping writable scopes, any error
-or admission timeout, missing durable receipts, inadequate foreground/background
-progress, foreground p95 above 100 ms or writer-scope p95 above 25 ms. Reports
-include the source fingerprint and remain downloadable as CI artifacts for 30
-days on both tested platforms. These admission budgets are separate from the
-HTTP acceptance budgets at the top of this
-document. The final local gate completed 3,394 foreground writes (226/second),
-1,063 background commits and 2,203 reads in 15.029 seconds, with no errors or
-timeouts and exactly one concurrent writable scope. Foreground p95 was 0.514 ms
-and writer-scope p95 was 0.391 ms. It used Python 3.12.7 / SQLite 3.51.0 and the
-same backend fingerprint as the final HTTP acceptance below. This is generated
-load, not a production HTTP result.
+The 15-second fixture seeds 2,000 conversations, including a 350-turn history.
+Six senders, two history readers and two search readers run alongside ten streaming
+turns. Every profile requires measured operations, streamed frames, zero workload
+errors, zero writer admission timeouts, zero coordination writes during the pure
+streaming phase, and a completed receipt count equal to the number of accepted sends.
+
+| p95 wall time (ms) | Open | Send acceptance | Search | Writer hold |
+| --- | ---: | ---: | ---: | ---: |
+| Standard (default, including Linux CI and local Macs) | 15 | 15 | 50 | 5 |
+| GitHub-hosted `macos-15`, Python 3.12 | 25 | 35 | 50 | 7 |
+
+The first failing commit changed browser scrolling. Across that single commit,
+the Python workload and backend were identical. On the same runner image,
+send p95 went from 13.752 to 25.802 ms for 677 and 675 sends, respectively.
+Both measurements recorded one reserve and one complete scope per send.
+[Last green run](https://github.com/3xC1ibR/agent-coord/actions/runs/45704438232)
+and [first failing run](https://github.com/3xC1ibR/agent-coord/actions/runs/45864202709).
+
+Across 21 available macOS measurements on main from `b23b6af` through
+`176fa91`, the largest run-level p95 values were 19.925 ms for open,
+29.094 ms for send and 5.666 ms for writer hold. The hosted limits give
+these maxima about 20–25% headroom. CI selects the profile explicitly and
+retains its limits, raw distributions, revision and counters in the database
+performance artifact for 30 days. The HTTP acceptance budgets above apply
+separately.
 
 For storage and indexing changes, also run `measure_backend_latency.py` on an
 isolated representative snapshot, with `--stored-history`, mixed active agents,

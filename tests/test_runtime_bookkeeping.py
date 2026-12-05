@@ -101,6 +101,8 @@ class ShutdownDrainTests(unittest.TestCase):
             attempts.append(1)
             if len(attempts) < 3:
                 raise sqlite3.OperationalError("database is locked")
+            with store._connection() as db:
+                db.execute("UPDATE sessions SET name=? WHERE session_id=?", ("Shutdown completion", thread))
 
         def provider_reader():
             with sessions.persistence.condition:
@@ -128,7 +130,9 @@ class ShutdownDrainTests(unittest.TestCase):
         self.assertGreaterEqual(report["retries_while_closing"], 2)
         self.assertLessEqual({"active_operation", "queue_depth", "admission_timeouts"}, set(report["writer"]))
         self.assertIn("persistence.drain", store.database_metrics()["operations"])
-        self.assertIsNotNone(store.get_session(thread)["ended_at"])
+        saved_session = store.get_session(thread)
+        self.assertEqual(saved_session["name"], "Shutdown completion")
+        self.assertIsNotNone(saved_session["ended_at"])
 
 
 class BookkeepingUpdateProcessTests(unittest.TestCase):
