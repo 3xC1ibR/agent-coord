@@ -647,6 +647,7 @@ class Owner:
                     raise ProviderLaunchRejected(str(error)) from error
                 raise
             os.set_blocking(process.stdin.fileno(), False)
+            process._close_input_first = channel.startswith("antigravity:")
             with self.journal.lock, self.journal.db:
                 self.processes[channel] = process
                 self.journal.db.execute("UPDATE channels SET pid=?,state='running' WHERE channel=?", (process.pid, channel))
@@ -764,12 +765,21 @@ class Owner:
         return False
 
     @classmethod
+    def _request_process_exit(cls, process):
+        # agy owns command PTYs in separate POSIX sessions. EOF lets its
+        # shutdown handler terminate those commands and collect their status.
+        if getattr(process, "_close_input_first", False):
+            process.stdin.close()
+        else:
+            cls._signal_process_group(process, signal.SIGTERM)
+
+    @classmethod
     def _close_process(cls, process, *, deadline=None):
         if getattr(process, "_transport_closed", False):
             return
         group = process.pid
         if deadline is None:
-            cls._signal_process_group(process, signal.SIGTERM)
+            cls._request_process_exit(process)
             deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             if observe_child_exit(process.pid) is not None:
@@ -786,7 +796,7 @@ class Owner:
         eligible, errors = [], []
         for process in processes:
             try:
-                cls._signal_process_group(process, signal.SIGTERM)
+                cls._request_process_exit(process)
                 eligible.append(process)
             except Exception as error:
                 errors.append(f"Process {process.pid}: {error}")

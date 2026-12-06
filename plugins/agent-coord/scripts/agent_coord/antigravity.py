@@ -11,6 +11,7 @@ import copy
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -67,6 +68,35 @@ YOLO_MODE = {"id": "yolo", "label": "Dangerously skip permissions",
              "description": "Start agy acp with --dangerously-skip-permissions; Antigravity approves every tool request."}
 # Mode identifiers renamed between ACP 1.3.0 and agy acp 1.5.
 MODE_ALIASES = {"auto_edit": "accept-edits", "accept-edits": "auto_edit"}
+
+
+def _background_command_count(items):
+    """ACP 1.5 can stream a reply before sending the command's terminal update."""
+    commands = 0
+    after_reply = False
+    for item in reversed(items):
+        if item.get("type") == "agentMessage":
+            after_reply = True
+        elif item.get("type") == "mcpToolCall" and item.get("status") == "inProgress":
+            if item.get("providerToolName") != "run_command" or not (after_reply or item.get("backgroundTaskId")):
+                return 0  # A foreground tool still owns the activity indicator.
+            commands += 1
+    return commands if after_reply else 0
+
+
+def _background_task_receipt(result):
+    if isinstance(result, dict):
+        if "exit_code" in result:
+            return None
+        result = result.get("output")
+    if isinstance(result, list):
+        texts = (part.get("content", {}) for part in result if isinstance(part, dict))
+        result = next((part.get("text") for part in texts if isinstance(part, dict) and part.get("type") == "text"), None)
+    if isinstance(result, str):
+        marker = re.match(r"^Tool is running as a background task with task id:\s*([\w./-]+)", result)
+        if marker:
+            return marker[1]
+    return None
 
 
 def _collapse_repeated_detail(detail: str) -> str:
@@ -263,6 +293,37 @@ class AntigravityConnection(ACPConnection):
         return self._authorization(line)
 
     def close(self):
+        projection = getattr(self.store, "provider_projection", None)
+        native = getattr(self, "native_session_id", None)
+        if (projection is not None and native and not transport_handover_active(self.store)
+                and self.agent_name and self.agent_name.lower() == CLI_AGENT):
+            # A retained transport can predate orderly stdin shutdown. Let agy
+            # release its own command PTYs before the owner signals the host.
+            # A close may originate on the projection reader itself.
+            with self.lock:
+                if self.closed or getattr(self, "_retiring", False):
+                    return
+                self._retiring = True
+            try:
+                receipt = self.submit("session/close", {"sessionId": native})
+            except (CoordinationError, RuntimeError, OSError):
+                self._close_transport()
+                return
+            timeout = threading.Timer(3, self._close_transport)
+            timeout.daemon = True
+            def released(_):
+                timeout.cancel()
+                self._close_transport()
+            receipt.add_done_callback(released)
+            timeout.start()
+            return
+        self._close_transport()
+
+    def _close_transport(self):
+        with self.lock:
+            if getattr(self, "_transport_retired", False):
+                return
+            self._transport_retired = True
         try:
             super().close()
         finally:
@@ -494,6 +555,7 @@ class AntigravityRPC:
         )
 
         with self.lock:
+            connection.native_session_id = native_id
             self.connections[thread_id] = connection
             self.native[thread_id] = native_id
             if saved_options:
@@ -815,6 +877,7 @@ class AntigravityRPC:
             finally:
                 self._replay_collectors.pop(thread_id, None)
             native_id = saved_native if saved_native else session["sessionId"]
+            connection.native_session_id = native_id
             # Save identity before settings requests; a failed selection must
             # never silently create a replacement native conversation.
             with self.store._connection() as db:
@@ -957,7 +1020,12 @@ class AntigravityRPC:
                 prompt.append({"type": "text", "text": coordination_bootstrap(
                     self.store, thread_id, skill_path=skills.coordination_skill) +
                     "\nUse agent-coord subscribe for job notifications and agent-coord schedule create --mode self "
-                    "for timed wakes in place of Antigravity's built-in schedule tool.\n\n" + skills.instructions})
+                    "for timed wakes in place of Antigravity's built-in schedule tool. "
+                    "When run_command reports 'Tool is running as a background task', agy acp keeps "
+                    "this turn in Working and blocks coordination wakeups until the command exits. "
+                    "Before finishing, use manage_task(Action=\"kill\", TaskId=...) for a hung or "
+                    "non-terminating command and verify its outcome. Use a LaunchAgent for a service "
+                    "or an agent-coord job or schedule for work that must outlive the turn.\n\n" + skills.instructions})
             elif changes:
                 prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
             prompt.extend(self._prompt_parts(params["input"]))
@@ -1300,6 +1368,7 @@ class AntigravityRPC:
                 self.superseded_outcomes.pop(key, None)
             state = self.delivery_turns.pop(thread_id, None)
             turn["status"] = status
+            turn.pop("backgroundCommandCount", None)
             turn["termination"] = termination or {"origin": "runtime", "reason": "unknown", "execution": "unknown"}
             self._unconfirmed_tools(turn,
                 "The turn ended before Antigravity reported this tool's outcome.")
@@ -1390,12 +1459,14 @@ class AntigravityRPC:
             turn = self.turns.get(thread_id)
             if not turn:
                 return  # Native replay outside session/load must not duplicate display history.
+            activity_changed = True
             if kind in {"agent_message_chunk", "agent_thought_chunk"}:
                 content = update.get("content", {})
                 if content.get("type") != "text":
                     return
                 item_type = "agentMessage" if kind == "agent_message_chunk" else "reasoning"
                 item = turn["items"][-1] if turn["items"] else {}
+                activity_changed = item_type == "agentMessage" and item.get("type") != item_type
                 if item.get("type") != item_type:
                     item = {"id": str(uuid.uuid4()), "type": item_type, **({"text": ""} if item_type == "agentMessage" else {"summary": [""]})}
                     turn["items"].append(item)
@@ -1413,6 +1484,8 @@ class AntigravityRPC:
                     turn["items"].append(item)
                 if "title" in update:
                     item["tool"] = update["title"][:1000]
+                if update.get("name") == "run_command":
+                    item["providerToolName"] = "run_command"
                 if "rawInput" in update:
                     item["arguments"] = self._bounded(update["rawInput"])
                 if "rawOutput" in update or "content" in update:
@@ -1433,10 +1506,22 @@ class AntigravityRPC:
                 # the provider status, but do not present that as a known outcome.
                 if provider_status == "completed" and (item.get("result") is None or item.get("result") == []):
                     item.update(status="unknown", statusReason="Antigravity reported completion without a tool result.")
+                if item.get("providerToolName") == "run_command":
+                    # Some versions expose the task receipt itself. A later
+                    # terminal update on the same toolCallId settles it.
+                    task_id = _background_task_receipt(item.get("result"))
+                    if task_id and provider_status in {"in_progress", "pending", "completed"}:
+                        item.update(status="inProgress", backgroundTaskId=task_id)
+                    elif item["status"] != "inProgress":
+                        item.pop("backgroundTaskId", None)
             else:
                 return
+            if activity_changed:
+                turn["backgroundCommandCount"] = _background_command_count(turn["items"])
+            background_commands = turn.get("backgroundCommandCount", 0)
             snapshot, turn_id = copy.deepcopy(item), turn["id"]
-        self._emit("item/completed" if snapshot.get("status") in {"completed", "failed", "unknown"} else "item/started", thread_id, turnId=turn_id, item=snapshot)
+        self._emit("item/completed" if snapshot.get("status") in {"completed", "failed", "unknown"} else "item/started",
+                   thread_id, turnId=turn_id, item=snapshot, backgroundCommandCount=background_commands)
 
     @staticmethod
     def _bounded(value):

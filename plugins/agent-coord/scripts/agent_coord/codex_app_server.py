@@ -4156,7 +4156,9 @@ class BrowserSessions:
         message, images = message_images(body)
         if literal or preserve_text or body.get("mentions"):
             message = body["message"]  # Selected ranges refer to the untrimmed composer text.
-        compact = compact_command(message) if not literal else None
+        compact = compact_command(message)
+        if compact and (start_only or literal or automatic or recovery or coordination_delivery):
+            raise BrowserNotSubmittedError("Send /compact directly when the conversation is idle.")
         mentions = [] if compact else thread_mentions(message, body, self)
         source_window = window_id(body.get("windowId"))
         expected_turn = body.get("expectedTurnId")

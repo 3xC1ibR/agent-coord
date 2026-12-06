@@ -326,6 +326,25 @@ class TransportTests(unittest.TestCase):
     def test_close_terminates_descendants_holding_provider_pipes(self):
         self.assert_descendant_shutdown(leader_exits=False)
 
+    def test_antigravity_channel_close_reaps_command_in_separate_session(self):
+        marker = Path(self.directory.name) / "command-pid"
+        source = ("import subprocess, sys\nfrom pathlib import Path\n"
+                  "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'], start_new_session=True)\n"
+                  f"Path({str(marker)!r}).write_text(str(child.pid))\n"
+                  "sys.stdin.read()\nchild.terminate()\nchild.wait()")
+        def command(operation, value):
+            return self.owner.dispatch({"action": "command", "command_id": operation, "channel": "antigravity:fixture",
+                                        "operation": operation, "value": value, **self.claim})
+        command("open", {"args": [sys.executable, "-c", source], "env": dict(os.environ)})
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        child = int(marker.read_text())
+        self.assertEqual(os.getsid(child), child)
+        self.assertEqual(command("close", {})["outcome"], "written")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
     def test_close_refuses_group_signals_after_provider_leader_is_reaped(self):
         self.assert_descendant_shutdown(leader_exits=True)
 

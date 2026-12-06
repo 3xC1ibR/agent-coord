@@ -36,6 +36,14 @@ test('a read unresolved blocker stays classified and a new response becomes unre
  const unread=render({turn_completion:{id:9,status:'completed'},unread_result:true});assert.match(unread.button.className,/response-unread/);
  const dismissed=render({unhandled_response:false,response_state:'available'});assert.match(dismissed.button.className,/response-unread/);
 });
+test('running cards present execution while a prior completion remains unread', () => {
+ for (const compact of [false, true]) {
+  const card = render({status: 'running', response_state: 'working'}, compact);
+  assert.match(card.button.className, /active-thread/);
+  assert.equal(card.button.attrs['aria-description'], undefined);
+  assert.ok(card.nodes.every(node => !/response-(unread|read)/.test(node.className)));
+ }
+});
 test('checkpoint-only updates, interrupted turns and new threads do not pretend to be read responses',()=>{
  for(const turn_completion of [null,{status:'interrupted'}]){
   const card=render({turn_completion,unread_result:false,unread:true});assert.equal(card.button.attrs['aria-description'],undefined);

@@ -521,19 +521,23 @@ const WorkingSet = (() => {
     function row(t, data, depth = 0, {detail = false, rails = []} = {}) {
       const agent = depth > 0;
       const time = now(), request = requestOf(t), place = placementOf(t, data.byId, time, data.workingRoots, false);
-      const unread = !!(t.unread_result || request === "needs-you" && t.unread);
+      const active = running(t), familyWorking = !agent && !active && place === "working";
+      const working = active || familyWorking;
+      const unread = !working && !!(t.unread_result || request === "needs-you" && t.unread);
       // Every row in Attention names why it is there: a request, a stall or an unread result.
       const stalled = !request && t.status === "stalled";
-      const label = request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
+      // A supervisor's disclosure supplies the working agent count.
+      const label = active ? (interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working")
+        : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
       const children = data.agents.get(t.thread_id) || [], isOpen = children.length > 0 && expanded.has(t.thread_id);
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !!request && (interrupts(request) || unread) || stalled);
+      li.classList.toggle("tl-request", !working && (!!request && (interrupts(request) || unread) || stalled));
       li.classList.toggle("tl-reply", unread && !request);
-      li.classList.toggle("tl-working", running(t) || !agent && place === "working");
+      li.classList.toggle("tl-working", working);
       li.classList.toggle("tl-agent", agent);
       li.classList.toggle("tl-failed", request === "failed");
       li.classList.toggle("tl-detail", detail);

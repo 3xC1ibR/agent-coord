@@ -24,6 +24,42 @@ class ToolHistoryTests(unittest.TestCase):
         self.assertEqual(self.tools(thread), before)
         return before
 
+    def test_background_command_keeps_turn_open_until_its_own_terminal_update(self):
+        thread = self.create()
+        connection = self.start(thread)
+        update = lambda **fields: self.update(thread, **fields)
+        count = lambda: self.sessions.watchdog.snapshot(thread)["background_commands"]
+        for call in ("first", "second"):
+            update(sessionUpdate="tool_call", toolCallId=call, name="run_command", title="sleep 12", status="in_progress")
+        self.assertEqual(count(), 0)
+        update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Waiting."})
+        self.assertEqual(count(), 2)
+        update(sessionUpdate="tool_call", toolCallId="kill", name="manage_task", status="in_progress")
+        self.assertEqual(count(), 0)
+        update(sessionUpdate="tool_call_update", toolCallId="kill", status="completed")
+        self.assertEqual(count(), 2)
+        update(sessionUpdate="tool_call_update", toolCallId="second", status="failed", rawOutput={"exit_code": -1})
+        self.assertEqual(count(), 1)
+        update(sessionUpdate="tool_call_update", toolCallId="first", status="completed", rawOutput={"exit_code": 0})
+        self.assertEqual(count(), 0)
+        self.assertTrue(self.sessions.read(thread)["running"])
+        connection.future.set_result({"stopReason": "end_turn"})
+        self.assertFalse(self.sessions.read(thread)["running"])
+
+    def test_background_task_receipt_is_not_a_command_exit(self):
+        thread = self.create()
+        connection = self.start(thread)
+        self.update(thread, sessionUpdate="tool_call_update", toolCallId="command", name="run_command",
+                    status="completed", rawOutput={"output": "Tool is running as a background task with task id: session/task-1"})
+        self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Waiting."})
+        command = self.tools(thread)["command"]
+        self.assertEqual((command["status"], command["backgroundTaskId"]), ("inProgress", "session/task-1"))
+        self.assertEqual(self.sessions.watchdog.snapshot(thread)["background_commands"], 1)
+        self.update(thread, sessionUpdate="tool_call_update", toolCallId="command", status="completed",
+                    rawOutput={"output": "Command exited with code 0.", "exit_code": 0})
+        self.assertEqual(self.sessions.watchdog.snapshot(thread)["background_commands"], 0)
+        connection.future.set_result({"stopReason": "end_turn"})
+
     def test_live_completed_without_results_is_unknown_for_both_native_outcomes(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/antigravity_tool_history.json').read_text())
         self.assertIn('violet-731', fixture['native_tool_responses'][0])

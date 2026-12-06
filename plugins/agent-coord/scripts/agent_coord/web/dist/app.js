@@ -3591,18 +3591,20 @@ const WorkingSet = (() => {
     function row(t, data, depth = 0, { detail = false, rails = [] } = {}) {
       const agent = depth > 0;
       const time = now(), request = requestOf(t), place = placementOf(t, data.byId, time, data.workingRoots, false);
-      const unread = !!(t.unread_result || request === "needs-you" && t.unread);
+      const active = running(t), familyWorking = !agent && !active && place === "working";
+      const working = active || familyWorking;
+      const unread = !working && !!(t.unread_result || request === "needs-you" && t.unread);
       const stalled = !request && t.status === "stalled";
-      const label = request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
+      const label = active ? interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working" : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
       const children = data.agents.get(t.thread_id) || [], isOpen = children.length > 0 && expanded.has(t.thread_id);
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !!request && (interrupts(request) || unread) || stalled);
+      li.classList.toggle("tl-request", !working && (!!request && (interrupts(request) || unread) || stalled));
       li.classList.toggle("tl-reply", unread && !request);
-      li.classList.toggle("tl-working", running(t) || !agent && place === "working");
+      li.classList.toggle("tl-working", working);
       li.classList.toggle("tl-agent", agent);
       li.classList.toggle("tl-failed", request === "failed");
       li.classList.toggle("tl-detail", detail);
@@ -3638,7 +3640,7 @@ const WorkingSet = (() => {
       if (children.length) {
         const descendants = [...children];
         for (let i = 0; i < descendants.length; i++) descendants.push(...data.agents.get(descendants[i].thread_id) || []);
-        const working = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
+        const working2 = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
         const failed = descendants.filter((c) => requestOf(c) === "failed").length;
         const toggle = button("", "tl-agents", () => {
           isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id);
@@ -3648,7 +3650,7 @@ const WorkingSet = (() => {
         toggle.dataset.action = "agents";
         toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
-        if (working) toggle.append(" · " + working + " working");
+        if (working2) toggle.append(" · " + working2 + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
         if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
@@ -16556,7 +16558,7 @@ function threadCard(thread, compact = false, inAttention = false) {
   const { key: status, label: statusLabel } = threadGrouping.status(thread);
   const button = node("button", null, "session" + (compact ? " compact" : "") + (status === "running" ? " active-thread" : "") + (needsInput ? " needs-attention" : "") + (state.selected === thread.thread_id ? " selected" : ""));
   if (!compact && !inAttention) button.className += " card-age-" + threadGrouping.cardAge(thread);
-  const hasResponse = Boolean(thread.turn_completion && thread.turn_completion.status !== "interrupted");
+  const hasResponse = status !== "running" && Boolean(thread.turn_completion && thread.turn_completion.status !== "interrupted");
   if (hasResponse) {
     button.className += thread.unread_result ? " response-unread" : " response-read";
     button.setAttribute("aria-description", thread.unread_result ? "Unread response" : "Read response");
@@ -17109,7 +17111,7 @@ function agentThreadChildren(parent, tree, compact) {
   };
   const working = children.filter((thread) => threadGrouping.status(thread).key === "running").length;
   const needsInput = children.filter((child) => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
-  const unread = children.filter((thread) => thread.unread_result).length;
+  const unread = children.filter((thread) => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
   const summary = node("summary", null, "agent-children-toggle");
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
@@ -17123,12 +17125,12 @@ function agentThreadChildren(parent, tree, compact) {
   for (const child of children) {
     const item = node("li"), needs = tree.requiresInput(child);
     const raw = threadGrouping.status(child), status = raw.key === "waiting" && !needs ? { key: "idle", label: threadGrouping.phaseLabel(child) } : raw;
-    const button = node("button", null, "agent-row" + (status.key === "running" ? " working" : "") + (needs ? " needs-attention" : "") + (child.unread_result ? " response-unread" : ""));
+    const button = node("button", null, "agent-row" + (status.key === "running" ? " working" : "") + (needs ? " needs-attention" : "") + (status.key !== "running" && child.unread_result ? " response-unread" : ""));
     button.type = "button";
     button.dataset.thread = child.thread_id;
     button.setAttribute("aria-current", state.selected === child.thread_id ? "true" : "false");
     button.title = child.checkpoint?.summary || child.title;
-    if (child.turn_completion && child.turn_completion.status !== "interrupted") {
+    if (status.key !== "running" && child.turn_completion && child.turn_completion.status !== "interrupted") {
       button.setAttribute("aria-description", child.unread_result ? "Unread response" : "Read response");
     }
     button.append(node("span", child.title, "agent-row-title"));
@@ -18042,7 +18044,9 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   const timerKey = (work.browser_session ? currentId : work.turn_id) || null, shown = state.turnElapsedShown;
   if (timerKey && shown?.key === timerKey && seconds < shown.seconds && shown.seconds - seconds <= TURN_ELAPSED_SKEW_SECONDS) seconds = shown.seconds;
   state.turnElapsedShown = { key: timerKey, seconds };
-  element.textContent = "Working · " + elapsedDuration(seconds);
+  const health = work.turn_health;
+  const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
+  element.textContent = (background ? "Waiting for background command" : "Working") + " · " + elapsedDuration(seconds);
   const excluded = Math.floor(waited);
   element.title = !work.browser_session ? "Time since the current turn started, including time waiting for input" : "Active working time in the current turn, excluding time waiting for your input" + (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
 }
@@ -19261,6 +19265,7 @@ function applyEvent(event) {
     turn = { id: params.turnId, items: [], status: "inProgress", startedAt: params.turnStartedAt };
     turns.push(turn);
   }
+  if (Number.isInteger(params.backgroundCommandCount)) turn.backgroundCommandCount = params.backgroundCommandCount;
   if (turn.startedAt == null && params.turnStartedAt != null) turn.startedAt = params.turnStartedAt;
   if (params.item) {
     const index = turn.items.findIndex((i) => i.id === params.item.id);

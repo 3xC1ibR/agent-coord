@@ -166,13 +166,14 @@ test("collapse persists with count-free disclosure and styled unread child rows"
   let details = withClass(c.$("sessions"), "agent-children")[0];
   assert.equal(details.open, true);
   assert.equal(withClass(details, "agent-counts").length, 0);
-  assert.equal(withClass(details, "agent-children-toggle")[0].attrs["aria-label"], "Agents created by parent · 1 agent · 1 working · 1 unread");
-  assert.match(c.rows()[0].className, /response-unread/);
+  assert.equal(withClass(details, "agent-children-toggle")[0].attrs["aria-label"], "Agents created by parent · 1 agent · 1 working");
+  assert.doesNotMatch(c.rows()[0].className, /response-unread/);
   assert.ok(walk(details).every(n => !/\d+ agents?|unread|read response/i.test(n.textContent || "")));
   details.open = false; details.ontoggle();
   c.state.sessions[1].status = "idle"; c.renderList();
   details = withClass(c.$("sessions"), "agent-children")[0];
   assert.equal(details.open, false);
+  assert.match(c.rows()[0].className, /response-unread/);
   assert.equal(withClass(details, "agent-counts").length, 0);
   c.state.sessions[1].unread_result = false; c.renderList();
   assert.doesNotMatch(c.rows()[0].className, /response-unread/);

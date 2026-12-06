@@ -69,7 +69,7 @@
     "activity.js": "8868cd2c4ceb3b59c2b176def0512fe01c66f5c71a79bf5ada752b1f4beed114",
     "agent-messages.js": "efb435608fbbcdd41e3cc3c9957a59dc1ae2004cf41b82657a5ece6688af1b20",
     "agent-tree.js": "9abd1d051a283acf9f32083166fe29c1f1efa175ff17b09921374733a12fd010",
-    "app.js": "c2a6a604b28e3e25d68274a132b5735e0bf5a7ba44bf5574db860431d604ec88",
+    "app.js": "558cb9963bc8a68fd9b14dd59b0542e4240e0f43a2ef148febb37f19a3b1d44b",
     "asks.js": "a8e75bfa91ea4b7a37cd7981a0c5b240a15a4d23c6d1dbf21e51cf8be144ead1",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "4e7156c67f6ba172f0c46a9e02c514acb31963b3e635cfc20a754049836d17a4",
@@ -115,7 +115,7 @@
     "transient-notice.js": "4c31b2b03b48ae694957bada7944f5be9c15002da04783a59891993adfa82ee7",
     "view-drops.js": "8131b024b69ada3e376a4777a68914b94136d95b8da34f378190f2f1924b1866",
     "views.js": "7ffaecd63d03ce98eeb25b4b036bcbe0d4dad93a758e4849f8016124f96d35aa",
-    "working-set.js": "90493113e2321fae134617820aed0dc6b3827c9770e8c870b39d26796c17576f"
+    "working-set.js": "bc77f0e774d066025c61d23dbe11ad043161f1b1740723d912022bd4e3b07dc0"
   },
   "js_order": [
     "provider-usage.js",
@@ -176,8 +176,8 @@
       "sha256": "0896a4d220e0859bfcb5a62850ea9fc9d6520896765237d2d07baed6dff0ca65"
     },
     "dist/app.js": {
-      "bytes": 1081695,
-      "sha256": "992c9163025c9e07173212f914a9ceb5d7dba257326b622b5b8555f870485e6c"
+      "bytes": 1082403,
+      "sha256": "902b53ecf616d63e985bfb9569d01c84e4ebfc54181ec5d84fdcd3548c3fe761"
     }
   },
   "version": 1

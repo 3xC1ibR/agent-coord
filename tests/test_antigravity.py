@@ -837,6 +837,21 @@ class AntigravityTransportTests(unittest.TestCase):
         self.addCleanup(connection.close)
         return connection
 
+    def test_close_allows_provider_to_reap_separate_command_session(self):
+        source = '''import json, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"], start_new_session=True)
+for line in sys.stdin:
+    print(json.dumps({"id": json.loads(line)["id"], "result": {"pid": child.pid}}), flush=True)
+child.terminate()
+child.wait()
+'''
+        connection = self.connection(source)
+        child = connection.request("inspect", {})["pid"]
+        self.assertEqual(os.getsid(child), child)
+        connection.close()
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
     def test_transport_requests_and_credential_environment_isolation(self):
         source = '''import os,sys,json
 for line in sys.stdin:

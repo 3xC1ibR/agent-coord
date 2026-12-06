@@ -616,7 +616,7 @@ function threadCard(thread, compact = false, inAttention = false) {
   const {key: status, label: statusLabel} = threadGrouping.status(thread);
   const button = node("button", null, "session" + (compact ? " compact" : "") + (status === "running" ? " active-thread" : "") + (needsInput ? " needs-attention" : "") + (state.selected === thread.thread_id ? " selected" : ""));
   if (!compact && !inAttention) button.className += " card-age-" + threadGrouping.cardAge(thread);
-  const hasResponse = Boolean(thread.turn_completion && thread.turn_completion.status !== "interrupted");
+  const hasResponse = status !== "running" && Boolean(thread.turn_completion && thread.turn_completion.status !== "interrupted");
   if (hasResponse) {
     button.className += thread.unread_result ? " response-unread" : " response-read";
     button.setAttribute("aria-description", thread.unread_result ? "Unread response" : "Read response");
@@ -1082,7 +1082,7 @@ function agentThreadChildren(parent, tree, compact) {
   const working = children.filter(thread => threadGrouping.status(thread).key === "running").length;
   // As in the inbox, only what escalates (approval or stall) counts toward the parent's "needs you".
   const needsInput = children.filter(child => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
-  const unread = children.filter(thread => thread.unread_result).length;
+  const unread = children.filter(thread => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
   const summary = node("summary", null, "agent-children-toggle");
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
@@ -1097,12 +1097,12 @@ function agentThreadChildren(parent, tree, compact) {
     const item = node("li"), needs = tree.requiresInput(child);
     // A dismissed request keeps its saved reason; without a current need it reads as the agent's phase.
     const raw = threadGrouping.status(child), status = raw.key === "waiting" && !needs ? {key: "idle", label: threadGrouping.phaseLabel(child)} : raw;
-    const button = node("button", null, "agent-row" + (status.key === "running" ? " working" : "") + (needs ? " needs-attention" : "") + (child.unread_result ? " response-unread" : ""));
+    const button = node("button", null, "agent-row" + (status.key === "running" ? " working" : "") + (needs ? " needs-attention" : "") + (status.key !== "running" && child.unread_result ? " response-unread" : ""));
     button.type = "button";
     button.dataset.thread = child.thread_id;
     button.setAttribute("aria-current", state.selected === child.thread_id ? "true" : "false");
     button.title = child.checkpoint?.summary || child.title;
-    if (child.turn_completion && child.turn_completion.status !== "interrupted") {
+    if (status.key !== "running" && child.turn_completion && child.turn_completion.status !== "interrupted") {
       button.setAttribute("aria-description", child.unread_result ? "Unread response" : "Read response");
     }
     button.append(node("span", child.title, "agent-row-title"));
@@ -1962,7 +1962,9 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
   const timerKey = (work.browser_session ? currentId : work.turn_id) || null, shown = state.turnElapsedShown;
   if (timerKey && shown?.key === timerKey && seconds < shown.seconds && shown.seconds - seconds <= TURN_ELAPSED_SKEW_SECONDS) seconds = shown.seconds;
   state.turnElapsedShown = {key: timerKey, seconds};
-  element.textContent = "Working · " + elapsedDuration(seconds);
+  const health = work.turn_health;
+  const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
+  element.textContent = (background ? "Waiting for background command" : "Working") + " · " + elapsedDuration(seconds);
   const excluded = Math.floor(waited);
   element.title = !work.browser_session ? "Time since the current turn started, including time waiting for input"
     : "Active working time in the current turn, excluding time waiting for your input" +
@@ -3117,6 +3119,7 @@ function applyEvent(event) {
   const turns = state.detail.thread.turns ||= [];
   let turn = turns.find(t => t.id === params.turnId);
   if (!turn) { turn = {id: params.turnId, items: [], status: "inProgress", startedAt: params.turnStartedAt}; turns.push(turn); }
+  if (Number.isInteger(params.backgroundCommandCount)) turn.backgroundCommandCount = params.backgroundCommandCount;
   if (turn.startedAt == null && params.turnStartedAt != null) turn.startedAt = params.turnStartedAt;
   if (params.item) {
     const index = turn.items.findIndex(i => i.id === params.item.id);

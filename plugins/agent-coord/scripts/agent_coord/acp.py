@@ -15,7 +15,7 @@ import uuid
 
 from . import history_persistence
 from .history_persistence import read_history
-from .provider_transport import ProviderLaunchRejected
+from .provider_transport import Owner, ProviderLaunchRejected
 from .store import CoordinationError
 
 
@@ -837,7 +837,14 @@ class ACPConnection:
                     projection.close_channel(self.channel)
             return
         # Own only this process group, including tools spawned by the agent.
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        if self.provider == "antigravity" and os.name == "posix":
+            if self.process.returncode is None:
+                self.process._close_input_first = True
+                Owner._close_process(self.process)
+            signals = ()
+        else:
+            signals = (signal.SIGTERM, signal.SIGKILL)
+        for sig in signals:
             try:
                 if os.name == "posix":
                     os.killpg(self.process.pid, sig)

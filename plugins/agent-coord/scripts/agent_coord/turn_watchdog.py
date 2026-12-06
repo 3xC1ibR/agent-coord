@@ -57,7 +57,7 @@ class TurnWatchdog:
         return {"turn_id": turn_id, "progress": self.clock(), "probe": None,
                 "progress_at": self.store.clock(),
                 "state": "healthy", "detail": None, "tools": set(), "transcripts": None,
-                "tool_cpu": None, "classification": None, "waiting_since": None,
+                "tool_cpu": None, "classification": None, "waiting_since": None, "background_commands": 0,
                 "alert_pending": False, "next_alert_at": None, "saved_progress": None}
 
     def restore_observations(self, observations):
@@ -101,6 +101,8 @@ class TurnWatchdog:
         if method.endswith(("/requestApproval", "/requestUserInput")):
             return  # The retained request records its exact received_at timestamp.
         item = params.get("item") or {}
+        if "backgroundCommandCount" in params:
+            state["background_commands"] = params["backgroundCommandCount"]
         if item.get("type") == "userMessage":
             return  # Accepting a recovery nudge is not evidence of recovery.
         if item.get("id") and item.get("type") not in NON_TOOLS:
@@ -125,8 +127,10 @@ class TurnWatchdog:
 
     @staticmethod
     def _snapshot(state, now):
+        background = state.get("background_commands", 0) if state["waiting_since"] is None else 0
         return {"turn_id": state["turn_id"], "state": state["state"],
                 "quiet_seconds": max(0, int(now - state["progress"])),
+                "background_commands": background,
                 "detail": state["detail"], "classification": state["classification"]}
 
     def snapshot(self, tid):
@@ -217,6 +221,7 @@ class TurnWatchdog:
             if turn.get("id") != turn_id:
                 continue
             items = turn.get("items", [])
+            state["background_commands"] = turn.get("backgroundCommandCount", 0)
             state["tools"] = {i["id"] for i in items if i.get("id") and i.get("type") not in NON_TOOLS
                               and i.get("status") not in TERMINAL}
             if last_evidence is None:
@@ -343,6 +348,7 @@ class TurnWatchdog:
                 return
             active = s.active.get(tid) == turn_id
             tools = bool(state["tools"])
+            background = state.get("background_commands", 0)
         gate = self._gated(tid)
         if gate in {"stop", "closed", "closing"}:
             return
@@ -358,6 +364,10 @@ class TurnWatchdog:
         elif cpu == {}:
             classification = "stalled"
             detail = "Claude has no live tool process and no observed native transcript growth."
+        elif background:
+            classification = "long_running_tool"
+            detail = "Antigravity is waiting for a background command to finish."
+            threshold = self.tool_alert_after
         elif tools:
             classification = "unverified_tool"
             detail = "A tool may still be running; its outcome is unknown."

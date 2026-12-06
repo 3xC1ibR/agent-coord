@@ -604,6 +604,36 @@ function listSetup({data = new Map()} = {}) {
   const control = (id, action) => host.querySelectorAll("[data-thread]").find(n => n.dataset.thread === id && n.dataset.action === action);
   return {ui, host, calls, rows, control, data, render: (threads, options = {}) => ui.render(threads, host, {workspace: "/work", revision: Math.random(), ...options})};
 }
+test("working rows defer earlier unread results until execution and supervised work finish", () => {
+  const c = listSetup();
+  const root = listThread("root", {unread_result: true, attention_since: NOW - 60});
+  const worker = listThread("worker", {supervisor_thread_id: "root", unread_result: true,
+    status: "running", response_state: "working"});
+  const row = id => c.host.querySelectorAll(".tl-row").find(entry => entry.dataset.thread === id);
+  function assertWorking(id, label) {
+    const entry = row(id);
+    assert.ok(entry.classList.contains("tl-working"));
+    for (const cls of ["tl-reply", "tl-unread", "tl-request"]) assert.ok(!entry.classList.contains(cls));
+    assert.equal(entry.querySelectorAll(".tl-label")[0]?.text, label);
+    assert.equal(c.control(id, "read"), undefined);
+  }
+  for (const pinned of [false, true]) {
+    c.render([{...root, quiet: true, pinned}, worker]);
+    assert.ok(c.rows(pinned ? "pinned" : "working").includes("root"));
+    assertWorking("root", undefined);
+    assert.match(c.control("root", "agents").text, /1 working/);
+    if (!row("worker")) c.control("root", "agents").onclick();
+    assertWorking("worker", "Working");
+  }
+  c.render([{...root, status: "running", response_state: "working"}]);
+  assertWorking("root", "Working");
+  c.render([root]);
+  assert.deepEqual(c.rows("attention"), ["root"]);
+  assert.ok(row("root").classList.contains("tl-reply"));
+  assert.equal(row("root").querySelectorAll(".tl-label")[0].text, "Unread result");
+  assert.ok(c.control("root", "read"));
+  assert.deepEqual(c.calls, []);
+});
 test("list rows open, read, close and open the thread menu without opening the row", () => {
   const c = listSetup();
   c.render([listThread("reply", {unread_result: true, attention_since: NOW - 60, checkpoint: {id: 1, summary: "Done"}}),

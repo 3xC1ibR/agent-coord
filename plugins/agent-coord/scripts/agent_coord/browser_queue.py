@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .store import CoordinationError
-from .image_inputs import message_images
+from .image_inputs import compact_command, message_images
 from .thread_mentions import thread_mentions
 from .navigation import window_id
 from .thread_control import cancel_pending
@@ -69,6 +69,8 @@ class BrowserMessageQueue:
 
     def enqueue(self, thread_id, body, *, dispatch_id=None):
         message, images = message_images(body)
+        if compact_command(message):
+            raise CoordinationError("Send /compact directly when the conversation is idle.")
         if body.get("mentions"):
             message = body["message"]  # Selected ranges refer to the untrimmed composer text.
         mentions = thread_mentions(message, body, self.sessions)
@@ -171,6 +173,8 @@ class BrowserMessageQueue:
                 return
             item = items[0]
             try:
+                if compact_command(item["message"]):
+                    raise CoordinationError("Send /compact directly when the conversation is idle.")
                 sessions._await_persistence(thread_id)
                 self._open(thread_id)
                 # Re-read before delivery: another browser may have started work.

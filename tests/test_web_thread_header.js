@@ -176,6 +176,21 @@ function waitEvent(c, params) {
   c.applyEvent({method: "turn/wait/updated", params: {threadId: "one", turnId: "current", ...params}});
 }
 
+test("the active turn names its background command wait and clears it on tool completion", () => {
+  const c = waitingSetup(1800000000);
+  c.state.detail.thread.turns[0].items = [];
+  c.scheduleTimelineRender = () => {};
+  c.state.detail.work_thread.turn_health = {turn_id: "old", background_commands: 1};
+  c.renderTurnElapsed(1800000005);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 5s");
+  for (const [count, label] of [[1, "Waiting for background command"], [0, "Working"]]) {
+    c.applyEvent({method: "item/started", params: {threadId: "one", turnId: "current", backgroundCommandCount: count,
+      item: {id: "reply", type: "agentMessage", text: "Ready."}}});
+    c.renderTurnElapsed(1800000010);
+    assert.equal(c.$("turn-elapsed").textContent, label + " · 10s");
+  }
+});
+
 test("an overnight request wait is excluded from the Working timer", () => {
   const started = 1800000000, asked = started + 14, answered = asked + 24 * 3600;
   const c = waitingSetup(started);
