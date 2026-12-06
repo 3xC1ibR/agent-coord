@@ -500,6 +500,27 @@ class ProjectionTests(unittest.TestCase):
                 release.set()
             projection.result(timeout=2)
 
+    def test_boundary_restages_when_background_history_save_wins_writer_admission(self):
+        encode = self.projection._encode_checkpoint
+        staged_revisions = []
+
+        def overlap(*args, pending_plans, **kwargs):
+            result = encode(*args, pending_plans=pending_plans, **kwargs)
+            plan = next(plan for tid, _, plan in pending_plans if tid == self.identity)
+            staged_revisions.append(plan["base_revision"])
+            if len(staged_revisions) == 1:
+                self.store.transcripts.save_turns(self.identity, {"id": self.identity, "turns": []})
+            return result
+
+        completed = {"id": self.turn_id, "status": "completed", "items": []}
+        with patch.object(self.projection, "_encode_checkpoint", side_effect=overlap):
+            self.projection.project_batch([self.event(1, "turn/completed", turn=completed)])
+        self.assertEqual(staged_revisions, [staged_revisions[0], staged_revisions[0] + 1])
+        self.assertEqual(self.projection.cursor, 1)
+        turn = self.store.transcripts.read_turn_full(self.identity, self.turn_id)
+        self.assertEqual(turn["status"], "completed")
+        self.projection.freeze()
+
     def test_saved_open_rechecks_input_when_a_projection_overtakes_the_read(self):
         from agent_coord import codex_app_server
         identity = self.saved_conversation()

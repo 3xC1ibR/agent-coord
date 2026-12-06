@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from collections.abc import Iterator
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -32,6 +33,7 @@ from .history_persistence import saved_turn_status
 from .output_retention import frame_outputs
 from .provider_transport import ProviderCommandRejected, ProviderLaunchRejected, TransportError
 from .store import CoordinationError
+from .transcript_store import JournalBusy, transcript_head
 
 VERSION = 1
 SINGLE_PAYLOAD_FORMAT = 2
@@ -787,14 +789,32 @@ class CoordinatorProjection:
             if plan.get("finalized_turns"):
                 self.store.search_store.enqueue_turns(tid, plan["finalized_turns"])
 
+    @contextmanager
+    def _checkpoint_transaction(self, operation, *, inline=False):
+        # The history worker can finish a save between file staging and writer admission.
+        # Restage against its new revision before invoking any boundary callbacks.
+        for _ in range(8):
+            plans = self._prepare_dirty_history_plans()
+            try:
+                with self.store._writer.measure_request("provider.prepare_event_checkpoint"):
+                    completions, encoded = self._encode_checkpoint(inline=inline, pending_plans=plans)
+                with self.store.database_operation(operation), self.store._connection() as db:
+                    if plans:
+                        db.execute("PRAGMA synchronous=FULL")
+                    db.execute("BEGIN IMMEDIATE")
+                    if any(transcript_head(db, tid)[0] != plan["base_revision"] for tid, _, plan in plans):
+                        continue
+                    yield db, plans, completions, encoded
+                    return
+            finally:
+                for _, _, plan in plans:
+                    plan["lease"].close()
+        raise JournalBusy("Transcript revisions kept changing during provider checkpoint preparation.")
+
     def checkpoint(self, *, inline=False):
         with self.projection_lock:
-            prepared_plans = self._prepare_dirty_history_plans()
-            completions, encoded = self._encode_checkpoint(inline=inline, pending_plans=prepared_plans)
-            with self.store.database_operation("coordinator.checkpoint"), self.store._connection() as db:
-                if prepared_plans:
-                    db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
+            with self._checkpoint_transaction("coordinator.checkpoint", inline=inline) as checkpoint:
+                db, prepared_plans, completions, encoded = checkpoint
                 for plan_tid, _, plan in prepared_plans:
                     self._commit_history_plan(db, plan_tid, plan)
                 self._save(db, encoded, self.cursor)
@@ -1424,18 +1444,10 @@ class CoordinatorProjection:
                             event["sequence"],
                         )
 
-            # Flush any finalized/dirty turns to TranscriptStore outside sessions.lock before SQLite commit.
-            prepared_plans = self._prepare_dirty_history_plans()
-
-            with self.store._writer.measure_request("provider.prepare_event_checkpoint"):
-                completions, encoded = self._encode_checkpoint(pending_plans=prepared_plans)
-
             reserved_pubs: list[dict] = []
             try:
-                with self.store.database_operation("coordinator.project"), self.store._connection() as db:
-                    if prepared_plans:
-                        db.execute("PRAGMA synchronous=FULL")
-                    db.execute("BEGIN IMMEDIATE")
+                with self._checkpoint_transaction("coordinator.project") as checkpoint:
+                    db, prepared_plans, completions, encoded = checkpoint
                     with self.store.sharing_transaction(db):
                         for callback, required in writes:
                             if not required:
