@@ -127,7 +127,7 @@ class TurnWatchdog:
 
     @staticmethod
     def _snapshot(state, now):
-        background = state.get("background_commands", 0) if state["waiting_since"] is None else 0
+        background = state.get("background_commands", 0) if state.get("waiting_since") is None else 0
         return {"turn_id": state["turn_id"], "state": state["state"],
                 "quiet_seconds": max(0, int(now - state["progress"])),
                 "background_commands": background,

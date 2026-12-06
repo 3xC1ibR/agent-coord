@@ -567,6 +567,7 @@ class ACPConnection:
         self.closed = False
         self.readers = []
         projection = getattr(store, "provider_projection", None) if store is not None else None
+        self.process_owner = projection if provider is not None else None
         if projection is not None and provider is not None:
             self.channel = channel or f"{provider}:{thread_id or 'probe'}:{uuid.uuid4().hex[:8]}"
             kwargs = {"provider": provider, "thread_id": thread_id}
@@ -619,6 +620,7 @@ class ACPConnection:
         connection.readers = []
         connection._init_attached(**kwargs)
         projection = store.provider_projection
+        connection.process_owner = projection
         attach_kwargs = {"provider": provider, "thread_id": thread_id}
         if accepts_keyword(projection.attach, "stderr_callback"):
             attach_kwargs["stderr_callback"] = connection._on_stderr
@@ -825,10 +827,12 @@ class ACPConnection:
         if self.closed:
             return
         self.closed = True
-        handover = transport_handover_active(self.store)
+        # Retirement may finish after the store detached from its projection.
+        # Only the original owner has authority over a projected process.
+        projection = self.process_owner
+        handover = bool(getattr(getattr(projection, "sessions", None), "transport_handover", False))
         if not handover:
             self._fail(CoordinationError(f"{self.label} connection closed."))
-        projection = getattr(self.store, "provider_projection", None) if self.store is not None else None
         if projection is not None and self.channel is not None:
             if not handover:
                 if getattr(getattr(projection, "in_event", None), "active", False):

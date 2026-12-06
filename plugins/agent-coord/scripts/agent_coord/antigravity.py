@@ -295,7 +295,7 @@ class AntigravityConnection(ACPConnection):
     def close(self):
         projection = getattr(self.store, "provider_projection", None)
         native = getattr(self, "native_session_id", None)
-        if (projection is not None and native and not transport_handover_active(self.store)
+        if (projection is not None and projection is self.process_owner and native and not transport_handover_active(self.store)
                 and self.agent_name and self.agent_name.lower() == CLI_AGENT):
             # A retained transport can predate orderly stdin shutdown. Let agy
             # release its own command PTYs before the owner signals the host.
@@ -327,7 +327,8 @@ class AntigravityConnection(ACPConnection):
         try:
             super().close()
         finally:
-            if self.temporary is not None:
+            preserving = getattr(getattr(self.process_owner, "sessions", None), "transport_handover", False)
+            if self.temporary is not None and not preserving:
                 self.temporary.cleanup()
 
 

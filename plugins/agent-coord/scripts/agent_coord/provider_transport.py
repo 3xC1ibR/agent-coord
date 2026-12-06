@@ -754,7 +754,7 @@ class Owner:
 
     @staticmethod
     def _group_has_live_members(group):
-        result = subprocess.run(["ps", "-axo", "pgid=,stat="], check=True,
+        result = subprocess.run(["/bin/ps", "-axo", "pgid=,stat="], check=True,
                                 capture_output=True, text=True, timeout=2)
         for line in result.stdout.splitlines():
             fields = line.split()

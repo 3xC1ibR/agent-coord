@@ -12,7 +12,7 @@ import unittest
 import zipfile
 from concurrent.futures import Future
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_codex_app_server import FakeCodex, BrowserSessions, CoordinationStore, CoordinationError
 from agent_coord.antigravity import AntigravityConnection, AntigravityRPC, AUTH_PREFIX
@@ -851,6 +851,27 @@ child.wait()
         connection.close()
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
+
+    def test_delayed_session_close_after_handover_preserves_channel_and_scratch(self):
+        from types import SimpleNamespace
+        owner = Mock()
+        owner.sessions = SimpleNamespace(transport_handover=False)
+        self.store.provider_projection = owner
+        scratch = self.root / "provider-scratch"
+        scratch.mkdir()
+        connection = AntigravityConnection.attach(self.store, lambda _: None, "thread", "channel", 123,
+            provider="antigravity", scratch_dir=str(scratch), runtime={"agent_name": "Antigravity ACP Server"})
+        connection.native_session_id = "native"
+        receipt = Future()
+        with patch.object(connection, "submit", return_value=receipt) as submit:
+            connection.close()
+            submit.assert_called_once_with("session/close", {"sessionId": "native"})
+            owner.sessions.transport_handover = True
+            self.store.provider_projection = None
+            receipt.set_result({})
+        self.assertTrue(connection.closed)
+        owner.close_channel.assert_not_called()
+        self.assertTrue(scratch.is_dir())
 
     def test_transport_requests_and_credential_environment_isolation(self):
         source = '''import os,sys,json
