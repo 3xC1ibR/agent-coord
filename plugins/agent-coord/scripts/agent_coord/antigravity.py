@@ -25,6 +25,8 @@ from urllib.parse import urlparse
 from .acp import (
     ACPConnection,
     ACPReplayCollector,
+    advertised_compaction,
+    observe_command_catalog,
     accepts_keyword,
     reconcile_replayed_history,
     run_or_capture_write,
@@ -885,8 +887,19 @@ class AntigravityRPC:
         with self.lock:
             return self.prompt_locks.setdefault(thread_id, threading.RLock())
 
+    def supports_compaction(self, thread_id):
+        connection = self.connections.get(thread_id)
+        supported = advertised_compaction(connection, self.native.get(thread_id))
+        if supported is None and getattr(connection, "agent_name", None):
+            # A process retained across an upgrade may predate catalog capture.
+            if connection.agent_name.lower() == SERVER_AGENT:
+                return False
+            if connection.agent_name.lower() == CLI_AGENT and connection.agent_version == "1.5.22":
+                return True
+        return supported
+
     def request(self, method, params=None):
-        if method == "turn/start":
+        if method in {"turn/start", "thread/compact/start"}:
             # Serialize native prompt starts. Stop itself never waits here.
             with self._prompt_lock(params["threadId"]):
                 return self._request(method, params)
@@ -925,15 +938,18 @@ class AntigravityRPC:
             return {}
         if method == "turn/steer":
             return self._steer(thread_id, params)
-        if method == "turn/start":
+        if method in {"turn/start", "thread/compact/start"}:
+            compact = method == "thread/compact/start"
             if thread_id in self.turns:
                 raise CoordinationError("An Antigravity turn is already running.")
             self.update_stopping.discard(thread_id)
             options = self._options(params)
             connection = self._connection(thread_id, options)
+            if compact and not self.supports_compaction(thread_id):
+                raise ProviderCommandRejected("This Antigravity runtime did not advertise /compact.")
             prompt = []
-            initial = thread_id in self.initial_prompt.pending
-            changes = self.store.threads.observe_context(thread_id, initial=initial)
+            initial = not compact and thread_id in self.initial_prompt.pending
+            changes = None if compact else self.store.threads.observe_context(thread_id, initial=initial)
             if initial:
                 skills = self.skill_contexts.get(thread_id)
                 if skills is None:
@@ -947,8 +963,10 @@ class AntigravityRPC:
             prompt.extend(self._prompt_parts(params["input"]))
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
                 {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
+            if compact:
+                turn["trigger"] = {"kind": "contextCompaction"}
             delivery = params.get("_coordination_delivery", False)
-            notice = self.conversation_sync.begin(thread_id, turn["id"],
+            notice = None if compact else self.conversation_sync.begin(thread_id, turn["id"],
                 "\n".join(part["text"] for part in params["input"] if part["type"] == "text"),
                 allow_consent=not delivery, origin="coordination_delivery" if delivery else None)
             if notice:
@@ -959,7 +977,7 @@ class AntigravityRPC:
                 self.delivery_turns[thread_id] = {"id": turn["id"], "batch": None, "accepted": False}
             self._emit("turn/started", thread_id, turn=copy.deepcopy(turn))
             try:
-                self._submit_prompt(thread_id, turn["id"], connection, prompt, supplied=params.get('_coordination_delivery', False))
+                self._submit_prompt(thread_id, turn["id"], connection, prompt, supplied=delivery or compact)
             except Exception as exc:
                 self._finish(thread_id, "failed", str(exc),
                              termination={"origin": "runtime", "reason": "submission_error", "execution": "unknown"})
@@ -1028,6 +1046,8 @@ class AntigravityRPC:
             turn = self.turns.get(thread_id)
             if not turn or turn["id"] != params.get("expectedTurnId"):
                 raise CoordinationError(STEER_CHANGED)
+            if turn.get("trigger", {}).get("kind") == "contextCompaction":
+                raise ProviderCommandRejected("Wait for compaction to finish before steering.")
             connection = self.connections.get(thread_id)
             native_id = self.native.get(thread_id)
             if connection is None or native_id is None or connection.closed:
@@ -1133,7 +1153,10 @@ class AntigravityRPC:
                          outcome=future, termination={"origin": origin, "reason": reason, "execution": execution})
         try:
             result = future.result()
-            run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
+            with self.lock:
+                compact = self.turns.get(thread_id, {}).get("trigger", {}).get("kind") == "contextCompaction"
+            if not compact:
+                run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
             reason = result.get("stopReason", "end_turn")
             error = self._runtime_failure(thread_id)
             if error:
@@ -1167,6 +1190,17 @@ class AntigravityRPC:
             elif reason != "end_turn":
                 finish("failed", f"Antigravity stopped the prompt ({reason}). Review the response and native session before continuing.",
                        reason=reason, execution=execution)
+            elif compact:
+                with self.lock:
+                    if self.turns.get(thread_id) is not turn:
+                        return
+                    item = {"id": turn_id + "-compaction", "type": "contextCompaction"}
+                    usage = turn["trigger"].get("contextTokens")
+                    if usage is not None:
+                        item["detail"] = f"Antigravity reported {usage:,} context tokens."
+                    turn["items"].append(item)
+                self._emit("item/completed", thread_id, turnId=turn_id, item=item)
+                finish("completed", reason=reason, execution="ended")
             elif not answered:
                 finish("failed", "Antigravity ended the prompt without a response after its tools. "
                        "The connection has been reset. Send a message to continue in the same conversation; "
@@ -1286,12 +1320,13 @@ class AntigravityRPC:
                 lambda: self.delivery.failed(turn["id"], state["batch"], failure_reason),
                 required=True,
             )
-        if len(turn["items"]) > 1:
+        if len(turn["items"]) > 1 and turn.get("trigger", {}).get("kind") != "contextCompaction":
             run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
         if connection:
             connection.close()
         self._persist_session_state(thread_id)
-        self.conversation_sync.finish(thread_id, turn)
+        if turn.get("trigger", {}).get("kind") != "contextCompaction":
+            self.conversation_sync.finish(thread_id, turn)
         self._emit("turn/completed", thread_id, turn=copy.deepcopy(turn))
 
     def _message(self, thread_id, message):
@@ -1302,6 +1337,8 @@ class AntigravityRPC:
             return
         connection = self.connections.get(thread_id)
         if not connection:
+            return
+        if observe_command_catalog(connection, method, params):
             return
         if params.get("sessionId") != self.native.get(thread_id):
             if "id" in message:
@@ -1318,6 +1355,10 @@ class AntigravityRPC:
         update = params.get("update", {})
         kind = update.get("sessionUpdate")
         if kind == "usage_update":
+            with self.lock:
+                trigger = self.turns.get(thread_id, {}).get("trigger", {})
+                if trigger.get("kind") == "contextCompaction" and type(update.get("used")) is int:
+                    trigger["contextTokens"] = update["used"]
             self._context_usage(thread_id, update)
             return
         collector = self._replay_collectors.get(thread_id)

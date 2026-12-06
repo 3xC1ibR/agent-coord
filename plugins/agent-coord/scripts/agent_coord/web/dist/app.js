@@ -4963,6 +4963,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     { name: "/permissions", arguments: "[default|yolo]", description: "Show or change session permissions" },
     { name: "/yolo", arguments: "", description: "Enable full machine access without approval prompts" },
     { name: "/fork", arguments: "", description: "Fork this Codex or Claude conversation into a new thread" },
+    { name: "/compact", arguments: "[instructions]", description: "Summarize earlier conversation context" },
     { name: "/close", arguments: "", description: "Stop and close this thread, keeping its history" },
     { name: "/help", arguments: "", description: "Show available commands and usage" },
     { name: "/fast", arguments: "[on|off|status]", description: "Toggle Codex Fast mode for subsequent messages", codexOnly: true },
@@ -5107,7 +5108,10 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         arguments: skill.scope || "",
         description: skill.description || ""
       }));
-      if (query.kind === "command") return this.getCommands().filter((command) => !command.codexOnly || (this.getSession()?.client || "codex") === "codex");
+      if (query.kind === "command") {
+        const session = this.getSession() || {}, client = session.client || "codex";
+        return this.getCommands().filter((command) => (!command.codexOnly || client === "codex") && (command.name !== "/compact" || session.supports_compaction !== false)).map((command) => command.name === "/compact" && ["codex", "muse"].includes(client) ? { ...command, arguments: "" } : command);
+      }
       if (query.kind === "speed") return [
         { name: "on", arguments: "", description: "Enable this speed mode" },
         { name: "off", arguments: "", description: "Use standard speed" },
@@ -13688,6 +13692,7 @@ class SendWorkPalette {
     this.configuring = true;
     this.render();
     try {
+      if (command === "compact") throw new Error(this.locked?.kind === "new" ? "Send a message before compacting this conversation." : "Open the conversation to use /compact.");
       if (command === "new") {
         this.locked = this.choices([]).find((row) => row.kind === "new");
         this.input.value = [argument, rest].filter(Boolean).join("\n");
@@ -18089,7 +18094,7 @@ function itemText(item) {
   if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
   if (item.type === "fileChange") return (item.changes || []).map((c) => c.path + "\n" + (c.diff || "")).join("\n\n");
   if (item.type === "plan") return item.text || "";
-  if (item.type === "contextCompaction") return "Earlier context is summarized so the conversation can continue.";
+  if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
   return JSON.stringify(item, null, 2);
 }
 function messageTimestamp(item, turn) {
@@ -20658,6 +20663,13 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
   const draftId = draft?.draftId || id;
   const ticket = state.rollUp?.ticket(id);
   const images = state.attachments?.snapshot(draftId) || [];
+  if (/^\s*\/compact(?:\s|$)/i.test(text)) {
+    if (images.length) throw new Error("Remove attached images before using /compact.");
+    if (detail?.running) throw new Error("Wait for the active turn to finish, or stop it before compacting.");
+    if (draft || detail?.thread?.turns?.length === 0 && !knownThread?.turn_id)
+      throw new Error("Send a message before compacting this conversation.");
+    if (detail?.session?.supports_compaction === false) throw new Error("This provider does not offer /compact.");
+  }
   const orderedInput = mode === "send" && !dispatcher && !reviewing && !text.trimStart().startsWith("/") && state.outgoing?.pendingTransferCounts?.has(id) && ["codex", "claude"].includes(activeClient);
   const ordinaryStartingInput = mode === "send" && (orderedInput || detail?.acceptsUntargetedInput) && ["codex", "claude"].includes(activeClient) && !text.trimStart().startsWith("/");
   const browserSession = Boolean(detail?.work_thread ? detail.work_thread.browser_session : knownThread?.browser_session);
@@ -20728,7 +20740,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;
       body.requestId = DispatchUI.requestKey(sessionStorage, id, body);
     }
-    if (!reviewing && !detail?.running && mode !== "queue") state.reviewUI?.decorate(body, id);
+    if (command !== "/compact" && !reviewing && !detail?.running && mode !== "queue") state.reviewUI?.decorate(body, id);
     body.requestId ||= DispatchUI.requestKey(sessionStorage, id, body);
     echo = !text.trim().startsWith("/") && body.review == null && (dispatcher || mode !== "queue") ? state.outgoing?.add(id, {
       text,

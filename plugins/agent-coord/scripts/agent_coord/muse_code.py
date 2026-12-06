@@ -25,6 +25,7 @@ import uuid
 
 from .acp import (
     ACPConnection,
+    ACPError,
     accepts_keyword,
     reconcile_replayed_history,
     run_or_capture_write,
@@ -35,6 +36,7 @@ from .native_prompt import NativePromptState
 from .context import client_environment, coordination_bootstrap
 from .muse_setup import SCHEMA_FINGERPRINT, TESTED_VERSION, host_config, resolve_runtime
 from .muse_usage import MuseUsage
+from .provider_transport import ProviderCommandRejected
 from .store import CoordinationError
 from .permission_modes import legacy_mode
 
@@ -983,6 +985,9 @@ class MuseRPC:
             finally:
                 probe.close()
 
+    def supports_compaction(self, thread_id):
+        return getattr(self.connections.get(thread_id), "supports_compaction", None)
+
     def request(self, method, params=None):
         if self.closed:
             raise CoordinationError("Muse connection is closed. Restart Ribbon Field.")
@@ -1025,6 +1030,25 @@ class MuseRPC:
                 turn["items"].append(user)
                 self._emit("item/completed", thread_id, turnId=turn["id"], item=copy.deepcopy(user))
                 return {"turnId": turn["id"]}
+        if method == "thread/compact/start":
+            if thread_id in self.turns:
+                raise ProviderCommandRejected("Wait for the active turn to finish, or stop it before compacting.")
+            connection = self._connection(thread_id, self._options(params))
+            identity = command_id()
+            try:
+                result = connection.request("session/compact", {"commandId": identity, "sessionId": self.native[thread_id]})
+            except ACPError as error:
+                if error.code == -32601 or "compaction_unavailable" in str(error):
+                    connection.supports_compaction = False
+                    raise ProviderCommandRejected("This Muse host does not offer /compact.") from error
+                if error.code == -32030:
+                    raise ProviderCommandRejected(str(error)) from error
+                raise
+            if result.get("commandId") != identity or result.get("status") not in {"accepted", "noop"}:
+                raise CoordinationError("Muse did not confirm the compaction request. Check the conversation before retrying.")
+            # MSP attaches the terminal item (including no-op) to the existing
+            # native turn. No new prompt or artificial turn is created.
+            return result
         if method == "turn/start":
             if thread_id in self.turns:
                 raise CoordinationError("A Muse turn is already running.")
@@ -1292,6 +1316,13 @@ class MuseRPC:
                     "phase": {"finalAnswer": "final_answer"}.get(phase, phase)}
         if kind == "reasoning":
             return {**item, "type": kind, "summary": native.get("summary") or [native.get("text", "")]}
+        if kind == "compaction":
+            detail = {"noop": "No history needed compaction.", "failed": "Muse could not compact this context.",
+                      "cancelled": "Compaction was cancelled.", "compacted": "Muse compacted the conversation."
+                      }.get(native.get("outcome"), "Compaction in progress.")
+            if native.get("reason"):
+                detail += " " + native["reason"].replace("_", " ")
+            return {**item, "type": "contextCompaction", "detail": detail}
         if kind == "workflow":
             lines = [native.get("message") or native.get("fallbackText") or "Workflow"]
             for child in native.get("children", []):
@@ -1361,6 +1392,22 @@ class MuseRPC:
             identity = params.get("turnId")
             if isinstance(identity, str) and identity and thread_id in self.ready:
                 self._start_turn(thread_id, {"id": identity, "status": "inProgress", "items": []})
+            return
+        if method in {"item/started", "item/updated", "item/completed"} and params.get("item", {}).get("kind") == "compaction":
+            native = params["item"]
+            owner = native.get("turnId")
+            if owner and native.get("itemId") and thread_id in self.ready:
+                item = self._item(native)
+                with self.lock:
+                    for turn in (self.completed.get(thread_id), self.turns.get(thread_id)):
+                        if turn and turn["id"] == owner:
+                            existing = next((entry for entry in turn["items"] if entry["id"] == item["id"]), None)
+                            if existing is None:
+                                turn["items"].append(item)
+                            else:
+                                existing.update(item)
+                self._emit("item/completed" if method == "item/completed" else "item/started",
+                           thread_id, turnId=owner, item=item)
             return
         if method in {"item/started", "item/updated", "item/completed", "item/delta"}:
             if thread_id in self.ready:

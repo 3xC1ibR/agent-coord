@@ -51,7 +51,7 @@ from .kimi import KimiRPC
 from .muse_code import MuseRPC
 from .attention import AttentionClassifier
 from .thread_mentions import thread_mentions, provider_message
-from .image_inputs import message_images
+from .image_inputs import compact_command, message_images
 from .navigation import NavigationStore, window_id
 from .organization import OrganizationStore, app_agent_creators, describe_creators
 from . import notification_policy
@@ -606,7 +606,10 @@ class BrowserSessions:
             record.update(selection(record["permission_mode"], cached))
         elif record["client"] == "claude":
             record.update(selection(record["permission_mode"], CLAUDE_MODES))
-        state = getattr(self._provider(record["client"]), "permission_state", None)
+        provider = self._provider(record["client"])
+        if hasattr(provider, "supports_compaction"):
+            record["supports_compaction"] = provider.supports_compaction(thread_id)
+        state = getattr(provider, "permission_state", None)
         record["permission_mode_effective"] = (self.permission_effective.get(thread_id) if record["client"] == "codex"
                                                else state(thread_id) if state else None)
         return record
@@ -3227,6 +3230,45 @@ class BrowserSessions:
         self._publish("browser/changed", {"threadId": thread_id})
         return self._record(thread_id)
 
+    def _compact(self, thread_id, command, record, source_window):
+        client = record["client"]
+        if client in {"codex", "muse"} and command != "/compact":
+            raise BrowserNotSubmittedError(f"{client.capitalize()} accepts /compact without instructions.")
+        # Native compaction is a command. Keep dispatch context, mentions and
+        # pending peer messages for the next ordinary input.
+        with self.lock:
+            if thread_id in self.active:
+                raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
+        if not self.store.threads.get(thread_id, history=False).get("turn_id"):
+            if not self.read(thread_id)["thread"].get("turns"):
+                raise BrowserNotSubmittedError("Send a message before compacting this conversation.")
+        params = {"threadId": thread_id}
+        if client != "codex":
+            params.update(cwd=record["cwd"], model=record["model"], effort=record["effort"],
+                          input=[{"type": "text", "text": command}], **self._permission_options(record, turn=True))
+        with self.lock:
+            if thread_id in self.active:
+                raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
+            if client == "codex":
+                self.active[thread_id] = None
+            self.starting_notification_context[thread_id] = {"origin": "user", "owner_thread_id": thread_id}
+        try:
+            with self.navigation.sending(thread_id, source_window):
+                self._rpc(thread_id).request("thread/compact/start", params)
+        except Exception as error:
+            with self.lock:
+                if self.active.get(thread_id) is None:
+                    self.active.pop(thread_id, None)
+            if isinstance(error, ProviderCommandRejected):
+                raise BrowserNotSubmittedError(str(error)) from error
+            raise
+        finally:
+            with self.lock:
+                self.starting_notification_context.pop(thread_id, None)
+        # Codex acknowledges with {}. Its asynchronous turn/started and
+        # turn/completed notifications own the native identity and timeline.
+        return {"command": {"name": "/compact", "message": "Compaction requested."}, "session": record}
+
     def _command(self, thread_id: str, message: str, *, reconciled_session: dict | None = None) -> dict | None:
         parts = message.split()
         command = parts[0].lower()
@@ -3246,6 +3288,9 @@ class BrowserSessions:
                      "yolo selects the provider's legacy broad-access mode; native confirmations, rules and questions may still apply. "
                      "In the UI, /fork opens a new thread from an idle Codex or Claude conversation; "
                      "/close stops and closes the current thread, keeping its history.")
+            if (reconciled_session or self._record(thread_id)).get("supports_compaction") is not False:
+                usage = "/compact" if client in {"codex", "muse"} else "/compact [instructions]"
+                reply += f" Use {usage} to summarize earlier conversation context."
             if client == "codex":
                 reply += " Speed: /fast [on|off|status], /ultrafast [on|off|status] (alias /utrafast). Without arguments, toggle the mode."
         elif command in {"/fast", "/ultrafast", "/utrafast"}:
@@ -4017,6 +4062,13 @@ class BrowserSessions:
 
     def _submit(self, thread_id: str, body: dict, *, queued=False, on_complete_db=None) -> dict:
         message = body.get("message", "")
+        if compact_command(message):
+            if body.get("images"):
+                raise BrowserNotSubmittedError("Remove attached images before using /compact.")
+            if queued or body.get("expectedTurnId"):
+                raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
+            if body.get("review") is not None:
+                raise BrowserNotSubmittedError("Send /compact directly without a review.")
         if body.get("review") is not None:
             if queued:
                 raise CoordinationError("Send a reviewed request from an idle conversation; it cannot be queued.")
@@ -4104,7 +4156,8 @@ class BrowserSessions:
         message, images = message_images(body)
         if literal or preserve_text or body.get("mentions"):
             message = body["message"]  # Selected ranges refer to the untrimmed composer text.
-        mentions = thread_mentions(message, body, self)
+        compact = compact_command(message) if not literal else None
+        mentions = [] if compact else thread_mentions(message, body, self)
         source_window = window_id(body.get("windowId"))
         expected_turn = body.get("expectedTurnId")
         if "expectedTurnId" in body:
@@ -4182,6 +4235,12 @@ class BrowserSessions:
                     raise BrowserBusyError("Inbox wake paused or the conversation is no longer idle.")
             elif thread_attention == "archived":
                 raise CoordinationError("Reopen this thread before sending a message.")
+            if compact:
+                with self.lock:
+                    if thread_id in self.active or expected_turn:
+                        raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
+                if has_active_review:
+                    raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
             if not automatic and not recovery and has_active_review and self.reviews.cancel(thread_id, reason="New input superseded this review.", state="superseded"):
                 expected_turn = None
             loaded = thread_id in self.loaded
@@ -4210,6 +4269,8 @@ class BrowserSessions:
                 # Work queued before a subsequent Close is retained; reopen if
                 # it is now eligible to run. A stopped/uncertain wake cannot get here.
                 self.store.threads.update(thread_id, attention="now")
+            if compact:
+                return self._compact(thread_id, compact, record, source_window)
             command = (
                 self._command(thread_id, message, reconciled_session=record)
                 if message and not images and not literal and message.lstrip().startswith("/")

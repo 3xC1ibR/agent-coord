@@ -14,6 +14,14 @@ MAX_MESSAGE_BODY_BYTES = MAX_IMAGES * (MAX_ENCODED_IMAGE_BYTES + 2048) + 1024 * 
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 
 
+def compact_command(message):
+    """Return the normalized native command, including optional focus instructions."""
+    parts = message.split(maxsplit=1) if isinstance(message, str) else []
+    if parts and parts[0].lower() == "/compact":
+        return " ".join(["/compact", *parts[1:]]).rstrip()
+    return None
+
+
 def message_images(body: dict) -> tuple[str, list[dict]]:
     message = body.get("message", "")
     if not isinstance(message, str) or len(message) > 100000:
@@ -22,6 +30,8 @@ def message_images(body: dict) -> tuple[str, list[dict]]:
     images = body.get("images", [])
     if not isinstance(images, list) or len(images) > MAX_IMAGES:
         raise CoordinationError(f"Attach at most {MAX_IMAGES} images per message.")
+    if images and compact_command(message):
+        raise CoordinationError("Remove attached images before using /compact.")
     validated = []
     for image in images:
         if not isinstance(image, dict):

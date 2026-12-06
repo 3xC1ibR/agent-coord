@@ -2015,7 +2015,7 @@ function itemText(item) {
   if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
   if (item.type === "fileChange") return (item.changes || []).map(c => c.path + "\n" + (c.diff || "")).join("\n\n");
   if (item.type === "plan") return item.text || "";
-  if (item.type === "contextCompaction") return "Earlier context is summarized so the conversation can continue.";
+  if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
   return JSON.stringify(item, null, 2);
 }
 function messageTimestamp(item, turn) {
@@ -4362,6 +4362,13 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
   const draftId = draft?.draftId || id;
   const ticket = state.rollUp?.ticket(id);
   const images = state.attachments?.snapshot(draftId) || [];
+  if (/^\s*\/compact(?:\s|$)/i.test(text)) {
+    if (images.length) throw new Error("Remove attached images before using /compact.");
+    if (detail?.running) throw new Error("Wait for the active turn to finish, or stop it before compacting.");
+    if (draft || (detail?.thread?.turns?.length === 0 && !knownThread?.turn_id))
+      throw new Error("Send a message before compacting this conversation.");
+    if (detail?.session?.supports_compaction === false) throw new Error("This provider does not offer /compact.");
+  }
   const orderedInput = mode === "send" && !dispatcher && !reviewing && !text.trimStart().startsWith("/") &&
     state.outgoing?.pendingTransferCounts?.has(id) && ["codex", "claude"].includes(activeClient);
   const ordinaryStartingInput = mode === "send" && (orderedInput || detail?.acceptsUntargetedInput) &&
@@ -4426,7 +4433,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;
       body.requestId = DispatchUI.requestKey(sessionStorage, id, body);
     }
-    if (!reviewing && !detail?.running && mode !== "queue") state.reviewUI?.decorate(body, id);
+    if (command !== "/compact" && !reviewing && !detail?.running && mode !== "queue") state.reviewUI?.decorate(body, id);
     body.requestId ||= DispatchUI.requestKey(sessionStorage, id, body);
     // Queued, reviewed, and command input have their own displays.
     echo = !text.trim().startsWith("/") && body.review == null && (dispatcher || mode !== "queue")

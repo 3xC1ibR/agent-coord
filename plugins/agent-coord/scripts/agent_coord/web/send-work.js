@@ -226,6 +226,8 @@ class SendWorkPalette {
     this.cancelSuggestions(); this.error.hidden = true;
     this.configuring = true; this.render();
     try {
+      if (command === "compact") throw new Error(this.locked?.kind === "new" ?
+        "Send a message before compacting this conversation." : "Open the conversation to use /compact.");
       if (command === "new") {
         this.locked = this.choices([]).find(row => row.kind === "new");
         this.input.value = [argument, rest].filter(Boolean).join("\n");

@@ -7,6 +7,7 @@
     {name: "/permissions", arguments: "[default|yolo]", description: "Show or change session permissions"},
     {name: "/yolo", arguments: "", description: "Enable full machine access without approval prompts"},
     {name: "/fork", arguments: "", description: "Fork this Codex or Claude conversation into a new thread"},
+    {name: "/compact", arguments: "[instructions]", description: "Summarize earlier conversation context"},
     {name: "/close", arguments: "", description: "Stop and close this thread, keeping its history"},
     {name: "/help", arguments: "", description: "Show available commands and usage"},
     {name: "/fast", arguments: "[on|off|status]", description: "Toggle Codex Fast mode for subsequent messages", codexOnly: true},
@@ -114,7 +115,13 @@
     suggestions(query) {
       if (query.kind === "skill") return this.skills().map(skill => ({name: "$" + skill.name,
         arguments: skill.scope || "", description: skill.description || ""}));
-      if (query.kind === "command") return this.getCommands().filter(command => !command.codexOnly || (this.getSession()?.client || "codex") === "codex");
+      if (query.kind === "command") {
+        const session = this.getSession() || {}, client = session.client || "codex";
+        return this.getCommands().filter(command => (!command.codexOnly || client === "codex") &&
+          (command.name !== "/compact" || session.supports_compaction !== false))
+          .map(command => command.name === "/compact" && ["codex", "muse"].includes(client) ?
+            {...command, arguments: ""} : command);
+      }
       if (query.kind === "speed") return [
         {name: "on", arguments: "", description: "Enable this speed mode"},
         {name: "off", arguments: "", description: "Use standard speed"},

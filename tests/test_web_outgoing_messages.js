@@ -419,9 +419,22 @@ test("acceptance for an evicted pending send still resolves a lost HTTP response
 test("queued and command input keep their own displays", async () => {
   for (const [mode, text] of [["queue", "Later"], ["steer", "/compact"]]) {
     const c = composer({running: mode === "queue"});
+    c.state.detail.thread.turns.push({id: "previous", status: "completed", items: []});
     c.$("message").value = text;
     c.api = async () => ({queued: true, command: mode === "steer" ? {message: "Compacted"} : null});
     await c.sendMessage(mode);
     assert.equal(c.$("timeline").children.length, 0, mode);
+  }
+});
+
+test("compaction guards preserve the draft and send no request", async () => {
+  for (const [running, images, error] of [[true, [], /active turn/], [false, [], /Send a message/],
+    [false, [{name: "image"}], /Remove attached images/]]) {
+    const c = composer({running});
+    c.$("message").value = "/compact";
+    c.state.attachments = {snapshot: () => images};
+    c.api = () => assert.fail("Unexpected submission");
+    await assert.rejects(c.sendMessage("send"), error);
+    assert.equal(c.$("message").value, "/compact");
   }
 });

@@ -19,6 +19,24 @@ from .provider_transport import ProviderLaunchRejected
 from .store import CoordinationError
 
 
+def observe_command_catalog(connection, method, params):
+    # Some agents publish the catalog before session/new has returned its ID.
+    update = params.get("update", {})
+    if method != "session/update" or update.get("sessionUpdate") != "available_commands_update":
+        return False
+    connection.command_catalog = (params.get("sessionId"), {
+        entry["name"] for entry in update.get("availableCommands", [])
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)})
+    return True
+
+
+def advertised_compaction(connection, native_id):
+    catalog = getattr(connection, "command_catalog", None)
+    if catalog is not None and catalog[0] == native_id:
+        return "compact" in catalog[1]
+    return None
+
+
 class ACPError(CoordinationError):
     def __init__(self, message, code=None):
         super().__init__(message)

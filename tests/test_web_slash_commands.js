@@ -48,7 +48,7 @@ function setup({loadModels = async () => [], loadSkills = async () => [], onRepl
 test("slash opens supported commands with descriptions and filters case-insensitively", () => {
   const f = setup(); f.type("/");
   assert.equal(f.menu.hidden, false);
-  assert.deepEqual(f.names(), ["/cd", "/model", "/effort", "/permissions", "/yolo", "/fork", "/close", "/help", "/fast", "/ultrafast"]);
+  assert.deepEqual(f.names(), ["/cd", "/model", "/effort", "/permissions", "/yolo", "/fork", "/compact", "/close", "/help", "/fast", "/ultrafast"]);
   assert.equal(f.input.attributes["aria-expanded"], "true");
   assert.equal(f.menu.children[0].attributes["aria-selected"], "true");
   assert.match(f.menu.children[0].children[2].textContent, /directory/);
@@ -426,7 +426,7 @@ test("Escape dismisses suggestions even while the catalog is loading", async () 
 test("arrows wrap, filtering resets selection, Enter and Tab insert without submitting", () => {
   const f = setup(); f.type("/");
   assert.equal(f.key("ArrowUp").defaultPrevented, true);
-  assert.equal(f.input.attributes["aria-activedescendant"], "slash-commands-9");
+  assert.equal(f.input.attributes["aria-activedescendant"], f.complete.options.at(-1).id);
   f.key("ArrowDown"); f.key("ArrowDown");
   assert.equal(f.menu.children[1].attributes["aria-selected"], "true");
   assert.equal(f.menu.children[1].scrolled, true);

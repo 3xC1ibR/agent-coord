@@ -19,6 +19,8 @@ import uuid
 from .acp import (
     ACPConnection,
     ACPReplayCollector,
+    advertised_compaction,
+    observe_command_catalog,
     accepts_keyword,
     reconcile_replayed_history,
     run_or_capture_write,
@@ -29,6 +31,7 @@ from .context import client_environment, coordination_bootstrap
 from .kimi_setup import ensure_hooks, resolve_runtime
 from .kimi_usage import backfill_usage
 from .kimi_status import PromptJournal
+from .provider_transport import ProviderCommandRejected
 from .store import CoordinationError
 from .permission_modes import acp_modes, acp_current_mode, legacy_mode, validate_mode
 
@@ -65,6 +68,7 @@ class KimiConnection(ACPConnection):
                 or not result.get("agentCapabilities", {}).get("loadSession")):
             raise CoordinationError("Unsupported Kimi ACP runtime. Install the current Kimi Code CLI (@moonshot-ai/kimi-code), then try again.")
         self.capabilities = result["agentCapabilities"]
+        self.agent_version = result["agentInfo"].get("version")
         return result
 
 
@@ -131,6 +135,7 @@ class KimiRPC:
                 **options,
                 "_settings": list(self.settings.get(thread_id, (None, None))),
                 "_capabilities": self.capabilities.get(thread_id) or {},
+                "_supports_compaction": self.supports_compaction(thread_id),
                 "_effective_permission": self.effective_permissions.get(thread_id),
             }
             approvals_payload = {
@@ -213,6 +218,7 @@ class KimiRPC:
         saved_options = json.loads(row["options_json"]) if row["options_json"] else {"cwd": cwd, "permission_mode": "default", "yolo": False}
         saved_settings = tuple(saved_options.pop("_settings", [saved_options.get("model"), saved_options.get("effort")]))
         saved_capabilities = saved_options.pop("_capabilities", {"loadSession": True})
+        saved_compaction = saved_options.pop("_supports_compaction", None)
         effective_permission = saved_options.pop("_effective_permission", saved_options.get("permission_mode", "default"))
         active_turn_id = row["turn_id"]
         active_request_id = row["request_id"]
@@ -229,6 +235,7 @@ class KimiRPC:
             provider="kimi",
             returncode=returncode,
         )
+        connection.retained_compaction = saved_compaction
         with self.lock:
             self.generations[thread_id] = generation
             self.connections[thread_id] = connection
@@ -542,6 +549,14 @@ class KimiRPC:
                             pass
                 probe.close()
 
+    def supports_compaction(self, thread_id):
+        connection = self.connections.get(thread_id)
+        supported = advertised_compaction(connection, self.native.get(thread_id))
+        if supported is None and getattr(connection, "agent_version", None) == "2.2.0":
+            # This version dispatches compact through its ACP builtin table.
+            return True
+        return supported if supported is not None else getattr(connection, "retained_compaction", None)
+
     def request(self, method, params=None):
         if self.closed:
             raise CoordinationError("Kimi connection is closed. Restart Ribbon Field.")
@@ -563,14 +578,22 @@ class KimiRPC:
             return {}
         if method == "turn/steer":
             raise CoordinationError("Kimi does not support steering here. Queue the message or stop the turn first.")
-        if method == "turn/start":
+        if method in {"turn/start", "thread/compact/start"}:
+            compact = method == "thread/compact/start"
             if thread_id in self.turns:
                 raise CoordinationError("A Kimi turn is already running.")
             self.update_stopping.discard(thread_id)
             connection = self._connection(thread_id, self._options(params))
+            if compact and hasattr(connection, "retained_compaction") and self.supports_compaction(thread_id) is None:
+                # The previous coordinator did not preserve the ACP command catalog.
+                # Reopen this idle native session to establish its capabilities.
+                self._shutdown(thread_id)
+                connection = self._connection(thread_id, self._options(params))
+            if compact and not self.supports_compaction(thread_id):
+                raise ProviderCommandRejected("This Kimi runtime did not advertise /compact.")
             prompt = []
-            initial = thread_id in self.initial_prompt.pending
-            changes = self.store.threads.observe_context(thread_id, initial=initial)
+            initial = not compact and thread_id in self.initial_prompt.pending
+            changes = None if compact else self.store.threads.observe_context(thread_id, initial=initial)
             if initial:
                 prompt.append({"type": "text", "text": coordination_bootstrap(self.store, thread_id)})
             elif changes:
@@ -585,6 +608,8 @@ class KimiRPC:
                     prompt.append({"type": "image", "mimeType": header[5:].split(";")[0], "data": data})
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
                 {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
+            if compact:
+                turn["trigger"] = {"kind": "contextCompaction"}
             request_id = str(uuid.uuid4())
             with self.lock:
                 self.turns[thread_id] = turn
@@ -644,7 +669,11 @@ class KimiRPC:
 
         try:
             reason = future.result().get("stopReason", "end_turn")
-            run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
+            with self.lock:
+                turn = self.turns.get(thread_id, {})
+                compact = turn.get("trigger", {}).get("kind") == "contextCompaction"
+            if not compact:
+                run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
             error = journal.failure() if journal else None
             if error:
                 finish("failed", error)
@@ -654,6 +683,19 @@ class KimiRPC:
                 finish("interrupted")
             elif reason != "end_turn":
                 finish("failed", f"Kimi stopped the prompt ({reason}). Check the response and Kimi Code CLI logs before retrying.")
+            elif compact:
+                with self.lock:
+                    if self.turns.get(thread_id) is not turn:
+                        return
+                    detail = "\n".join(item["text"] for item in turn["items"] if item.get("type") == "agentMessage")
+                    item = {"id": turn_id + "-compaction", "type": "contextCompaction",
+                            "detail": detail or "Kimi accepted the compaction request."}
+                    turn["items"].append(item)
+                self._emit("item/completed", thread_id, turnId=turn_id, item=item)
+                if detail.startswith(("/compact failed:", "Unknown ACP command:")):
+                    finish("failed", detail)
+                else:
+                    finish("completed")
             elif not any((item.get("type") == "agentMessage" and item.get("text", "").strip())
                          or item.get("type") == "mcpToolCall"
                          for item in self.turns.get(thread_id, {}).get("items", [])):
@@ -687,7 +729,7 @@ class KimiRPC:
             # changes a successful turn into an interrupted, incomplete one.
             self.completed[thread_id] = copy.deepcopy(turn)
             self.requests = {key: value for key, value in self.requests.items() if value["thread"] != thread_id}
-        if len(turn["items"]) > 1:
+        if len(turn["items"]) > 1 and turn.get("trigger", {}).get("kind") != "contextCompaction":
             run_or_capture_write(lambda: self.initial_prompt.confirm(thread_id), required=True)
         self._persist_session_state(thread_id)
         self._capture_usage(thread_id)
@@ -702,6 +744,8 @@ class KimiRPC:
             return
         connection = self.connections.get(thread_id)
         if not connection:
+            return
+        if observe_command_catalog(connection, method, params):
             return
         if params.get("sessionId") != self.native.get(thread_id):
             if "id" in message:

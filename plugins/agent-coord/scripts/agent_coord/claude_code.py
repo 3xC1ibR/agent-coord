@@ -7,6 +7,7 @@ Each conversation owns its process; Claude owns the resumable native transcript.
 from __future__ import annotations
 
 from . import history_persistence
+from .provider_transport import ProviderCommandRejected
 from .history_persistence import read_history
 
 import copy
@@ -595,6 +596,8 @@ class ClaudeRPC:
                 turn = self.turns.get(thread_id)
                 if not turn or turn["id"] != params.get("expectedTurnId"):
                     raise CoordinationError("The active Claude turn changed or finished. Your message was not sent.")
+                if turn.get("trigger", {}).get("kind") == "contextCompaction":
+                    raise ProviderCommandRejected("Wait for compaction to finish before steering.")
                 turn_id = turn["id"]
                 connection = self.connections.get(thread_id)
                 if not connection:
@@ -612,7 +615,7 @@ class ClaudeRPC:
                 raise
             self._item(thread_id, user, completed=True)
             return {"turnId": turn_id}
-        if method == "turn/start":
+        if method in {"turn/start", "thread/compact/start"}:
             if thread_id in self.turns:
                 raise CoordinationError("A Claude turn is already running.")
             options = {**self.options.get(thread_id, {}), **self._options(params)}
@@ -624,10 +627,14 @@ class ClaudeRPC:
                 # A resumed process can start queued background-task work
                 # before this prompt; the prompt then joins that turn.
                 joined = turn is not None
+                if joined and method == "thread/compact/start":
+                    raise ProviderCommandRejected("Wait for the active turn to finish, or stop it before compacting.")
                 if joined:
                     turn["items"].append(user)
                 else:
                     turn = {"id": str(uuid.uuid4()), "items": [user], "status": "inProgress"}
+                    if method == "thread/compact/start":
+                        turn["trigger"] = {"kind": "contextCompaction"}
                     self.turns[thread_id] = turn
                     self.turn_events[turn["id"]] = threading.Event()
                     self.interrupted_turns.pop(thread_id, None)
@@ -769,6 +776,13 @@ class ClaudeRPC:
             # when this idempotent write is still waiting for SQLite.
             self.started.add(thread_id)
             self.persistence.submit(lambda: self._persist_started(thread_id), key=thread_id)
+        elif kind == "system" and message.get("subtype") == "compact_boundary":
+            metadata = message.get("compact_metadata") or {}
+            item = {"id": message.get("uuid") or turn["id"] + "-compaction", "type": "contextCompaction"}
+            before, after = metadata.get("pre_tokens"), metadata.get("post_tokens")
+            if type(before) is int and type(after) is int:
+                item["detail"] = f"Context changed from {before:,} to {after:,} tokens."
+            self._item(thread_id, item, completed=True)
         elif kind == "stream_event":
             event = message.get("event", {})
             index = event.get("index", 0)
@@ -848,6 +862,15 @@ class ClaudeRPC:
                 return
             failed = message.get("is_error") or message.get("subtype") != "success"
             error = "\n".join(message.get("errors") or []) or message.get("result") if failed else None
+            if turn.get("trigger", {}).get("kind") == "contextCompaction" and not any(
+                    item["type"] == "contextCompaction" for item in turn["items"]):
+                # Claude can settle the local command with only its diagnostic,
+                # e.g. "Not enough messages to compact." No boundary was installed.
+                detail = next((item["text"] for item in reversed(turn["items"])
+                               if item["type"] == "agentMessage" and item.get("text")), None)
+                self._item(thread_id, {"id": turn["id"] + "-compaction", "type": "contextCompaction",
+                                       "detail": detail or error or "Claude returned without a compaction boundary."},
+                           completed=True)
             self._finish(thread_id, "failed" if failed else "completed", error)
 
     def _begin_native_continuation(self, thread_id, message):
