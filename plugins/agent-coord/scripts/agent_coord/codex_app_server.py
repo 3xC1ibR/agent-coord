@@ -31,8 +31,8 @@ from .inventory_projection import entity_tag, list_card
 from .conversation_residency import Resident, releasable
 from .history_window import RECENT_TURNS, recent_view
 from .history_persistence import (HistoryPersistence, SavedHistoryWindows, ensure_schema as ensure_history_schema,
-                                  prepare_history, publish_history, read_history, stage_history)
-from .transcript_store import LIVE_MARK_FIELD, JournalBusy, migrate_if_needed
+                                  read_history)
+from .transcript_store import LIVE_MARK_FIELD, JournalBusy, SavedHistory, migrate_if_needed
 from .output_retention import (RECEIVED_DIGEST_FIELD, RETAINED_FIELDS, RETENTION_FIELD, REVISION_FIELD,
                                OutputAccumulator, apply_display, handle_digest,
                                is_display, mark_stored, oversized, promote_checkpoint, retain_item, retain_turn,
@@ -917,6 +917,10 @@ class BrowserSessions:
             try:
                 self.execution.heartbeat()
                 self.release_idle_conversations()
+                if self.database_checkpoint is not None:
+                    with self.admission.enter() as admitted:
+                        if admitted:
+                            self.store.transcripts.maintain_transcripts()
             except Exception:
                 logging.getLogger(__name__).exception("Idle conversation release failed")
 
@@ -1433,6 +1437,9 @@ class BrowserSessions:
                 for idx, turn in enumerate(turns)
             ]
         meta["turns"] = turns
+        if isinstance(history, SavedHistory):
+            meta = SavedHistory(meta)
+            meta.legacy_coverage = history.legacy_coverage
         return meta, self.history_revisions.get(thread_id, 0)
 
     def _save_snapshot_locked(self, thread_id: str) -> tuple[dict, int]:
@@ -1548,15 +1555,20 @@ class BrowserSessions:
                 if key != "turns" and (key not in saved or saved[key] != value):
                     saved[key] = value
                     self._dirty_history(thread_id)
+            turns_changed = False
             if working.get("turns"):
                 if saved.get("turns") != working["turns"]:
+                    turns_changed = True
                     saved["turns"] = working["turns"]
                     self._dirty_history(thread_id)
             elif working.get("status", {}).get("type") in {"idle", "notLoaded"} and thread_id not in self.active:
                 for turn in saved.get("turns", []):
                     if turn.get("status") == "inProgress":
                         turn["status"] = "interrupted"
+                        turns_changed = True
                         self._dirty_history(thread_id)
+            if turns_changed:
+                self.store.transcripts.rewind_live(thread_id, state=self._journal_state(thread_id))
             if thread_id in self.dirty_histories:
                 self._save_history(thread_id)
             snap, _ = self._snapshot_for_save_locked(thread_id)
@@ -2905,12 +2917,12 @@ class BrowserSessions:
                 if isinstance(history.get("turns"), list):
                     history["turns"] = [self.store.transcripts._retained(thread_id, turn, reading=False)
                                         for turn in history["turns"]]
-                prepared_history = prepare_history(history)
-                stage_history(self.store, prepared_history)
+                plan = self.store.transcripts.prepare_turns_write(thread_id, history)
                 # No database writer lock spans a provider request. Recheck the
                 # registration and publish ownership, registration and history
                 # together so even a concurrent reader sees a complete thread.
                 with self.store._connection() as db:
+                    db.execute("PRAGMA synchronous=FULL")
                     db.execute("BEGIN IMMEDIATE")
                     row = db.execute("SELECT * FROM sessions WHERE session_id = ?", (thread_id,)).fetchone()
                     current = self.store._row_to_session(row)
@@ -2924,9 +2936,10 @@ class BrowserSessions:
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                         (thread_id, thread["cwd"], thread["title"], result.get("model"), result.get("reasoningEffort"),
                          "fast" if tier == "priority" else tier, now, now))
-                    publish_history(db, thread_id, prepared_history)
+                    self.store.transcripts.commit_turns_index(db, plan)
                     db.execute("UPDATE sessions SET name = ?, last_seen_at = ?, ended_at = NULL WHERE session_id = ?",
                                (thread["title"], now, thread_id))
+                self.store.transcripts.finalize_turns_commit(plan)
             except Exception:
                 # Drop only this connection's idle subscription, never archive
                 # or stop a conversation that may have acquired another owner.

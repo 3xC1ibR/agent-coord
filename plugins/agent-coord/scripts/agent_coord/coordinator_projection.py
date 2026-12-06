@@ -792,6 +792,8 @@ class CoordinatorProjection:
             prepared_plans = self._prepare_dirty_history_plans()
             completions, encoded = self._encode_checkpoint(inline=inline, pending_plans=prepared_plans)
             with self.store.database_operation("coordinator.checkpoint"), self.store._connection() as db:
+                if prepared_plans:
+                    db.execute("PRAGMA synchronous=FULL")
                 db.execute("BEGIN IMMEDIATE")
                 for plan_tid, _, plan in prepared_plans:
                     self._commit_history_plan(db, plan_tid, plan)
@@ -1232,6 +1234,8 @@ class CoordinatorProjection:
                         reserved_pubs: list[dict] = []
                         try:
                             with self.store.database_operation("coordinator.project"), self.store._connection() as db:
+                                if prepared_plans:
+                                    db.execute("PRAGMA synchronous=FULL")
                                 db.execute("BEGIN IMMEDIATE")
                                 for plan_tid, _, plan in prepared_plans:
                                     self._commit_history_plan(db, plan_tid, plan)
@@ -1429,6 +1433,8 @@ class CoordinatorProjection:
             reserved_pubs: list[dict] = []
             try:
                 with self.store.database_operation("coordinator.project"), self.store._connection() as db:
+                    if prepared_plans:
+                        db.execute("PRAGMA synchronous=FULL")
                     db.execute("BEGIN IMMEDIATE")
                     with self.store.sharing_transaction(db):
                         for callback, required in writes:

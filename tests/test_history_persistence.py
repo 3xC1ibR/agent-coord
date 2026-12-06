@@ -164,6 +164,27 @@ class HistoryPersistenceFacadeTests(unittest.TestCase):
         self.assertEqual(read_history(self.store, "conversation"), saved_form(history))
         assert_outputs_stored(self, self.store, "conversation", history)
 
+    def test_rollback_of_running_slot_replacement_keeps_committed_bytes(self):
+        history = large_history(size=1024)
+        save_history(self.store, "conversation", history)
+        corrected = copy.deepcopy(history)
+        corrected["turns"][-1]["items"][0]["content"][0]["text"] = "corrected native state"
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            with self.store._connection() as db:
+                publish_history(db, "conversation", prepare_history(corrected))
+                raise RuntimeError("rollback")
+        self.store.transcripts.compact_thread("conversation")
+        self.assertEqual(read_history(self.store, "conversation"), history)
+
+    def test_uncommitted_raw_metadata_never_hides_committed_turns(self):
+        history = large_history(size=1024)
+        save_history(self.store, "conversation", history)
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            with self.store._connection() as db:
+                publish_history(db, "conversation", prepare_history({"turns": "raw"}))
+                raise RuntimeError("rollback")
+        self.assertEqual(read_history(self.store, "conversation"), history)
+
     def test_derived_callback_failure_does_not_reject_committed_history(self):
         def failed(identity, prepared):
             raise RuntimeError("projection unavailable")

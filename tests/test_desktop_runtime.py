@@ -1019,11 +1019,11 @@ def uninterrupted_readiness(sessions):
         self.assertEqual(status["instance"], first["instance"])
         self.assertFalse(status["paused"])
 
-    def test_schema_one_runtime_stages_schema_two_until_idle_then_rejects_downgrade(self):
+    def test_legacy_runtime_stages_current_schema_until_idle_then_rejects_downgrade(self):
         legacy = self.root / "Legacy/Contents/Resources"
         shutil.copytree(self.resources, legacy)
         source = legacy / "backend/agent_coord/desktop_runtime.py"
-        source.write_text(source.read_text().replace("SCHEMA_VERSION = 2", "SCHEMA_VERSION = 1"))
+        source.write_text(source.read_text().replace(f"SCHEMA_VERSION = {runtime.SCHEMA_VERSION}", "SCHEMA_VERSION = 1"))
         metadata = json.loads((legacy / "backend.json").read_text())
         metadata["runtime_schema_max"] = 1
         (legacy / "backend.json").write_text(json.dumps(metadata))
@@ -1045,8 +1045,8 @@ def uninterrupted_readiness(sessions):
             except (OSError, RuntimeError):
                 return None
         current = self.wait(upgraded, timeout=20)
-        self.assertEqual(current["schema"], 2)
-        self.assertEqual(runtime.read_json(runtime.runtime_directory(self.database) / "schema.json")["schema"], 2)
+        self.assertEqual(current["schema"], runtime.SCHEMA_VERSION)
+        self.assertEqual(runtime.read_json(runtime.runtime_directory(self.database) / "schema.json")["schema"], runtime.SCHEMA_VERSION)
         with patch.object(runtime, "SCHEMA_VERSION", 1):
             with self.assertRaisesRegex(CoordinationError, "downgrade is unsafe"):
                 CoordinationStore(self.database)
@@ -1072,9 +1072,9 @@ def uninterrupted_readiness(sessions):
         new = self.root / "New/Contents/Resources"
         shutil.copytree(self.resources, new)
         source = new / "backend/agent_coord/desktop_runtime.py"
-        source.write_text(source.read_text().replace("SCHEMA_VERSION = 2", "SCHEMA_VERSION = 3"))
+        source.write_text(source.read_text().replace(f"SCHEMA_VERSION = {runtime.SCHEMA_VERSION}", f"SCHEMA_VERSION = {runtime.SCHEMA_VERSION + 1}"))
         metadata = json.loads((new / "backend.json").read_text())
-        metadata.update(runtime_version="3+3", runtime_schema_max=3)
+        metadata.update(runtime_version="3+3", runtime_schema_max=runtime.SCHEMA_VERSION + 1)
         (new / "backend.json").write_text(json.dumps(metadata))
         entry = new / "backend.py"
         entry.write_text("import sys\nif '--runtime-serve' in sys.argv:\n"

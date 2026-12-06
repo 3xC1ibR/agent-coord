@@ -83,6 +83,9 @@ def _parser() -> argparse.ArgumentParser:
     add_schedule_parser(subcommands)
     from . import external_work_control
     external_work_control.add_parser(subcommands)
+    compact = subcommands.add_parser("transcript-compact", help="Reclaim unreachable transcript records.")
+    compact.add_argument("--thread", action="append", required=True, help="Thread to compact (repeatable).")
+    compact.add_argument("--include-active", action="store_true", help="Include threads with an active turn.")
     installer = subcommands.add_parser("install-cli", help="Install or refresh the stable agent-coord launcher.")
     installer.add_argument("--bin-dir", help="Executable directory; defaults to ~/.local/bin.")
 
@@ -787,6 +790,14 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise CoordinationError("Cannot evaluate routing records: " + str(exc)) from exc
     store = store or CoordinationStore(arguments.db)
+    if command == "transcript-compact":
+        if len(arguments.thread) > 32:
+            raise CoordinationError("At most 32 threads can be compacted in one request.")
+        removed = 0
+        for tid in dict.fromkeys(arguments.thread):
+            removed += store.transcripts.compact_thread(tid, min_dead_bytes=16384, dead_fraction=0.01,
+                                                        include_active=arguments.include_active)
+        return {"threads_examined": len(set(arguments.thread)), "unlinked_allocated_bytes": removed}
     if command == "activity":
         from .activity import ActivityStore
         from .activity_api import read_activity_history, query_arguments, QUERY_FIELDS

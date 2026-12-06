@@ -36,6 +36,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from . import transcript_generations as generations
 from .history_window import RECENT_TURNS, abridge_turn
 from .output_retention import (EVIDENCE_CHUNK_CHARACTERS, OUTPUT_DIRECTORY, RECEIVED_DIGEST_FIELD, RETAINED_FIELDS,
                                RETENTION_FIELD, REVISION_FIELD, OutputAccumulator, OutputFile, apply_display, is_display, mark_stored, output_path, oversized, promote_checkpoint,
@@ -82,6 +83,11 @@ JOURNAL_SKIP_BYTES = 1 << 16
 JOURNAL_DECODE_BYTES = 1 << 20
 # Attempts a reader makes to read rows and journal of one journal file (see read_window).
 LIVE_READ_ATTEMPTS = 3
+
+
+class SavedHistory(dict):
+    """History with the consumed legacy journal prefix, excluded from JSON."""
+    legacy_coverage = None
 
 
 class _JournalsChanged(Exception):
@@ -376,7 +382,31 @@ from .timeline_clock import seconds
 _SAFE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,119}")
 _MAX_COALESCED_PREAD = 64 * 1024 * 1024
 _FULL_READ_BATCH_BYTES = 16 * 1024 * 1024
-_NO_META = object()
+HEAD_SCHEMA = """CREATE TABLE IF NOT EXISTS transcript_heads (
+    thread_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, metadata_generation INTEGER NOT NULL,
+    legacy_journal TEXT)"""
+
+
+def transcript_head(db, thread_id):
+    try:
+        row = db.execute("SELECT revision, metadata_generation, legacy_journal FROM transcript_heads "
+                         "WHERE thread_id=?", (thread_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        row = None  # Read-only access to a legacy snapshot.
+    return tuple(row) if row else (0, 0, None)
+
+
+def read_metadata(directory, generation):
+    try:
+        return json.loads(generations.metadata_path(directory, generation).read_bytes().decode(
+            "utf-8", "surrogatepass"))
+    except FileNotFoundError:
+        if generation:
+            raise
+        return None
+
 
 THREAD_TURNS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS thread_turns (
@@ -390,6 +420,7 @@ CREATE TABLE IF NOT EXISTS thread_turns (
     compact_length INTEGER NOT NULL,
     full_offset INTEGER NOT NULL,
     full_length INTEGER NOT NULL,
+    file_generation INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (thread_id, turn_seq)
 );
 CREATE INDEX IF NOT EXISTS thread_turns_turn_id_idx
@@ -417,8 +448,26 @@ def thread_directory(database_path: str | Path, thread_id: str) -> Path:
     return transcript_root(database_path) / safe_id[:2].lower() / safe_id
 
 
+def maintenance_candidates(database_path, indexed):
+    yield from sorted(indexed)
+    root = transcript_root(database_path)
+    known = {thread_directory(database_path, tid) for tid in indexed}
+    for directory in root.glob("*/*"):
+        if directory in known or not directory.is_dir():
+            continue
+        tid = directory.name
+        if "~" in tid:
+            try:
+                tid = json.loads((directory / "identity.json").read_bytes())
+            except FileNotFoundError:
+                tid = (read_metadata(directory, 0) or {}).get("id")
+        if isinstance(tid, str) and tid and thread_directory(database_path, tid) == directory:
+            yield tid
+
+
 def ensure_schema(db: sqlite3.Connection) -> None:
     """Ensure the additive thread_turns offset index exists with all columns."""
+    db.execute(HEAD_SCHEMA)
     exists = db.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='thread_turns'"
     ).fetchone()
@@ -470,59 +519,25 @@ def ensure_schema(db: sqlite3.Connection) -> None:
             DROP TABLE thread_turns;
             ALTER TABLE thread_turns_migrated RENAME TO thread_turns;
         """)
+    if "file_generation" not in columns or "UNIQUE" in (exists[0] or "").upper():
+        db.execute("ALTER TABLE thread_turns ADD COLUMN file_generation INTEGER NOT NULL DEFAULT 0")
     db.execute(
         "CREATE INDEX IF NOT EXISTS thread_turns_turn_id_idx ON thread_turns (thread_id, turn_id, turn_seq DESC)"
     )
 
 
-def _quick_turn_stamp(turn: dict) -> tuple:
-    """Compute an O(1)-per-item structural stamp without JSON serialization or SHA-256."""
-    items = turn.get("items") or []
-    item_stamps = []
-    for item in items:
-        if not isinstance(item, dict):
-            item_stamps.append(None)
-            continue
-        text = item.get("text")
-        agg = item.get("aggregatedOutput")
-        content = item.get("content")
-        first_part = ""
-        if isinstance(content, list) and content and isinstance(content[0], dict):
-            part_text = content[0].get("text")
-            if isinstance(part_text, str):
-                first_part = part_text[:48]
-        record = item.get(RETENTION_FIELD)
-        # A shortened display can keep its length and ends while its output grows.
-        record_stamp = ((record.get("characters"), record.get("storedBytes"), record.get("storedSha256"),
-                         record.get("storedCharacters"), record.get("checkpointBytes"))
-                        if isinstance(record, dict) else None)
-        result_val = item.get("result")
-        result_stamp: Any = None
-        if isinstance(result_val, str):
-            result_stamp = (len(result_val), result_val[:32], result_val[-32:])
-        elif isinstance(result_val, dict):
-            result_stamp = len(result_val)
-        item_stamps.append(
-            (
-                item.get("id"),
-                item.get("type"),
-                item.get("status"),
-                (len(text), text[:32], text[-32:]) if isinstance(text, str) else text,
-                (len(agg), agg[:32], agg[-32:]) if isinstance(agg, str) else None,
-                len(content) if isinstance(content, list) else None,
-                first_part,
-                result_stamp,
-                record_stamp,
-            )
-        )
-    return (
-        turn.get("id"),
-        turn.get("status"),
-        turn.get("startedAt"),
-        turn.get("completedAt"),
-        turn.get("error"),
-        tuple(item_stamps),
-    )
+def _quick_turn_stamp(value):
+    """Compare every provider field without serializing unchanged history.
+    Keep large strings out of the index cache. Dicts/lists are mutable, so
+    their cached structure must be independent of the provider's objects.
+    """
+    if isinstance(value, dict):
+        return {key: _quick_turn_stamp(part) for key, part in value.items()}
+    if isinstance(value, list):
+        return [_quick_turn_stamp(part) for part in value]
+    if isinstance(value, str) and len(value) > 4096:
+        return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
+    return value
 
 
 def _pread_exact(fd: int, length: int, offset: int) -> bytes:
@@ -567,6 +582,22 @@ def _pread_ranges(fd: int, ranges: list[tuple[int, int]], *, max_gap: int = 6553
         rel = r_off - group_start
         out[orig_idx] = buf[rel : rel + r_len]
     return out
+
+
+def read_generation_rows(directory, rows, kind):
+    """Coalesce adjacent ranges within a generation and bound decoded batch size."""
+    from itertools import groupby
+    for generation, group in groupby(rows, key=lambda row: row["file_generation"] if "file_generation" in row.keys() else 0):
+        with open(generations.record_path(directory, kind, generation), "rb") as source:
+            batch, size = [], 0
+            for row in group:
+                length = row[kind + "_length"]
+                batch.append((row[kind + "_offset"], length))
+                size += length
+                if size >= _FULL_READ_BATCH_BYTES:
+                    yield from _pread_ranges(source.fileno(), batch)
+                    batch, size = [], 0
+            yield from _pread_ranges(source.fileno(), batch)
 
 
 def _chain_first(first, rest):
@@ -1041,13 +1072,16 @@ class TranscriptStore:
         self._transport_lock = threading.Lock()
         # After close(), a journal descriptor is closed after each write instead of kept.
         self._live_closed = False
+        self._maintenance_cursor = None
+        self._collection_deferred = set()
         self._write_lock = threading.Lock()
         self._thread_write_locks: dict[str, threading.Lock] = {}
-        # thread_id -> list of (turn_id, status, compact_offset, compact_len, full_offset, full_len, stamp)
-        self._index_cache: dict[str, list[tuple]] = {}
+        # Thread -> committed content revision and per-sequence locations/stamps.
+        self._index_cache: dict[str, tuple[int, list[tuple]]] = {}
         self._meta_cache: dict[str, Any] = {}
         self.write_generation = 0
         self._schema_ready = False
+        self._format_admitted = False
         self._coverage_lock = threading.Lock()
         self._saved_threads: set[str] | None = None
         self._partial_threads: set[str] | None = None
@@ -2439,8 +2473,13 @@ class TranscriptStore:
         if journal is None:
             return base_turn
         with journal:
-            return self._replay_single_turn(thread_id, _journal_frames(journal, evidence=False), base_turn,
+            turn = self._replay_single_turn(thread_id, _journal_frames(journal, evidence=False), base_turn,
                                             stream_state=stream_state, stream_seed=stream_seed)
+            coverage = self._consumed_prefix(journal)
+            if turn is not None and coverage:
+                turn = SavedHistory(turn)
+                turn.legacy_coverage = coverage
+            return turn
 
     def read_live_events(self, thread_id: str) -> list[dict]:
         """Every frame of the live journal (tests and diagnostics)."""
@@ -2538,28 +2577,21 @@ class TranscriptStore:
     # Metadata file helpers (meta.json)
     # ------------------------------------------------------------------
 
-    def _read_meta(self, thread_id: str) -> dict | None:
+    def _read_meta(self, thread_id: str, *, generation=None):
+        if generation is None:
+            with generations.reading_directory(self.directory_for(thread_id)) as present:
+                if not present:
+                    return None
+                with self.store.reading(), self.store._connection() as db:
+                    generation = transcript_head(db, thread_id)[1]
+                return self._read_meta(thread_id, generation=generation)
         cached = self._meta_cache.get(thread_id)
-        if cached is _NO_META:
-            return None
-        if isinstance(cached, dict):
-            return dict(cached)
-        meta_path = self.directory_for(thread_id) / "meta.json"
-        try:
-            raw = meta_path.read_bytes()
-        except FileNotFoundError:
-            self._meta_cache[thread_id] = _NO_META
-            return None
-        except OSError:
-            return None
-        try:
-            parsed = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeError):
-            return None
-        if isinstance(parsed, dict):
-            self._meta_cache[thread_id] = dict(parsed)
-            return parsed
-        return None
+        if generation and cached and cached[0] == generation:
+            return dict(cached[1])
+        meta = read_metadata(self.directory_for(thread_id), generation)
+        if generation:
+            self._meta_cache[thread_id] = (generation, meta)
+        return meta
 
     def _record_coverage(self, thread_id: str, meta: dict | None) -> None:
         with self._coverage_lock:
@@ -2586,7 +2618,10 @@ class TranscriptStore:
         all_partial: set[str] = set()
 
         if "thread_turns" in tables:
-            rows = db.execute("SELECT DISTINCT thread_id FROM thread_turns").fetchall()
+            source = "SELECT DISTINCT thread_id FROM thread_turns"
+            if "transcript_heads" in tables:
+                source += " UNION SELECT thread_id FROM transcript_heads"
+            rows = db.execute(source).fetchall()
             missing_transcript_threads = []
             for row in rows:
                 tid = row[0]
@@ -2643,33 +2678,10 @@ class TranscriptStore:
                 self._partial_threads.update(all_partial - self._saved_threads)
             return set(self._saved_threads), set(self._partial_threads)
 
-    def _write_meta(self, directory: Path, thread_id: str, meta: dict) -> bool:
-        cached = self._meta_cache.get(thread_id)
-        if isinstance(cached, dict) and cached == meta and (directory / "meta.json").exists():
-            self._record_coverage(thread_id, meta)
-            return False
-        directory.mkdir(parents=True, exist_ok=True)
-        temp = directory / f"meta.json.{uuid.uuid4().hex}"
-        encoded = json.dumps(meta, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8", "surrogatepass")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            os.write(fd, encoded)
-        finally:
-            os.close(fd)
-        os.replace(temp, directory / "meta.json")
-        self._meta_cache[thread_id] = copy.deepcopy(meta)
-        self._record_coverage(thread_id, meta)
-        self.write_generation += 1
-        return True
-
-    # ------------------------------------------------------------------
-    # Incremental O(1) turn append & SQLite thread_turns upsert
-    # ------------------------------------------------------------------
-
-    def _load_index_cache(self, thread_id: str) -> list[tuple]:
+    def _load_index_cache(self, thread_id: str, revision: int) -> list[tuple]:
         cached = self._index_cache.get(thread_id)
-        if cached is not None:
-            return cached
+        if cached is not None and cached[0] == revision:
+            return list(cached[1])
         with self.store.reading(), self.store._connection() as db:
             exists = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_turns'"
@@ -2678,7 +2690,7 @@ class TranscriptStore:
                 return []
             rows = db.execute(
                 """SELECT turn_seq, turn_id, status, compact_offset, compact_length,
-                          full_offset, full_length
+                          full_offset, full_length, file_generation
                    FROM thread_turns WHERE thread_id = ? ORDER BY turn_seq ASC""",
                 (thread_id,),
             ).fetchall()
@@ -2690,12 +2702,23 @@ class TranscriptStore:
                 row["compact_length"],
                 row["full_offset"],
                 row["full_length"],
+                row["file_generation"],
                 None,
             )
             for row in rows
         ]
-        self._index_cache[thread_id] = entries
         return entries
+
+    def _admit_storage_format(self):
+        if self._format_admitted:
+            return
+        from .desktop_runtime import SCHEMA_VERSION, atomic_json, read_json, runtime_directory
+        marker = runtime_directory(self.database_path) / "schema.json"
+        if marker.exists():
+            record = read_json(marker)
+            if record["schema"] < SCHEMA_VERSION:
+                atomic_json(marker, {**record, "schema": SCHEMA_VERSION})
+        self._format_admitted = True
 
     def prepare_turns_write(self, thread_id: str, history: Any, *,
                             journal_wait: float | None = LIVE_FLUSH_WAIT_SECONDS) -> dict[str, Any]:
@@ -2709,168 +2732,134 @@ class TranscriptStore:
         mark = history.pop(LIVE_MARK_FIELD, None) if isinstance(history, dict) else None
         if isinstance(mark, int) and not self.flush_live(thread_id, mark, wait=journal_wait):
             raise JournalBusy()
-        plan = self._prepare_turns_write(thread_id, history)
+        self._admit_storage_format()
+        directory = self.directory_for(thread_id)
+        generations.ensure_directory(directory)
+        lease = generations.DirectoryLease(directory)
+        try:
+            generations.ensure_identity(directory, thread_id)
+            plan = self._prepare_turns_write(thread_id, history)
+        except BaseException:
+            lease.close()
+            raise
+        plan["lease"] = lease
         plan["live_mark"] = mark
         return plan
 
     def _prepare_turns_write(self, thread_id: str, history: Any) -> dict[str, Any]:
         directory = self.directory_for(thread_id)
-        if not isinstance(history, dict):
-            self._write_meta(directory, thread_id, {"__raw_history__": history})
-            return {"thread_id": thread_id, "raw_only": True, "upserts": [], "truncate_from": 0, "changed": True}
-        turns = history.get("turns")
-        if turns is not None and (
-            not isinstance(turns, list)
-            or any(
-                not isinstance(t, dict) or (t.get("items") is not None and not isinstance(t.get("items"), list))
-                for t in turns
-            )
-        ):
-            self._write_meta(directory, thread_id, {"__raw_history__": history})
-            return {"thread_id": thread_id, "raw_only": True, "upserts": [], "truncate_from": 0, "changed": True}
-
+        with self.store.reading(), self.store._connection() as db:
+            revision, old_meta, coverage = transcript_head(db, thread_id)
+        turns = history.get("turns") if isinstance(history, dict) else None
+        raw = not isinstance(history, dict) or (turns is not None and (
+            not isinstance(turns, list) or any(not isinstance(turn, dict) or
+                (turn.get("items") is not None and not isinstance(turn["items"], list)) for turn in turns)))
+        meta = {"__raw_history__": history} if raw else {k: v for k, v in history.items() if k != "turns"}
+        meta_changed = meta != self._read_meta(thread_id, generation=old_meta)
+        metadata = old_meta
+        if meta_changed:
+            metadata = generations.write_snapshot(directory, _encode_line(meta), metadata=True)
+            generations.sync_directory(directory)
+        journal_coverage = getattr(history, "legacy_coverage", None)
+        if not journal_coverage and isinstance(turns, list):
+            journal_coverage = next((turn.legacy_coverage for turn in reversed(turns)
+                                     if isinstance(turn, SavedHistory) and turn.legacy_coverage), None)
+        journal_coverage = journal_coverage or coverage
+        meta_changed |= journal_coverage != coverage
+        header = {"base_revision": revision, "metadata_generation": metadata, "meta": meta,
+                  "old_metadata": old_meta if meta_changed else 0, "legacy_journal": journal_coverage}
+        if raw:
+            return {**header, "thread_id": thread_id, "raw_only": True, "upserts": [], "truncate_from": 0,
+                    "changed": True}
         turns = turns or []
-        meta = {key: value for key, value in history.items() if key != "turns"}
-        meta_changed = self._write_meta(directory, thread_id, meta)
-
-        existing = self._load_index_cache(thread_id)
+        existing = self._load_index_cache(thread_id, revision)
         existing_count = len(existing)
 
-        first_changed = min(len(turns), existing_count)
-        for seq in range(first_changed):
-            turn = turns[seq]
-            expected_id = str(turn.get("id") or f"turn-{seq}")
-            prev_id, prev_status, _, _, prev_full_off, prev_full_len, prev_stamp = existing[seq]
-            if expected_id != prev_id:
-                first_changed = seq
-                break
-            stamp = _quick_turn_stamp(turn)
-            if prev_stamp is not None and stamp != prev_stamp:
-                first_changed = seq
-                break
-            if prev_stamp is None:
-                candidate = (json.dumps(turn, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
-                    "utf-8", "surrogatepass"
-                )
-                if len(candidate) != prev_full_len:
-                    first_changed = seq
-                    break
-                full_path = directory / "turns.full.jsonl"
-                try:
-                    fd = os.open(full_path, os.O_RDONLY)
-                    try:
-                        disk_bytes = _pread_exact(fd, prev_full_len, prev_full_off)
-                    finally:
-                        os.close(fd)
-                except OSError:
-                    first_changed = seq
-                    break
-                if disk_bytes != candidate:
-                    first_changed = seq
-                    break
-                existing[seq] = (*existing[seq][:6], stamp)
+        changed_sequences = []
+        new_entries = list(existing[:len(turns)])
+        for seq, turn in enumerate(turns):
+            if seq >= existing_count:
+                new_entries.append(None)
+            else:
+                entry = existing[seq]
+                if str(turn.get("id") or f"turn-{seq}") == entry[0]:
+                    stamp = _quick_turn_stamp(turn)
+                    if entry[7] is not None and stamp == entry[7]:
+                        continue
+                    if entry[7] is None:
+                        candidate = _encode_line(turn)
+                        if len(candidate) == entry[5]:
+                            path = generations.record_path(directory, "full", entry[6])
+                            with path.open("rb") as source:
+                                if _pread_exact(source.fileno(), entry[5], entry[4]) == candidate:
+                                    new_entries[seq] = (*entry[:7], stamp)
+                                    continue
+            changed_sequences.append(seq)
 
-        if first_changed == len(turns) and len(turns) == existing_count:
+        if not changed_sequences and len(turns) == existing_count:
             return {
-                "thread_id": thread_id,
-                "raw_only": False,
-                "upserts": [],
-                "truncate_from": len(turns),
-                "changed": meta_changed,
-                "new_cache": existing,
-                "finalized_turns": [],
+                **header, "previous_length": existing_count,
+                "thread_id": thread_id, "raw_only": False, "upserts": [], "truncate_from": len(turns),
+                "changed": meta_changed, "new_cache": new_entries, "finalized_turns": [],
                 "all_finalized": all(t.get("status") != "inProgress" for t in turns),
             }
 
-        directory.mkdir(parents=True, exist_ok=True)
-        full_chunks: list[bytes] = []
-        compact_chunks: list[bytes] = []
-        upserts: list[tuple] = []
-        new_entries: list[tuple] = list(existing[:first_changed])
-        finalized_turns: list[tuple[int, dict]] = []
-
-        full_path = directory / "turns.full.jsonl"
-        compact_path = directory / "turns.compact.jsonl"
-        # Complete outputs are written before the append lock is taken.
+        upserts = []
+        finalized_turns = []
         retained_turns = {seq: self._retained(thread_id, turns[seq], reading=False)
-                          for seq in range(first_changed, len(turns))}
+                          for seq in changed_sequences}
         journal_outputs_stored = self._store_journal_outputs(thread_id, retained_turns)
-        full_fd = os.open(full_path, os.O_WRONLY | os.O_CREAT, 0o600)
-        compact_fd = os.open(compact_path, os.O_WRONLY | os.O_CREAT, 0o600)
-        try:
-            # Separate store instances can prepare records concurrently. Reserve
-            # offsets and append both files under one filesystem lock; closing
-            # full_fd releases it before any SQLite index transaction.
-            fcntl.flock(full_fd, fcntl.LOCK_EX)
-            full_cursor = os.lseek(full_fd, 0, os.SEEK_END)
-            compact_cursor = os.lseek(compact_fd, 0, os.SEEK_END)
-            for seq in range(first_changed, len(turns)):
+        # Only final revisions share an append log. Its flock serializes both
+        # cursors; the directory lease protects the pair until index commit.
+        with contextlib.ExitStack() as files:
+            full = compact = None
+            for seq, retained in retained_turns.items():
                 turn = turns[seq]
                 turn_id = str(turn.get("id") or f"turn-{seq}")
                 status = str(turn.get("status") or "completed")
-                started_at = seconds(turn.get("startedAt"))
-                completed_at = seconds(turn.get("completedAt"))
-
-                # Rows never carry an oversized output; the stamp still
-                # describes the caller's turn so unchanged turns are not rewritten.
-                stamp = _quick_turn_stamp(turn)
-                turn = retained_turns[seq]
-                full_line = (json.dumps(turn, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
-                    "utf-8", "surrogatepass"
-                )
-                full_offset = full_cursor
+                full_line = _encode_line(retained)
                 full_length = len(full_line)
-                full_cursor += full_length
-                full_chunks.append(full_line)
-
-                compact_turn = (
-                    turn
-                    if status == "inProgress"
-                    else abridge_turn(turn, full_offset=full_offset, full_length=full_length)
-                )
-                compact_line = (
-                    json.dumps(compact_turn, ensure_ascii=False, separators=(",", ":")) + "\n"
-                ).encode("utf-8", "surrogatepass")
-                compact_offset = compact_cursor
-                compact_length = len(compact_line)
-                compact_cursor += compact_length
-                compact_chunks.append(compact_line)
-
-                upserts.append(
-                    (
-                        thread_id,
-                        seq,
-                        turn_id,
-                        status,
-                        started_at,
-                        completed_at,
-                        compact_offset,
-                        compact_length,
-                        full_offset,
-                        full_length,
-                    )
-                )
-                new_entries.append(
-                    (turn_id, status, compact_offset, compact_length, full_offset, full_length, stamp)
-                )
-                if status != "inProgress":
-                    finalized_turns.append((seq, turn))
-
-            if full_chunks:
-                os.write(full_fd, b"".join(full_chunks))
-            if compact_chunks:
-                os.write(compact_fd, b"".join(compact_chunks))
-        finally:
-            os.close(full_fd)
-            os.close(compact_fd)
-
+                if status == "inProgress":
+                    generation = generations.write_snapshot(directory, full_line)
+                    full_offset = compact_offset = 0
+                    compact_length = full_length
+                else:
+                    generation = 0
+                    if full is None:
+                        full = files.enter_context(open(directory / "turns.full.jsonl", "ab",
+                                                        opener=generations.private_file))
+                        fcntl.flock(full.fileno(), fcntl.LOCK_EX)
+                        full.seek(0, os.SEEK_END)
+                        compact = files.enter_context(open(directory / "turns.compact.jsonl", "ab",
+                                                           opener=generations.private_file))
+                    full_offset = full.tell()
+                    compact_offset = compact.tell()
+                    compact_line = _encode_line(abridge_turn(retained, full_offset=full_offset,
+                                                              full_length=full_length))
+                    full.write(full_line)
+                    compact.write(compact_line)
+                    compact_length = len(compact_line)
+                    finalized_turns.append((seq, retained))
+                location = (compact_offset, compact_length, full_offset, full_length, generation)
+                upserts.append((thread_id, seq, turn_id, status, seconds(turn.get("startedAt")),
+                                seconds(turn.get("completedAt")), *location))
+                new_entries[seq] = (turn_id, status, *location, _quick_turn_stamp(turn))
+            if full is not None:
+                for stream in (full, compact):
+                    stream.flush()
+                    os.fsync(stream.fileno())
+        if upserts:
+            generations.sync_directory(directory)
         return {
+            **header, "previous_length": existing_count,
             "thread_id": thread_id,
             "raw_only": False,
             "upserts": upserts,
             "truncate_from": len(turns),
             "changed": True,
             "new_cache": new_entries,
+            "replaced_slots": {existing[seq][6] for seq in (*changed_sequences, *range(len(turns), existing_count))
+                               if seq < existing_count and existing[seq][6] < 0},
             "finalized_turns": finalized_turns,
             "all_finalized": all(t.get("status") != "inProgress" for t in turns),
             # An output the journal holds but could not be written keeps the journal as evidence.
@@ -2893,11 +2882,20 @@ class TranscriptStore:
             return self._apply_turns_index_rows(db, thread_id, plan)
 
     def _apply_turns_index_rows(self, db: sqlite3.Connection, thread_id: str, plan: dict[str, Any]) -> bool:
+        if not db.in_transaction:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+        base = plan["base_revision"]
+        if transcript_head(db, thread_id)[0] != base:
+            raise JournalBusy("History changed after this snapshot was prepared. Retry the save.")
+        if plan["changed"]:
+            db.execute("INSERT OR REPLACE INTO transcript_heads VALUES (?, ?, ?, ?)",
+                       (thread_id, base + 1, plan["metadata_generation"], plan["legacy_journal"]))
         if plan["raw_only"]:
             db.execute("DELETE FROM thread_turns WHERE thread_id = ?", (thread_id,))
             return True
 
-        prev_len = len(self._index_cache.get(thread_id, ()))
+        prev_len = plan["previous_length"]
         truncate_from = plan["truncate_from"]
         if truncate_from < prev_len:
             db.execute("DELETE FROM thread_turns WHERE thread_id = ? AND turn_seq >= ?", (thread_id, truncate_from))
@@ -2906,8 +2904,8 @@ class TranscriptStore:
             db.executemany(
                 """INSERT OR REPLACE INTO thread_turns (
                        thread_id, turn_seq, turn_id, status, started_at, completed_at,
-                       compact_offset, compact_length, full_offset, full_length
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       compact_offset, compact_length, full_offset, full_length, file_generation
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 upserts,
             )
         return bool(plan["changed"])
@@ -2919,9 +2917,51 @@ class TranscriptStore:
         if plan["raw_only"]:
             self._index_cache.pop(thread_id, None)
         else:
-            self._index_cache[thread_id] = plan["new_cache"]
-            self._record_coverage(thread_id, self._read_meta(thread_id))
+            self._index_cache[thread_id] = (plan["base_revision"] + int(plan["changed"]), plan["new_cache"])
+            self._record_coverage(thread_id, plan["meta"])
+        plan["lease"].close()
         self._live_saved(plan)
+        retired = [(generations.record_path(self.directory_for(thread_id), "full", g), g)
+                   for g in plan.get("replaced_slots", ())]
+        if plan.get("old_metadata"):
+            g = plan["old_metadata"]
+            retired.append((generations.metadata_path(self.directory_for(thread_id), g), g))
+        if retired or thread_id in self._collection_deferred:
+            candidates = None if thread_id in self._collection_deferred else retired
+            try:
+                self._collect_generations(thread_id, retired=candidates)
+            except (OSError, sqlite3.Error):
+                self._collection_deferred.add(thread_id)
+                logging.getLogger(__name__).warning("Transcript reclamation deferred for %s", thread_id, exc_info=True)
+
+    @staticmethod
+    def _prefix_digest(stream, length):
+        stream.seek(0)
+        digest = hashlib.sha256()
+        while length:
+            block = stream.read(min(1 << 20, length))
+            if not block:
+                raise JournalBusy("The journal changed while recording its consumed prefix.")
+            digest.update(block)
+            length -= len(block)
+        return digest.hexdigest()
+
+    def _consumed_prefix(self, live):
+        end = live.tell()
+        live.seek(0)
+        if not end or live.read(len(JOURNAL_CHECKPOINT_PREFIX)) == JOURNAL_CHECKPOINT_PREFIX:
+            return None
+        st = os.fstat(live.fileno())
+        return json.dumps([st.st_dev, st.st_ino, end, self._prefix_digest(live, end)])
+
+    def _unconsumed_offset(self, journal, coverage):
+        if coverage:
+            dev, ino, size, digest = json.loads(coverage)
+            st = os.fstat(journal.fileno())
+            if ((dev, ino) == (st.st_dev, st.st_ino) and size <= st.st_size
+                    and self._prefix_digest(journal, size) == digest):
+                return size
+        return 0
 
     def _live_saved(self, plan: dict[str, Any]) -> None:
         """Settle the live journal once committed rows reflect the plan's snapshot.
@@ -2936,9 +2976,17 @@ class TranscriptStore:
             saved(thread_id, mark, keep=bool(plan.get("keep_live")))
         elif mark is None and (plan.get("upserts") or plan.get("all_finalized") or plan.get("raw_only")):
             self.examine_live(thread_id)
+            legacy = plan.get("legacy_journal")
+            if legacy:
+                try:
+                    st = (self.directory_for(thread_id) / "live.jsonl").stat()
+                except FileNotFoundError:
+                    return
+                if list((st.st_dev, st.st_ino, st.st_size)) != json.loads(legacy)[:3]:
+                    return  # A later legacy frame is still needed.
             with self._live_lock:
                 journal = self._journal(thread_id)
-                if journal.state != "earlier":
+                if journal.state != "earlier" or not legacy:
                     return
                 journal.queued += 1
                 # Kept: its frames may hold the only copy of an output.
@@ -2950,8 +2998,7 @@ class TranscriptStore:
         """Incrementally append new/updated turns to JSONL and upsert thread_turns."""
         with self._thread_lock(thread_id):
             plan = self.prepare_turns_write(thread_id, history)
-            if plan["upserts"] or plan["raw_only"] or on_commit_db is not None \
-                    or plan["truncate_from"] < len(self._index_cache.get(thread_id, ())):
+            if plan["changed"] or on_commit_db is not None or plan.get("live_mark") is not None:
                 with self.store.database_operation("transcript.save", priority="background"), self.store._connection() as db:
                     changed = self.commit_turns_index(db, plan)
                     if on_commit_db is not None:
@@ -2959,6 +3006,7 @@ class TranscriptStore:
                 self.finalize_turns_commit(plan)
             else:
                 changed = bool(plan["changed"])
+                plan["lease"].close()
                 self._live_saved(plan)  # The committed rows already reflect the snapshot.
 
         if plan.get("finalized_turns"):
@@ -2973,7 +3021,7 @@ class TranscriptStore:
         }
 
     # ------------------------------------------------------------------
-    # Lock-free O(1) read paths (os.pread)
+    # Indexed reads: pin generations before selecting their ranges.
     # ------------------------------------------------------------------
 
     def has_thread(self, thread_id: str, *, db: sqlite3.Connection | None = None) -> bool:
@@ -2999,13 +3047,19 @@ class TranscriptStore:
         live_turn: dict | None = None,
         active_turn_id: str | None = None,
     ) -> dict | None:
-        """Read a window of turns via one coalesced os.pread() with zero Python locks."""
-        if before_seq is not None or live_turn is not None:
-            return self._read_window(thread_id, None, before_seq=before_seq, limit=limit,
-                                     live_turn=live_turn, active_turn_id=active_turn_id)
-        return self._with_live(thread_id, lambda live: self._read_window(
-            thread_id, live, before_seq=before_seq, limit=limit, live_turn=live_turn,
-            active_turn_id=active_turn_id))
+        """Read each generation using coalesced pread ranges."""
+        with generations.reading_directory(self.directory_for(thread_id)) as present:
+            if not present:
+                if live_turn is None:
+                    return None
+                return {"id": thread_id, "turns": [copy.deepcopy(live_turn)] if before_seq is None else [],
+                        "earlierTurns": 0, "view": "recent"}
+            if before_seq is not None or live_turn is not None:
+                return self._read_window(thread_id, None, before_seq=before_seq, limit=limit,
+                                         live_turn=live_turn, active_turn_id=active_turn_id)
+            return self._with_live(thread_id, lambda live: self._read_window(
+                thread_id, live, before_seq=before_seq, limit=limit, live_turn=live_turn,
+                active_turn_id=active_turn_id))
 
     def _with_live(self, thread_id: str, read):
         """Read rows and the live journal consistently.
@@ -3078,6 +3132,11 @@ class TranscriptStore:
 
     def _read_window(self, thread_id: str, live, *, before_seq, limit, live_turn, active_turn_id) -> dict | None:
         with self.store.reading(), self.store._connection() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN")
+            _, metadata, journal_coverage = transcript_head(db, thread_id)
+            if live is not None:
+                live.transcript_coverage = journal_coverage
             if not self._schema_ready:
                 has_table = db.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_turns'"
@@ -3091,16 +3150,14 @@ class TranscriptStore:
                 try:
                     if before_seq is None:
                         rows = db.execute(
-                            """SELECT turn_seq, turn_id, status, compact_offset, compact_length,
-                                      full_offset, full_length
+                            """SELECT *
                                FROM thread_turns WHERE thread_id = ?
                                ORDER BY turn_seq DESC LIMIT ?""",
                             (thread_id, limit),
                         ).fetchall()
                     else:
                         rows = db.execute(
-                            """SELECT turn_seq, turn_id, status, compact_offset, compact_length,
-                                      full_offset, full_length
+                            """SELECT *
                                FROM thread_turns WHERE thread_id = ? AND turn_seq < ?
                                ORDER BY turn_seq DESC LIMIT ?""",
                             (thread_id, before_seq, limit),
@@ -3120,7 +3177,7 @@ class TranscriptStore:
                     rows = []
                     remaining = 0
 
-        meta = self._read_meta(thread_id)
+        meta = self._read_meta(thread_id, generation=metadata)
         if meta is not None and "__raw_history__" in meta:
             raw_val = copy.deepcopy(meta["__raw_history__"])
             return raw_val if isinstance(raw_val, dict) else None
@@ -3134,15 +3191,9 @@ class TranscriptStore:
         turns: list[dict] = []
         if ordered:
             directory = self.directory_for(thread_id)
-            compact_path = directory / "turns.compact.jsonl"
-            fd = os.open(compact_path, os.O_RDONLY)
-            try:
-                slices = _pread_ranges(fd, [(r["compact_offset"], r["compact_length"]) for r in ordered])
-            finally:
-                os.close(fd)
-            for row, raw_line in zip(ordered, slices):
+            for row, raw_line in zip(ordered, read_generation_rows(directory, ordered, "compact")):
                 if active_turn_id and row["turn_id"] == active_turn_id and live_turn is None:
-                    full_turn = self._pread_full_row(directory, row["full_offset"], row["full_length"])
+                    full_turn = self._pread_full_row(directory, row)
                     if full_turn is not None:
                         turns.append(self._retained(thread_id, full_turn))
                         continue
@@ -3180,44 +3231,32 @@ class TranscriptStore:
         return view
 
     @staticmethod
-    def _pread_full_row(directory: Path, offset: int, length: int) -> dict | None:
-        full_path = directory / "turns.full.jsonl"
-        try:
-            fd = os.open(full_path, os.O_RDONLY)
-            try:
-                raw = _pread_exact(fd, length, offset)
-            finally:
-                os.close(fd)
-            return json.loads(raw.decode("utf-8", "surrogatepass"))
-        except (OSError, ValueError, UnicodeError):
-            return None
+    def _pread_full_row(directory: Path, row) -> dict:
+        raw = next(read_generation_rows(directory, [row], "full"))
+        return json.loads(raw.decode("utf-8", "surrogatepass"))
 
-    def read_turn_full(self, thread_id: str, turn_id: str) -> dict | None:
-        """Read one lossless finalized turn via os.pread on turns.full.jsonl."""
-        with self.store.reading(), self.store._connection() as db:
-            has_table = db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_turns'"
-            ).fetchone()
-            row = (
-                db.execute(
-                    """SELECT full_offset, full_length FROM thread_turns
+    def read_turn_full(self, thread_id: str, turn_id: str, *, _journal=None) -> dict | None:
+        directory = self.directory_for(thread_id)
+        with generations.reading_directory(directory) as present:
+            if not present:
+                return None
+            with self.store.reading(), self.store._connection() as db:
+                if _journal is not None:
+                    if not db.in_transaction:
+                        db.execute("BEGIN")
+                    _journal.transcript_coverage = transcript_head(db, thread_id)[2]
+                row = db.execute(
+                    """SELECT * FROM thread_turns
                        WHERE thread_id = ? AND turn_id = ?
-                       ORDER BY turn_seq DESC LIMIT 1""",
-                    (thread_id, turn_id),
-                ).fetchone()
-                if has_table
-                else None
-            )
-        if row is None:
-            return None
-        return self._retained(thread_id, self._pread_full_row(
-            self.directory_for(thread_id), row["full_offset"], row["full_length"]))
+                       ORDER BY turn_seq DESC LIMIT 1""", (thread_id, turn_id)).fetchone()
+            return self._retained(thread_id, self._pread_full_row(directory, row)) if row else None
 
     def read_turn_current(self, thread_id: str, turn_id: str) -> dict | None:
         """One turn as last recorded: the live journal's copy when it holds the turn (it reflects
         at least what the row does; see _with_live), otherwise the saved row."""
         def read(live):
-            saved = self.read_turn_full(thread_id, turn_id)
+            saved = (self.read_turn_full(thread_id, turn_id, _journal=live) if live is not None
+                     else self.read_turn_full(thread_id, turn_id))
             if live is None:
                 return saved
             turns = self._merge_live_tail(thread_id, [saved] if saved is not None else [], live)
@@ -3226,23 +3265,31 @@ class TranscriptStore:
 
     def read_full_history(self, thread_id: str) -> dict | None:
         """Reconstruct complete lossless history from turns.full.jsonl + meta.json."""
-        return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live))
+        with generations.reading_directory(self.directory_for(thread_id)) as present:
+            if not present:
+                return None
+            return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live))
 
     def _read_full_history(self, thread_id: str, live) -> dict | None:
         with self.store.reading(), self.store._connection() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN")
+            _, metadata, journal_coverage = transcript_head(db, thread_id)
+            if live is not None:
+                live.transcript_coverage = journal_coverage
             has_table = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_turns'"
             ).fetchone()
             rows = (
                 db.execute(
-                    """SELECT turn_seq, full_offset, full_length FROM thread_turns
+                    """SELECT * FROM thread_turns
                        WHERE thread_id = ? ORDER BY turn_seq ASC""",
                     (thread_id,),
                 ).fetchall()
                 if has_table
                 else []
             )
-        meta = self._read_meta(thread_id)
+        meta = self._read_meta(thread_id, generation=metadata)
         if meta is not None and "__raw_history__" in meta:
             return copy.deepcopy(meta["__raw_history__"])
         has_live = self._holds_frames(live)
@@ -3251,29 +3298,19 @@ class TranscriptStore:
 
         turns: list[dict] = []
         if rows:
-            full_path = self.directory_for(thread_id) / "turns.full.jsonl"
-            fd = os.open(full_path, os.O_RDONLY)
-            try:
-                # Rows are read in batches of bounded size and shortened as they
-                # are decoded, so legacy raw outputs are never all resident at once.
-                batch: list[tuple[int, int]] = []
-                batch_bytes = 0
-                for index, row in enumerate(rows):
-                    batch.append((row["full_offset"], row["full_length"]))
-                    batch_bytes += row["full_length"]
-                    if batch_bytes < _FULL_READ_BATCH_BYTES and index + 1 < len(rows):
-                        continue
-                    for raw_line in _pread_ranges(fd, batch):
-                        turns.append(self._retained(thread_id, json.loads(raw_line.decode("utf-8", "surrogatepass"))))
-                    batch, batch_bytes = [], 0
-            finally:
-                os.close(fd)
+            for raw_line in read_generation_rows(self.directory_for(thread_id), rows, "full"):
+                turns.append(self._retained(thread_id, json.loads(raw_line.decode("utf-8", "surrogatepass"))))
 
         if has_live:
             turns = self._merge_live_tail(thread_id, turns, live)
 
         history: dict[str, Any] = copy.deepcopy(meta) if meta is not None else {"id": thread_id}
         history["turns"] = turns
+        if has_live:
+            coverage = self._consumed_prefix(live)
+            if coverage:
+                history = SavedHistory(history)
+                history.legacy_coverage = coverage
         return history
 
     def _has_nonempty_live(self, thread_id: str) -> bool:
@@ -3293,7 +3330,7 @@ class TranscriptStore:
         journal_turns = self._journal_turns(thread_id, journal)
         if journal_turns is None:
             base = turns[-1] if turns and turns[-1].get("status") == "inProgress" else None
-            journal.seek(0)
+            journal.seek(self._unconsumed_offset(journal, getattr(journal, "transcript_coverage", None)))
             reconstructed = self._replay_single_turn(thread_id, _journal_frames(journal, evidence=False), base)
             if reconstructed is None:
                 return turns
@@ -3341,6 +3378,169 @@ class TranscriptStore:
                 (thread_id, turn_id),
             ).fetchone()
             return row[0] if row else None
+
+    def _collect_generations(self, thread_id, *, retired=None):
+        """Remove unreachable records after commit. Never wait for a prepared
+        plan, an inventory snapshot or a reader which has selected old offsets.
+        """
+        directory = self.directory_for(thread_id)
+        from . import runtime_update
+        from .desktop_runtime import runtime_directory
+        update = runtime_update.read(runtime_directory(self.database_path))
+        if update and update.get("backup") and update["phase"] not in runtime_update.TERMINAL:
+            return 0  # The rollback index can still reference earlier generations.
+        if retired is None:
+            files = list(generations.generation_files(directory))
+        else:
+            files = retired
+        if not files:
+            return 0
+        def referenced(db):
+            return {g for g in (transcript_head(db, thread_id)[1],) if g} | {r[0] for r in db.execute(
+                "SELECT DISTINCT file_generation FROM thread_turns WHERE thread_id=?", (thread_id,))}
+        with self.store.reading(), self.store._connection() as db:
+            current = referenced(db)
+        if all(g in current for _, g in files):
+            self._collection_deferred.discard(thread_id)
+            return 0
+        with contextlib.ExitStack() as locks:
+            def acquire():
+                try:
+                    locks.callback(generations.DirectoryLease(self.root, exclusive=True).close)
+                    locks.callback(generations.DirectoryLease(directory, exclusive=True).close)
+                    return True
+                except BlockingIOError:
+                    return False
+
+            # A real FULL-sync WAL commit covers all preceding index commits.
+            # Only then can old files disappear, even after a power failure.
+            with self.store.database_operation("transcript.collect", priority="background"), self.store._connection() as db:
+                db.execute("PRAGMA synchronous=FULL")
+                if not acquire():
+                    self._collection_deferred.add(thread_id)
+                    return 0
+                db.execute("BEGIN IMMEDIATE")
+                current = referenced(db)
+                db.execute("CREATE TABLE IF NOT EXISTS transcript_collection (id INTEGER PRIMARY KEY, epoch INTEGER)")
+                db.execute("INSERT INTO transcript_collection VALUES (1,1) ON CONFLICT(id) DO UPDATE SET epoch=epoch+1")
+            removed = 0
+            for path, generation in files:
+                if generation in current:
+                    continue
+                try:
+                    size = path.stat().st_blocks * 512
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                removed += size
+            self._collection_deferred.discard(thread_id)
+            return removed
+
+    def compact_thread(self, thread_id, *, min_dead_bytes=4 << 20, dead_fraction=0.5,
+                       include_active=False, max_rows=None, max_bytes=None, stats=None):
+        """Copy live ranges outside writer admission and conditionally publish
+        their new locators. Full offsets remain valid (sparse holes occupy no
+        disk blocks), including coordinates already issued to open clients.
+        """
+        directory = self.directory_for(thread_id)
+        if not directory.is_dir():
+            return 0
+        with generations.reading_directory(directory):
+            with self.store.reading(), self.store._connection() as db:
+                if not include_active and db.execute(
+                        "SELECT 1 FROM sessions WHERE session_id=? AND turn_active=1", (thread_id,)).fetchone():
+                    return 0
+                rows = db.execute(
+                    """SELECT turn_seq, status, file_generation, full_offset, full_length,
+                              compact_offset, compact_length FROM thread_turns
+                       WHERE thread_id=? ORDER BY file_generation, full_offset""", (thread_id,)).fetchall()
+            from itertools import groupby
+            updates = []
+            copied = 0
+            for old, group in groupby(rows, lambda r: r["file_generation"]):
+                if old < 0:
+                    continue
+                members = list(group)
+                full_path = generations.record_path(directory, "full", old)
+                compact_path = generations.record_path(directory, "compact", old)
+                allocated = sum(p.stat().st_blocks * 512 for p in (full_path, compact_path))
+                live = sum(r["full_length"] + r["compact_length"] for r in members)
+                dead = allocated - live
+                if dead < min_dead_bytes or dead <= allocated * dead_fraction:
+                    continue
+                generation = generations.new_generation()
+                with contextlib.ExitStack() as files:
+                    full_in = files.enter_context(full_path.open("rb"))
+                    compact_in = files.enter_context(compact_path.open("rb"))
+                    full_out = compact_out = None
+                    for row in members:
+                        if updates and ((max_rows and len(updates) >= max_rows) or
+                                        (max_bytes and copied + row["full_length"] > max_bytes)):
+                            break
+                        fo, fl = row["full_offset"], row["full_length"]
+                        co, cl = row["compact_offset"], row["compact_length"]
+                        full = _pread_exact(full_in.fileno(), fl, fo)
+                        compact = _pread_exact(compact_in.fileno(), cl, co)
+                        if len(full) != fl or len(compact) != cl:
+                            raise ValueError(f"Short indexed transcript record in {thread_id}")
+                        turn = json.loads(full.decode("utf-8", "surrogatepass"))
+                        if row["status"] == "inProgress":
+                            if compact != full:
+                                raise ValueError(f"Running transcript representations differ in {thread_id}")
+                            target = generations.write_snapshot(directory, full)
+                            new_fo = new_co = 0
+                        else:
+                            target = generation
+                            regenerated = abridge_turn(turn, full_offset=fo, full_length=fl)
+                            if regenerated != json.loads(compact.decode("utf-8", "surrogatepass")):
+                                raise ValueError(f"Compact transcript differs from full turn in {thread_id}")
+                            if full_out is None:
+                                full_out = files.enter_context(open(generations.record_path(directory, "full", target),
+                                                                   "xb", opener=generations.private_file))
+                                compact_out = files.enter_context(open(generations.record_path(directory, "compact", target),
+                                                                      "xb", opener=generations.private_file))
+                            new_fo, new_co = fo, compact_out.tell()
+                            full_out.seek(fo)
+                            full_out.write(full)
+                            compact_out.write(compact)
+                        updates.append((target, new_fo, new_co, thread_id, row["turn_seq"], old, fo, fl, co, cl))
+                        copied += fl + cl
+                    for output in (full_out, compact_out):
+                        if output is not None:
+                            output.flush()
+                            os.fsync(output.fileno())
+                if max_rows or max_bytes:
+                    break
+            if updates:
+                self._admit_storage_format()
+                if stats is not None:
+                    stats["copied_rows"] = len(updates)
+                generations.sync_directory(directory)
+                for start in range(0, len(updates), 64):
+                    with self.store.database_operation("transcript.compact", priority="background"), self.store._connection() as db:
+                        db.executemany("""UPDATE thread_turns SET file_generation=?, full_offset=?, compact_offset=?
+                            WHERE thread_id=? AND turn_seq=? AND file_generation=? AND full_offset=? AND full_length=?
+                            AND compact_offset=? AND compact_length=?""", updates[start:start + 64])
+        return self._collect_generations(thread_id)
+
+    def maintenance_threads(self):
+        """Include crash debris from a first save which never published rows."""
+        with self.store.reading(), self.store._connection() as db:
+            indexed = {r[0] for r in db.execute("SELECT thread_id FROM thread_turns UNION SELECT thread_id FROM transcript_heads")}
+        yield from maintenance_candidates(self.database_path, indexed)
+
+    def maintain_transcripts(self):
+        if self._maintenance_cursor is None:
+            self._maintenance_cursor = iter(self.maintenance_threads())
+        for _ in range(32):
+            tid = next(self._maintenance_cursor, None)
+            if tid is None:
+                self._maintenance_cursor = None
+                break
+            stats = {}
+            removed = self.compact_thread(tid, max_rows=64, max_bytes=16 << 20, stats=stats)
+            if removed or stats.get("copied_rows"):
+                break
 
     def forget(self, thread_id: str) -> None:
         self._index_cache.pop(thread_id, None)
@@ -3683,32 +3883,13 @@ def migrate_database(
                             for tid in distinct_tids:
                                 if tid in indexed and not rebuild_search:
                                     continue
-                                compact_file = tstore.directory_for(tid) / "turns.compact.jsonl"
-                                if not compact_file.exists():
-                                    continue
                                 rows = db.execute(
-                                    """SELECT turn_seq, compact_offset, compact_length, status
-                                       FROM thread_turns WHERE thread_id = ? ORDER BY turn_seq ASC""",
-                                    (tid,),
-                                ).fetchall()
-                                if not rows:
-                                    continue
-                                fd = os.open(compact_file, os.O_RDONLY)
-                                try:
-                                    min_off = min(r["compact_offset"] for r in rows)
-                                    max_end = max(r["compact_offset"] + r["compact_length"] for r in rows)
-                                    buf = _pread_exact(fd, max_end - min_off, min_off)
-                                finally:
-                                    os.close(fd)
-                                pairs = []
-                                for r in rows:
-                                    if r["status"] == "inProgress":
-                                        continue
-                                    rel = r["compact_offset"] - min_off
-                                    turn_obj = json.loads(
-                                        buf[rel : rel + r["compact_length"]].decode("utf-8", "surrogatepass")
-                                    )
-                                    pairs.append((r["turn_seq"], turn_obj))
+                                    """SELECT turn_seq, compact_offset, compact_length, file_generation
+                                       FROM thread_turns WHERE thread_id = ? AND status != 'inProgress'
+                                       ORDER BY turn_seq""", (tid,)).fetchall()
+                                pairs = [(row["turn_seq"], json.loads(line.decode("utf-8", "surrogatepass")))
+                                         for row, line in zip(rows, read_generation_rows(
+                                             tstore.directory_for(tid), rows, "compact"))]
                                 if pairs:
                                     with sdb:
                                         sstore._upsert_turns_on_connection(sdb, tid, pairs)

@@ -7,29 +7,24 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
-import os
 from pathlib import Path
 import sqlite3
 import time
 
 from .history_persistence import decode_history
 from .history_window import routing_history
-from .transcript_store import _pread_exact, thread_directory
+from .transcript_generations import reading_directory
+from .transcript_store import read_generation_rows, read_metadata, thread_directory, transcript_head, transcript_root
 
 
-def _read_transcript_routing(database_path: Path, db: sqlite3.Connection, thread_id: str) -> dict | None:
+def _read_transcript_routing(database_path: Path, db: sqlite3.Connection, thread_id: str, generation_column) -> dict | None:
     directory = thread_directory(database_path, thread_id)
-    meta = None
-    meta_path = directory / "meta.json"
-    try:
-        meta = json.loads(meta_path.read_bytes().decode("utf-8"))
-    except (OSError, ValueError, UnicodeError):
-        meta = None
+    meta = read_metadata(directory, transcript_head(db, thread_id)[1])
     if isinstance(meta, dict) and "__raw_history__" in meta:
         return routing_history(meta["__raw_history__"])
 
     rows = db.execute(
-        """SELECT compact_offset, compact_length FROM thread_turns
+        f"""SELECT compact_offset, compact_length, {generation_column} AS file_generation FROM thread_turns
            WHERE thread_id = ? ORDER BY turn_seq ASC""",
         (thread_id,),
     ).fetchall()
@@ -37,18 +32,9 @@ def _read_transcript_routing(database_path: Path, db: sqlite3.Connection, thread
         return None
     turns = []
     if rows:
-        compact_path = directory / "turns.compact.jsonl"
         try:
-            min_offset = min(r["compact_offset"] for r in rows)
-            max_end = max(r["compact_offset"] + r["compact_length"] for r in rows)
-            fd = os.open(compact_path, os.O_RDONLY)
-            try:
-                buf = _pread_exact(fd, max_end - min_offset, min_offset)
-            finally:
-                os.close(fd)
-            for row in rows:
-                rel = row["compact_offset"] - min_offset
-                turns.append(json.loads(buf[rel : rel + row["compact_length"]].decode("utf-8", "surrogatepass")))
+            for raw in read_generation_rows(directory, rows, "compact"):
+                turns.append(json.loads(raw.decode("utf-8", "surrogatepass")))
         except (OSError, ValueError, UnicodeError):
             return {"messages": [], "history_status": "unavailable"}
     base = dict(meta) if isinstance(meta, dict) else {"id": thread_id}
@@ -58,7 +44,7 @@ def _read_transcript_routing(database_path: Path, db: sqlite3.Connection, thread
 
 def read_snapshot(database_path, *, now=None, cwd=None):
     path = Path(database_path).expanduser().resolve()
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with reading_directory(transcript_root(path)), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
@@ -180,16 +166,19 @@ def read_snapshot(database_path, *, now=None, cwd=None):
             )
 
         resolved_threads: set[str] = set()
+        generation_column = "0"
         if "thread_turns" in tables:
+            if any(r[1] == "file_generation" for r in db.execute("PRAGMA table_info(thread_turns)")):
+                generation_column = "file_generation"
             for tid in inventory:
-                evidence = _read_transcript_routing(path, db, tid)
+                evidence = _read_transcript_routing(path, db, tid, generation_column)
                 if evidence is not None:
                     inventory[tid].update(evidence)
                     resolved_threads.add(tid)
         else:
             for tid in inventory:
                 if (thread_directory(path, tid) / "meta.json").exists():
-                    evidence = _read_transcript_routing(path, db, tid)
+                    evidence = _read_transcript_routing(path, db, tid, generation_column)
                     if evidence is not None:
                         inventory[tid].update(evidence)
                         resolved_threads.add(tid)

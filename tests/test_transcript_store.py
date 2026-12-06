@@ -126,13 +126,200 @@ class TranscriptStoreTests(unittest.TestCase):
                 plans = [future.result(timeout=5) for future in pending]
 
         for plan, history in zip(plans, histories):
-            _, _, _, _, _, _, compact_offset, compact_length, full_offset, full_length = plan["upserts"][0]
+            _, _, _, _, _, _, compact_offset, compact_length, full_offset, full_length, generation = plan["upserts"][0]
+            self.assertEqual(generation, 0)
             with full_path.open("rb") as source:
                 source.seek(full_offset)
                 self.assertEqual(json.loads(source.read(full_length)), history["turns"][0])
             with (directory / "turns.compact.jsonl").open("rb") as source:
                 source.seek(compact_offset)
                 self.assertEqual(json.loads(source.read(compact_length))["id"], history["turns"][0]["id"])
+
+    def test_500_running_revisions_fit_one_slot_and_finalize_without_stale_offsets(self):
+        from agent_coord.conversation_images import image_digest, resolve_image
+        from agent_coord.output_retention import RETENTION_FIELD
+        tid = "bounded-snapshots"
+        url = "data:image/png;base64,YWJj"
+        turn = _make_turn(1, status="inProgress")
+        turn["items"][0]["content"].append({"type": "image", "url": url})
+        turn["items"][1][RETENTION_FIELD] = {"characters": 8000, "checkpointBytes": 78,
+                                             "checkpointSha256": "a" * 64}
+        history = {"id": tid, "turns": [turn]}
+        directory = self.transcripts.directory_for(tid)
+        for seq in range(500):
+            turn["providerCorrection"] = f"{seq:03}"
+            turn["items"][-1]["text"] += "π"
+            self.transcripts.save_turns(tid, history)
+            files = list(directory.glob("in_progress.*"))
+            self.assertEqual(len(files), 1)
+            self.assertFalse(list(directory.glob("turns.*.jsonl")))
+            self.assertLess(files[0].stat().st_size, 2 * len(json.dumps(turn)))
+        turn["providerCorrection"] = "ABC"  # Same length, no visible stamp fields changed.
+        self.transcripts.save_turns(tid, history)
+        self.assertEqual(self.transcripts.read_turn_full(tid, turn["id"]), turn)
+        self.assertEqual(resolve_image(tid, turn["id"], image_digest(url), self.transcripts.read_turn_full),
+                         ("image/png", b"abc"))
+        turn["status"] = "completed"
+        self.transcripts.save_turns(tid, history)
+        self.assertFalse(list(directory.glob("in_progress.*")))
+        self.assertEqual(self.transcripts.read_full_history(tid), history)
+        self.assertEqual(len((directory / "turns.full.jsonl").read_bytes().splitlines()), 1)
+
+    def test_compaction_preserves_window_bytes_full_coordinates_images_and_outputs(self):
+        from agent_coord.conversation_images import image_digest, resolve_image
+        from agent_coord.output_retention import RETENTION_FIELD
+        from agent_coord.transcript_generations import record_path
+        tid = "generation-parity"
+        turn = _make_turn(2)
+        turn["items"][1]["aggregatedOutput"] = "retained output 雪" * 12000
+        url = "data:image/png;base64,YWJj"
+        turn["items"][0]["content"].append({"type": "image", "url": url})
+        for seq in range(12):
+            turn["items"][-1]["text"] = str(seq) * 8192
+            self.transcripts.save_turns(tid, {"id": tid, "turns": [turn]})
+        def views():
+            full = self.transcripts.read_turn_full(tid, turn["id"])
+            item = full["items"][1]
+            output = self.transcripts.stored_output_path(tid, turn["id"], item["id"],
+                                                        item[RETENTION_FIELD]["storedSha256"])
+            with output.open("rb") as stream:
+                stream.seek(77)
+                piece = stream.read(351)
+            return [self.transcripts.read_full_history(tid), full, self.transcripts.read_window(tid),
+                    resolve_image(tid, turn["id"], image_digest(url), self.transcripts.read_turn_full), piece]
+        before = views()
+        self.assertGreater(self.transcripts.compact_thread(tid, min_dead_bytes=1), 0)
+        self.assertEqual(views(), before)
+        with self.store.reading(), self.store._connection() as db:
+            generation = db.execute("SELECT file_generation FROM thread_turns WHERE thread_id=?", (tid,)).fetchone()[0]
+        self.assertGreater(generation, 0)
+        ref = before[2]["turns"][0]["items"][1]["blobRef"]
+        with record_path(self.transcripts.directory_for(tid), "full", generation).open("rb") as source:
+            source.seek(ref["offset"])
+            self.assertEqual(json.loads(source.read(ref["length"])), before[1])
+
+    def test_uncommitted_generation_and_finalization_survive_each_publication_boundary(self):
+        from agent_coord import transcript_generations as generations
+        tid = "fault-boundaries"
+        turn = _make_turn(1, status="inProgress")
+        old = {"id": tid, "turns": [turn]}
+        self.transcripts.save_turns(tid, old)
+        new = copy.deepcopy(old)
+        new["turns"][0]["items"][-1]["text"] = "corrected"
+        directory = self.transcripts.directory_for(tid)
+        for failure in ("os.link", "sync_directory"):
+            with patch("agent_coord.transcript_generations." + failure, side_effect=OSError("fault")):
+                with self.assertRaisesRegex(OSError, "fault"):
+                    self.transcripts.save_turns(tid, new)
+            self.assertEqual(self.transcripts.read_full_history(tid), old)
+            self.transcripts.compact_thread(tid)
+            self.assertEqual(len(list(directory.glob("in_progress.*"))), 1)
+        new["turns"][0]["status"] = "completed"
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            self.transcripts.save_turns(tid, new, on_commit_db=lambda *_: self.fail_transaction())
+        self.assertEqual(self.transcripts.read_full_history(tid), old)
+        plan = self.transcripts.prepare_turns_write(tid, new)
+        self.transcripts.compact_thread(tid)
+        with self.store._connection() as db:
+            self.transcripts.commit_turns_index(db, plan)
+        plan["lease"].close()  # Simulated process exit before postcommit cleanup.
+        restart = TranscriptStore(self.store)
+        self.addCleanup(restart.close)
+        self.assertEqual(restart.read_full_history(tid), new)
+        restart.compact_thread(tid)
+        self.assertFalse(list(directory.glob("in_progress.*")))
+        self.assertEqual(restart.read_full_history(tid), new)
+
+    @staticmethod
+    def fail_transaction():
+        raise RuntimeError("rollback")
+
+    def test_compactor_compare_and_swap_preserves_concurrent_writer_and_reader(self):
+        from agent_coord import transcript_generations as generations
+        tid = "concurrent-compaction"
+        old = {"id": tid, "turns": [_make_turn(1)]}
+        for i in range(8):
+            old["turns"][0]["items"][-1]["text"] = str(i) * 8192
+            self.transcripts.save_turns(tid, old)
+        new = copy.deepcopy(old)
+        new["turns"][0]["items"][-1]["text"] = "updated while copying"
+        copied, resume = threading.Event(), threading.Event()
+        original = generations.sync_directory
+        def synced(directory):
+            original(directory)
+            if threading.current_thread().name.startswith("compact-worker"):
+                copied.set()
+                self.assertTrue(resume.wait(5))
+        with patch.object(generations, "sync_directory", side_effect=synced):
+            with ThreadPoolExecutor(1, thread_name_prefix="compact-worker") as pool:
+                future = pool.submit(self.transcripts.compact_thread, tid, min_dead_bytes=1)
+                try:
+                    self.assertTrue(copied.wait(5))
+                    self.assertEqual(self.transcripts.read_full_history(tid), old)
+                    self.transcripts.save_turns(tid, new)
+                finally:
+                    resume.set()
+                future.result(timeout=5)
+        self.assertEqual(self.transcripts.read_full_history(tid), new)
+        for boundary in ("sync_directory", "_collect_generations"):
+            target = generations if boundary == "sync_directory" else self.transcripts
+            with patch.object(target, boundary, side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    self.transcripts.compact_thread(tid, min_dead_bytes=1)
+            self.assertEqual(self.transcripts.read_full_history(tid), new)
+        self.transcripts.compact_thread(tid)
+        self.assertEqual(self.transcripts.read_full_history(tid), new)
+
+    def test_only_changed_running_turn_is_written_with_finalized_successors(self):
+        tid = "interleaved-turns"
+        history = {"id": tid, "turns": [_make_turn(0, status="inProgress"), _make_turn(1)]}
+        self.transcripts.save_turns(tid, history)
+        permanent = self.transcripts.directory_for(tid) / "turns.full.jsonl"
+        before = permanent.read_bytes()
+        history["turns"][0]["items"][0]["content"][0]["text"] += "!"
+        self.assertEqual(self.transcripts.save_turns(tid, history)["written_turns"], 1)
+        self.assertEqual(permanent.read_bytes(), before)
+
+    def test_corrected_final_image_and_cross_store_prefix_are_exact(self):
+        tid = "revised-image"
+        a, b = self.transcripts, TranscriptStore(self.store)
+        self.addCleanup(b.close)
+        turn = _make_turn(0)
+        part = {"type": "image", "url": "data:image/png;base64,YQ=="}
+        turn["items"][0]["content"].append(part)
+        history = {"id": tid, "turns": [turn]}
+        a.save_turns(tid, history)
+        changed = copy.deepcopy(history)
+        changed["turns"][0]["items"][0]["content"][-1]["url"] = "data:image/png;base64,Yg=="
+        a.save_turns(tid, changed)
+        self.assertEqual(a.read_turn_full(tid, turn["id"]), changed["turns"][0])
+        pending = a.prepare_turns_write(tid, changed)
+        b.save_turns(tid, history)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "changed"):
+            with self.store._connection() as db:
+                a.commit_turns_index(db, pending)
+        pending["lease"].close()
+        changed["turns"].append(_make_turn(1))
+        a.save_turns(tid, changed)
+        self.assertEqual(a.read_full_history(tid), changed)
+
+    def test_legacy_delta_checkpoint_replays_only_frames_after_the_saved_read(self):
+        tid = "legacy-prefix"
+        history = {"id": tid, "turns": [{"id": "t", "status": "inProgress", "items": [
+            {"id": "a", "type": "agentMessage", "text": "A"}]}]}
+        self.transcripts.save_turns(tid, history)
+        def append(text):
+            self.transcripts.append_live(tid, {"method": "item/agentMessage/delta", "params": {
+                "threadId": tid, "turnId": "t", "itemId": "a", "delta": text}})
+        append("B")
+        seen = self.transcripts.read_full_history(tid)
+        self.assertEqual(seen["turns"][0]["items"][0]["text"], "AB")
+        append("C")
+        self.transcripts.save_turns(tid, seen)
+        fresh = TranscriptStore(self.store)
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.read_full_history(tid)["turns"][0]["items"][0]["text"], "ABC")
+        self.assertEqual(fresh.read_turn_current(tid, "t")["items"][0]["text"], "ABC")
 
     def test_sharded_directory_layout_and_collision_safe_thread_ids(self):
         standard = "9f8e7d6c-1234-4abc-8def-001122334455"

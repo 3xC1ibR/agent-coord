@@ -96,7 +96,8 @@ def publish_history(db: sqlite3.Connection, thread_id: str, prepared: PreparedHi
             prepared.history if prepared.history is not None else json.loads(prepared.serialized),
         )
         changed = transcripts.commit_turns_index(db, plan)
-        transcripts.finalize_turns_commit(plan)
+        # The caller owns commit or rollback. A later sweep reclaims old files.
+        plan["lease"].close()
         return changed
     finally:
         transcripts.close()

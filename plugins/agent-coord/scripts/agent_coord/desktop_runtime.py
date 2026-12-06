@@ -35,7 +35,7 @@ import uuid
 from .local_http import LocalHTTPServer
 
 PROTOCOL_VERSION = 1
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 UPDATE_ADMISSION_SECONDS = 30
 HTTP_RESPONSE_DRAIN_SECONDS = 0.15
 REVIEW_NOTICE = ("The backend update finished, but work stays paused for review because the previous "
@@ -356,7 +356,12 @@ def schema_access(database, *, read_only=False):
             initialize = not schema_initialized(database, fingerprint)
             yield initialize
             if previous is None or previous["fingerprint"] != fingerprint:
-                atomic_json(record, {"schema": SCHEMA_VERSION, "fingerprint": fingerprint})
+                # Installing additive tables alone preserves predecessor access.
+                # The first generation publication, or committed activation,
+                # advances the minimum reader before new offsets become visible.
+                version = (previous["schema"] if previous and previous["schema"] == 2 and SCHEMA_VERSION == 3
+                           else SCHEMA_VERSION)
+                atomic_json(record, {"schema": version, "fingerprint": fingerprint})
         finally:
             os.close(descriptor)
 

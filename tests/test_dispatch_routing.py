@@ -417,6 +417,7 @@ class TranscriptSnapshotTests(unittest.TestCase):
         self.assertTrue(partial["threads"][0]["wake_paused"])
         with self.store._connection() as db:
             db.execute("DELETE FROM thread_turns WHERE thread_id='vendor'")
+            db.execute("DELETE FROM transcript_heads WHERE thread_id='vendor'")
         for file_path in self.store.transcripts.directory_for("vendor").glob("*"):
             file_path.unlink()
         self.store.transcripts.forget("vendor")

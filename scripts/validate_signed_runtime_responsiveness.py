@@ -218,7 +218,10 @@ def copy_saved_histories(snapshot, database, root, *, manifest_thread=None):
                 "SELECT thread_id FROM browser_sessions WHERE archived=0 ORDER BY updated_at DESC LIMIT 200"
             )
         ]
-        from agent_coord.transcript_store import thread_directory as transcript_directory_for
+        from agent_coord.transcript_store import read_generation_rows, read_metadata, thread_directory, transcript_head
+        source.row_factory = sqlite3.Row
+        generation = "file_generation" if any(row[1] == "file_generation" for row in source.execute(
+            "PRAGMA table_info(thread_turns)")) else "0"
 
         for source_id in dict.fromkeys(ids):
             row = (
@@ -241,25 +244,15 @@ def copy_saved_histories(snapshot, database, root, *, manifest_thread=None):
                 raw = history.decode_history(row[0], db=source) if storage_format == "manifest" else stored
             elif has_thread_turns:
                 turn_rows = source.execute(
-                    "SELECT full_offset, full_length FROM thread_turns WHERE thread_id=? ORDER BY turn_seq ASC",
+                    f"SELECT full_offset, full_length, {generation} AS file_generation FROM thread_turns WHERE thread_id=? ORDER BY turn_seq ASC",
                     (source_id,),
                 ).fetchall()
                 if not turn_rows:
                     continue
-                tdir = transcript_directory_for(snapshot.resolve(strict=True), source_id)
-                full_file = tdir / "turns.full.jsonl"
-                if not full_file.is_file():
-                    continue
-                meta_file = tdir / "meta.json"
-                meta_obj = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.is_file() else {}
-                loaded_turns = []
-                fd = os.open(full_file, os.O_RDONLY)
-                try:
-                    for full_off, full_len in turn_rows:
-                        chunk = os.pread(fd, int(full_len), int(full_off))
-                        loaded_turns.append(json.loads(chunk.decode("utf-8", "surrogatepass")))
-                finally:
-                    os.close(fd)
+                tdir = thread_directory(snapshot.resolve(strict=True), source_id)
+                meta_obj = read_metadata(tdir, transcript_head(source, source_id)[1])
+                loaded_turns = [json.loads(line.decode("utf-8", "surrogatepass"))
+                                for line in read_generation_rows(tdir, turn_rows, "full")]
                 raw = {**(meta_obj if isinstance(meta_obj, dict) else {}), "id": source_id, "turns": loaded_turns}
                 storage_format = "transcript"
             else:

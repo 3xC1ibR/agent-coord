@@ -833,6 +833,8 @@ class CoordinationStore:
                         if isinstance(connection, _StoreConnection):
                             connection._cached_busy_timeout = target_timeout
                     if tainted:
+                        if not reading and _internal_pragma(connection, "PRAGMA synchronous").fetchone()[0] != 1:
+                            _internal_pragma(connection, "PRAGMA synchronous=NORMAL")
                         if _internal_pragma(connection, "PRAGMA foreign_keys").fetchone()[0] != connection.settings[1]:
                             _internal_pragma(connection, f"PRAGMA foreign_keys = {connection.settings[1]}")
                 except sqlite3.Error:
