@@ -223,3 +223,14 @@ test('a shortened tool call offers its full output and loads the complete histor
   assert.equal(rows()[1].children.find(n=>n.tag==='pre').textContent.length,'run test\n\n'.length+900+'\n\nExit code: 1'.length);
   assert.equal(h.entries.test.completeHistory,true);
 });
+
+test("completed compaction remains visible beside collapsed tool calls", () => {
+  const completed = turn();
+  completed.items.push({id: "boundary", type: "contextCompaction", detail: "Context changed from 4,000 to 800 tokens."});
+  const view = harness([completed]);
+  view.render();
+  const row = view.timeline.children.find(child => child.dataset?.id === "boundary");
+  assert.equal(row.children[0].children[1].textContent, "Conversation compaction");
+  assert.match(row.children[0].children[2].textContent, /4,000 to 800/);
+  assert.equal(groups(view)[0].children[0].children[1].textContent, "Tool calls · 1");
+});

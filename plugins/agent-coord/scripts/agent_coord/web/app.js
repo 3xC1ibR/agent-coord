@@ -2789,14 +2789,14 @@ function renderTimeline() {
           if (stored) detail.append(stored);
           if (item.abridged) detail.append(completeOutputControl(turn));
         }
-        if (["completed", "failed", "interrupted"].includes(turn.status)) {
+        if (item.type !== "contextCompaction" && ["completed", "failed", "interrupted"].includes(turn.status)) {
           let group = workGroups.get(turn);
           if (!group) {
             group = node("details", null, "turn-work");
             group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
             group.open = open.has(group.dataset.id);
             group.dataset.status = turn.status;
-            const count = (turn.items || []).filter(i => !["userMessage", "agentMessage", "reasoning", "plan"].includes(i.type)).length;
+            const count = (turn.items || []).filter(i => !["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"].includes(i.type)).length;
             const summary = node("summary");
             const icon = node("span", null, "tool-icon"); icon.setAttribute("aria-hidden", "true");
             const unknown = (turn.items || []).filter(i => i.status === "unknown").length;
