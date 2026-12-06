@@ -45,6 +45,8 @@ class _ProjectionFakeCodex(FakeCodex):
 
 
 PROVIDER_FIXTURE_SOURCE = r'''
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -64,17 +66,22 @@ def load_state():
     return {"sessions": {}, "events": []}
 
 
-def save_state(state):
-    tmp = STATE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state), encoding="utf-8")
-    os.replace(tmp, STATE_PATH)
+@contextmanager
+def edit_state():
+    # Every provider process shares this state. Lock its complete read-modify-write
+    # operation using a separate inode that survives atomic state replacement.
+    with STATE_PATH.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load_state()
+        yield state
+        tmp = STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, STATE_PATH)
 
 
 def record_event(entry):
-    with WRITE_LOCK:
-        state = load_state()
+    with edit_state() as state:
         state.setdefault("events", []).append({**entry, "pid": os.getpid()})
-        save_state(state)
 
 
 def send_frame(payload, *, stream=sys.stdout):
@@ -301,12 +308,10 @@ def run_acp_provider(provider_name):
                     sys.stderr.flush()
             send_frame({"jsonrpc": "2.0", "id": req_id, "result": {}})
         elif method == "session/new":
-            with WRITE_LOCK:
-                state = load_state()
+            with edit_state() as state:
                 idx = len(state["sessions"]) + 1
                 session_id = f"{provider_name}-native-{idx}"
                 state["sessions"][session_id] = {"mode": "default", "replay": []}
-                save_state(state)
             send_frame({"jsonrpc": "2.0", "id": req_id, "result": session_payload(session_id)})
         elif method == "session/load":
             session_id = params["sessionId"]
@@ -324,13 +329,11 @@ def run_acp_provider(provider_name):
         elif method in {"session/set_config_option", "session/set_mode"}:
             session_id = params["sessionId"]
             value = params.get("value") or params.get("modeId") or "default"
-            with WRITE_LOCK:
-                state = load_state()
+            with edit_state() as state:
                 state.setdefault("sessions", {}).setdefault(session_id, {})
                 if params.get("configId") in {None, "mode"}:
                     state["sessions"][session_id]["mode"] = value
                 mode = state["sessions"][session_id].get("mode", "default")
-                save_state(state)
             send_frame({"jsonrpc": "2.0", "id": req_id, "result": session_payload(session_id, mode)})
         elif method == "session/cancel":
             session_id = params.get("sessionId")
@@ -575,23 +578,19 @@ def run_muse_provider():
             })
         elif method == "session/start":
             profile = params.get("permissionProfile") or ":ask-me"
-            session_id = params.get("sessionId") or f"muse-native-{len(load_state()['sessions']) + 1}"
-            with WRITE_LOCK:
-                state = load_state()
+            with edit_state() as state:
+                session_id = params.get("sessionId") or f"muse-native-{len(state['sessions']) + 1}"
                 state["sessions"][session_id] = {"profile": profile}
-                save_state(state)
             send_frame({"jsonrpc": "2.0", "id": req_id, "result": {"session": session_snapshot(session_id, profile)}})
         elif method == "session/resume":
             session_id = params["sessionId"]
             profile = params.get("permissionProfile") or ":ask-me"
-            with WRITE_LOCK:
-                state = load_state()
+            with edit_state() as state:
                 session_data = state.setdefault("sessions", {}).setdefault(session_id, {})
                 session_data["profile"] = profile
                 replay_events = list(session_data.get("replay_events", []))
                 resume_turns = list(session_data.get("resume_turns", []))
                 history_meta = dict(session_data.get("history_meta") or {})
-                save_state(state)
             for event in replay_events:
                 send_frame({"jsonrpc": "2.0", "method": event["method"], "params": {"sessionId": session_id, **event["params"]}})
             snap = session_snapshot(session_id, profile)
