@@ -3464,8 +3464,8 @@ class TranscriptStore:
                 full_path = generations.record_path(directory, "full", old)
                 compact_path = generations.record_path(directory, "compact", old)
                 allocated = sum(p.stat().st_blocks * 512 for p in (full_path, compact_path))
-                live = sum(r["full_length"] + r["compact_length"] for r in members)
-                dead = allocated - live
+                block_size = os.statvfs(directory).f_frsize
+                dead = allocated - generations.minimum_allocation(members, block_size)
                 if dead < min_dead_bytes or dead <= allocated * dead_fraction:
                     continue
                 generation = generations.new_generation()
@@ -3473,6 +3473,7 @@ class TranscriptStore:
                     full_in = files.enter_context(full_path.open("rb"))
                     compact_in = files.enter_context(compact_path.open("rb"))
                     full_out = compact_out = None
+                    full_ranges = []
                     for row in members:
                         if updates and ((max_rows and len(updates) >= max_rows) or
                                         (max_bytes and copied + row["full_length"] > max_bytes)):
@@ -3502,9 +3503,12 @@ class TranscriptStore:
                             new_fo, new_co = fo, compact_out.tell()
                             full_out.seek(fo)
                             full_out.write(full)
+                            full_ranges.append((fo, fl))
                             compact_out.write(compact)
                         updates.append((target, new_fo, new_co, thread_id, row["turn_seq"], old, fo, fl, co, cl))
                         copied += fl + cl
+                    if full_out is not None:
+                        generations.release_sparse_blocks(full_out, full_ranges, block_size)
                     for output in (full_out, compact_out):
                         if output is not None:
                             output.flush()

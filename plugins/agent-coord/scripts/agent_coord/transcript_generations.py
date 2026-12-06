@@ -8,12 +8,51 @@ processes and are released by the kernel after a crash.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import struct
+import sys
+
+
+def unreferenced_blocks(ranges, block_size):
+    """Yield complete filesystem blocks between sorted full-record ranges."""
+    end = 0
+    for offset, length in ranges:
+        start = (end + block_size - 1) // block_size * block_size
+        stop = offset // block_size * block_size
+        if stop > start:
+            yield start, stop - start
+        end = max(end, offset + length)
+
+
+def minimum_allocation(rows, block_size):
+    """Physical lower bound for a sparse full file and a packed compact file."""
+    ranges = [(r["full_offset"], r["full_length"]) for r in rows]
+    full_size = max(offset + length for offset, length in ranges)
+    compact_size = sum(r["compact_length"] for r in rows)
+    rounded = sum((size + block_size - 1) // block_size * block_size for size in (full_size, compact_size))
+    return rounded - sum(length for _, length in unreferenced_blocks(ranges, block_size))
+
+
+def release_sparse_blocks(stream, ranges, block_size):
+    # APFS may allocate gaps even when writes are separated by a seek. Deallocate
+    # only whole blocks of the unpublished generation, after buffered writes.
+    if sys.platform != "darwin":
+        return
+    stream.flush()
+    for offset, length in unreferenced_blocks(ranges, block_size):
+        try:
+            # Darwin sys/fcntl.h: F_PUNCHHOLE receives a zero-flag fpunchhole_t.
+            fcntl.fcntl(stream.fileno(), 99, struct.pack("=IIqq", 0, 0, offset, length))
+        except OSError as error:
+            if error.errno in {errno.ENOTSUP, errno.ENOTTY, errno.ENOSYS}:
+                return
+            raise
 
 
 def record_path(directory: Path, kind: str, generation: int) -> Path:

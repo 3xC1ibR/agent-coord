@@ -198,6 +198,24 @@ class TranscriptStoreTests(unittest.TestCase):
             source.seek(ref["offset"])
             self.assertEqual(json.loads(source.read(ref["length"])), before[1])
 
+    def test_compacted_full_file_releases_interior_blocks_and_a_second_pass_is_idle(self):
+        tid = "sparse-full-records"
+        directory = self.transcripts.directory_for(tid)
+        history = {"id": tid, "turns": []}
+        for seq in range(20):
+            if seq:
+                with (directory / "turns.full.jsonl").open("ab") as stream:
+                    stream.write(b" " * (256 * 1024))
+            history["turns"].append(_make_turn(seq, tool_chars=64))
+            self.transcripts.save_turns(tid, history)
+        before = self.transcripts.read_full_history(tid)
+        self.assertGreater(self.transcripts.compact_thread(tid, min_dead_bytes=1), 4 << 20)
+        full, = directory.glob("turns.full.*.jsonl")
+        self.assertLess(full.stat().st_blocks * 512, 256 * 1024)
+        self.assertEqual(before, self.transcripts.read_full_history(tid))
+        self.assertEqual(self.transcripts.compact_thread(tid, min_dead_bytes=1, dead_fraction=0.01), 0)
+        self.assertTrue(full.is_file())
+
     def test_uncommitted_generation_and_finalization_survive_each_publication_boundary(self):
         from agent_coord import transcript_generations as generations
         tid = "fault-boundaries"
