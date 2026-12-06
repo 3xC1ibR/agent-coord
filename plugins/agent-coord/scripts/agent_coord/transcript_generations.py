@@ -39,6 +39,26 @@ def minimum_allocation(rows, block_size):
     return rounded - sum(length for _, length in unreferenced_blocks(ranges, block_size))
 
 
+def has_releasable_gap(path, rows, block_size):
+    # A packed, immutable generation with every compact byte referenced has
+    # no stale records. Its filesystem bill can still include extent metadata.
+    # Copy it again only when the Darwin writer can actually deallocate a gap.
+    if sys.platform != "darwin":
+        return False
+    ranges = ((r["full_offset"], r["full_length"]) for r in rows)
+    with path.open("rb") as source:
+        for offset, length in unreferenced_blocks(ranges, block_size):
+            try:
+                data = os.lseek(source.fileno(), offset, os.SEEK_DATA)
+            except OSError as error:
+                if error.errno in {errno.ENXIO, errno.ENOTSUP, errno.EINVAL}:
+                    return False
+                raise
+            if data < offset + length:
+                return True
+    return False
+
+
 def release_sparse_blocks(stream, ranges, block_size):
     # APFS may allocate gaps even when writes are separated by a seek. Deallocate
     # only whole blocks of the unpublished generation, after buffered writes.

@@ -3468,6 +3468,9 @@ class TranscriptStore:
                 dead = allocated - generations.minimum_allocation(members, block_size)
                 if dead < min_dead_bytes or dead <= allocated * dead_fraction:
                     continue
+                if (old > 0 and compact_path.stat().st_size == sum(r["compact_length"] for r in members)
+                        and not generations.has_releasable_gap(full_path, members, block_size)):
+                    continue
                 generation = generations.new_generation()
                 with contextlib.ExitStack() as files:
                     full_in = files.enter_context(full_path.open("rb"))
