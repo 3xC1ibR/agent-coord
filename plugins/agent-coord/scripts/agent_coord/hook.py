@@ -453,6 +453,20 @@ ANTIGRAVITY_WRITE_TOOLS = {
 ANTIGRAVITY_TARGET_FIELDS = ("TargetFile", "Path")
 
 
+def _antigravity_schedule_decision(payload):
+    call = payload.get("toolCall")
+    if isinstance(call, dict) and call.get("name") == "schedule":
+        if not caller_environment().get("AGENT_COORD_SESSION_ID"):
+            return {"decision": "allow"}
+        return {"decision": "deny", "reason": (
+            "Antigravity's built-in schedule tool holds the ACP prompt open as Working for the entire wait "
+            "duration and blocks Ribbon Field inbox/subscription wakeups. Schedule wakes with Ribbon Field "
+            "instead: run 'agent-coord schedule create --mode self --run-at <future_unix_seconds> "
+            "--timezone <IANA_tz> --message <prompt>' (adding '--yolo-authorized' when this session has "
+            "full-access authorization), then finish your reply so the turn ends cleanly."
+        )}
+
+
 def _antigravity_target(call):
     args = call.get("args")
     if not isinstance(args, dict):
@@ -467,6 +481,8 @@ def handle_antigravity(payload, store=None, *, record=True):
     """Translate Google's vetoable PreToolUse hook, never ACP notifications."""
     from .hook_reads import find_session, unregistered_write_reason
 
+    if decision := _antigravity_schedule_decision(payload):
+        return decision
     coordination = store or CoordinationStore()
     session_id = caller_environment().get("AGENT_COORD_SESSION_ID")
     if not session_id:
@@ -513,6 +529,8 @@ def _read_only_pre_tool(payload, database):
     from .hook_reads import hook_snapshot
 
     if _client() == "antigravity":
+        if decision := _antigravity_schedule_decision(payload):
+            return decision
         _validate_antigravity_input(payload)
     if not database.exists():
         return {"decision": "allow"} if _client() == "antigravity" else {}

@@ -155,6 +155,8 @@ class AntigravityTests(unittest.TestCase):
         prompt = provider.connections[thread].calls[-1][1]["prompt"]
         self.assertIn(thread, prompt[0]["text"])
         self.assertIn("AGENTS.md", prompt[0]["text"])
+        self.assertIn("agent-coord subscribe", prompt[0]["text"])
+        self.assertIn("agent-coord schedule create --mode self", prompt[0]["text"])
         skill = provider.skill_contexts[thread].coordination_skill
         self.assertIn(str(skill), prompt[0]["text"])
         self.assertTrue(skill.is_file())
@@ -865,8 +867,10 @@ for line in sys.stdin:
         config = json.loads(path.read_text())
         self.assertEqual(config["user-hook"], {"enabled": False})
         rule = config["ribbon-field-coordination"]["PreToolUse"][0]
-        self.assertIn("create_file", rule["matcher"])
-        self.assertIn("multi_edit_file", rule["matcher"])
+        matcher = rule["matcher"].split("|")
+        self.assertIn("schedule", matcher)
+        self.assertIn("create_file", matcher)
+        self.assertIn("multi_edit_file", matcher)
         self.assertIn("agent-coord-hook", rule["hooks"][0]["command"])
         first = path.read_bytes()
         ensure_coordination_hooks(profile)
@@ -875,6 +879,16 @@ for line in sys.stdin:
         with self.assertRaisesRegex(CoordinationError, "Cannot parse"):
             ensure_coordination_hooks(profile)
         self.assertEqual(path.read_text(), "not-json")
+
+    def test_provider_startup_refreshes_existing_profile_without_spawning_acp(self):
+        path = provider_directory(self.store) / "profile/config/hooks.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"ribbon-field-coordination": {"PreToolUse": [{"matcher": "write_file"}]}}))
+        provider = AntigravityRPC(self.store, lambda _: None)
+        self.addCleanup(provider.close)
+        self.assertFalse(provider.connections)
+        rule = json.loads(path.read_text())["ribbon-field-coordination"]["PreToolUse"][0]
+        self.assertIn("schedule", rule["matcher"].split("|"))
 
     def test_probe_login_request_fails_without_opening_browser(self):
         source = 'import sys,time\nsys.stdin.readline()\nprint(' + repr(AUTH_PREFIX + "https://accounts.google.com/o/oauth2/auth?state=abc") + ',flush=True)\ntime.sleep(5)\n'

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,37 @@ sys.path.insert(0, str(PLUGIN_SCRIPTS))
 
 from agent_coord.hook import handle
 from agent_coord.store import CoordinationError, CoordinationStore
+
+
+class AntigravityHookTests(unittest.TestCase):
+    def test_schedule_bypasses_leases_only_in_managed_sessions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            database = root / "state.sqlite3"
+            environment = {**os.environ, "AGENT_COORD_CLIENT": "antigravity", "AGENT_COORD_DB": str(database)}
+            environment.pop("AGENT_COORD_SESSION_ID", None)
+
+            def invoke(name, args):
+                result = subprocess.run(
+                    [sys.executable, str(PLUGIN_SCRIPTS / "agent-coord-hook")], env=environment,
+                    input=json.dumps({"toolCall": {"name": name, "args": args}, "cwd": str(root)}),
+                    text=True, capture_output=True, check=True,
+                )
+                return json.loads(result.stdout)
+
+            timer = {"DurationSeconds": 2700}
+            self.assertEqual(invoke("schedule", timer), {"decision": "allow"})
+            environment["AGENT_COORD_SESSION_ID"] = "managed"
+            denied = invoke("schedule", timer)
+            self.assertEqual(denied["decision"], "deny")
+            self.assertIn("agent-coord schedule create --mode self", denied["reason"])
+            self.assertFalse(database.exists())
+            store = CoordinationStore(database)
+            store.register(session_id="managed", client="antigravity", cwd=str(root))
+            store.begin_work(session_id="managed", scopes=["allowed"])
+            self.assertEqual(invoke("schedule", timer), denied)
+            self.assertEqual(invoke("write_file", {"Path": str(root / "allowed")}), {"decision": "allow"})
+            self.assertIn("outside the declared scope", invoke("write_file", {"Path": str(root / "other")})["reason"])
 
 
 class HookTests(unittest.TestCase):

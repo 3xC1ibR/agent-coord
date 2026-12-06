@@ -110,7 +110,7 @@ def ensure_coordination_hooks(profile):
         if not isinstance(config, dict):
             raise CoordinationError(f"Antigravity hooks must be a JSON object: {path}")
         config["ribbon-field-coordination"] = {"PreToolUse": [{
-            "matcher": "|".join(sorted(ANTIGRAVITY_WRITE_TOOLS)),
+            "matcher": "|".join(sorted(ANTIGRAVITY_WRITE_TOOLS | {"schedule"})),
             "hooks": [{"type": "command", "timeout": 10,
                 "command": shlex.join(["env", "AGENT_COORD_CLIENT=antigravity", sys.executable, str(hook)])}],
         }]}
@@ -317,6 +317,13 @@ class AntigravityRPC:
         # Prompt responses superseded by steering, kept for steering rollback.
         self.superseded_outcomes = {}
         self.catalog_from_models = False
+        # A retained ACP process skips AntigravityConnection.__init__ on handover.
+        profile = provider_directory(store) / "profile"
+        if profile.is_dir():
+            try:
+                ensure_coordination_hooks(profile)
+            except (OSError, CoordinationError) as exc:
+                logging.getLogger(__name__).warning("Could not refresh Antigravity coordination hooks: %s", exc)
         with store._connection() as db:
             self.initial_prompt = NativePromptState(store, "antigravity", db)
             db.execute("CREATE TABLE IF NOT EXISTS antigravity_sessions (thread_id TEXT PRIMARY KEY, native_id TEXT NOT NULL)")
@@ -932,7 +939,9 @@ class AntigravityRPC:
                 if skills is None:
                     skills = self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
                 prompt.append({"type": "text", "text": coordination_bootstrap(
-                    self.store, thread_id, skill_path=skills.coordination_skill) + "\n\n" + skills.instructions})
+                    self.store, thread_id, skill_path=skills.coordination_skill) +
+                    "\nUse agent-coord subscribe for job notifications and agent-coord schedule create --mode self "
+                    "for timed wakes in place of Antigravity's built-in schedule tool.\n\n" + skills.instructions})
             elif changes:
                 prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
             prompt.extend(self._prompt_parts(params["input"]))
