@@ -124,6 +124,8 @@ class EvaluationTests(unittest.TestCase):
 
     def test_threshold_replay_uses_saved_answer_without_any_provider_or_store_writes(self):
         self.captured()
+        # Finish fixture history writes and generation collection before measuring replay.
+        self.assertTrue(self.sessions.persistence.flush())
         before = self.sessions.rpc.calls[:]
 
         def persisted_state(db):
