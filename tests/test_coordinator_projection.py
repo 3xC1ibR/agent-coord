@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import urllib.request
+import uuid
 import zlib
 
 from test_codex_app_server import FakeCodex
@@ -762,6 +764,45 @@ class ProjectionTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM coordinator_projection").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT status FROM turn_completions WHERE thread_id=?", (self.identity,)).fetchone()[0], "interrupted")
             self.assertEqual(db.execute("SELECT state FROM browser_message_queue WHERE thread_id=?", (self.identity,)).fetchone()[0], "paused")
+
+    def test_stop_command_recovers_previous_boot_under_database_ownership(self):
+        from agent_coord import desktop_runtime as runtime
+        from agent_coord.provider_transport import TransportError
+        from agent_coord.runtime_requests import owns_database
+
+        # A reboot leaves persisted state with no background queue worker.
+        self.sessions.queue.close()
+        self.projection.project(self.event(1, "item/started", item={"id": "output", "type": "agentMessage", "text": "retained"}))
+        self.projection._persist_watermark()
+        self.sessions.queue.enqueue(self.identity, {"message": "Review before sending"})
+        self.assertTrue(self.sessions.persistence.flush())
+        with self.store._connection() as db:
+            db.execute("INSERT INTO coordinator_commands VALUES ('uncertain-command','codex','write','{}','uncertain',NULL)")
+        directory = runtime.runtime_directory(self.store.database_path)
+        transport = directory / "provider-transport"
+        transport.mkdir()
+        instance, old_boot, new_boot = (uuid.uuid4() for _ in range(3))
+        record = {"instance": instance.hex, "boot_id": str(old_boot)}
+        runtime.atomic_json(transport / "owner.json", record)
+
+        with patch("agent_coord.provider_transport.boot_identity", return_value=str(new_boot)), \
+                patch("agent_coord.provider_transport.Client.call", side_effect=TransportError("Unavailable")), \
+                patch("agent_coord.provider_transport.os.killpg") as signals, redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(runtime.main(["--db", str(self.store.database_path), "--runtime-command", "stop"]), 0)
+            signals.assert_not_called()
+
+        self.assertTrue(runtime.owner_available(directory))
+        self.assertFalse(owns_database(self.store.database_path))
+        self.assertFalse((transport / "owner.json").exists())
+        self.assertTrue((directory / "stop-proof.json").exists())
+        with closing(sqlite3.connect(transport / "retired" / str(instance) / "coordinator.sqlite3")) as evidence:
+            self.assertEqual(evidence.execute("SELECT outcome FROM coordinator_commands").fetchone()[0], "uncertain")
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM coordinator_projection").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT status FROM turn_completions WHERE thread_id=?", (self.identity,)).fetchone()[0], "interrupted")
+            self.assertEqual(db.execute("SELECT state FROM browser_message_queue WHERE thread_id=?", (self.identity,)).fetchone()[0], "paused")
+        self.assertEqual(read_history(self.store, self.identity)["turns"][-1]["items"][-1]["text"], "retained")
 
     def test_sse_publication_and_future_wait_for_commit(self):
         observed = []

@@ -98,6 +98,37 @@ class StopFailureTests(unittest.TestCase):
                     os.close(guard)
         self.assertIn(self.failure["error"], runtime.retained_stop_failure(self.directory, self.database, self.instance))
 
+    def test_stop_maintenance_releases_ownership_on_failure(self):
+        from agent_coord.runtime_requests import owns_database
+
+        def fail(*_):
+            self.assertTrue(owns_database(self.database))
+            self.assertFalse(runtime.owner_available(self.directory))
+            raise RuntimeError("Retained transport recovery failed")
+
+        with patch.object(runtime, "stop_retained_transport", side_effect=fail):
+            with self.assertRaisesRegex(RuntimeError, "Retained transport recovery failed"):
+                runtime.main(["--db", str(self.database), "--runtime-command", "stop"])
+        self.assertTrue(runtime.owner_available(self.directory))
+        self.assertFalse(owns_database(self.database))
+        self.assertTrue((self.directory / "provider-transport/owner.json").exists())
+        self.assertFalse((self.directory / "stop-proof.json").exists())
+
+    def test_stop_does_not_run_maintenance_if_another_owner_wins_race(self):
+        descriptor = runtime.lock_file(self.directory / "owner.lock")
+        try:
+            with patch.object(runtime, "owner_available", return_value=True), \
+                    patch.object(runtime, "stop_retained_transport") as stop_transport, \
+                    patch.object(runtime, "stop_edge") as stop_edge:
+                with self.assertRaisesRegex(runtime.RuntimeOwnerUnavailableError, "ownership changed during Stop"):
+                    runtime.main(["--db", str(self.database), "--runtime-command", "stop"])
+                stop_transport.assert_not_called()
+                stop_edge.assert_not_called()
+            self.assertFalse(runtime.owner_available(self.directory))
+        finally:
+            os.close(descriptor)
+        self.assertFalse((self.directory / "stop-proof.json").exists())
+
 
 class RuntimeRestartTests(unittest.TestCase):
     def setUp(self):
