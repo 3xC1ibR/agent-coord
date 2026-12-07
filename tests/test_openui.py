@@ -29,8 +29,11 @@ class OpenUITests(unittest.TestCase):
             with self.subTest(client=client):
                 self.store.register(session_id=client, client=client, cwd=tempfile.gettempdir())
                 bootstrap = coordination_bootstrap(self.store, client)
-                self.assertIn("references/openui.md", bootstrap)
-                self.assertIn("OpenUI response", bootstrap)
+                skill = Path(__file__).resolve().parents[1] / "plugins/agent-coord/skills/agent-coordination/SKILL.md"
+                self.assertIn(str(skill), bootstrap)
+                self.assertIn("OpenUI", bootstrap)
+                self.assertIn("references/openui.md", skill.read_text())
+                self.assertIn("OpenUI response", skill.read_text())
 
     def test_browser_regressions(self):
         result = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_web_openui.js")),

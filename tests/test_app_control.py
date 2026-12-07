@@ -116,6 +116,89 @@ class AppControlTests(unittest.TestCase):
                 self.assertEqual(len(self.sessions.read(thread)["thread"]["turns"]), 3)
                 self.assertEqual(self.store.list_delegations(), [])
 
+    def test_top_level_prompt_matches_composer_at_each_provider_boundary(self):
+        from test_antigravity import AntigravityRPC, FakeACP, prepare_skills
+        from test_kimi import KimiRPC, FakeKimi
+        from test_muse import MuseRPC, FakeMuse
+        from agent_coord.organization import app_agent_creators
+        from agent_coord.supervision import effective_supervisor
+
+        sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex, claude_factory=claude_factory,
+            antigravity_factory=lambda s, e: AntigravityRPC(s, e, connection_factory=FakeACP),
+            kimi_factory=lambda s, e: KimiRPC(s, e, connection_factory=FakeKimi),
+            muse_factory=lambda s, e: MuseRPC(s, e, connection_factory=FakeMuse))
+        self.addCleanup(sessions.close)
+        worker = AppControlWorker(sessions)
+        self.addCleanup(worker.close)
+
+        def provider_text(client, thread):
+            if client == "codex":
+                return [params["input"] for method, params in sessions.rpc.calls
+                        if method == "turn/start" and params["threadId"] == thread][-1][-1]["text"]
+            connection = getattr(sessions, client).connections[thread]
+            if client == "claude":
+                return connection.writes[-1]["message"]["content"][-1]["text"]
+            method, field = ("turn/start", "input") if client == "muse" else ("session/prompt", "prompt")
+            return [params[field] for name, params in connection.calls if name == method][-1][-1]["text"]
+
+        with patch("agent_coord.antigravity.prepare_skills", side_effect=lambda store, cwd:
+                   prepare_skills(store, cwd, home=self.root)):
+            for client in ("codex", "claude", "antigravity", "kimi", "muse"):
+                with self.subTest(client=client):
+                    prompt = "$example /review 🧪\n\n  Preserve this indentation."
+                    reference = sessions.create({"client": client})["session"]["thread_id"]
+                    sessions.send(reference, {"message": prompt})
+                    args = ("create", "--user-prompt", "--client", client, "--name", "Review",
+                            "--wait", "0", "--request-id", "initial-" + client, "-")
+                    request = self.cli(*args, stdin=prompt)
+                    worker.process_once()
+                    receipt = self.control.status(request["request_id"])
+                    self.assertEqual(receipt["status"], "completed", receipt)
+                    target = receipt["thread_id"]
+                    self.assertEqual(provider_text(client, reference), prompt)
+                    self.assertEqual(provider_text(client, target), provider_text(client, reference))
+                    self.assertEqual(self.cli(*args, stdin=prompt), receipt)
+                    worker.process_once()
+                    self.assertEqual(self.store.inbox(target), [])
+                    with self.store.reading(), self.store._connection() as db:
+                        self.assertNotIn(target, app_agent_creators(db))
+                        self.assertIsNone(effective_supervisor(db, target))
+                        row = db.execute("SELECT sender_session_id FROM app_control_requests WHERE request_id=?",
+                                         (receipt["request_id"],)).fetchone()
+                        self.assertEqual(row[0], "dispatcher")
+                    self.assertTrue(receipt["result"]["turn_id"])
+
+    def test_user_prompt_formatting_commands_and_excluded_options(self):
+        args = ("create", "--user-prompt", "--name", "Review", "--wait", "0")
+        for flags in (("--mode", "orchestration"), ("--subscribe",), ("--reply-required",), ("--interactive",)):
+            with self.subTest(flags=flags):
+                self.assertIn("--user-prompt excludes", str(self.cli(*args, *flags, "Review", expected=2)))
+        for prompt in ("$example\r\n  α 🧪\t\n\n", "/yolo", "/review Δ"):
+            with self.subTest(prompt=prompt):
+                request = self.cli(*args, "--no-subscribe", "-", stdin=prompt)
+                self.worker.process_once()
+                receipt = self.control.status(request["request_id"])
+                self.assertEqual(receipt["status"], "completed", receipt)
+                self.assertFalse(receipt["result"]["yolo"])
+                turns = self.sessions.rpc.threads[receipt["thread_id"]]["turns"]
+                self.assertEqual(len(turns), 1)
+                self.assertEqual(turns[0]["items"][0]["content"], [{"type": "text", "text": prompt}])
+
+    def test_unconfirmed_top_level_turn_is_never_replayed(self):
+        args = ("create", "--user-prompt", "--name", "Review", "--request-id", "uncertain", "--wait", "0", "Review")
+        request = self.cli(*args)
+        original = self.sessions.send
+        def lose_confirmation(*arguments, **options):
+            original(*arguments, **options)
+            raise CoordinationError("Lost provider confirmation")
+        with patch.object(self.sessions, "send", side_effect=lose_confirmation):
+            self.worker.process_once()
+        receipt = self.control.status(request["request_id"])
+        self.assertEqual(receipt["status"], "uncertain")
+        self.assertEqual(self.cli(*args), receipt)
+        self.worker.process_once()
+        self.assertEqual(len(self.sessions.rpc.threads[receipt["thread_id"]]["turns"]), 1)
+
     def test_initial_reply_returns_to_creator_and_later_requests_keep_their_own_contract(self):
         for client in ("codex", "claude"):
             with self.subTest(client=client):

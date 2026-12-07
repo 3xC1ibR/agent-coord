@@ -61,7 +61,12 @@ titles, domains and thread placement. [Checkpoints and context for handoff](refe
 
 Search with `thread search --app-only` before creating a persistent app agent.
 Use `thread create` for a conversation the user can address again and `send`
-to route work to an existing agent. Use scoped terminal delegates for bounded
+to route work to an existing agent. For a top-level conversation, use `thread create --user-prompt --name <title> '<prompt>'`.
+Use `-` for UTF-8 stdin, including trailing newlines. The provider receives the
+literal text in a user turn. The creation receipt records the caller and turn ID.
+Use the same request ID and arguments on retry. This form excludes orchestration,
+required replies, interactive control and completion subscriptions. Ribbon Field
+settings and sync consent require their own controls. Use scoped terminal delegates for bounded
 background work. [Delegation and supervision](references/delegation.md)
 
 - For recurring or future prompts, read [schedules](references/schedules.md).
@@ -69,4 +74,4 @@ background work. [Delegation and supervision](references/delegation.md)
 - For ongoing specialist routing, use [dispatch](../dispatch/SKILL.md).
 - To supervise a delegated outcome, use [orchestrate](../orchestrate/SKILL.md).
 - For retrospective work analysis, read [activity evidence](references/activity.md).
-- For interactive answers, read the [OpenUI authoring guide](references/openui.md).
+- For interactive charts, tables and forms, read the [OpenUI authoring guide](references/openui.md). Render fenced `openui` or `openui-lang` blocks. Form submissions arrive as user messages prefixed `OpenUI response`.

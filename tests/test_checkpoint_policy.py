@@ -9,7 +9,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 
 from agent_coord.checkpoint_mcp import TOOL
-from agent_coord.context_lifecycle import REPORTING_INSTRUCTIONS
 from agent_coord.store import CoordinationStore
 
 
@@ -35,18 +34,15 @@ class CheckpointPolicyTests(unittest.TestCase):
 
     def test_guidance_requires_material_changes_and_exempts_routine_replies(self):
         instructions = self.store.threads.instructions("conversation", caller_context=True)
-        for required in ("saved assignment state materially changes", "Ending a reply is not a checkpoint trigger",
-                         "Skip routine explanations, clarifications, reformatting", "acknowledgments",
-                         "Do not rewrite the summary to describe each answer"):
-            self.assertIn(required, instructions)
+        self.assertIn("Checkpoints are optional", instructions)
+        self.assertIn("Save durable decisions and handoffs", instructions)
         self.assertNotIn("checkpoint before returning control", instructions)
         self.assertIn("not routine discussion or each reply", TOOL["description"])
 
     def test_lifecycle_guidance_does_not_require_reports_for_every_checkpoint(self):
-        self.assertIn("substantial milestone or actual handoff", REPORTING_INSTRUCTIONS)
-        self.assertIn("a checkpoint does not itself require a handover", REPORTING_INSTRUCTIONS)
-        self.assertIn("Omit it for routine discussion", REPORTING_INSTRUCTIONS)
-        self.assertNotIn("before returning control", REPORTING_INSTRUCTIONS)
+        guide = Path(__file__).resolve().parents[1] / "plugins/agent-coord/skills/agent-coordination/references/checkpoints.md"
+        self.assertIn("When a milestone or handoff warrants recovery information", guide.read_text())
+        self.assertNotIn("assignment_message_id", self.store.threads.instructions())
 
     def test_discussion_turns_record_completion_and_activity_without_checkpoints(self):
         for turn_id in ("question", "clarification", "acknowledgment"):

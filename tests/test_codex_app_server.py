@@ -652,7 +652,7 @@ class BrowserSessionTests(unittest.TestCase):
                          ("available-model", "high", 1))
         resume = next(p for m, p in self.sessions.rpc.calls if m == "thread/resume")
         self.assertEqual(resume["threadId"], child)
-        self.assertIn("agent-coord checkpoint --json", resume["developerInstructions"])
+        self.assertIn("Use the current tool shell identity", resume["developerInstructions"])
         self.assertNotIn("checkpoint --session-id " + parent, resume["developerInstructions"])
         self.assertEqual(resume["sandbox"], "danger-full-access")
         self.assertEqual(sum(m == "turn/start" for m, _ in self.sessions.rpc.calls), 1)
@@ -1882,7 +1882,7 @@ class BrowserSessionTests(unittest.TestCase):
     def test_browser_launch_supplies_checkpoint_instructions_and_captures_intent(self):
         thread_id = self.create()
         options = next(params for method, params in self.sessions.rpc.calls if method == "thread/start")
-        self.assertIn("agent-coord checkpoint --json", options["developerInstructions"])
+        self.assertIn("Use the current tool shell identity", options["developerInstructions"])
         self.assertNotIn(" --db ", options["developerInstructions"])
         self.sessions.rpc.fast_turn = True
         self.sessions.send(thread_id, {"message": "Investigate database performance."})

@@ -86,7 +86,7 @@ class AppControl:
 
     def request(self, operation, sender_session_id, payload, *, thread_id=None, request_id=None):
         self.store.get_session(sender_session_id)
-        if operation not in {"create", "settings", "models", "provider-limits", "schedule", "move", "resume", "interrupt", "sidecar", "session"}:
+        if operation not in {"create", "create-user-thread", "settings", "models", "provider-limits", "schedule", "move", "resume", "interrupt", "sidecar", "session"}:
             raise CoordinationError("Unknown app control operation.")
         payload = dict(payload)
         if operation == "session" and payload.get("action") == "interrupt" and payload.get("expected_turn_id"):
@@ -181,7 +181,13 @@ class AppControl:
             payload["cwd"] = cwd
             if payload.get("client", "codex") not in {"codex", "claude", "antigravity", "kimi", "muse"}:
                 raise CoordinationError("Choose Codex, Claude Code, Google Antigravity, or Kimi Code as the session provider.")
-        if operation == "create":
+        if operation in {"create", "create-user-thread"}:
+            if operation == "create-user-thread":
+                if any(payload.get(key) for key in ("mode", "interactive", "reply_required", "subscribe")):
+                    raise CoordinationError("--user-prompt excludes --mode, --interactive, --reply-required and --subscribe.")
+                from .image_inputs import compact_command
+                if compact_command(payload.get("prompt")):
+                    raise CoordinationError("Use /compact in an existing idle conversation.")
             if not isinstance(payload.get("interactive", False), bool):
                 raise CoordinationError("Interactive creation must be a boolean.")
             if payload.get("interactive"):
@@ -204,7 +210,7 @@ class AppControl:
             if not isinstance(payload.get("subscribe", True), bool):
                 raise CoordinationError("Initial request subscribe must be a boolean.")
             # Omitted and explicitly enabled subscriptions share a retry key.
-            if payload.get("subscribe", True):
+            if payload.get("subscribe", True) or operation == "create-user-thread":
                 payload.pop("subscribe", None)
             if not isinstance(payload.get("quiet", False), bool):
                 raise CoordinationError("Initial request quiet must be a boolean.")
@@ -239,7 +245,7 @@ class AppControl:
                 now = self.store.clock()
                 # Pre-recovery app workers treat unknown queued operations as
                 # creation. Keep recovery invisible to their queued-only scan.
-                queued = "queued_" + operation if operation in {"resume", "interrupt", "sidecar", "session", "schedule"} else "queued"
+                queued = "queued_" + operation if operation in {"create-user-thread", "resume", "interrupt", "sidecar", "session", "schedule"} else "queued"
                 if operation == "resume" and "expected_message_id" in payload:
                     queued = "queued_wake_resume"  # Earlier workers only understand failed-turn recovery.
                 db.execute("""INSERT INTO app_control_requests
@@ -282,7 +288,7 @@ class AppControl:
             if not row:
                 raise CoordinationError("App request not found.")
             result = {key: row[key] for key in ("request_id", "operation", "status", "thread_id", "error")}
-            if result["status"] in {"queued_resume", "queued_interrupt", "queued_wake_resume", "queued_sidecar", "queued_session", "queued_schedule"}:
+            if result["status"] in {"queued_create-user-thread", "queued_resume", "queued_interrupt", "queued_wake_resume", "queued_sidecar", "queued_session", "queued_schedule"}:
                 result["status"] = "queued"
             result["result"] = json.loads(row["result_json"]) if row["result_json"] else None
             if result["status"] == "queued":
@@ -301,7 +307,7 @@ class AppControl:
                 raise CoordinationError("App request not found.")
             if row[0] == "running":
                 raise CoordinationError("The app request is already executing. Inspect request-status before acting again.")
-            db.execute("UPDATE app_control_requests SET status = 'cancelled', updated_at = ? WHERE request_id = ? AND status IN ('queued', 'queued_resume', 'queued_interrupt', 'queued_wake_resume', 'queued_sidecar', 'queued_session', 'queued_schedule')",
+            db.execute("UPDATE app_control_requests SET status = 'cancelled', updated_at = ? WHERE request_id = ? AND status IN ('queued', 'queued_create-user-thread', 'queued_resume', 'queued_interrupt', 'queued_wake_resume', 'queued_sidecar', 'queued_session', 'queued_schedule')",
                        (self.store.clock(), request_id))
         return self.status(request_id)
 
@@ -312,6 +318,7 @@ class AppControl:
                 WHERE status = 'queued' OR (operation = 'resume' AND status IN ('queued_resume', 'queued_wake_resume'))
                 OR (operation = 'interrupt' AND status = 'queued_interrupt')
                 OR (operation = 'session' AND status = 'queued_session') OR (operation = 'sidecar' AND status = 'queued_sidecar')
+                OR (operation = 'create-user-thread' AND status = 'queued_create-user-thread')
                 OR (operation = 'schedule' AND status = 'queued_schedule') ORDER BY created_at, rowid""")]
 
     def claim(self, request_id, owner):
@@ -320,6 +327,7 @@ class AppControl:
                 WHERE request_id = ? AND (status = 'queued' OR (operation = 'resume' AND status IN ('queued_resume', 'queued_wake_resume'))
                 OR (operation = 'interrupt' AND status = 'queued_interrupt')
                 OR (operation = 'session' AND status = 'queued_session') OR (operation = 'sidecar' AND status = 'queued_sidecar')
+                OR (operation = 'create-user-thread' AND status = 'queued_create-user-thread')
                 OR (operation = 'schedule' AND status = 'queued_schedule'))""",
                                    (owner, self.store.clock(), request_id)).rowcount)
 
@@ -429,6 +437,22 @@ class AppControlWorker:
 
         self.interactive.refresh(self.sessions)
 
+    def _submit_user_prompt(self, request, thread_id, prompt):
+        from .codex_app_server import BrowserBusyError
+
+        body = {"message": prompt, "requestId": request["request_id"]}
+        with self.sessions._thread_lock(thread_id):
+            with self.control.store.reading(), self.control.store._connection() as db:
+                prior = db.execute("SELECT turn_id FROM work_threads WHERE thread_id=?", (thread_id,)).fetchone()
+                if prior["turn_id"] or not self.sessions.inbox_wake._eligible(db, thread_id, cleanup=False):
+                    raise BrowserBusyError("The new conversation is no longer available for its initial prompt.")
+            receipt = self.sessions.submissions.run(thread_id, body, lambda: self.sessions.send(
+                thread_id, body, start_only=True, literal=True, agent_user_prompt=True))
+        turn_id = (receipt.get("turn") or {}).get("id")
+        if not turn_id:
+            raise CoordinationError("The provider did not confirm the initial turn ID.")
+        return {**self.control.settings(thread_id), "turn_id": turn_id}
+
     def _execute(self, request):
         if not self.control.claim(request["request_id"], self.owner):
             return
@@ -486,7 +510,7 @@ class AppControlWorker:
                 self.sessions.read(thread_id)  # Refresh native activity before permissions change.
                 self.sessions.update(thread_id, payload)
                 result = self.control.settings(thread_id)
-            elif request["operation"] != "create":
+            elif request["operation"] not in {"create", "create-user-thread"}:
                 raise CoordinationError("Unknown app control operation.")
             else:
                 reply_required = payload.pop("reply_required", False)
@@ -498,6 +522,15 @@ class AppControlWorker:
                 provider_started = True
                 created = self.sessions.create(payload, on_created=lambda tid: self.control.identified(request["request_id"], tid))
                 thread_id = created["session"]["thread_id"]
+                if request["operation"] == "create-user-thread":
+                    from .codex_app_server import BrowserBusyError, BrowserNotSubmittedError
+                    try:
+                        result = self._submit_user_prompt(request, thread_id, payload["prompt"])
+                    except (BrowserBusyError, BrowserNotSubmittedError):
+                        provider_started = False  # The thread exists, but this input did not start.
+                        raise
+                    self.control.complete(request["request_id"], result=result)
+                    return
                 self.control.store.threads.capture_request(thread_id, payload["prompt"])
                 reporting = (
                     "Return the requested result to the creating agent using agent-coord reply --message-id "
@@ -511,8 +544,6 @@ class AppControlWorker:
                     reporting += "The runtime will notify the creating agent when this request's turn ends. "
                     if not reply_required:
                         reporting += "No separate completion message is needed. "
-                from .context_lifecycle import REPORTING_INSTRUCTIONS
-                reporting += REPORTING_INSTRUCTIONS + " "
                 body = (reporting +
                           "You are an independent app agent; specialist describes your role. "
                           "Follow repository work rules, release scopes after assignments, and keep this conversation "

@@ -35,9 +35,9 @@ class AntigravitySkillTests(unittest.TestCase):
 
     def inventory(self, context):
         result = {}
-        for line in context.instructions.splitlines()[1:]:
+        for line in context.catalog.read_text().splitlines()[1:]:
             if line.startswith("Directory: "):
-                directory = Path(line.removeprefix("Directory: "))
+                directory = context.catalog.parent / line.removeprefix("Directory: ")
             else:
                 name, entry = line.removeprefix("- ").split(": ", 1)
                 description, path = entry.removesuffix(")").rsplit(" (", 1)

@@ -68,8 +68,7 @@ class ThreadTitleAPITests(unittest.TestCase):
         self.sessions.create({})
         options = next(params for method, params in self.sessions.rpc.calls if method == "thread/start")
         instructions = options["developerInstructions"]
-        self.assertIn("optional title", instructions)
-        self.assertIn("first meaningful checkpoint", instructions)
+        self.assertIn("Checkpoints are optional", instructions)
         self.assertIn("preserve user choices", instructions)
 
 

@@ -163,7 +163,7 @@ class CliContextTests(unittest.TestCase):
             # A top-level Claude session has no Codex shell identity; one started from a Codex shell is its tool call.
             os.environ.pop("CODEX_THREAD_ID")
             result = handle({"hook_event_name": "SessionStart", "session_id": "claude-child", "cwd": str(self.root)}, self.store)
-        self.assertIn("Run agent-coord checkpoint --json", result["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("Use the current tool shell identity", result["hookSpecificOutput"]["additionalContext"])
         result = subprocess.run(["/bin/sh", "-c", '. "$1"; agent-coord status', "sh", str(exports)],
                                 cwd="/", text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout)["session_id"], "claude-child")
@@ -172,7 +172,7 @@ class CliContextTests(unittest.TestCase):
     def test_guidance_omits_redundancy_but_preserves_context_fallback(self):
         with patch("agent_coord.context.shutil.which", return_value="/bin/agent-coord"):
             text = self.store.threads.instructions("one")
-        self.assertIn("Run agent-coord checkpoint --json", text)
+        self.assertIn("Use the current tool shell identity", text)
         self.assertNotIn(" --db ", text)
         with patch.dict(os.environ, {}, clear=True):
             text = self.store.threads.instructions("one")
@@ -186,23 +186,21 @@ class CliContextTests(unittest.TestCase):
             unchanged = handle({"hook_event_name": "UserPromptSubmit", "session_id": "one", "cwd": str(self.root)}, self.store)
         self.assertEqual(unchanged, {})
         text = result["hookSpecificOutput"]["additionalContext"]
-        command = text.split("For this terminal, run ", 1)[1].split(" --json ", 1)[0]
+        command = text.split("Coordination command: ", 1)[1].splitlines()[0]
         self.assertNotIn("--session-id", command)
         self.assertIn(str(self.database), command)
         payload = json.dumps({"phase": "investigation", "summary": "Researching."})
-        code, receipt = self.invoke(*shlex.split(command)[1:], "--json", payload)
+        code, receipt = self.invoke(*shlex.split(command)[1:], "checkpoint", "--json", payload)
         self.assertEqual(code, 0)
         self.assertEqual(receipt["checkpoint_id"], self.store.threads.get("one")["checkpoint"]["id"])
-        self.assertIn("begin-work --scope", text)
-        self.assertIn("inbox --unread", text)
+        self.assertIn("declare the smallest write scope", text)
         self.assertIn("receipts are automatic", text)
 
     def test_bootstrap_preserves_explicit_identity_without_shell_context(self):
         with patch.dict(os.environ, {"AGENT_COORD_CLIENT": "claude"}, clear=True):
             result = handle({"hook_event_name": "SessionStart", "session_id": "two", "cwd": str(self.root)}, self.store)
         text = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("checkpoint --session-id two --json", text)
-        self.assertIn("begin-work --session-id two --scope", text)
+        self.assertIn("In an unbound shell supply --session-id two or --from-session two", text)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,16 @@ from .store import CoordinationError
 @dataclass(frozen=True)
 class SkillContext:
     coordination_skill: Path
-    instructions: str
+    catalog: Path
+
+    @property
+    def guidance(self):
+        return (
+            f"Skill catalog relative to the coordination skill directory: ../../{self.catalog.name}. "
+            "Use agent-coord schedule create --mode self for timed wakes. Native schedule is unavailable. "
+            "A background run_command blocks turn completion and wakeups until it exits. "
+            "Resolve it before finishing. Use manage_task to stop a hung command and verify its outcome."
+        )
 
 
 def _metadata(path):
@@ -125,5 +134,12 @@ def prepare_skills(store, cwd, *, home=None, bundled=None):
         groups.setdefault(path.parent.parent, []).append(f"- {name}: {summary} ({path.parent.name}/SKILL.md)")
     lines = ["Read a named skill from its listed directory before acting. Resolve its resources relative to SKILL.md."]
     for root, entries in groups.items():
-        lines.extend([f"Directory: {root}", *entries])
-    return SkillContext(coordination, "\n".join(lines))
+        lines.extend([f"Directory: {root.relative_to(destination)}", *entries])
+    contents = "\n".join(lines).encode("utf-8")
+    catalog = destination / f"catalog-{hashlib.sha256(contents).hexdigest()}.txt"
+    if not catalog.is_file():
+        with tempfile.TemporaryDirectory(dir=destination) as temporary:
+            staged = Path(temporary) / "catalog.txt"
+            staged.write_bytes(contents)
+            staged.replace(catalog)
+    return SkillContext(coordination, catalog)

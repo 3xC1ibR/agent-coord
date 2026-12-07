@@ -95,7 +95,7 @@ _STOIC_NOTICES = (
 _BOOTSTRAP_PREFIX = "This session is registered with agent-coord as "
 _THREAD_CONTEXT_MARKER = "\nThread context (saved data): "
 _UPDATED_CONTEXT_PREFIX = "Updated coordination context: "
-_MUSE_ESCALATION_NOTE = (
+MUSE_ESCALATION_NOTE = (
     "For Agent Coord CLI calls, set the native bash tool's sandbox_permissions to "
     "require_escalated so Muse can ask for approval to access the coordination database "
     "outside this workspace. An ordinary sandboxed-command approval does not grant "
@@ -105,6 +105,16 @@ _SKILL_DIRECTORY_HEADER = (
     "Read a named skill from its listed directory before acting. "
     "Resolve its resources relative to SKILL.md."
 )
+
+_LEGACY_ANTIGRAVITY_ADVICE = (
+    "\nUse agent-coord subscribe for job notifications and agent-coord schedule create --mode self "
+    "for timed wakes in place of Antigravity's built-in schedule tool. "
+    "When run_command reports 'Tool is running as a background task', agy acp keeps "
+    "this turn in Working and blocks coordination wakeups until the command exits. "
+    "Before finishing, use manage_task(Action=\"kill\", TaskId=...) for a hung or "
+    "non-terminating command and verify its outcome. Use a LaunchAgent for a service "
+    "or an agent-coord job or schedule for work that must outlive the turn.\n\n"
+).strip()
 
 
 def _consume_json_object(text: str, start_index: int) -> int | None:
@@ -146,8 +156,10 @@ def strip_coordination_preamble(text: str) -> str:
                 json_end = _consume_json_object(trimmed, json_start)
                 if json_end is not None:
                     tail = trimmed[json_end:].lstrip("\r\n")
-                    if tail.startswith(_MUSE_ESCALATION_NOTE):
-                        tail = tail[len(_MUSE_ESCALATION_NOTE):].lstrip("\r\n")
+                    if tail.startswith(MUSE_ESCALATION_NOTE):
+                        tail = tail[len(MUSE_ESCALATION_NOTE):].lstrip("\r\n")
+                    if tail.startswith(_LEGACY_ANTIGRAVITY_ADVICE):
+                        tail = tail[len(_LEGACY_ANTIGRAVITY_ADVICE):].lstrip("\r\n")
                     if tail.startswith(_SKILL_DIRECTORY_HEADER):
                         lines = tail[len(_SKILL_DIRECTORY_HEADER):].splitlines()
                         line_index = 0

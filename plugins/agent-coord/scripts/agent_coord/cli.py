@@ -256,6 +256,8 @@ def _parser() -> argparse.ArgumentParser:
     create_agent.add_argument("--cwd", default=caller_directory())
     create_agent.add_argument("--name", required=True)
     create_agent.add_argument("--client", choices=["codex", "claude", "antigravity", "kimi", "muse"], default="codex")
+    create_agent.add_argument("--user-prompt", action="store_true",
+                              help="Start a top-level conversation with the literal prompt. Excludes --mode, --reply-required, --interactive and --subscribe.")
     create_agent.add_argument("--mode", choices=["orchestration"],
                               help="Record orchestration intent for this creation (default: unspecified).")
     create_agent.add_argument("--model")
@@ -266,8 +268,8 @@ def _parser() -> argparse.ArgumentParser:
     create_agent.add_argument("--interactive", action="store_true", help="Bind public progress to the creating controller before the initial request wakes.")
     create_agent.add_argument("--quiet", action="store_true",
                               help="Create the thread quiet: notify and request attention only for failures, stalls and requests that need the user.")
-    create_agent.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=True,
-                              help="Resume the creator when the initial request's turn ends (default: enabled).")
+    create_agent.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=None,
+                              help="Resume the creator when the initial request's turn ends (enabled for agent assignments).")
     create_agent.add_argument("prompt", help="Exact initial user request; use - to read stdin.")
     settings = thread_commands.add_parser("settings", help="Inspect app settings or queue an idle settings change.")
     settings.add_argument("--session-id", required=True, help="Target app conversation.")
@@ -940,8 +942,12 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                 if operation == "create":
                     prompt = read_input(100001) if arguments.prompt == "-" else arguments.prompt
                     payload.update(name=arguments.name, prompt=prompt, yolo=arguments.yolo,
-                                   reply_required=arguments.reply_required, subscribe=arguments.subscribe, interactive=arguments.interactive,
+                                   reply_required=arguments.reply_required, interactive=arguments.interactive,
                                    quiet=arguments.quiet)
+                    if arguments.user_prompt:
+                        operation = "create-user-thread"
+                    if arguments.subscribe is not None:
+                        payload["subscribe"] = arguments.subscribe
                     payload.update({key: getattr(arguments, key) for key in ("model", "effort", "mode") if getattr(arguments, key) is not None})
             receipt = control.request(operation, arguments.from_session, payload,
                                       thread_id=getattr(arguments, "session_id", None), request_id=arguments.request_id)

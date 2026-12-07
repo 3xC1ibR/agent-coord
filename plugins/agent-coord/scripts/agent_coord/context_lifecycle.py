@@ -36,20 +36,6 @@ CHECKPOINT_SCHEMA = {
     "anyOf": [{"type": "null"}, REPORT_SCHEMA],
 }
 
-REPORTING_INSTRUCTIONS = (
-    "Add context_lifecycle only at a substantial milestone or actual handoff when another agent or replacement "
-    "needs recovery information, including substantive blocked or failed work. Omit it for routine discussion, "
-    "clarification, simple answers, and ordinary turn completion; a checkpoint does not itself require a handover. "
-    "Include assignment_message_id for an agent assignment; omit it for direct user work. "
-    "Report recommendation (reuse, fresh, either), reason, reuse_for, fresh_for, and handover arrays "
-    "confirmed_facts, constraints, tried_and_failed, open_questions. Keep only useful recovery facts; link artifacts. "
-    "Limits: 8 strings of 400 characters per array, reason 500 characters, report 6000 serialized characters. "
-    "Omission preserves a report within the same turn only; null clears it. Matching completion events and "
-    "requested replies carry the report when available; missing reports do not block delivery. "
-    "Do not send a separate assessment message or unrequested reply."
-)
-
-
 def is_app_agent(db, session_id):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'browser_sessions'").fetchone():
         if db.execute("SELECT 1 FROM browser_sessions WHERE thread_id = ?", (session_id,)).fetchone():

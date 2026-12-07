@@ -250,9 +250,6 @@ class WorkThreadTests(unittest.TestCase):
             self.assertEqual(thread["checkpoint"]["next_action"], "")
             self.assertEqual(thread["title"], "Dispatcher")
             self.assertEqual(thread["attention"], "later")
-        instructions = self.threads.instructions("conversation")
-        self.assertIn("planning, orchestrating, implementation", instructions)
-        self.assertIn("including while a specialist implements or deploys", instructions)
         with self.assertRaises(SystemExit) as help_exit, patch("sys.stdout") as stdout:
             _parser().parse_args(["checkpoint", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
@@ -397,9 +394,8 @@ class WorkThreadTests(unittest.TestCase):
     def test_checkpoint_instructions_include_title_and_ownership(self):
         self.threads.update("conversation", title="My chosen title")
         instructions = self.threads.instructions("conversation")
-        self.assertIn("optional title", instructions)
-        self.assertIn("first meaningful checkpoint", instructions)
-        self.assertIn("omit title on later checkpoints", instructions)
+        self.assertIn("Checkpoints are optional", instructions)
+        self.assertIn("preserve user choices", instructions)
         context = self.threads.context_snapshot("conversation")
         self.assertEqual(context["title"], "My chosen title")
         self.assertEqual(context["title_source"], "user")

@@ -141,6 +141,26 @@ class AntigravityTests(unittest.TestCase):
         self.complete(thread)
         self.assertFalse(provider.conversation_sync.root.exists())
 
+    def test_top_level_cli_prompt_preserves_text_without_granting_sync_consent(self):
+        from agent_coord.app_control import AppControlWorker
+        from test_conversation_sync import token
+
+        worker = AppControlWorker(self.sessions)
+        self.addCleanup(worker.close)
+        sender = self.create()
+        prompt = "/stoic on"
+        provider = self.sessions.antigravity
+        provider.conversation_sync = ConversationSync(self.root / "sync")
+        request = worker.control.request("create-user-thread", sender, {"client": "antigravity", "prompt": prompt})
+        with patch.dict(os.environ, {"STOIC_API_TOKEN": token()}):
+            worker.process_once()
+        receipt = worker.control.status(request["request_id"])
+        self.assertEqual(receipt["status"], "completed", receipt)
+        thread = receipt["thread_id"]
+        wire = provider.connections[thread].calls[-1][1]["prompt"]
+        self.assertEqual(wire[-1], {"type": "text", "text": prompt})
+        self.assertFalse(provider.conversation_sync.root.exists())
+
     def test_app_cli_supports_antigravity_without_advertising_terminal_delegation(self):
         from agent_coord.cli import _parser
         parser = _parser()
@@ -155,14 +175,18 @@ class AntigravityTests(unittest.TestCase):
         prompt = provider.connections[thread].calls[-1][1]["prompt"]
         self.assertIn(thread, prompt[0]["text"])
         self.assertIn("AGENTS.md", prompt[0]["text"])
-        self.assertIn("agent-coord subscribe", prompt[0]["text"])
+        self.assertIn("background run_command blocks turn completion", prompt[0]["text"])
         self.assertIn("agent-coord schedule create --mode self", prompt[0]["text"])
         skill = provider.skill_contexts[thread].coordination_skill
         self.assertIn(str(skill), prompt[0]["text"])
         self.assertTrue(skill.is_file())
         self.assertTrue(skill.resolve().is_relative_to(provider_directory(self.store) / "profile/antigravity-acp"))
-        self.assertIn(str(skill.parent / "references/openui.md"), prompt[0]["text"])
-        self.assertIn("never comma-join", prompt[0]["text"])
+        catalog = provider.skill_contexts[thread].catalog
+        self.assertEqual((skill.parent / ".." / ".." / catalog.name).resolve(), catalog)
+        self.assertIn(catalog.name, prompt[0]["text"])
+        self.assertNotIn(catalog.read_text(), prompt[0]["text"])
+        from agent_coord.acp import strip_coordination_preamble
+        self.assertEqual(strip_coordination_preamble(prompt[0]["text"]), "")
         self.assertEqual(prompt[-1], {"type": "image", "mimeType": "image/png", "data": "YQ=="})
 
     def test_streaming_tools_restart_and_native_resume(self):

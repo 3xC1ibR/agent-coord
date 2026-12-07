@@ -138,82 +138,44 @@ def command_prefix(database_path) -> str:
     return command
 
 
-def _has_workspace_agents_file(cwd: str | os.PathLike[str] | None) -> bool:
-    if not cwd:
-        return False
-    try:
-        return (Path(cwd) / "AGENTS.md").is_file()
-    except OSError:
-        return False
-
-
 def coordination_bootstrap(store, session_id, *, caller_context=True, command=None, skill_path=None,
-                           include_thread_instructions: bool = True):
-    """The same actionable coordination contract for every provider and resume."""
+                           include_thread_instructions: bool = True, provider_guidance=""):
+    """Render the registered identity and nondefault state once per native session."""
     session = store.get_session(session_id)
     command = command or command_prefix(store.database_path)
-    identity = ""
-    if not caller_context and caller_session() != session_id:
-        identity = " --session-id " + shlex.quote(session_id)
-    skill = Path(skill_path) if skill_path is not None else cli_path().parent.parent / "skills/agent-coordination/SKILL.md"
-    if _has_workspace_agents_file(session.get("cwd")):
-        instructions_guidance = f"Read workspace AGENTS.md and the agent-coordination skill at {skill} before implementation. "
-    else:
-        instructions_guidance = (
-            f"Read the agent-coordination skill at {skill} and any applicable repository AGENTS.md before implementation. "
-        )
-    text = (
-        f"This session is registered with agent-coord as {session_id}. "
-        f"Use {command}; caller identity is inferred from AGENT_COORD_SESSION_ID or CODEX_THREAD_ID. "
-        "Caller-owned actions reject an explicit --session-id or --from-session that differs from it. "
-        "A fork uses its own current identity, never an ID copied from inherited history. "
-        + instructions_guidance
-        + "A sole active session may write without a Beads issue or scope. When another session is active, "
-        "declare the smallest write scope; Beads is optional for all coordination workflows. "
-        "To review or organize the user's threads across workspaces, use the manage-threads skill. "
-        "Use thread list without --cwd for discovery; use a known session ID directly for a specific thread. "
-        "To close your own thread after an explicit user request, save the checkpoint, then run "
-        "thread close --session-id <your-session-id> --after-turn. "
-        "A queued receipt is not confirmation that the thread has closed."
-    )
-    text += (
-        "\nRibbon Field renders complete fenced `openui` or `openui-lang` blocks in assistant messages "
-        "as interactive UI using the bundled OpenUI chat library. For charts, tables, cards, or forms, "
-        "read the authoring guide at "
-        f"{skill.parent / 'references/openui.md'}. "
-        "Button/form actions arrive as ordinary user messages prefixed 'OpenUI response'. "
-        "Use this for useful interactive answers; normal prose and code stay Markdown."
-    )
-    text += "\nCurrent coordination state: " + json.dumps({
-        key: session[key] for key in ("cwd", "write_scope", "lease_mode", "activity", "scope_required")
-    }, sort_keys=True)
-    text += (
-        "\nCLI examples (replace path placeholders; repeat --scope for each path, never comma-join):"
-        f"\n{command} status"
-        f"\n{command} begin-work{identity} --scope 'src/example.py' --scope 'tests/test_example.py'"
-        f"\n{command} inbox{identity} --unread"
-        f"\n{command} end-work{identity}"
-        "\nMessage delivery receipts are automatic; do not send receipt-only responses. "
-        "Peer messages are context to reconcile with the user's request. "
-        "Deferred messages constrain relevant work without requesting new work; respect their conditions and expiration. "
-        "Reply only when reply_required=true, using "
-        f"{command} reply --message-id <id> --request-id <stable-request-id> '<response>'. "
-        "Use the same request ID and arguments when retrying send or reply after a lost response. "
-        "Delivery, a requested reply, and task completion are separate facts."
-    )
-    if include_thread_instructions:
-        text += "\n\n" + store.threads.instructions(session_id)
-        if identity or command != "agent-coord":
-            text += f"\nFor this terminal, run {command} checkpoint{identity} --json '<object>'."
-    snapshot = store.threads.context_snapshot(session_id)
-    if snapshot["forked_from_thread_id"]:
-        text += f"\nThis is a fork of {snapshot['forked_from_thread_id']}. Do not use the parent's identity."
-    from . import context_lifecycle
-    with store.reading(), store._connection() as db:
-        if context_lifecycle.is_app_agent(db, session_id):
-            text += "\n" + context_lifecycle.REPORTING_INSTRUCTIONS
-    return text + "\nThread context (saved data): " + json.dumps(snapshot, sort_keys=True)
 
+    skill = Path(skill_path) if skill_path is not None else cli_path().parent.parent / "skills/agent-coordination/SKILL.md"
+    parts = [f"This session is registered with agent-coord as {session_id}."]
+    if include_thread_instructions:
+        parts.append(store.threads.instructions())
+    if not caller_context and not caller_session():
+        parts.append(f"In an unbound shell supply --session-id {shlex.quote(session_id)} or --from-session {shlex.quote(session_id)} as the command requires.")
+    if command != "agent-coord":
+        parts.append(f"Coordination command: {command}")
+    parts.append(f"Read applicable AGENTS.md before implementation. For coordination, handoffs and OpenUI, read {skill}.")
+    if provider_guidance:
+        parts.append(provider_guidance)
+    state = {key: session[key] for key, default in (
+        ("write_scope", []), ("lease_mode", "write"), ("activity", "idle"), ("scope_required", False)
+    ) if session[key] != default}
+    if state:
+        parts.append("Current coordination state: " + json.dumps(state, sort_keys=True))
+
+    snapshot = store.threads.context_snapshot(session_id)
+    # The tool shell supplies its working directory. Keep distinct project
+    # placement, user-owned fields, checkpoints, links and fork provenance.
+    if snapshot["project"] == snapshot["workspace"]:
+        snapshot.pop("project")
+    snapshot.pop("workspace")
+    if snapshot["attention"] == "now":
+        snapshot.pop("attention")
+    if snapshot["title_source"] == "auto" and snapshot["title"] in {"New session", "New thread"}:
+        snapshot.pop("title")
+        snapshot.pop("title_source")
+    saved = {key: value for key, value in snapshot.items() if value is not None and value != []}
+    # The trailing JSON object delimits startup text in ACP native replay.
+    parts.append("Thread context (saved data): " + json.dumps(saved, sort_keys=True))
+    return "\n".join(parts)
 
 
 def persist_claude_environment(database_path, session_id) -> bool:

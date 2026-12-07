@@ -10,12 +10,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'plugins/agent-coord/scripts'))
 from agent_coord.context import cli_path, coordination_bootstrap
-from agent_coord.cli import _parser
 from agent_coord.store import CoordinationStore
 
 
 class BootstrapTests(unittest.TestCase):
-    def test_each_provider_receives_identity_skill_valid_examples_and_current_scope(self):
+    def test_each_provider_receives_identity_skill_instructions_and_current_scope(self):
         with tempfile.TemporaryDirectory(prefix='coord bootstrap ') as directory:
             store = CoordinationStore(Path(directory) / 'state.sqlite3')
             for provider in ('codex', 'claude', 'kimi', 'antigravity'):
@@ -25,12 +24,9 @@ class BootstrapTests(unittest.TestCase):
                     text = coordination_bootstrap(store, provider, command='agent-coord')
                     self.assertIn(str(cli_path().parent.parent / 'skills/agent-coordination/SKILL.md'), text)
                     self.assertIn('registered with agent-coord as ' + provider, text)
-                    self.assertIn('never comma-join', text)
+                    self.assertIn('stop on conflict', text)
                     state = json.loads(text.split('Current coordination state: ')[1].splitlines()[0])
                     self.assertEqual(state['write_scope'], [provider + '/**'])
-                    for line in text.splitlines():
-                        if line.startswith('agent-coord '):
-                            _parser().parse_args(shlex.split(line.replace('<id>', '1'))[1:])
                     store.end_work(provider)
 
     def test_bootstrap_recomputes_state_and_quotes_fallback_paths(self):
@@ -45,21 +41,11 @@ class BootstrapTests(unittest.TestCase):
             self.assertIn('"write_scope": ["second"]', text)
             self.assertIn(shlex.quote(str(store.database_path)), text)
 
-    def test_bootstrap_only_references_workspace_agents_file_when_present(self):
-        with tempfile.TemporaryDirectory(prefix='coord bootstrap ') as directory:
-            root = Path(directory)
-            umbrella = root / 'umbrella'
-            repository = root / 'repository'
-            umbrella.mkdir()
-            repository.mkdir()
-            (repository / 'AGENTS.md').write_text('# Repo instructions\n', encoding='utf-8')
-            store = CoordinationStore(root / 'state.sqlite3')
-
-            store.register(session_id='umbrella-session', client='antigravity', cwd=str(umbrella))
-            umbrella_text = coordination_bootstrap(store, 'umbrella-session', command='agent-coord')
-            self.assertNotIn('Read workspace AGENTS.md', umbrella_text)
-            self.assertIn('any applicable repository AGENTS.md before implementation.', umbrella_text)
-
-            store.register(session_id='repo-session', client='antigravity', cwd=str(repository))
-            repo_text = coordination_bootstrap(store, 'repo-session', command='agent-coord')
-            self.assertIn('Read workspace AGENTS.md and the agent-coordination skill at ', repo_text)
+    def test_new_thread_keeps_default_state_out_of_startup_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = CoordinationStore(Path(directory) / "state.sqlite3")
+            store.register(session_id="one", client="codex", cwd=directory, name="New session")
+            text = coordination_bootstrap(store, "one", command="agent-coord")
+            self.assertIn("Read applicable AGENTS.md", text)
+            self.assertTrue(text.endswith("Thread context (saved data): {}"))
+            self.assertNotIn("Current coordination state:", text)

@@ -1098,16 +1098,11 @@ class ThreadStore:
     def instructions(self, session_id: str | None = None, *, caller_context: bool = False, command: str | None = None) -> str:
         """The provider prefix must also work before Codex assigns the new thread its ID."""
         return (
-            "Use the current tool shell identity for Agent Coord operations. Do not use the parent's identity "
-            "or copy session IDs from inherited history. Checkpoints are optional. Use update_checkpoint to "
-            "publish durable links, a decision or a handoff when saved assignment state materially changes. "
-            "Ending a reply is not a checkpoint trigger. Skip routine explanations, clarifications, reformatting, "
-            "acknowledgments, and unchanged state. Do not rewrite the summary to describe each answer. "
-            "Run agent-coord checkpoint --json '<object>' if MCP has no bound caller. "
-            "The first checkpoint requires phase and summary. Send only changed fields afterward. "
-            "Use an optional title on the first meaningful checkpoint and omit title on later checkpoints. "
-            "Reuse workspace domains and preserve user choices. "
-            "Phases are discussion, investigation, planning, orchestrating, implementation, validation, deployment, "
-            "and finished. Use orchestrating for coordination, including while a specialist implements or deploys. "
-            "Use finished after delivery. Set next_step.actor to user only for a required user action."
+            "Use the current tool shell identity for Agent Coord operations. "
+            "A fork uses its own current identity, never an ID copied from inherited history. "
+            "A sole active session may write without a Beads issue or scope. "
+            "When another session is active, declare the smallest write scope and stop on conflict. "
+            "Peer delivery receipts are automatic. Reply only when reply_required=true. "
+            "Apply deferred constraints within their conditions and expiry. Retry with the same request ID and arguments. "
+            "Checkpoints are optional. Save durable decisions and handoffs, preserve user choices."
         )

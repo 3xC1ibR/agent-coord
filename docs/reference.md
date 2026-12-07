@@ -1024,16 +1024,16 @@ approval or question is pending, after the turn has finished or changed, and on
 the managed standalone server, whose concurrent prompts fail. There, Enter queues.
 Stop terminates that conversation's agent and helper; the next message resumes
 its native session. Saved display history opens offline. Forking is not supported. Agent Coord
-identity, the installed skill path, current scope state, and CLI examples are
-supplied at startup and resume. Codex, Claude, Kimi, and Antigravity use the same
+identity, the installed skill path, and nondefault scope state are
+supplied at the first prompt of a native session. Codex, Claude, Kimi, and Antigravity use the same
 startup guidance and structured-write policy.
 
-Antigravity also receives an explicit skill catalog. Workspace `.agents/skills`
+The Antigravity startup message points to a readable skill catalog. Workspace `.agents/skills`
 and `.gemini/skills`, personal `~/.agents/skills`, native global
 `~/.gemini/config/skills`, and the bundled coordination skills are copied with
 their resources into immutable snapshots under the private profile's
-`antigravity-acp/skill-snapshots/` directory. The catalog and startup guidance
-point to those readable copies, including when a personal installation uses a
+`antigravity-acp/skill-snapshots/` directory. Catalog directories resolve relative to the catalog file and
+point to the readable copies, including when a personal installation uses a
 symlink to another project. Workspace definitions take precedence over global
 definitions with the same skill name. New and reconnected native sessions
 refresh the snapshots; existing sessions retain their original resources.
@@ -1139,7 +1139,7 @@ parent's coordination inbox. As with other providers, shell-authored writes are
 outside the coordination path gate; Muse's native permission policy still applies.
 In default mode, coordination commands that access state outside the primary
 workspace need native shell elevation (`sandbox_permissions: require_escalated`)
-and its approval prompt. Muse receives this instruction with each turn. Approving
+and its approval prompt. Muse receives this instruction on the first prompt of a native session. Approving
 an ordinary sandboxed command alone does not widen filesystem access; full
 permissions avoid these prompts.
 

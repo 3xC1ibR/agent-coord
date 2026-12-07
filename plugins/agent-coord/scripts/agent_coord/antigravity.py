@@ -1019,14 +1019,7 @@ class AntigravityRPC:
                 if skills is None:
                     skills = self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
                 prompt.append({"type": "text", "text": coordination_bootstrap(
-                    self.store, thread_id, skill_path=skills.coordination_skill) +
-                    "\nUse agent-coord subscribe for job notifications and agent-coord schedule create --mode self "
-                    "for timed wakes in place of Antigravity's built-in schedule tool. "
-                    "When run_command reports 'Tool is running as a background task', agy acp keeps "
-                    "this turn in Working and blocks coordination wakeups until the command exits. "
-                    "Before finishing, use manage_task(Action=\"kill\", TaskId=...) for a hung or "
-                    "non-terminating command and verify its outcome. Use a LaunchAgent for a service "
-                    "or an agent-coord job or schedule for work that must outlive the turn.\n\n" + skills.instructions})
+                    self.store, thread_id, skill_path=skills.coordination_skill, provider_guidance=skills.guidance)})
             elif changes:
                 prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
             prompt.extend(self._prompt_parts(params["input"]))
@@ -1037,7 +1030,7 @@ class AntigravityRPC:
             delivery = params.get("_coordination_delivery", False)
             notice = None if compact else self.conversation_sync.begin(thread_id, turn["id"],
                 "\n".join(part["text"] for part in params["input"] if part["type"] == "text"),
-                allow_consent=not delivery, origin="coordination_delivery" if delivery else None)
+                allow_consent=not delivery, origin=params.get("_input_origin", "coordination_delivery") if delivery else None)
             if notice:
                 prompt.insert(0, {"type": "text", "text": notice})
             with self.lock:

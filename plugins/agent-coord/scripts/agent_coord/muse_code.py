@@ -26,6 +26,7 @@ import uuid
 from .acp import (
     ACPConnection,
     ACPError,
+    MUSE_ESCALATION_NOTE,
     accepts_keyword,
     reconcile_replayed_history,
     run_or_capture_write,
@@ -1062,10 +1063,7 @@ class MuseRPC:
                 command = shlex.join(["env", f"AGENT_COORD_SESSION_ID={thread_id}", f"AGENT_COORD_DB={self.store.database_path}", "agent-coord"])
                 context = coordination_bootstrap(self.store, thread_id, command=command)
                 if not self.options[thread_id]["yolo"] and not self.store.database_path.resolve().is_relative_to(Path(params["cwd"]).resolve()):
-                    context += ("\nFor Agent Coord CLI calls, set the native bash tool's sandbox_permissions to "
-                                "require_escalated so Muse can ask for approval to access the coordination database "
-                                "outside this workspace. An ordinary sandboxed-command approval does not grant "
-                                "that filesystem access.")
+                    context += "\n" + MUSE_ESCALATION_NOTE
                 inputs.insert(0, {"type": "text", "text": context})
             elif changes:
                 inputs.insert(0, {"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})

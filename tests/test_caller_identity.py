@@ -175,8 +175,8 @@ class CallerIdentityTests(unittest.TestCase):
         self.assertNotIn(parent, instructions)
         bootstrap = coordination_bootstrap(self.store, child, include_thread_instructions=False)
         self.assertIn("registered with agent-coord as " + child, bootstrap)
-        self.assertIn("This is a fork of " + parent, bootstrap)
-        self.assertIn("Do not use the parent's identity", bootstrap)
+        self.assertIn(f'"forked_from_thread_id": "{parent}"', bootstrap)
+        self.assertIn("A fork uses its own current identity", prefix)
 
 
 if __name__ == "__main__":

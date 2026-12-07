@@ -1115,7 +1115,10 @@ class Stage2BrokerTransportTests(unittest.TestCase):
         prompts = self._fixture_events(provider="antigravity", kind="prompt")
         self.assertEqual(len(prompts), 1)
         self.assertIn("This session is registered with agent-coord", prompts[0]["text"])
-        self.assertIn("sample-skill", prompts[0]["text"])
+        catalog = s2.antigravity.skill_contexts[ag_thread].catalog
+        self.assertNotIn("sample-skill", prompts[0]["text"])
+        self.assertIn(catalog.name, prompts[0]["text"])
+        self.assertIn("sample-skill", catalog.read_text())
 
         # Now start Turn 2, handover mid-turn (so self.pending has no authenticate waiter), and emit OAuth URL on stderr!
         s2.send(ag_thread, {"message": "EMIT_AUTH_URL_AFTER_START"})
