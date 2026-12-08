@@ -916,7 +916,8 @@ function renderList() {
       return agentThreadCard(thread, agentTree, true);
     const key = group + ":" + thread.thread_id;
     const revision = [thread.updated_at, thread.title, thread.status, thread.response_state, thread.unread_result,
-      thread.needs_attention, thread.snoozed_until, thread.pinned, thread.quiet, state.selected === thread.thread_id].join("|");
+      thread.needs_attention, thread.snoozed_until, thread.pinned, thread.quiet, state.selected === thread.thread_id,
+      state.agentTreeController?.childCount(thread.thread_id) || 0].join("|");
     const previous = priorSidebar.get(key);
     const card = previous?.revision === revision ? previous : {revision, node: agentThreadCard(thread, agentTree, true)};
     state.sidebarCards.set(key, card);
@@ -978,6 +979,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
   if (list && listHost && !$("welcome").hidden) {
     state.threadList ||= WorkingSet.createList({document,
       onOpen: id => action(() => select(id)),
+      onShowAgents: id => action(() => state.agentTreeController.open(id)),
       onDismiss: thread => action(() => markThreadHandled(thread)),
       onRead: thread => action(() => markThreadRead(thread)),
       onClose: thread => action(() => toggleThreadClosed(thread)),
@@ -985,7 +987,8 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
-      placement: $("view").value, revision: state.listSignature});
+      placement: $("view").value, revision: state.listSignature, agentTree: state.agentTreeController?.tree,
+      agentRevision: state.agentTreeController?.revision});
   }
   host.hidden = !atlas;
   if (workingHost) workingHost.hidden = !workingSet;
@@ -1059,9 +1062,10 @@ function agentThreadTree(threads) {
 function agentThreadCard(thread, tree, compact = false, inAttention = false) {
   const card = threadCard(thread, compact, inAttention);
   const children = tree.children.get(thread.thread_id) || [];
+  const familyCount = compact ? state.agentTreeController?.childCount(thread.thread_id) || 0 : 0;
   const forks = compact && (thread.forked_from || thread.forked_sessions?.length);
   const needs = thread.attention_items || [];
-  if (!children.length && !thread.created_by_thread_id && !forks && !needs.length) return card;
+  if (!children.length && !familyCount && !thread.created_by_thread_id && !forks && !needs.length) return card;
   const group = node("div", null, "agent-thread-group" + (compact ? " compact-agent-group" : ""));
   group.append(card);
   if (needs.length) {
@@ -1086,12 +1090,16 @@ function agentThreadCard(thread, tree, compact = false, inAttention = false) {
     origin.onclick = () => action(() => select(thread.created_by_thread_id));
     group.append(origin);
   }
-  if (children.length) group.append(agentThreadChildren(thread, tree, compact));
+  if (children.length || familyCount) group.append(agentThreadChildren(thread, tree, compact));
   return group;
 }
 function agentThreadChildren(parent, tree, compact) {
-  const children = tree.children.get(parent.thread_id);
-  const details = node("details", null, "agent-children");
+  const children = tree.children.get(parent.thread_id) || [];
+  const scoped = [...children];
+  for (let i = 0; i < scoped.length; i++) scoped.push(...tree.children.get(scoped[i].thread_id) || []);
+  const familyCount = compact && state.agentTreeController ? state.agentTreeController.childCount(parent.thread_id) : scoped.length;
+  const outsideScope = familyCount > scoped.length;
+  const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= new Map();
   const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
   details.open = expansion.get(key) ?? true;
@@ -1100,12 +1108,17 @@ function agentThreadChildren(parent, tree, compact) {
   // As in the inbox, only what escalates (approval or stall) counts toward the parent's "needs you".
   const needsInput = children.filter(child => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
   const unread = children.filter(thread => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
-  const summary = node("summary", null, "agent-children-toggle");
+  const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
+  if (outsideScope) {
+    summary.type = "button";
+    summary.textContent = familyCount + (familyCount === 1 ? " agent" : " agents");
+    summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
+  }
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";
-  const description = [children.length + (children.length === 1 ? " agent" : " agents"), working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
+  const description = [familyCount + (familyCount === 1 ? " agent" : " agents"), working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
   summary.setAttribute("aria-label", "Agents created by " + parent.title + " · " + description.join(" · "));
   summary.title = "Agents created by " + parent.title;
   details.append(summary);
@@ -4182,6 +4195,7 @@ function setupAgentTree() {
         all.push(relationship ? {...work, agent_parent_id: relationship.agent_parent_id} : work);
       }
       this.tree = AgentTree.graph(all);
+      this.revision = (this.revision || 0) + 1;
       const breadcrumbHost = $("agent-breadcrumb");
       const canRenderBreadcrumb = breadcrumbHost && typeof breadcrumbHost.replaceChildren === "function" && typeof document?.createElement === "function";
       if (!state.selected || isSessionDraft() || state.selected === "new-session") {

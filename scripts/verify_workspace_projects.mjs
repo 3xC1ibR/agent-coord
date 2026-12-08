@@ -37,6 +37,15 @@ for (const engine of ['chromium', 'webkit']) {
     await page.getByRole('button', {name: 'Skip for now', exact: true}).click();
     assert.equal(await page.locator('#thread-list-overview [data-thread="thread-2"]').count(), 0);
     assert.equal(await page.locator('#thread-list-overview [data-thread="thread-3"]').count(), 0);
+    const family = f.threads['Project family'], outsideAgent = f.threads['Other Project agent'];
+    const familyControl = page.locator(`#thread-list-overview .tl-agents[data-thread="${family}"]`);
+    assert.match(await familyControl.innerText(), /^1 agent/);
+    assert.equal(await page.locator(`#thread-list-overview .tl-row[data-thread="${outsideAgent}"]`).count(), 0);
+    assert.equal(await page.locator(`#sessions [data-action="agents"][data-thread="${family}"]`).innerText(), '1 agent');
+    await page.screenshot({path: path.join(output, engine + '-family-count-desktop.png')});
+    await familyControl.click();
+    await page.locator('#agent-tree-panel .agent-tree-summary').filter({hasText: /^1 agent$/}).waitFor();
+    await page.locator('#conversation-tabs .overview-tab [role="tab"]').click();
     const choose = async cwd => {
       if (await page.locator('#mobile-project').isVisible()) await page.locator('#mobile-project').selectOption(cwd);
       else await page.locator('#view-tabs button.view-tab').filter({has: page.locator('span.view-tab-name', {hasText: cwd === f.root ? /^projects$/ : /^HoldCo$/})}).click();

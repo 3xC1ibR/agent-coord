@@ -421,7 +421,7 @@ const WorkingSet = (() => {
     if (unreadNow(t, request, now)) return "attention";
     return workingRoots.has(t.thread_id) ? "working" : "idle";
   }
-  function listSections(threads, {dimension = "group", workspace = "all", pageKey = ALL, view = "active", now = Date.now() / 1000} = {}) {
+  function listSections(threads, {dimension = "group", workspace = "all", pageKey = ALL, view = "active", agentTree, now = Date.now() / 1000} = {}) {
     const inventory = new Map(threads.map(t => [t.thread_id, t]));
     const descriptor = t => groupFor(dimension === "group" && !t.project_id && !t.project_name ? rootOf(t, inventory) : t,
       new Map(), dimension, workspace);
@@ -485,7 +485,8 @@ const WorkingSet = (() => {
     const sections = {pinned: [], attention: [], working: [], quiet: [], idle: [], empty: []};
     for (const {thread, place, group} of rows) {
       if (selected !== ALL && group.key !== selected) continue;
-      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !agents.has(thread.thread_id);
+      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !agents.has(thread.thread_id)
+        && !agentTree?.openDescendants(thread.thread_id).length;
       sections[empty ? "empty" : place].push(thread);
     }
     sections.attention.sort(grouping.attentionOrder);
@@ -504,7 +505,7 @@ const WorkingSet = (() => {
     const s = Math.max(0, now - at);
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
-  function createList({document, onOpen, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
+  function createList({document, onOpen, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text); b.type = "button";
@@ -529,7 +530,13 @@ const WorkingSet = (() => {
       // A supervisor's disclosure supplies the working agent count.
       const label = active ? (interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working")
         : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
-      const children = data.agents.get(t.thread_id) || [], isOpen = children.length > 0 && expanded.has(t.thread_id);
+      const children = data.agents.get(t.thread_id) || [];
+      const scopedDescendants = [...children];
+      for (let i = 0; i < scopedDescendants.length; i++) scopedDescendants.push(...data.agents.get(scopedDescendants[i].thread_id) || []);
+      const descendants = options.agentTree?.nodes.has(t.thread_id)
+        ? options.agentTree.openDescendants(t.thread_id).map(id => options.agentTree.nodes.get(id)) : scopedDescendants;
+      const outsideScope = !!onShowAgents && descendants.some(child => !data.byId.has(child.thread_id));
+      const isOpen = children.length > 0 && (outsideScope || expanded.has(t.thread_id));
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
@@ -560,15 +567,16 @@ const WorkingSet = (() => {
       let disclosure = null;
       head.append(open);
       if (supervisor) head.append(el("span", "tl-supervisor", "App agent of " + supervisor.title));
-      if (children.length) {
-        const descendants = [...children];
-        for (let i = 0; i < descendants.length; i++) descendants.push(...data.agents.get(descendants[i].thread_id) || []);
+      if (descendants.length) {
         // Only what escalates needs the user; agents' questions are for their supervisor.
         const working = descendants.filter(running).length, waiting = descendants.filter(c => escalates(c) && requestOf(c) !== "failed").length;
         const failed = descendants.filter(c => requestOf(c) === "failed").length;
-        const toggle = button("", "tl-agents", () => { isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id); paint(); });
+        const toggle = button("", "tl-agents", () => {
+          if (outsideScope) { onShowAgents(t.thread_id); return; }
+          isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id); paint();
+        });
         toggle.dataset.thread = t.thread_id; toggle.dataset.action = "agents";
-        toggle.setAttribute("aria-expanded", String(isOpen));
+        if (!outsideScope) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
         if (working) toggle.append(" · " + working + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
@@ -631,7 +639,8 @@ const WorkingSet = (() => {
       const detail = name === "attention";
       const append = (t, depth = 0, rails = []) => {
         list.append(row(t, data, depth, {detail: detail && depth === 0, rails}));
-        if (!expanded.has(t.thread_id)) return;
+        const outsideScope = !!onShowAgents && options.agentTree?.openDescendants(t.thread_id).some(id => !data.byId.has(id));
+        if (!expanded.has(t.thread_id) && !outsideScope) return;
         const family = data.agents.get(t.thread_id) || [];
         family.forEach((child, index) => append(child, depth + 1, [...rails, index < family.length - 1]));
       };
@@ -646,7 +655,7 @@ const WorkingSet = (() => {
       const focused = host.contains(document.activeElement) ? document.activeElement : null;
       const focusThread = focused?.dataset?.thread, focusAction = focused?.dataset?.action;
       const parked = ["later", "archived"].includes(options.placement);
-      const data = listSections(source, {workspace: options.workspace || "all", pageKey, view: options.placement, now: now()});
+      const data = listSections(source, {workspace: options.workspace || "all", pageKey, view: options.placement, agentTree: options.agentTree, now: now()});
       if (data.selected !== pageKey) pageKey = data.selected;
       const parts = [];
       if (parked) {
@@ -678,7 +687,7 @@ const WorkingSet = (() => {
         if (host !== target) { host = target; host.classList.add("thread-list"); }
         const controlled = next.selectedGroup !== undefined;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision]);
         // The app's list revision changes whenever thread data changes, and once a minute for relative times.
         if (signature === nextSignature && next.revision !== undefined) return;
         if (context !== nextContext) { context = nextContext; expanded.clear(); shown.clear(); }

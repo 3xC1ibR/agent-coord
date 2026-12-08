@@ -3479,7 +3479,7 @@ const WorkingSet = (() => {
     if (unreadNow(t, request, now)) return "attention";
     return workingRoots.has(t.thread_id) ? "working" : "idle";
   }
-  function listSections(threads, { dimension = "group", workspace = "all", pageKey = ALL, view = "active", now = Date.now() / 1e3 } = {}) {
+  function listSections(threads, { dimension = "group", workspace = "all", pageKey = ALL, view = "active", agentTree, now = Date.now() / 1e3 } = {}) {
     const inventory = new Map(threads.map((t) => [t.thread_id, t]));
     const descriptor = (t) => groupFor(
       dimension === "group" && !t.project_id && !t.project_name ? rootOf(t, inventory) : t,
@@ -3544,7 +3544,7 @@ const WorkingSet = (() => {
     const sections = { pinned: [], attention: [], working: [], quiet: [], idle: [], empty: [] };
     for (const { thread, place, group } of rows) {
       if (selected !== ALL && group.key !== selected) continue;
-      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !agents.has(thread.thread_id);
+      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !agents.has(thread.thread_id) && !agentTree?.openDescendants(thread.thread_id).length;
       sections[empty ? "empty" : place].push(thread);
     }
     sections.attention.sort(grouping.attentionOrder);
@@ -3561,7 +3561,7 @@ const WorkingSet = (() => {
     const s = Math.max(0, now - at);
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
-  function createList({ document: document2, onOpen, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1e3 }) {
+  function createList({ document: document2, onOpen, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1e3 }) {
     const el = (tag, cls, text) => {
       const n = document2.createElement(tag);
       if (cls) n.className = cls;
@@ -3596,7 +3596,12 @@ const WorkingSet = (() => {
       const unread = !working && !!(t.unread_result || request === "needs-you" && t.unread);
       const stalled = !request && t.status === "stalled";
       const label = active ? interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working" : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
-      const children = data.agents.get(t.thread_id) || [], isOpen = children.length > 0 && expanded.has(t.thread_id);
+      const children = data.agents.get(t.thread_id) || [];
+      const scopedDescendants = [...children];
+      for (let i = 0; i < scopedDescendants.length; i++) scopedDescendants.push(...data.agents.get(scopedDescendants[i].thread_id) || []);
+      const descendants = options.agentTree?.nodes.has(t.thread_id) ? options.agentTree.openDescendants(t.thread_id).map((id) => options.agentTree.nodes.get(id)) : scopedDescendants;
+      const outsideScope = !!onShowAgents && descendants.some((child) => !data.byId.has(child.thread_id));
+      const isOpen = children.length > 0 && (outsideScope || expanded.has(t.thread_id));
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
@@ -3637,18 +3642,20 @@ const WorkingSet = (() => {
       let disclosure = null;
       head.append(open);
       if (supervisor) head.append(el("span", "tl-supervisor", "App agent of " + supervisor.title));
-      if (children.length) {
-        const descendants = [...children];
-        for (let i = 0; i < descendants.length; i++) descendants.push(...data.agents.get(descendants[i].thread_id) || []);
+      if (descendants.length) {
         const working2 = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
         const failed = descendants.filter((c) => requestOf(c) === "failed").length;
         const toggle = button("", "tl-agents", () => {
+          if (outsideScope) {
+            onShowAgents(t.thread_id);
+            return;
+          }
           isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id);
           paint();
         });
         toggle.dataset.thread = t.thread_id;
         toggle.dataset.action = "agents";
-        toggle.setAttribute("aria-expanded", String(isOpen));
+        if (!outsideScope) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
         if (working2) toggle.append(" · " + working2 + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
@@ -3724,7 +3731,8 @@ const WorkingSet = (() => {
       const detail = name === "attention";
       const append = (t, depth = 0, rails = []) => {
         list.append(row(t, data, depth, { detail: detail && depth === 0, rails }));
-        if (!expanded.has(t.thread_id)) return;
+        const outsideScope = !!onShowAgents && options.agentTree?.openDescendants(t.thread_id).some((id) => !data.byId.has(id));
+        if (!expanded.has(t.thread_id) && !outsideScope) return;
         const family = data.agents.get(t.thread_id) || [];
         family.forEach((child, index) => append(child, depth + 1, [...rails, index < family.length - 1]));
       };
@@ -3742,7 +3750,7 @@ const WorkingSet = (() => {
       const focused = host.contains(document2.activeElement) ? document2.activeElement : null;
       const focusThread = focused?.dataset?.thread, focusAction = focused?.dataset?.action;
       const parked2 = ["later", "archived"].includes(options.placement);
-      const data = listSections(source, { workspace: options.workspace || "all", pageKey, view: options.placement, now: now() });
+      const data = listSections(source, { workspace: options.workspace || "all", pageKey, view: options.placement, agentTree: options.agentTree, now: now() });
       if (data.selected !== pageKey) pageKey = data.selected;
       const parts = [];
       if (parked2) {
@@ -3785,7 +3793,7 @@ const WorkingSet = (() => {
         }
         const controlled = next.selectedGroup !== void 0;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision]);
         if (signature === nextSignature && next.revision !== void 0) return;
         if (context !== nextContext) {
           context = nextContext;
@@ -17133,7 +17141,8 @@ function renderList() {
       thread.snoozed_until,
       thread.pinned,
       thread.quiet,
-      state.selected === thread.thread_id
+      state.selected === thread.thread_id,
+      state.agentTreeController?.childCount(thread.thread_id) || 0
     ].join("|");
     const previous = priorSidebar.get(key);
     const card = previous?.revision === revision ? previous : { revision, node: agentThreadCard(thread, agentTree, true) };
@@ -17198,6 +17207,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.threadList ||= WorkingSet.createList({
       document,
       onOpen: (id) => action(() => select(id)),
+      onShowAgents: (id) => action(() => state.agentTreeController.open(id)),
       onDismiss: (thread) => action(() => markThreadHandled(thread)),
       onRead: (thread) => action(() => markThreadRead(thread)),
       onClose: (thread) => action(() => toggleThreadClosed(thread)),
@@ -17209,7 +17219,9 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : void 0,
       placement: $("view").value,
-      revision: state.listSignature
+      revision: state.listSignature,
+      agentTree: state.agentTreeController?.tree,
+      agentRevision: state.agentTreeController?.revision
     });
   }
   host.hidden = !atlas;
@@ -17298,9 +17310,10 @@ function agentThreadTree(threads) {
 function agentThreadCard(thread, tree, compact = false, inAttention = false) {
   const card = threadCard(thread, compact, inAttention);
   const children = tree.children.get(thread.thread_id) || [];
+  const familyCount = compact ? state.agentTreeController?.childCount(thread.thread_id) || 0 : 0;
   const forks = compact && (thread.forked_from || thread.forked_sessions?.length);
   const needs = thread.attention_items || [];
-  if (!children.length && !thread.created_by_thread_id && !forks && !needs.length) return card;
+  if (!children.length && !familyCount && !thread.created_by_thread_id && !forks && !needs.length) return card;
   const group = node("div", null, "agent-thread-group" + (compact ? " compact-agent-group" : ""));
   group.append(card);
   if (needs.length) {
@@ -17327,12 +17340,16 @@ function agentThreadCard(thread, tree, compact = false, inAttention = false) {
     origin.onclick = () => action(() => select(thread.created_by_thread_id));
     group.append(origin);
   }
-  if (children.length) group.append(agentThreadChildren(thread, tree, compact));
+  if (children.length || familyCount) group.append(agentThreadChildren(thread, tree, compact));
   return group;
 }
 function agentThreadChildren(parent, tree, compact) {
-  const children = tree.children.get(parent.thread_id);
-  const details = node("details", null, "agent-children");
+  const children = tree.children.get(parent.thread_id) || [];
+  const scoped = [...children];
+  for (let i = 0; i < scoped.length; i++) scoped.push(...tree.children.get(scoped[i].thread_id) || []);
+  const familyCount = compact && state.agentTreeController ? state.agentTreeController.childCount(parent.thread_id) : scoped.length;
+  const outsideScope = familyCount > scoped.length;
+  const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= /* @__PURE__ */ new Map();
   const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
   details.open = expansion.get(key) ?? true;
@@ -17342,12 +17359,17 @@ function agentThreadChildren(parent, tree, compact) {
   const working = children.filter((thread) => threadGrouping.status(thread).key === "running").length;
   const needsInput = children.filter((child) => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
   const unread = children.filter((thread) => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
-  const summary = node("summary", null, "agent-children-toggle");
+  const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
+  if (outsideScope) {
+    summary.type = "button";
+    summary.textContent = familyCount + (familyCount === 1 ? " agent" : " agents");
+    summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
+  }
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";
-  const description = [children.length + (children.length === 1 ? " agent" : " agents"), working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
+  const description = [familyCount + (familyCount === 1 ? " agent" : " agents"), working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
   summary.setAttribute("aria-label", "Agents created by " + parent.title + " · " + description.join(" · "));
   summary.title = "Agents created by " + parent.title;
   details.append(summary);
@@ -20640,6 +20662,7 @@ function setupAgentTree() {
         all.push(relationship ? { ...work2, agent_parent_id: relationship.agent_parent_id } : work2);
       }
       this.tree = AgentTree.graph(all);
+      this.revision = (this.revision || 0) + 1;
       const breadcrumbHost = $("agent-breadcrumb");
       const canRenderBreadcrumb = breadcrumbHost && typeof breadcrumbHost.replaceChildren === "function" && typeof document?.createElement === "function";
       if (!state.selected || isSessionDraft() || state.selected === "new-session") {

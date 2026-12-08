@@ -596,7 +596,7 @@ function listSetup({data = new Map()} = {}) {
   const calls = [], host = new Node("section");
   const ui = WorkingSet.createList({document: doc, now: () => NOW,
     storage: {getItem: k => data.get(k), setItem: (k, v) => data.set(k, v)},
-    onOpen: id => calls.push(["open", id]), onRead: t => calls.push(["read", t.thread_id]),
+    onOpen: id => calls.push(["open", id]), onShowAgents: id => calls.push(["agents", id]), onRead: t => calls.push(["read", t.thread_id]),
     onDismiss: data.has("withDismiss") ? t => calls.push(["dismiss", t.thread_id]) : undefined,
     onClose: t => calls.push(["close", t.thread_id]),
     onMenu: (t, anchor) => calls.push(["menu", t.thread_id, anchor.dataset.action]), onGroupChange: id => calls.push(["group", id])});
@@ -604,6 +604,27 @@ function listSetup({data = new Map()} = {}) {
   const control = (id, action) => host.querySelectorAll("[data-thread]").find(n => n.dataset.thread === id && n.dataset.action === action);
   return {ui, host, calls, rows, control, data, render: (threads, options = {}) => ui.render(threads, host, {workspace: "/work", revision: Math.random(), ...options})};
 }
+test("Project rows count the complete open family while retaining exclusive inline membership", () => {
+  const c = listSetup();
+  const parent = listThread("parent", {checkpoint: {id: 1}, workspace_project_id: "root"});
+  const inside = listThread("inside", {supervisor_thread_id: "parent", workspace_project_id: "root", browser_session: true});
+  const outside = listThread("outside", {supervisor_thread_id: "parent", workspace_project_id: "other", browser_session: true});
+  const closed = listThread("closed", {supervisor_thread_id: "parent", attention: "archived", browser_session: true});
+  const terminal = listThread("terminal", {supervisor_thread_id: "parent", browser_session: false});
+  const tree = require("../plugins/agent-coord/scripts/agent_coord/web/agent-tree.js").graph([parent, inside, outside, closed, terminal]);
+  c.render([parent, inside], {agentTree: tree});
+  assert.match(c.control("parent", "agents").text, /^2 agents/);
+  assert.deepEqual(c.host.querySelectorAll(".tl-row").map(row => row.dataset.thread), ["parent", "inside"]);
+  c.control("parent", "agents").onclick();
+  assert.deepEqual(c.calls, [["agents", "parent"]]);
+  c.render([{...parent, checkpoint: null}], {agentTree: tree});
+  assert.deepEqual(c.rows("idle"), ["parent"]);
+  assert.match(c.control("parent", "agents").text, /^2 agents/);
+  c.render([parent], {revision: "unchanged", agentRevision: 1, agentTree: tree});
+  const updated = require("../plugins/agent-coord/scripts/agent_coord/web/agent-tree.js").graph([parent, inside, {...outside, attention: "archived"}, closed, terminal]);
+  c.render([parent], {revision: "unchanged", agentRevision: 2, agentTree: updated});
+  assert.match(c.control("parent", "agents").text, /^1 agent/);
+});
 test("working rows defer earlier unread results until execution and supervised work finish", () => {
   const c = listSetup();
   const root = listThread("root", {unread_result: true, attention_since: NOW - 60});

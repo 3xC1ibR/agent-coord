@@ -71,6 +71,19 @@ test("cross-folder descendants render in the parent's project with working-direc
   assert.deepEqual(c.cards(), []);
 });
 
+test("sidebar families retain their global count without introducing rows from another Project", () => {
+  const parent = thread("parent", null, {workspace_project_id: "root"});
+  const outside = thread("outside", "parent", {workspace_project_id: "other"});
+  const c = harness([parent, outside]), opened = [];
+  c.state.agentTreeController = {childCount: id => id === "parent" ? 1 : 0, open: id => opened.push(id)};
+  c.threadsInProject = records => records.filter(t => t.workspace_project_id === "root");
+  c.state.inventoryRevision = 1; c.renderList();
+  assert.deepEqual(c.cards(), ["parent"]);
+  assert.deepEqual(c.rows(), []);
+  const control = withClass(c.$("sessions"), "agent-children-toggle")[0];
+  assert.equal(control.textContent, "1 agent");
+  control.onclick(); assert.deepEqual(opened, ["parent"]);
+});
 test("an orchestration escalation has one card with a link to the child and survives filtering", () => {
   const parent = thread("parent", null, {needs_attention: true, attention_reason: "blocked",
     attention_items: [{thread_id: "child", title: "child", action: "Approve the command"}],
