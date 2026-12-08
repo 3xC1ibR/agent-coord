@@ -1,9 +1,13 @@
 /* Shared backend search; the browser owns presentation and stale-response guards. */
 (function (root) {
   "use strict";
+  const LIST_PAGES = 5;
   function parameters(query, scope, mine, filters) {
     const params = new URLSearchParams({q: query.trim(), scope, my_messages: String(mine)});
-    if (scope !== "all_projects" && Object.hasOwn(filters, "project_cwd")) params.set("project_cwd", filters.project_cwd);
+    // The server prefers the Project identity and still accepts a directory.
+    if (scope !== "all_projects") for (const key of ["workspace_project_id", "project_cwd"]) {
+      if (Object.hasOwn(filters, key)) params.set(key, filters[key]);
+    }
     if (scope === "current") for (const key of ["show", "phase", "repository", "project"]) {
       if (filters[key]) params.set(key, filters[key]);
     }
@@ -20,10 +24,10 @@
     }
   }
   class Search {
-    constructor({document, api, filters}) {
-      Object.assign(this, {document, api, filters});
+    constructor({document, api, filters, presentation = () => "results", onMatches = () => {}}) {
+      Object.assign(this, {document, api, filters, presentation, onMatches});
       this.$ = id => document.getElementById(id);
-      this.serial = 0; this.signature = ""; this.items = [];
+      this.serial = 0; this.signature = ""; this.items = []; this.matched = null;
       this.$("search-scope").onchange = this.$("search-mine").onchange = () => this.update();
       this.$("search-more").onclick = () => this.fetch(this.signature, this.serial, this.cursor);
       this.$("search-retry").onclick = () => { this.signature = ""; this.update(); };
@@ -34,17 +38,34 @@
       if (className) el.className = className;
       return el;
     }
+    /*
+     * Returns true when the search results replace the overview. The List
+     * overview keeps its rows and filters them instead: it asks the backend
+     * which threads in the current view have matching saved messages, then
+     * reads them through `matches()`.
+     */
     update() {
       const query = this.$("search").value.trim(), active = !!query;
-      this.$("search-options").hidden = !active;
-      this.$("conversation-results").hidden = !active;
-      this.$("overview").hidden = active;
+      const list = active && this.presentation() === "list";
+      this.$("search-options").hidden = !active || list;
+      this.$("conversation-results").hidden = !active || list;
+      this.$("overview").hidden = active && !list;
       if (!active) {
-        clearTimeout(this.timer); this.serial++; this.signature = "";
+        clearTimeout(this.timer); this.serial++; this.signature = ""; this.matched = null;
+        return false;
+      }
+      if (list) {
+        const signature = "list:" + parameters(query, "current", false, this.filters());
+        if (signature === this.signature) return false;
+        clearTimeout(this.timer);
+        const serial = ++this.serial;
+        this.signature = signature; this.query = query; this.items = []; this.matched = null;
+        this.timer = setTimeout(() => this.collect(signature.slice(5), serial), 200);
         return false;
       }
       const signature = parameters(query, this.$("search-scope").value, this.$("search-mine").checked, this.filters());
       if (signature === this.signature) return true;
+      this.matched = null;
       clearTimeout(this.timer);
       const serial = ++this.serial;
       this.signature = signature; this.query = query; this.items = []; this.cursor = null;
@@ -54,6 +75,29 @@
       this.$("results-count").textContent = "";
       this.timer = setTimeout(() => this.fetch(signature, serial), 200);
       return true;
+    }
+    /** Thread IDs whose saved messages or thread information match the List query, once known. */
+    matches() {
+      return this.matched;
+    }
+    async collect(signature, serial) {
+      const matched = new Set();
+      let cursor = null;
+      try {
+        // The current view is small; a few ranked pages cover it without an unbounded scan.
+        for (let page = 0; page < LIST_PAGES; page++) {
+          const result = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+          if (serial !== this.serial) return;
+          for (const item of result.items) matched.add(item.thread_id);
+          cursor = result.next_cursor;
+          if (!cursor) break;
+        }
+      } catch {
+        // Title and summary filtering still apply; message matches are an addition.
+        if (serial !== this.serial) return;
+      }
+      this.matched = matched;
+      this.onMatches();
     }
     async fetch(signature, serial, cursor = null) {
       this.$("search-more").disabled = true;

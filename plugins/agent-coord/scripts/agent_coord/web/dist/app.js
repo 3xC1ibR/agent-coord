@@ -11271,9 +11271,12 @@ else globalThis.PermissionMenu = PermissionMenu;
 })(globalThis);
 (function(root) {
   "use strict";
+  const LIST_PAGES = 5;
   function parameters(query, scope, mine, filters) {
     const params = new URLSearchParams({ q: query.trim(), scope, my_messages: String(mine) });
-    if (scope !== "all_projects" && Object.hasOwn(filters, "project_cwd")) params.set("project_cwd", filters.project_cwd);
+    if (scope !== "all_projects") for (const key of ["workspace_project_id", "project_cwd"]) {
+      if (Object.hasOwn(filters, key)) params.set(key, filters[key]);
+    }
     if (scope === "current") for (const key of ["show", "phase", "repository", "project"]) {
       if (filters[key]) params.set(key, filters[key]);
     }
@@ -11290,12 +11293,14 @@ else globalThis.PermissionMenu = PermissionMenu;
     }
   }
   class Search {
-    constructor({ document: document2, api: api2, filters }) {
-      Object.assign(this, { document: document2, api: api2, filters });
+    constructor({ document: document2, api: api2, filters, presentation = () => "results", onMatches = () => {
+    } }) {
+      Object.assign(this, { document: document2, api: api2, filters, presentation, onMatches });
       this.$ = (id) => document2.getElementById(id);
       this.serial = 0;
       this.signature = "";
       this.items = [];
+      this.matched = null;
       this.$("search-scope").onchange = this.$("search-mine").onchange = () => this.update();
       this.$("search-more").onclick = () => this.fetch(this.signature, this.serial, this.cursor);
       this.$("search-retry").onclick = () => {
@@ -11309,19 +11314,40 @@ else globalThis.PermissionMenu = PermissionMenu;
       if (className) el.className = className;
       return el;
     }
+    /*
+     * Returns true when the search results replace the overview. The List
+     * overview keeps its rows and filters them instead: it asks the backend
+     * which threads in the current view have matching saved messages, then
+     * reads them through `matches()`.
+     */
     update() {
       const query = this.$("search").value.trim(), active = !!query;
-      this.$("search-options").hidden = !active;
-      this.$("conversation-results").hidden = !active;
-      this.$("overview").hidden = active;
+      const list = active && this.presentation() === "list";
+      this.$("search-options").hidden = !active || list;
+      this.$("conversation-results").hidden = !active || list;
+      this.$("overview").hidden = active && !list;
       if (!active) {
         clearTimeout(this.timer);
         this.serial++;
         this.signature = "";
+        this.matched = null;
+        return false;
+      }
+      if (list) {
+        const signature2 = "list:" + parameters(query, "current", false, this.filters());
+        if (signature2 === this.signature) return false;
+        clearTimeout(this.timer);
+        const serial2 = ++this.serial;
+        this.signature = signature2;
+        this.query = query;
+        this.items = [];
+        this.matched = null;
+        this.timer = setTimeout(() => this.collect(signature2.slice(5), serial2), 200);
         return false;
       }
       const signature = parameters(query, this.$("search-scope").value, this.$("search-mine").checked, this.filters());
       if (signature === this.signature) return true;
+      this.matched = null;
       clearTimeout(this.timer);
       const serial = ++this.serial;
       this.signature = signature;
@@ -11334,6 +11360,27 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("results-count").textContent = "";
       this.timer = setTimeout(() => this.fetch(signature, serial), 200);
       return true;
+    }
+    /** Thread IDs whose saved messages or thread information match the List query, once known. */
+    matches() {
+      return this.matched;
+    }
+    async collect(signature, serial) {
+      const matched = /* @__PURE__ */ new Set();
+      let cursor = null;
+      try {
+        for (let page = 0; page < LIST_PAGES; page++) {
+          const result = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+          if (serial !== this.serial) return;
+          for (const item of result.items) matched.add(item.thread_id);
+          cursor = result.next_cursor;
+          if (!cursor) break;
+        }
+      } catch {
+        if (serial !== this.serial) return;
+      }
+      this.matched = matched;
+      this.onMatches();
     }
     async fetch(signature, serial, cursor = null) {
       this.$("search-more").disabled = true;
@@ -17421,10 +17468,12 @@ function renderList() {
   const workspaceThreads = threadsInProject(state.sessions).filter((t) => !state.pendingCloses?.has(t.thread_id));
   const projectThreads = workspaceThreads.filter((t) => threadOrganization.matches(t, "", $("project").value));
   const workingSet = state.overviewLayout?.mode === "working-set";
-  const matchesView = (t) => threadViews.matches(
-    workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? { ...t, attention: "now" } : t,
-    { show: $("view").value, phase: $("phase-filter").value, search: query }
-  );
+  const messageMatches = state.overviewLayout?.mode === "list" && query ? conversationSearch?.matches() : null;
+  const matchesView = (t) => {
+    const placed = workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? { ...t, attention: "now" } : t;
+    const view = { show: $("view").value, phase: $("phase-filter").value };
+    return threadViews.matches(placed, { ...view, search: query }) || Boolean(messageMatches?.has(t.thread_id) && threadViews.matches(placed, view));
+  };
   const threads = projectThreads.filter(matchesView);
   const groupPages = workingSet || state.overviewLayout?.mode === "list";
   const workingThreads = groupPages && savedViews?.activeId.startsWith("group-") ? workspaceThreads.filter(matchesView) : threads;
@@ -20971,13 +21020,19 @@ $("group-by-domain").onclick = () => {
   control.onchange();
 };
 $("search").oninput = filtersChanged;
-conversationSearch = new ConversationSearch.Search({ document, api, filters: () => ({
-  show: $("view").value,
-  phase: $("phase-filter").value,
-  workspace_project_id: state.folders?.selected?.id || "",
-  repository: $("repository").value,
-  project: $("project").value
-}) });
+conversationSearch = new ConversationSearch.Search({
+  document,
+  api,
+  filters: () => ({
+    show: $("view").value,
+    phase: $("phase-filter").value,
+    workspace_project_id: state.folders?.selected?.id || "",
+    repository: $("repository").value,
+    project: $("project").value
+  }),
+  presentation: () => state.overviewLayout?.mode === "list" ? "list" : "results",
+  onMatches: () => renderList()
+});
 function setChatExpanded(expanded) {
   expanded = Boolean(expanded && state.selected);
   if (expanded) setNavigation(false);
@@ -21701,6 +21756,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     if (result.command) state.commandFeedback.set(id, result.command.message);
     else if (result.queuedReason === "compaction") state.commandFeedback.set(id, "Queued. It sends when compaction finishes.");
     else state.commandFeedback.delete(id);
+    if (result.command && result.session?.thread_id === id && state.selected === id && state.detail?.session) state.detail.session = result.session;
     if (echo) {
     } else if (id === state.selected) {
       if ($("message").value === text) {

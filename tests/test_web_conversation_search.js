@@ -27,6 +27,12 @@ test("all scope ignores current view, current scope includes its filters", () =>
   const current = new URLSearchParams(parameters("Jev", "current", false, f));
   assert.equal(current.get("show"), "archived"); assert.equal(current.get("phase"), "planning");
 });
+test("project scopes forward the Project identity the app supplies", () => {
+  const f = {show: "active", workspace_project_id: "project-7"};
+  assert.equal(new URLSearchParams(parameters("Jev", "all", false, f)).get("workspace_project_id"), "project-7");
+  assert.equal(new URLSearchParams(parameters("Jev", "current", false, f)).get("workspace_project_id"), "project-7");
+  assert.equal(new URLSearchParams(parameters("Jev", "all_projects", false, f)).has("workspace_project_id"), false);
+});
 test("highlight treats HTML and regex punctuation as text", () => {
   const {document} = setup(), el = new Element();
   highlight(document, el, "<img onerror=oops> use Jev and a+b", "jev a+b");
@@ -75,4 +81,58 @@ test("empty project results offer an all-project search with the same query", as
   await search.fetch(search.signature, search.serial);
   assert.match($("search-status").textContent, /All projects, including closed/);
   assert.equal($("search-hits").children.some(child => child.tag === "button"), false);
+});
+test("the List presentation keeps the overview and collects matching thread IDs across pages", async () => {
+  const calls = [];
+  const pages = {"": {items: [{thread_id: "a"}, {thread_id: "b"}], next_cursor: "p2"}, p2: {items: [{thread_id: "c"}], next_cursor: null}};
+  const elements = new Map();
+  const document = {getElementById: id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); },
+    createElement: tag => new Element(tag), createTextNode: text => Object.assign(new Element("#text"), {textContent: text})};
+  const $ = document.getElementById;
+  $("search-scope").value = "all_projects";
+  let notified = 0;
+  const search = new Search({document, filters: () => ({show: "active", project_cwd: "/work"}), presentation: () => "list",
+    onMatches: () => notified++,
+    api: async path => { calls.push(path); return pages[new URLSearchParams(path.split("?")[1]).get("cursor") || ""]; }});
+  $("search").value = "jev";
+  assert.equal(search.update(), false, "the List renders its own rows");
+  assert.equal($("conversation-results").hidden, true);
+  assert.equal($("search-options").hidden, true);
+  assert.equal($("overview").hidden, false);
+  assert.equal(search.matches(), null);
+  assert.equal(search.update(), false); clearTimeout(search.timer);
+  await search.collect(search.signature.slice(5), search.serial);
+  assert.deepEqual([...search.matches()].sort(), ["a", "b", "c"]);
+  assert.equal(notified, 1);
+  const first = new URLSearchParams(calls[0].split("?")[1]);
+  assert.equal(first.get("scope"), "current", "matches stay within the visible view, not the card scope selector");
+  assert.equal(first.get("show"), "active");
+  $("search").value = ""; search.update();
+  assert.equal(search.matches(), null);
+});
+test("a stale List search cannot publish matches for a newer query", async () => {
+  const pending = [];
+  const {document} = setup();
+  const $ = document.getElementById;
+  let notified = 0;
+  const search = new Search({document, filters: () => ({show: "active"}), presentation: () => "list",
+    onMatches: () => notified++, api: () => new Promise(resolve => pending.push(resolve))});
+  $("search").value = "old"; search.update(); clearTimeout(search.timer);
+  const old = search.collect(search.signature.slice(5), search.serial);
+  $("search").value = "new"; search.update(); clearTimeout(search.timer);
+  pending[0]({items: [{thread_id: "wrong"}], next_cursor: null}); await old;
+  assert.equal(search.matches(), null);
+  assert.equal(notified, 0);
+});
+test("leaving the List restores result cards for the same query", () => {
+  let layout = "list";
+  const {document} = setup();
+  const $ = document.getElementById;
+  const search = new Search({document, api: async () => ({items: [], coverage: {}}), filters: () => ({show: "active"}), presentation: () => layout});
+  $("search").value = "jev";
+  assert.equal(search.update(), false); clearTimeout(search.timer);
+  layout = "atlas";
+  assert.equal(search.update(), true); clearTimeout(search.timer);
+  assert.equal($("conversation-results").hidden, false);
+  assert.equal($("overview").hidden, true);
 });

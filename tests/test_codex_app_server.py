@@ -774,6 +774,30 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual((turn["model"], turn["effort"]), ("other-model", "low"))
         self.assertEqual(turn["input"][0]["text"], "Real prompt")
 
+    def test_settings_commands_take_the_picker_path_without_loading_the_provider_thread(self):
+        thread_id = self.create()
+        self.sessions.close()
+        reopened = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex)
+        self.addCleanup(reopened.close)
+        reopened.rpc.threads = self.sessions.rpc.threads
+        self.assertNotIn(thread_id, reopened.loaded)
+        reopened.models("codex")
+        reopened.rpc.calls.clear()
+        for message in ("/model other-model", "/effort low", "/fast on", "/fast off", "/permissions", "/help", "/model"):
+            self.assertIn("command", reopened.send(thread_id, {"message": message}))
+        # The picker writes saved settings without resuming or reading the
+        # transcript; the composer command must not either.
+        self.assertEqual([method for method, _ in reopened.rpc.calls
+                          if method in {"thread/resume", "thread/read", "turn/start"}], [])
+        self.assertNotIn(thread_id, reopened.loaded)
+        record = reopened._record(thread_id)
+        self.assertEqual((record["model"], record["effort"]), ("other-model", "low"))
+        reopened.send(thread_id, {"message": "Real prompt"})
+        resume = next(params for method, params in reopened.rpc.calls if method == "thread/resume")
+        self.assertEqual(resume["model"], "other-model")
+        turn = next(params for method, params in reopened.rpc.calls if method == "turn/start")
+        self.assertEqual((turn["model"], turn["effort"]), ("other-model", "low"))
+
     def test_model_settings_persist_across_restart_and_reject_invalid_or_busy_changes(self):
         thread_id = self.create()
         for message in ("/model missing", "/effort ultra", "/model other-model high", "/effort high extra", "/model other-model low extra"):
