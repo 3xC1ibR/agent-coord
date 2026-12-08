@@ -339,6 +339,9 @@ for line in sys.stdin:
 
 
 class LiveTripleUpgradeBenchmarkTests(unittest.TestCase):
+    # Measure the defined HTTP workload without unrelated test processes sharing the host.
+    requires_exclusive_execution = True
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="ribbon-edge-bench-")
         self.root = Path(self.temporary.name).resolve()

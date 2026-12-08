@@ -3,6 +3,8 @@
 
 No extra packages or environment substitution. --jobs 1 runs the full discovery
 suite in order; larger values isolate each top-level discovery suite in a child.
+A class may declare requires_exclusive_execution=True for controlled wall-clock
+measurements; its intact module runs after all parallel workers finish.
 """
 from __future__ import annotations
 
@@ -29,6 +31,12 @@ def test_ids(suite):
     if isinstance(suite, unittest.TestSuite):
         return [name for child in suite for name in test_ids(child)]
     return [suite.id()]
+
+
+def requires_exclusive_execution(suite):
+    if isinstance(suite, unittest.TestSuite):
+        return any(requires_exclusive_execution(child) for child in suite)
+    return bool(getattr(suite, "requires_exclusive_execution", False))
 
 
 def environment():
@@ -225,7 +233,7 @@ def main(argv=None):
         return data
 
     if args.jobs == 1:
-        units = [run_suite(suite)]
+        units = [{**run_suite(suite), "execution_mode": "serial"}]
     else:
         previous_sigterm = signal.getsignal(signal.SIGTERM)
 
@@ -236,13 +244,21 @@ def main(argv=None):
         pool = ThreadPoolExecutor(max_workers=args.jobs)
         temporary = tempfile.TemporaryDirectory(prefix="unittest-results-")
         try:
+            scheduled = [(index, unit) for index, unit in enumerate(suite) if unit.countTestCases()]
+            parallel = [(index, unit) for index, unit in scheduled if not requires_exclusive_execution(unit)]
+            exclusive = [(index, unit) for index, unit in scheduled if requires_exclusive_execution(unit)]
             futures = [pool.submit(worker, index, test_ids(unit), Path(temporary.name))
-                       for index, unit in enumerate(suite) if unit.countTestCases()]
+                       for index, unit in parallel]
             units = []
             for future in as_completed(futures):
-                unit = future.result()
-                units.append(unit)
-                print(f"{len(units)}/{len(futures)} suites finished", flush=True)
+                units.append({**future.result(), "execution_mode": "parallel"})
+                print(f"{len(units)}/{len(scheduled)} suites finished", flush=True)
+            # Each parallel process has exited before a resource-sensitive suite starts.
+            # Keep the intact module, interpreter/environment audit, and every assertion.
+            for index, unit in exclusive:
+                result = worker(index, test_ids(unit), Path(temporary.name))
+                units.append({**result, "execution_mode": "exclusive"})
+                print(f"{len(units)}/{len(scheduled)} suites finished (exclusive)", flush=True)
         finally:
             cancelled.set()
             with lock:

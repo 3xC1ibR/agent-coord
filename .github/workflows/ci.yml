@@ -73,6 +73,8 @@ jobs:
           python3 desktop/macos/openui_smoke.py --contrast --theme dark
           python3 desktop/macos/openui_smoke.py --contrast --theme light
       - name: Run Python tests
+        env:
+          RIBBON_BENCH_REPORT: build/runtime-cutover.json
         run: python3 -W error::ResourceWarning scripts/run_tests.py --report build/test-report.json
       - name: Verify database latency and writer admission
         run: >-
@@ -83,7 +85,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: database-performance-${{ matrix.os }}-python-${{ matrix.python }}
-          path: build/database-performance.json
+          path: |
+            build/database-performance.json
+            build/runtime-cutover.json
           if-no-files-found: ignore
           retention-days: 30
 
