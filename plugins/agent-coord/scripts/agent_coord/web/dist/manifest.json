@@ -11,7 +11,7 @@
     "dispatch.css": "34d845bcfd8ecd887271c6ac9ef6155daafe7e61f982eb17002fbbb54ba6ab25",
     "dispatcher-workspace.css": "155f5ca3074f556d275f677d1e21234965d72c0f337e56134ccef34518c4d83f",
     "filter-menu.css": "cca0ce2216c5ce57845f3be0daede5f65c5c2e9ccaf1f6db5a7a542dbb9d5d41",
-    "folders.css": "f83baa946458d7f6d730d517d7326d98cd0fe4d73df1b39bf7ac1925f564ddd8",
+    "folders.css": "a61f47c5bea7c24a7042cb37d227d18cbf49a461788c8af49a8ab28156a8e210",
     "html-preview.css": "a760fb713aadb288cc204937f332c0e2c7e3de72c0ba5f788ae623a424f17fa3",
     "image-attachments.css": "9130c3f0c6a03988c3f1e40a236ecc6851d69d7d92e8e67e408f77f058f2ab43",
     "jev.css": "9d67f5f53c33b77e36baf39043c85f77d781c43a3480ebe8ce6fd1e7a6d416b0",
@@ -29,8 +29,8 @@
     "thread-panes.css": "ea288aa550c81207e3dbeff05065fd9d75b2ed9722803bdf55ee5495f8928f98",
     "thread-tabs.css": "d26667e7e8f78f386b9083bd16c881c214a8cefba1ca7e92fb7d46198acf263d",
     "tokens.css": "b879299a47882e804509164e43a89cfb2efdf00580fc99cbf49b8dc12bfc4db7",
-    "views.css": "d77125999d8366475379d53b6145687674d59d05d3c5a819ec086d5cd031fdd8",
-    "working-set.css": "f717778248cb85eeb804dbe4ee99e8d38dd8016f6cc8c164f0e98e6005b035f4"
+    "views.css": "153d7402aff0e3296482a9c10cf6217eca482a3661998754c5003dbf0ae4f181",
+    "working-set.css": "8156f1f47a4323e0a699cabd362637e74acc57e2373b3628d6aa9b6f9f553d1b"
   },
   "css_order": [
     "tokens.css",
@@ -172,8 +172,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 330028,
-      "sha256": "9adac3e7e14b76d4f9da6361c1ecd4c2e5bc6c7a390e60edaf00e22004b4de6a"
+      "bytes": 330375,
+      "sha256": "f31129212b6b4dffbfd69355b9a03258a1687887f96c1f866ee413e208373c15"
     },
     "dist/app.js": {
       "bytes": 1103123,

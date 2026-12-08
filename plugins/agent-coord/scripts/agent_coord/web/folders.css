@@ -65,6 +65,8 @@ html.native-titlebar main:has(> .conversation:not([hidden])) > .workspace-bar {
   height: var(--native-titlebar-height); min-height: var(--native-titlebar-height); padding-top: calc(var(--native-titlebar-height) - var(--native-titlebar-tab-height));
 }
 html.native-titlebar-controls .sidebar { padding-top: var(--native-titlebar-height); }
+html.native-titlebar main:has(> .welcome:not([hidden])) #menu-toggle { min-width: var(--control-sm); height: var(--control-sm); }
+html.native-titlebar .mobile-project-picker select { height: var(--control-sm); min-height: var(--control-sm); }
 html.native-titlebar-inset body > main > .workspace-bar,
 html.native-titlebar-inset body > main > .workspace-bar.header-tabs,
 html.native-titlebar-inset body.dispatcher-workspace > main > .workspace-bar,

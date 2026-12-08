@@ -6206,7 +6206,7 @@ span.agent-message-peer {
   .views-bar {
     display: none;
   }
-  main:has(> .welcome:not([hidden])) .workspace-bar {
+  html:not(.native-titlebar) main:has(> .welcome:not([hidden])) .workspace-bar {
     min-height: var(--mobile-header-height);
     padding: var(--space-2) var(--space-3);
     gap: var(--space-1);
@@ -6215,7 +6215,8 @@ span.agent-message-peer {
     display: none;
   }
   main:has(> .welcome:not([hidden])) #menu-toggle {
-    width: var(--hit-target);
+    width: auto;
+    min-width: var(--hit-target);
     height: var(--hit-target);
     border: 0;
   }
@@ -6818,6 +6819,14 @@ html.native-titlebar main:has(> .conversation:not([hidden])) > .workspace-bar {
 }
 html.native-titlebar-controls .sidebar {
   padding-top: var(--native-titlebar-height);
+}
+html.native-titlebar main:has(> .welcome:not([hidden])) #menu-toggle {
+  min-width: var(--control-sm);
+  height: var(--control-sm);
+}
+html.native-titlebar .mobile-project-picker select {
+  height: var(--control-sm);
+  min-height: var(--control-sm);
 }
 html.native-titlebar-inset body > main > .workspace-bar,
 html.native-titlebar-inset body > main > .workspace-bar.header-tabs,
@@ -9562,8 +9571,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   }
 }
 @media (max-width: 720px) {
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar {
-    min-height: 52px;
+  html:not(.native-titlebar) main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar {
+    min-height: var(--header-tabs-height);
     padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
   }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview {

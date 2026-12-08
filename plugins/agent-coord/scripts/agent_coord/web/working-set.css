@@ -306,7 +306,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
 }
 /* Phone: one header row, the open conversations, then one row of tools. Rows start high. */
 @media (max-width: 720px) {
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar { min-height: 52px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1); }
+  html:not(.native-titlebar) main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar { min-height: var(--header-tabs-height); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview { padding-block: 0; gap: var(--space-0-5); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #mobile-project-activity { display: none; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #send-work-mobile-open { border: 0; background: transparent; color: var(--ink); }

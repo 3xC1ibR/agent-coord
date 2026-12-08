@@ -2159,6 +2159,7 @@ extension AppDelegate {
         // The narrower conversation area uses the compact header, which must also clear the controls.
         let compact = try await smokeTitlebarLayout(item)
         smokeResults["titlebar_layout_compact"] = compact
+        try await smokeWindowImage(item, suffix: "titlebar-compact")
         try smokeCheck("titlebar_compact_header_clears_controls", (compact["toggleLeft"] as? Double ?? 0) >= leading)
         if let view = item.window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: bitmap)
