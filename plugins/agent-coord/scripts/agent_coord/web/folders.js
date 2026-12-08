@@ -258,7 +258,7 @@ class ProjectTabs {
 class FolderPicker {
   constructor({document, folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch = () => true}) {
     this.doc = document; this.$ = id => document.getElementById(id);
-    Object.assign(this, {folders, api, desktop, onOpened, onError, onWorkingDirectory, canSwitch});
+    Object.assign(this, {folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch});
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -266,8 +266,7 @@ class FolderPicker {
       if (!path) return;
       if (!this.canSwitch()) { this.render(); return; }
       try {
-        if (path === "__choose_folder__") await this.choose({workingDirectory: !!this.onWorkingDirectory});
-        else if (this.onWorkingDirectory) await this.onWorkingDirectory(path);
+        if (path === "__choose_folder__") await this.choose();
         else { await folders.open(path); await onOpened(); }
       }
       catch (error) { onError(error); }
@@ -302,9 +301,16 @@ class FolderPicker {
     select.value = current; select.title = current || "Choose where new sessions will work";
     this.$("folder-welcome").hidden = !onboarding || !!current;
   }
-  async choose({navigate = true, workingDirectory = false} = {}) {
+  async choose({navigate = true, workingDirectory = false, initialPath = ""} = {}) {
     if (this.pending || !this.canSwitch()) return false;
     this.pending = true; this.choosingWorkingDirectory = workingDirectory;
+    const heading = this.$("folder-title");
+    if (heading) heading.textContent = workingDirectory ? "Choose working directory" : "Open project";
+    const description = this.$("folder-description");
+    if (description) description.textContent = workingDirectory ? "Choose where this conversation will run."
+      : this.remote ? "Choose a folder on the computer running Ribbon Field." : "Choose the directory for this project.";
+    const submit = this.$("folder-submit");
+    if (submit) submit.textContent = workingDirectory ? "Choose folder" : "Open project";
     try {
       let accepted = false;
       if (this.desktop?.chooseFolder) {
@@ -313,7 +319,7 @@ class FolderPicker {
       } else {
         this.accepted = false;
         this.$("folder-error").hidden = true;
-        this.$("folder-path").value = this.folders.selected?.cwd || "";
+        this.$("folder-path").value = initialPath || this.folders.selected?.cwd || "";
         const dialog = this.$("folder-dialog");
         const closed = new Promise(resolve => dialog.addEventListener("close", resolve, {once: true}));
         dialog.showModal(); this.$("folder-path").focus();

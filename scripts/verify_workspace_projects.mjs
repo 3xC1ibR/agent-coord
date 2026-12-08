@@ -33,6 +33,7 @@ for (const engine of ['chromium', 'webkit']) {
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(f.url + '/?directory=' + encodeURIComponent(f.root), {waitUntil: 'domcontentloaded'});
     await page.locator('#thread-list-overview [data-thread="thread-1"]').first().waitFor();
+    await page.getByRole('button', {name: 'Skip for now', exact: true}).click();
     assert.equal(await page.locator('#thread-list-overview [data-thread="thread-2"]').count(), 0);
     assert.equal(await page.locator('#thread-list-overview [data-thread="thread-3"]').count(), 0);
     const choose = async cwd => {
@@ -95,13 +96,22 @@ for (const engine of ['chromium', 'webkit']) {
     await page.setViewportSize({width: 1400, height: 950});
     await choose(f.holdco);
     await page.locator('#welcome-new').click();
+    await page.locator('#draft-working-directory').click();
+    await page.locator('#folder-path').fill(f.outside);
+    await page.locator('#folder-submit').click();
+    await page.locator('#folder-dialog').waitFor({state: 'hidden'});
+    await page.screenshot({path: path.join(output, engine + '-draft-directory-desktop.png')});
+    await page.setViewportSize({width: 390, height: 844});
+    await page.screenshot({path: path.join(output, engine + '-draft-directory-mobile.png')});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.locator('#message').fill('Create a campaign thread from this Project.');
     await page.locator('#send').click();
     await page.waitForFunction(() => !document.querySelector('#conversation').classList.contains('session-draft'));
     const inventory = await api('threads');
     const composed = inventory.data.filter(thread => thread.original_request === 'Create a campaign thread from this Project.');
     assert.equal(composed.length, 1); assert.equal(composed[0].workspace_project_id, f.campaign.id);
-    assert.equal(composed[0].cwd, f.holdco);
+    assert.equal(composed[0].cwd, f.outside);
+    assert.equal((await api('workspace-projects')).data.some(project => project.default_cwd === f.outside), false);
     assert.deepEqual(errors, []);
     results.push({engine, passed: true, checks: ['desktop exclusive tabs', 'idle row move', 'mobile running move', 'running header move', 'legacy Group retained', 'explicit creation with cwd override', 'most-specific root re-homing']});
   } finally {

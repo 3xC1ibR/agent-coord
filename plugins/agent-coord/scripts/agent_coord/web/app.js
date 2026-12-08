@@ -383,8 +383,7 @@ $("dispatcher-open").onclick = () => {
 };
 $("dispatcher-permissions").onclick = event => openSessionPermissions(event);
 function sessionContext() {
-  return {...newThreadContext(state.organization, {project: $("project").value}, state.folders?.selected),
-    ...(state.newSessionDraft?.session?.cwd ? {cwd: state.newSessionDraft.session.cwd} : {})};
+  return newThreadContext(state.organization, {project: $("project").value}, state.folders?.selected);
 }
 function threadsInProject(threads) {
   if (savedViews?.workspaceThreads) return savedViews.workspaceThreads(threads);
@@ -1716,6 +1715,11 @@ function renderSessionSettings() {
   const session = state.detail?.session, work = state.detail?.work_thread, browserSession = !!work?.browser_session;
   $("workspace").textContent = session?.cwd || work?.cwd || "";
   $("workspace").title = $("workspace").textContent;
+  const directoryChoice = $("draft-working-directory");
+  if (directoryChoice) {
+    directoryChoice.hidden = !isSessionDraft() || !!state.newSessionDraft?.createdId;
+    directoryChoice.title = "Working directory: " + (session?.cwd || "");
+  }
   const group = state.organization?.projects?.find(group => group.id === work?.project_id);
   $("status-group").hidden = !work?.project_id;
   const groupLabel = group?.name || work?.project_name || "Group";
@@ -1862,6 +1866,7 @@ function renderStatus() {
   $("session-name").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !state.detail;
   $("quiet-thread").disabled = !state.detail;
+  $("move-thread").textContent = isSessionDraft() ? "Choose working directory…" : "Move working directory…";
   $("move-thread").disabled = !!threadMoveUnavailable(work) || state.detailRefreshing;
   $("move-thread").title = threadMoveUnavailable(work);
   $("composer-hint").textContent = archived ? "Reopen this thread to continue." : running ? (!steerable ? "Enter to queue after this turn · Shift + Enter for a new line" : "Enter to steer · Tab to queue after this turn · Shift + Enter for a new line") : "Enter to send · Shift + Enter for a new line · /cd · /model · /help";
@@ -3476,6 +3481,7 @@ $("workspace-project-form").onsubmit = event => {event.preventDefault(); action(
 let movingThread = null;
 
 function openThreadMove(thread) {
+  if (thread?.thread_id === "new-session") return state.folderPicker.choose({workingDirectory: true});
   if (threadMoveUnavailable(thread)) return;
   movingThread = thread;
   $("move-thread-directory").value = "";
@@ -3502,7 +3508,8 @@ async function submitThreadMove() {
     state.threadMoveSubmitting = null;
   }
 }
-$("move-thread").onclick = () => openThreadMove(state.detail?.work_thread);
+$("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd}));
+$("move-thread").onclick = () => action(() => openThreadMove(state.detail?.work_thread));
 $("move-thread-form").onsubmit = event => {
   event.preventDefault();
   action(submitThreadMove, $("save-thread-move"));

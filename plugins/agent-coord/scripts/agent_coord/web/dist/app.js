@@ -6709,7 +6709,7 @@ class FolderPicker {
   constructor({ document: document2, folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch = () => true }) {
     this.doc = document2;
     this.$ = (id) => document2.getElementById(id);
-    Object.assign(this, { folders, api: api2, desktop, onOpened, onError, onWorkingDirectory, canSwitch });
+    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch });
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -6720,8 +6720,7 @@ class FolderPicker {
         return;
       }
       try {
-        if (path === "__choose_folder__") await this.choose({ workingDirectory: !!this.onWorkingDirectory });
-        else if (this.onWorkingDirectory) await this.onWorkingDirectory(path);
+        if (path === "__choose_folder__") await this.choose();
         else {
           await folders.open(path);
           await onOpened();
@@ -6766,10 +6765,16 @@ class FolderPicker {
     select2.title = current || "Choose where new sessions will work";
     this.$("folder-welcome").hidden = !onboarding || !!current;
   }
-  async choose({ navigate = true, workingDirectory = false } = {}) {
+  async choose({ navigate = true, workingDirectory = false, initialPath = "" } = {}) {
     if (this.pending || !this.canSwitch()) return false;
     this.pending = true;
     this.choosingWorkingDirectory = workingDirectory;
+    const heading = this.$("folder-title");
+    if (heading) heading.textContent = workingDirectory ? "Choose working directory" : "Open project";
+    const description = this.$("folder-description");
+    if (description) description.textContent = workingDirectory ? "Choose where this conversation will run." : this.remote ? "Choose a folder on the computer running Ribbon Field." : "Choose the directory for this project.";
+    const submit = this.$("folder-submit");
+    if (submit) submit.textContent = workingDirectory ? "Choose folder" : "Open project";
     try {
       let accepted = false;
       if (this.desktop?.chooseFolder) {
@@ -6781,7 +6786,7 @@ class FolderPicker {
       } else {
         this.accepted = false;
         this.$("folder-error").hidden = true;
-        this.$("folder-path").value = this.folders.selected?.cwd || "";
+        this.$("folder-path").value = initialPath || this.folders.selected?.cwd || "";
         const dialog = this.$("folder-dialog");
         const closed = new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
         dialog.showModal();
@@ -16497,10 +16502,7 @@ $("dispatcher-open").onclick = () => {
 };
 $("dispatcher-permissions").onclick = (event) => openSessionPermissions(event);
 function sessionContext() {
-  return {
-    ...newThreadContext(state.organization, { project: $("project").value }, state.folders?.selected),
-    ...state.newSessionDraft?.session?.cwd ? { cwd: state.newSessionDraft.session.cwd } : {}
-  };
+  return newThreadContext(state.organization, { project: $("project").value }, state.folders?.selected);
 }
 function threadsInProject(threads) {
   if (savedViews?.workspaceThreads) return savedViews.workspaceThreads(threads);
@@ -18019,6 +18021,11 @@ function renderSessionSettings() {
   const session = state.detail?.session, work = state.detail?.work_thread, browserSession = !!work?.browser_session;
   $("workspace").textContent = session?.cwd || work?.cwd || "";
   $("workspace").title = $("workspace").textContent;
+  const directoryChoice = $("draft-working-directory");
+  if (directoryChoice) {
+    directoryChoice.hidden = !isSessionDraft() || !!state.newSessionDraft?.createdId;
+    directoryChoice.title = "Working directory: " + (session?.cwd || "");
+  }
   const group = state.organization?.projects?.find((group2) => group2.id === work?.project_id);
   $("status-group").hidden = !work?.project_id;
   const groupLabel = group?.name || work?.project_name || "Group";
@@ -18167,6 +18174,7 @@ function renderStatus() {
   $("session-name").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !state.detail;
   $("quiet-thread").disabled = !state.detail;
+  $("move-thread").textContent = isSessionDraft() ? "Choose working directory…" : "Move working directory…";
   $("move-thread").disabled = !!threadMoveUnavailable(work) || state.detailRefreshing;
   $("move-thread").title = threadMoveUnavailable(work);
   $("composer-hint").textContent = archived ? "Reopen this thread to continue." : running ? !steerable ? "Enter to queue after this turn · Shift + Enter for a new line" : "Enter to steer · Tab to queue after this turn · Shift + Enter for a new line" : "Enter to send · Shift + Enter for a new line · /cd · /model · /help";
@@ -19846,6 +19854,7 @@ $("workspace-project-form").onsubmit = (event) => {
 };
 let movingThread = null;
 function openThreadMove(thread) {
+  if (thread?.thread_id === "new-session") return state.folderPicker.choose({ workingDirectory: true });
   if (threadMoveUnavailable(thread)) return;
   movingThread = thread;
   $("move-thread-directory").value = "";
@@ -19871,7 +19880,8 @@ async function submitThreadMove() {
     state.threadMoveSubmitting = null;
   }
 }
-$("move-thread").onclick = () => openThreadMove(state.detail?.work_thread);
+$("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({ workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd }));
+$("move-thread").onclick = () => action(() => openThreadMove(state.detail?.work_thread));
 $("move-thread-form").onsubmit = (event) => {
   event.preventDefault();
   action(submitThreadMove, $("save-thread-move"));

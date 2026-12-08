@@ -148,7 +148,10 @@ A thread is the durable conversation. Projects, domains and groups organize
 threads. Every thread belongs to one top-level Project independently of its
 working directory. Project tabs and badges use that membership. The thread menu
 offers Move to project for immediate organization, and Move working directory
-for changing where execution runs. Legacy Groups remain a separate attribute. Activity is a retrospective view of recorded interactions with those
+for changing where execution runs. A new conversation has a Folder control beside
+its model and effort controls; choosing its working directory preserves the active
+Project. The sidebar Project selector continues to switch Projects. Legacy Groups
+remain a separate attribute. Activity is a retrospective view of recorded interactions with those
 threads: messages, visits, returns and answered decisions. It is not a productivity
 score. A visit is a foreground interaction or return; background restores and
 agent output are not human visits. An unfinished visit is not a no-message visit.
