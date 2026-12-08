@@ -31,6 +31,7 @@ button:disabled { opacity: .45; cursor: default; }
 .primary { display: inline-flex; justify-content: center; align-items: center; gap: var(--space-4); background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 550; }
 .primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .quiet { background: transparent; color: var(--muted); }
+.failure-progress { min-height: var(--chat-control-size); }
 .icon-button { padding: var(--space-1) var(--space-2); background: transparent; font-size: var(--text-lg); }
 .muted { color: var(--muted); line-height: var(--leading-relaxed); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }

@@ -516,6 +516,22 @@ class BrowserHTTPTests(unittest.TestCase):
             content = response.read().decode()
             return response.status, json.loads(content) if response.headers.get_content_type() == "application/json" else content
 
+    def test_failed_turn_review_reconciles_native_state_without_replaying_input(self):
+        identity = self.sessions.create({"name": "Failure review"})["session"]["thread_id"]
+        self.sessions.send(identity, {"message": "Perform operation"})
+        turn = self.sessions.rpc.threads[identity]["turns"][-1]
+        turn.update(status="failed", error={"message": "stream disconnected"})
+        self.sessions._event({"method": "turn/completed", "params": {"threadId": identity, "turn": turn}})
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=identity))
+        path = f"/api/browser/sessions/{identity}/review-failed-turn"
+        status, detail = self.request(path, {"turnId": turn["id"]})
+        self.assertEqual(status, 200)
+        self.assertFalse(detail["running"])
+        self.assertEqual(detail["thread"]["turns"][-1]["status"], "failed")
+        self.sessions.send(identity, {"message": "Inspect operation results"})
+        self.assertEqual(self.request(path, {"turnId": turn["id"]})[0], 409)
+        self.assertEqual(sum(method == "turn/start" for method, _ in self.sessions.rpc.calls), 2)
+
     def test_retired_transfer_input_route_returns_not_found(self):
         thread = self.request("/api/browser/sessions", {"cwd": str(self.root), "name": "Transfer"})[1]["session"]["thread_id"]
         status, result = self.request(

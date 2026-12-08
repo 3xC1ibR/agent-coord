@@ -1858,6 +1858,8 @@ def _handler(
                     result = browser_sessions.update(thread_id, body)
                 elif len(route) == 5 and route[4] == "messages":
                     result = browser_sessions.submit(thread_id, body)
+                elif len(route) == 5 and route[4] == "review-failed-turn":
+                    result = self._conversation_images(browser_sessions.review_failed_turn(thread_id, body.get("turnId")), thread_id)
                 elif len(route) == 5 and route[4] == "queue":
                     result = (browser_sessions.queue.change(thread_id, body) if "action" in body
                               else browser_sessions.submit(thread_id, body, queued=True))

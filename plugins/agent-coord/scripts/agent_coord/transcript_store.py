@@ -916,11 +916,13 @@ class _TurnReplay:
         turn = self.turn
         method = payload.get("method")
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        if "retryDiagnostic" in params and params.get("turnId") == turn.get("id"):
+            turn["retryDiagnostic"] = copy.deepcopy(params["retryDiagnostic"])
         if (isinstance(method, str) and method.startswith(("turn/", "item/"))
                 or payload.get("type") in ("user", "assistant", "stream_event")
                 and not payload.get("parent_tool_use_id")):
             self.activity = True
-        if method in {"turn/started", "turn/completed"}:
+        if method in {"turn/started", "turn/completed", "turn/retry"}:
             incoming = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             if single:
                 if method == "turn/completed" and incoming.get("id") and turn.get("id") \

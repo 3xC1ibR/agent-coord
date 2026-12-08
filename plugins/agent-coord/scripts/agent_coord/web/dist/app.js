@@ -17930,8 +17930,9 @@ function renderStatus() {
   const phase = thread ? threadGrouping.phaseLabel?.(thread) : "";
   $("status").textContent = state.detail?.requests?.length ? "Needs input" : active || status?.key === "completed" || phase && status?.label === phase ? "" : thread && thread.response_state !== "reply" ? status.label : "";
   $("status").hidden = !$("status").textContent;
+  const reconnecting = running && state.detail?.thread?.turns?.some((turn) => turn.id === state.detail.activeTurn && turn.status === "inProgress" && turn.retryDiagnostic?.willRetry === true);
   state.mobileChat?.status(
-    state.detail?.requests?.length ? "Needs input" : active ? "Working" : status?.label || "Ready",
+    state.detail?.requests?.length ? "Needs input" : reconnecting ? "Provider reconnecting" : active ? "Working" : status?.label || "Ready",
     state.detail?.requests?.length ? "input" : active ? "running" : status?.key || "idle"
   );
   $("composer").hidden = !browserSession && !(!state.detail && state.detailRefreshing);
@@ -18060,6 +18061,11 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
     element.textContent = "";
     return;
   }
+  if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
+    element.textContent = "Provider reconnecting…";
+    element.title = "The provider is retrying this turn. Saved progress is retained.";
+    return;
+  }
   const wait = work.browser_session && currentId && work.execution?.turn_wait_turn_id === currentId ? work.execution : null;
   const waited = Math.max(0, Number(wait?.turn_wait_seconds) || 0);
   const openSince = wait?.turn_waiting_since == null ? NaN : timestampSeconds(wait.turn_waiting_since);
@@ -18070,9 +18076,9 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   state.turnElapsedShown = { key: timerKey, seconds };
   const health = work.turn_health;
   const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
-  element.textContent = (background ? "Waiting for background command" : "Working") + " · " + elapsedDuration(seconds);
+  element.textContent = (background ? "Waiting for background command" : turn?.retryObserved ? "Elapsed" : "Working") + " · " + elapsedDuration(seconds);
   const excluded = Math.floor(waited);
-  element.title = !work.browser_session ? "Time since the current turn started, including time waiting for input" : "Active working time in the current turn, excluding time waiting for your input" + (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
+  element.title = turn?.retryObserved ? "Elapsed turn time includes provider retries and may include computer sleep; it is not continuous execution time." : !work.browser_session ? "Time since the current turn started, including time waiting for input" : "Active working time in the current turn, excluding time waiting for your input" + (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
 }
 function renderQueuedMessages() {
   const area = $("queued-messages"), id = state.selected;
@@ -18686,6 +18692,34 @@ function completeOutputControl(turn) {
   };
   return button;
 }
+function activeRetry(detail) {
+  const turn = detail?.thread?.turns?.find((turn2) => turn2.id === detail.activeTurn);
+  return detail?.running && turn?.status === "inProgress" && turn.retryDiagnostic?.willRetry === true && turn.retryDiagnostic.turnId === detail.activeTurn ? turn.retryDiagnostic : null;
+}
+async function reviewFailedProgress(threadId, turnId) {
+  if ((state.reviewingFailure ||= /* @__PURE__ */ new Set()).has(threadId)) return;
+  state.reviewingFailure.add(threadId);
+  renderTimeline();
+  try {
+    const detail = await api(sessionPath(threadId) + "/review-failed-turn", { turnId });
+    if (state.selected !== threadId || state.detail?.running || detail.running || state.detail?.thread?.turns?.at(-1)?.id !== turnId || detail.thread.turns.at(-1)?.id !== turnId) return;
+    state.detail = detail;
+    conversationEntry(threadId).detail = detail;
+    state.failureContinuation = { threadId, turnId };
+    if (!$("message").value.trim()) {
+      $("message").value = "Inspect the saved progress and tool results from the failed turn. Verify ambiguous external actions by their operation IDs before repeating them, then continue the unfinished work.";
+      persistentConversationCache.saveDraft(threadId, $("message").value);
+    }
+    renderTimeline();
+    renderStatus();
+    $("message").focus();
+  } catch (error) {
+    showError(error);
+  } finally {
+    state.reviewingFailure.delete(threadId);
+    if (state.selected === threadId) renderTimeline();
+  }
+}
 function renderTimeline() {
   if (state.responseActions?.deferRender(state.selected, renderTimeline)) return;
   if (state.timelineRender) {
@@ -18929,6 +18963,16 @@ function renderTimeline() {
       }
     }
     if (!entry.item && turn.error) fragment.append(node("p", turn.error.message || "This turn failed.", "empty"));
+    if (!entry.item && turn.status === "failed") {
+      fragment.append(node("p", "Earlier steps may already have completed. Inspect saved progress and verify external actions before repeating them.", "empty"));
+      if (turn === turns.at(-1) && !state.detail?.running && state.detail?.work_thread?.browser_session && !state.detail.work_thread.dispatcher) {
+        const review = node("button", "Review saved progress", "quiet failure-progress");
+        review.disabled = !!state.detailRefreshing || !!state.reviewingFailure?.has(state.selected);
+        const threadId = state.selected;
+        review.onclick = () => reviewFailedProgress(threadId, turn.id);
+        fragment.append(review);
+      }
+    }
     if (!entry.item && turn.status === "interrupted") fragment.append(node(
       "p",
       turn !== turns.at(-1) || state.detail?.running ? "Earlier turn stopped." : "Turn stopped.",
@@ -18943,8 +18987,9 @@ function renderTimeline() {
     state.outgoing.append(document, fragment, state.selected);
   }
   const currentTurn = state.detail?.activeTurn ? turns.find((turn) => turn.id === state.detail.activeTurn) : turns.at(-1);
-  if (state.detail?.running && !(currentTurn?.items || []).some((item) => item.type === "agentMessage")) {
-    const working = node("p", "Working…", "empty");
+  const retry = activeRetry(state.detail);
+  if (state.detail?.running && (retry || !(currentTurn?.items || []).some((item) => item.type === "agentMessage"))) {
+    const working = node("p", retry ? "Provider reconnecting… Saved progress is retained." : "Working…", "empty");
     working.setAttribute("role", "status");
     fragment.append(working);
   }
@@ -19268,6 +19313,7 @@ function applyEvent(event) {
     renderTimeline();
   }
   if (method === "turn/completed") {
+    if (state.detail.activeTurn && state.detail.activeTurn !== params.turn?.id) return;
     state.detail.running = false;
     state.detail.activeTurn = null;
     const turns2 = state.detail.thread.turns ||= [];
@@ -19276,6 +19322,12 @@ function applyEvent(event) {
     else if (params.turn?.id) turns2.push({ ...params.turn, items: params.turn.items || [] });
     renderTimeline();
     scheduleDetail();
+  }
+  if (method === "turn/retry") {
+    const turn2 = state.detail.thread.turns?.find((turn3) => turn3.id === params.turnId);
+    if (!turn2 || !state.detail.running || state.detail.activeTurn !== params.turnId || turn2.status !== "inProgress") return;
+    Object.assign(turn2, params.turn);
+    renderTimeline();
   }
   if (method === "serverRequest/resolved" || method === "browser/requests") scheduleDetail();
   if (method === "browser/changed") scheduleDetail();
@@ -19289,6 +19341,7 @@ function applyEvent(event) {
     turn = { id: params.turnId, items: [], status: "inProgress", startedAt: params.turnStartedAt };
     turns.push(turn);
   }
+  if (Object.hasOwn(params, "retryDiagnostic")) turn.retryDiagnostic = params.retryDiagnostic;
   if (Number.isInteger(params.backgroundCommandCount)) turn.backgroundCommandCount = params.backgroundCommandCount;
   if (turn.startedAt == null && params.turnStartedAt != null) turn.startedAt = params.turnStartedAt;
   if (params.item) {
@@ -20717,6 +20770,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
   }
   const mentions = state.mentions?.snapshot(draftId, text) || [];
   const body = { message: text };
+  if (state.failureContinuation?.threadId === id) body.continueAfterTurnId = state.failureContinuation.turnId;
   if (sendQuietly) body.quiet = true;
   if (mentions.length) body.mentions = mentions;
   if (state.sourceWindowId) body.windowId = state.sourceWindowId;
@@ -20769,7 +20823,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;
       body.requestId = DispatchUI.requestKey(sessionStorage, id, body);
     }
-    if (command !== "/compact" && !reviewing && !detail?.running && mode !== "queue") state.reviewUI?.decorate(body, id);
+    if (command !== "/compact" && !reviewing && !detail?.running && mode !== "queue" && !body.continueAfterTurnId) state.reviewUI?.decorate(body, id);
     body.requestId ||= DispatchUI.requestKey(sessionStorage, id, body);
     echo = !text.trim().startsWith("/") && body.review == null && (dispatcher || mode !== "queue") ? state.outgoing?.add(id, {
       text,
@@ -20815,6 +20869,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
       showOutgoing();
     }
     sessionStorage.removeItem("dispatch-request:" + id);
+    if (body.continueAfterTurnId && state.failureContinuation?.threadId === id && state.failureContinuation.turnId === body.continueAfterTurnId) state.failureContinuation = null;
     state.reviewUI?.sent(id);
     dispatchReceived = !!result.dispatched;
     commandCompleted = !!result.command;

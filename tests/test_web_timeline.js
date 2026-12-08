@@ -89,3 +89,49 @@ test("a new running turn missing from history cannot inherit the stopped turn's 
   assert.ok(all(timeline).some(n => n.textContent === "Earlier turn stopped."));
   assert.equal(timeline.childNodes.at(-1).textContent, "Working…");
 });
+
+test("retry status survives saved history after reconnect and preserves completed progress", () => {
+  const {context: c, state, timeline, live} = harness();
+  live.items.push({id: "saved-response", type: "agentMessage", text: "Progress saved."});
+  live.retryDiagnostic = {willRetry: true, turnId: "live", category: "stream_disconnected", attempt: 5};
+  c.renderTimeline();
+  assert.ok(all(timeline).some(n => n.textContent === "Provider reconnecting… Saved progress is retained."));
+  assert.equal(live.items.at(-1).text, "Progress saved.");
+  live.retryDiagnostic = null; live.status = "completed"; state.detail.running = false;
+  c.renderTimeline();
+  assert.ok(!all(timeline).some(n => n.textContent?.includes("Provider reconnecting")));
+});
+
+test("failure keeps original error and saved progress guidance, with no action for older turns", () => {
+  const {context: c, state, timeline, live} = harness();
+  live.status = "failed"; live.error = {message: "stream disconnected before completion"};
+  state.detail.running = false; state.detail.activeTurn = null;
+  c.renderTimeline();
+  assert.ok(all(timeline).some(n => n.textContent === live.error.message));
+  assert.ok(all(timeline).some(n => n.textContent?.includes("Earlier steps may already have completed")));
+  assert.equal(all(timeline).filter(n => n.textContent === "Review saved progress").length, 1);
+  state.detail.running = true; state.detail.activeTurn = "new-turn";
+  c.renderTimeline();
+  assert.equal(all(timeline).filter(n => n.textContent === "Review saved progress").length, 0);
+});
+
+test("review reconciles once on double click and prepares explicit continuation without submitting it", async () => {
+  const {context: c, state, live} = harness();
+  live.status = "failed"; state.detail.running = false; state.detail.activeTurn = null;
+  let resolve, calls = 0;
+  const pending = new Promise(yes => { resolve = yes; });
+  c.api = () => { calls++; return pending; };
+  c.sessionPath = id => "sessions/" + id;
+  c.renderStatus = () => {}; c.renderTimeline = () => {};
+  const message = {value: "", focus() {}};
+  c.$ = () => message;
+  c.persistentConversationCache = {saveDraft() {}};
+  c.showError = error => { throw error; };
+  const first = c.reviewFailedProgress("thread", "live");
+  await c.reviewFailedProgress("thread", "live");
+  assert.equal(calls, 1);
+  resolve(state.detail); await first;
+  assert.equal(state.failureContinuation.turnId, "live");
+  assert.match(message.value, /Verify ambiguous external actions/);
+  assert.equal(calls, 1);
+});

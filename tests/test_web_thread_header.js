@@ -488,3 +488,17 @@ test("the header menu lists visible thread actions and runs the original control
   items[1].run();
   assert.equal(buttons[2].clicks, 1);
 });
+
+test("provider retry and sleep gaps are never labelled continuous working time", () => {
+  const c = setup(), started = 1800000000;
+  c.state.detail.running = true; c.state.detail.activeTurn = "retry";
+  c.state.detail.thread = {turns: [{id: "retry", status: "inProgress", startedAt: started,
+    retryObserved: true, retryDiagnostic: {turnId: "retry", willRetry: true}}]};
+  c.renderTurnElapsed(started + 208039);
+  assert.equal(c.$("turn-elapsed").textContent, "Provider reconnecting…");
+  assert.ok(!c.$("turn-elapsed").textContent.includes("208039"));
+  c.state.detail.thread.turns[0].retryDiagnostic = null;
+  c.renderTurnElapsed(started + 208040);
+  assert.match(c.$("turn-elapsed").textContent, /^Elapsed/);
+  assert.match(c.$("turn-elapsed").title, /may include computer sleep/);
+});

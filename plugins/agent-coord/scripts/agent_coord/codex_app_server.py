@@ -326,7 +326,7 @@ class CodexRPC:
 # Provider events that change one open conversation, not the thread list.
 CONVERSATION_ONLY_EVENTS = frozenset({"thread/usage/updated", "thread/tokenUsage/updated", "turn/diff/updated",
                                       "turn/plan/updated", "account/rateLimits/updated", "deprecationNotice",
-                                      "mcpServer/startupStatus/updated", "warning", "turn/wait/updated"})
+                                      "mcpServer/startupStatus/updated", "warning", "turn/wait/updated", "turn/retry"})
 INVENTORY_REUSE_SECONDS = 1.0
 RESIDENCY_INTERVAL_SECONDS = 60.0
 
@@ -976,6 +976,25 @@ class BrowserSessions:
 
     def _handle_event(self, message: dict) -> None:
         method, params = message["method"], message.get("params") or {}
+        if method != "turn/retry" and "retryDiagnostic" in params:
+            params = {key: value for key, value in params.items() if key != "retryDiagnostic"}
+        if method == "error" and params.get("willRetry") is True:
+            # The provider owns retrying this same turn. Normalize only a bounded,
+            # content-free observation; never replay input or retain its error body.
+            from .retry_diagnostics import retry_diagnostic
+            thread_id, turn_id = params.get("threadId"), params.get("turnId")
+            with self.lock:
+                if not turn_id or self.active.get(thread_id) != turn_id:
+                    return
+                history = self.histories.get(thread_id) or {}
+                turn = next((t for t in history.get("turns", []) if t.get("id") == turn_id), {})
+                diagnostic = retry_diagnostic(params, provider=self.loaded_clients.get(thread_id, "codex"),
+                    thread_id=thread_id, turn_id=turn_id, observed_at=self.store.clock(),
+                    previous=turn.get("retryDiagnostic"))
+            method = "turn/retry"
+            params = {"threadId": thread_id, "turnId": turn_id,
+                      "turn": {"id": turn_id, "retryDiagnostic": diagnostic, "retryObserved": True}}
+            message = {"method": method, "params": params}
         if method == "turn/completed" and self.closed:
             # Capture intent at receipt, before asynchronous persistence. A
             # controlled shutdown is not an unexpected provider interruption.
@@ -1025,6 +1044,17 @@ class BrowserSessions:
             if (method == "turn/completed" and self.active.get(thread_id)
                     and self.active[thread_id] != params.get("turn", {}).get("id")):
                 return
+            if method == "turn/completed" and not self.active.get(thread_id):
+                known = (self.histories.get(thread_id) or {}).get("turns") or []
+                completed_id = params.get("turn", {}).get("id")
+                if completed_id and any(turn.get("id") == completed_id for turn in known[:-1]):
+                    return
+            if method == "turn/retry":
+                turn_id = params.get("turnId")
+                turn = next((t for t in (self.histories.get(thread_id) or {}).get("turns", [])
+                             if t.get("id") == turn_id), {})
+                if self.active.get(thread_id) != turn_id or turn.get("status") in {"completed", "failed", "interrupted"}:
+                    return
             if hasattr(self, "watchdog"):
                 self.watchdog.observe(method, params)
             pending_delivery = getattr(self, 'delivery_inflight', {}).get(thread_id)
@@ -1060,6 +1090,10 @@ class BrowserSessions:
                 # The frame's turn before the frame, for a checkpoint the frame follows.
                 before = state({turn_id}) if transcripts.journal_needs_checkpoint(thread_id, turn_id) else None
                 live_journal_frame = self._capture_history(method, params)
+                if live_journal_frame is not None and "retryDiagnostic" in params:
+                    # Review projections copy/redact native output before capture.
+                    # This generated metadata must reach those projections too.
+                    public = {**public, "retryDiagnostic": params["retryDiagnostic"]}
                 if live_journal_frame is not None and method == "item/commandExecution/outputDelta":
                     accumulator = (self.output_accumulators.get(thread_id) or {}).get(
                         (str(turn_id or ""), str(params.get("itemId"))))
@@ -1554,6 +1588,18 @@ class BrowserSessions:
         with self.lock:
             saved = self.histories[thread_id]
             preserve_timing(working, saved)
+            from .retry_diagnostics import finish_retry
+            saved_turns = {t.get("id"): t for t in saved.get("turns", [])}
+            for turn in working.get("turns", []):
+                turn.pop("retryDiagnostic", None)  # RF metadata never comes from native error text.
+                turn.pop("retryObserved", None)
+                previous = saved_turns.get(turn.get("id"), {})
+                diagnostic = previous.get("retryDiagnostic")
+                if diagnostic:
+                    turn["retryDiagnostic"] = (diagnostic if turn.get("status") == "inProgress" else
+                        finish_retry(diagnostic, turn.get("status"), self.store.clock()))
+                if previous.get("retryObserved"):
+                    turn["retryObserved"] = True
             for key, value in working.items():
                 if key != "turns" and (key not in saved or saved[key] != value):
                     saved[key] = value
@@ -1593,10 +1639,25 @@ class BrowserSessions:
             turn = {"id": turn_id, "items": [], "status": "inProgress"}
             turns.append(turn)
         now = self.store.clock()
+        diagnostic = turn.get("retryDiagnostic")
+        if (diagnostic and diagnostic.get("willRetry") and (
+                method in {"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"}
+                or method in {"item/started", "item/completed"} and params.get("item", {}).get("type") in {"agentMessage", "reasoning"})):
+            # Tool output can continue during backoff; only fresh provider output
+            # proves that the response stream has resumed.
+            turn["retryDiagnostic"] = params["retryDiagnostic"] = {
+                **diagnostic, "willRetry": False, "resumedAt": now}
         if method == "turn/started":
             set_time(incoming_turn, "startedAt", turn.get("startedAt") or now)
+            from .retry_diagnostics import finish_retry
+            for earlier in turns:
+                diagnostic = earlier.get("retryDiagnostic")
+                if earlier is not turn and diagnostic and diagnostic.get("willRetry"):
+                    earlier["retryDiagnostic"] = finish_retry(diagnostic, "superseded", now)
         if method == "turn/completed":
             set_time(incoming_turn, "completedAt", turn.get("completedAt") or now)
+            from .retry_diagnostics import finish_retry
+            incoming_turn["retryDiagnostic"] = finish_retry(turn.get("retryDiagnostic"), incoming_turn.get("status"), now)
         if turn.get("startedAt") is not None:
             set_time(incoming_turn, "startedAt", turn["startedAt"])
         if method == "turn/completed":
@@ -3995,6 +4056,22 @@ class BrowserSessions:
             self._event({"method": "turn/completed", "params": {
                 "threadId": thread_id, "turn": emit_completion}})
 
+    def review_failed_turn(self, thread_id: str, turn_id: str) -> dict:
+        """Read native execution before preparing a deliberate continuation."""
+        with self._thread_lock(thread_id):
+            self._await_persistence(thread_id)
+            detail = self.read(thread_id)
+            self._check_failed_turn(thread_id, turn_id, detail["thread"])
+            return detail
+
+    def _check_failed_turn(self, thread_id, turn_id, thread):
+        with self.lock:
+            turns = thread.get("turns") or []
+            if (not isinstance(turn_id, str) or not turn_id or thread.get("historyUnavailable")
+                    or thread_id in self.active or self.pending_requests(thread_id)
+                    or not turns or turns[-1].get("id") != turn_id or turns[-1].get("status") != "failed"):
+                raise BrowserBusyError("The failed turn is no longer current or native execution is unconfirmed. Review the conversation before continuing.")
+
     def submit(self, thread_id: str, body: dict, *, queued=False, transfer=False) -> dict:
         """User composer entry point. Internal deliveries bypass routing."""
         if "quiet" in body and not isinstance(body["quiet"], bool):
@@ -4062,6 +4139,9 @@ class BrowserSessions:
 
     def _submit(self, thread_id: str, body: dict, *, queued=False, on_complete_db=None) -> dict:
         message = body.get("message", "")
+        if body.get("continueAfterTurnId") is not None and (
+                queued or body.get("review") is not None or self.dispatch.settings(thread_id)["enabled"]):
+            raise BrowserBusyError("Continue from saved progress with a direct message, without queueing or review routing.")
         if compact_command(message):
             if body.get("images"):
                 raise BrowserNotSubmittedError("Remove attached images before using /compact.")
@@ -4258,10 +4338,13 @@ class BrowserSessions:
             targeted_steer = (record["client"] == "codex" and expected_turn and expected_turn == observed_turn
                               and not automatic and not recovery and completed_turn_id is None
                               and not message.lstrip().startswith("/"))
-            reconciled = not loaded or (believed_running and not targeted_steer)
+            continuation = body.get("continueAfterTurnId")
+            reconciled = not loaded or (believed_running and not targeted_steer) or continuation is not None
             if reconciled:
                 with self.store._writer.measure_request("send.reconcile_history"):
-                    self.read(thread_id)
+                    native_detail = self.read(thread_id)
+                if continuation is not None:
+                    self._check_failed_turn(thread_id, continuation, native_detail["thread"])
             if reconciled or was_archived:
                 record = self._record(thread_id)
             if recovery:
@@ -4302,6 +4385,8 @@ class BrowserSessions:
             )
             with self.lock:
                 turn_id = self.active.get(thread_id)
+                if continuation is not None and (turn_id or expected_turn):
+                    raise BrowserBusyError("A newer turn is active. Review its progress before continuing.")
                 if not automatic and turn_id and (
                     blocking_review_stage if turn_id == candidate_turn_id else (has_review_steps and self.reviews.stage_for(thread_id, turn_id))
                 ):

@@ -230,3 +230,22 @@ test("refresh failures after acceptance do not reject the send or restore sent t
   assert.equal(errors.length, 2);
   assert.ok(errors.every(message => message.startsWith("Your message was received")));
 });
+
+test("a continuation keeps its receipt fingerprint through a lost acknowledgment and skips review routing", async () => {
+  const c = setup();
+  c.state.detail.running = false; c.state.detail.activeTurn = null;
+  c.state.failureContinuation = {threadId: "one", turnId: "failed"};
+  c.state.reviewUI = {decorate() { throw Error("Continuation must use direct submission"); }, sent() {}, render() {}};
+  const bodies = [];
+  c.api = async (path, body) => { bodies.push(JSON.parse(JSON.stringify(body))); throw Error("Response lost"); };
+  c.showError = () => {};
+  await assert.rejects(c.sendMessage(), /Response lost/);
+  assert.equal(c.state.failureContinuation.turnId, "failed");
+  await assert.rejects(c.sendMessage(), /Response lost/);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].requestId, bodies[1].requestId);
+  assert.equal(bodies[0].continueAfterTurnId, "failed");
+  c.api = async () => ({acceptedMessage: {turnId: "new"}});
+  await c.sendMessage();
+  assert.equal(c.state.failureContinuation, null);
+});
