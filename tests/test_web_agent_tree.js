@@ -622,6 +622,12 @@ test("closed children fold to an icon that opens in place, with connected connec
   assert.ok(fromRoot.endsWith("H" + (at("closed").x + 20) + " V" + at("closed").y), "the root connector meets the icon's centre");
 
   panel.update(records, "root", "root");
+  assert.equal(panel.cardEls.has("closed"), false, "closed agents stay hidden by default");
+  assert.equal(panel.summary.textContent, "1 agent");
+  assert.equal(panel.closedToggle.textContent, "Show closed (2)");
+  panel.closedToggle.onclick();
+  assert.equal(panel.closedToggle.attrs["aria-pressed"], "true");
+  assert.equal(panel.summary.textContent, "1 agent", "showing history never changes the open count");
   const card = panel.cardEls.get("closed");
   assert.ok(card.classList.contains("compact"));
   assert.equal(card.title, "closed · Closed");
@@ -663,7 +669,7 @@ test("inline breadcrumb hides for standalone threads and renders chain and famil
     onSelect: id => chosen.push(id)});
   assert.equal(rootModel.visible, true);
   assert.equal(container.children.length, 1);
-  assert.equal(container.children[0].children[0].children[1].textContent, "4 agents");
+  assert.equal(container.children[0].children[0].children[1].textContent, "3 agents");
 
   const model = Tree.renderBreadcrumb({document: doc, container, tree: records, rootId: "root", selectedId: "specialist",
     onSelect: id => chosen.push(id)});
@@ -714,4 +720,119 @@ test("inline breadcrumb hides for standalone threads and renders chain and famil
   assert.equal(prevented, true);
   assert.equal(menu.open, false);
   assert.equal(doc.activeElement, summary);
+});
+
+test("all conversation counts exclude the supervisor, closed descendants and terminal sessions", async () => {
+  const records = [thread("root"), thread("lead", "root"), thread("nested", "lead"),
+    thread("later", "root", {attention: "later"}), thread("fourth", "root"),
+    thread("terminal", "root", {browser_session: false}),
+    ...Array.from({length: 21}, (_, index) => thread("closed" + index, "root", {attention: "archived"}))];
+  const tree = Tree.graph(records), {panel, doc} = setup(), container = doc.createElement("nav");
+  assert.deepEqual(tree.openDescendants("root"), ["fourth", "later", "lead", "nested"]);
+  const model = Tree.renderBreadcrumb({document: doc, container, tree, rootId: "root", selectedId: "root"});
+  assert.equal(model.openDescendantCount, 4);
+  assert.equal(container.children[0].children[0].children[1].textContent, "4 agents");
+  assert.deepEqual(model.family.map(item => item.id), ["root", "fourth", "later", "lead", "nested"]);
+  panel.update(records, "root", "root");
+  assert.equal(panel.summary.textContent, "4 agents");
+  assert.equal(panel.cardEls.size, 5);
+  const c = setupController(records);
+  c.controller.bind(); await c.controller.load();
+  assert.equal(c.controller.childCount("root"), 4);
+  assert.equal(c.controller.childCount("lead"), 1);
+  assert.equal(c.controller.childCount("nested"), 0);
+});
+
+test("a supervisor with only historical agents has no family navigation until a closed descendant is opened", async () => {
+  const records = [thread("root"), thread("closed", "root", {attention: "archived"}),
+    thread("historical", "closed", {attention: "archived"}), thread("other", "root", {attention: "archived"})];
+  const {doc, panel} = setup(), container = doc.createElement("nav");
+  const render = selectedId => Tree.renderBreadcrumb({document: doc, container, tree: records, rootId: "root", selectedId});
+  assert.equal(render("root").visible, false);
+  assert.equal(container.hidden, true);
+  const historical = render("historical");
+  assert.equal(historical.visible, true);
+  assert.equal(historical.openDescendantCount, 0);
+  assert.deepEqual(historical.ids, ["root", "closed", "historical"]);
+  assert.deepEqual(historical.family.map(item => item.id), ["root", "closed", "historical"]);
+  panel.update(records, "root", "historical");
+  assert.equal(panel.summary.textContent, "0 agents");
+  assert.deepEqual([...panel.cardEls.keys()].sort(), ["closed", "historical", "root"]);
+  assert.equal(panel.cardEls.get("historical").classList.contains("compact"), false);
+  for (const selected of ["root", "historical"]) {
+    const c = setupController(records, selected);
+    c.controller.bind(); await c.controller.load();
+    assert.equal(c.controller.childCount("root"), 0);
+    assert.equal(c.controller.hasAgents("root"), selected !== "root");
+    assert.equal(c.$("panel-agents").hidden, selected === "root");
+    assert.equal(c.controller.mode, selected === "root" ? "context" : "agents");
+    assert.equal(c.state.threadTabs.items[0].tree_root || null, selected === "root" ? null : "root");
+  }
+});
+
+test("closing and reopening the last child updates root controls and singular breadcrumb text", async () => {
+  const parent = thread("root"), child = thread("child", "root"), closed = {...child, attention: "archived"};
+  let family = [parent, child];
+  const c = setupController(family, "root", () => Promise.resolve({root_thread_id: "root", data: family}));
+  c.controller.bind(); await c.controller.load();
+  const {doc} = setup(), container = doc.createElement("nav");
+  const model = Tree.renderBreadcrumb({document: doc, container, tree: family, rootId: "root", selectedId: "root"});
+  assert.equal(model.openDescendantCount, 1);
+  assert.equal(container.children[0].children[0].children[1].textContent, "1 agent");
+  family = [parent, closed];
+  c.controller.inventory([parent], [closed]); await c.controller.load();
+  assert.equal(c.controller.hasAgents("root"), false);
+  assert.equal(c.controller.childCount("root"), 0);
+  assert.equal(c.$("panel-agents").hidden, true);
+  assert.equal(c.controller.mode, "context");
+  assert.equal(c.state.threadTabs.items[0].tree_root, null);
+  family = [parent, child];
+  c.controller.inventory(family, []); await c.controller.load();
+  assert.equal(c.controller.hasAgents("root"), true);
+  assert.equal(c.controller.childCount("root"), 1);
+  assert.equal(c.$("panel-agents").hidden, false);
+});
+
+test("open agents below a hidden closed supervisor remain reachable by pointer and keyboard", () => {
+  const records = [thread("root"), thread("closed", "root", {attention: "archived"}),
+    thread("open", "closed"), thread("historical", "closed", {attention: "archived"})];
+  const {panel, doc, selected} = setup();
+  panel.update(records, "root", "root");
+  assert.equal(panel.summary.textContent, "1 agent");
+  assert.deepEqual(panel.positioned.nodes.map(item => item.id).sort(), ["open", "root"]);
+  assert.deepEqual(panel.positioned.edges.map(edge => [edge.from, edge.to]), [["root", "open"]]);
+  assert.equal(panel.cardEls.get("open").attrs["aria-setsize"], "1");
+  panel.keydown({key: "ArrowRight", target: panel.cardEls.get("root"), preventDefault() {}});
+  assert.equal(doc.activeElement.dataset.agentId, "open");
+  panel.keydown({key: "ArrowLeft", target: doc.activeElement, preventDefault() {}});
+  assert.equal(doc.activeElement.dataset.agentId, "root");
+  panel.cardEls.get("open").onclick({target: panel.cardEls.get("open")});
+  assert.deepEqual(selected, ["open"]);
+  panel.update(records, "root", "open");
+  assert.equal(panel.cardEls.has("closed"), true, "selection restores the actual ancestor path");
+  assert.equal(panel.cardEls.has("historical"), false);
+  const model = Tree.breadcrumb(records, "root", "open");
+  assert.deepEqual(model.ids, ["root", "closed", "open"]);
+  assert.deepEqual(model.family.map(item => item.id), ["root", "closed", "open"]);
+});
+
+test("closed history visibility is remembered per family and excludes stale attention", () => {
+  const closed = thread("closed", "root", {attention: "archived", response_state: "failed"});
+  assert.equal(Tree.status(closed).key, "closed");
+  const {panel, selected} = setup();
+  const records = [thread("root"), closed, thread("other"), thread("other-closed", "other", {attention: "archived"})];
+  panel.update(records, "root", "root");
+  assert.equal(panel.attention.hidden, true);
+  panel.findAttention(); assert.deepEqual(selected, []);
+  panel.closedToggle.onclick();
+  assert.equal(panel.cardEls.has("closed"), true);
+  panel.update(records, "other", "other");
+  assert.equal(panel.cardEls.has("other-closed"), false);
+  panel.update(records, "root", "root");
+  assert.equal(panel.cardEls.has("closed"), true);
+  assert.equal(panel.closedToggle.textContent, "Hide closed (1)");
+  panel.closedToggle.onclick();
+  assert.equal(panel.cardEls.has("closed"), false);
+  panel.update([thread("root")], "root", "root");
+  assert.equal(panel.closedToggle.hidden, true);
 });

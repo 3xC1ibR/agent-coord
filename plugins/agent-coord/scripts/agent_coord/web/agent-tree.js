@@ -44,7 +44,20 @@ const AgentTree = (() => {
       }
       return result;
     }
-    return {nodes, parents, children, relationships, root, family};
+    function openDescendants(id) {
+      return family(id).filter(child => child !== id && nodes.get(child).browser_session !== false &&
+        nodes.get(child).attention !== "archived");
+    }
+    function visibleFamily(id, selected, showClosed = false) {
+      const ids = family(id), retained = new Set([id, ...openDescendants(id)]);
+      // Keep the historical path when a closed conversation is opened directly.
+      if (ids.includes(selected)) for (let next = selected; next; next = parents.get(next)) {
+        retained.add(next);
+        if (next === id) break;
+      }
+      return ids.filter(child => retained.has(child) || showClosed && nodes.get(child).browser_session !== false);
+    }
+    return {nodes, parents, children, relationships, root, family, openDescendants, visibleFamily};
   }
   function layout(tree, root, collapsed = new Set(), compact = new Set()) {
     if (!tree.nodes.has(root)) return {nodes: [], edges: [], width: 0, height: 0};
@@ -100,13 +113,13 @@ const AgentTree = (() => {
   // The tab dot and this badge share one "needs you" derivation, which honors dismissal.
   const views = () => typeof module !== "undefined" ? require("./views.js").threadViews : threadViews;
   function status(t) {
+    if (t.attention === "archived") return {key: "closed", label: "Closed"};
     const value = grouping.status(t);
     // Each card describes its own agent; children escalate on their own cards.
     const needs = views().needsAction(t);
     if (value.key === "running" && !needs) return {key: "running", label: "Running"};
     if (t.response_state === "failed" || t.turn_completion?.status === "failed") return {key: "failed", label: "Failed"};
     if (needs) return {key: "waiting", label: "Needs you"};
-    if (t.attention === "archived") return {key: "closed", label: "Closed"};
     if (t.turn_completion?.status === "interrupted") return {key: "idle", label: "Stopped"};
     if (grouping.phase(t) === "finished") return {key: "done", label: "Done"};
     return {key: "idle", label: "Idle"};
@@ -148,10 +161,14 @@ const AgentTree = (() => {
       this.scene.append(this.svg, this.messageSvg); this.viewport.append(this.scene);
       this.controls = el("div", "agent-tree-controls");
       this.zoomLabel = el("span", "agent-tree-zoom");
+      this.closedToggle = button("", "Show closed agents", () => {
+        this.view.showClosed = !this.view.showClosed; this.render();
+      });
       this.controls.append(button("−", "Zoom out", () => this.zoom(.8)), this.zoomLabel,
         button("+", "Zoom in", () => this.zoom(1.25)), button("Fit", "Fit full tree", () => this.fit()),
         button("100%", "Actual card size", () => this.zoom(1 / this.view.scale)),
-        button("Show all", "Expand every branch", () => { this.view.collapsed.clear(); this.signature = ""; this.render(); this.fit(); }));
+        button("Show all", "Expand every branch", () => { this.view.collapsed.clear(); this.signature = ""; this.render(); this.fit(); }),
+        this.closedToggle);
       this.empty = el("p", "agent-tree-empty", "Loading agent tree…");
       host.append(this.toolbar, this.viewport, this.controls, this.empty);
       this.viewport.addEventListener("pointerdown", e => {
@@ -191,15 +208,33 @@ const AgentTree = (() => {
     }
     render() {
       if (!this.tree || !this.view) return;
-      const family = this.tree.family(this.root), needs = family.filter(id => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
-      this.summary.textContent = family.length + (family.length === 1 ? " agent" : " agents");
+      const family = this.tree.visibleFamily(this.root, this.selected, this.view.showClosed);
+      const visible = new Set(family);
+      // An open descendant remains reachable when an intermediate supervisor is closed.
+      this.visibleTree = graph(family.map(id => {
+        let parent = this.tree.parents.get(id);
+        while (parent && !visible.has(parent)) parent = this.tree.parents.get(parent);
+        return {...this.tree.nodes.get(id), agent_parent_id: parent || null};
+      }));
+      for (const id of family) if (this.tree.relationships.has(id))
+        this.visibleTree.relationships.set(id, this.tree.relationships.get(id));
+      const needs = family.filter(id => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
+      const count = this.tree.openDescendants(this.root).length;
+      this.summary.textContent = count + (count === 1 ? " agent" : " agents");
+      const closedCount = this.tree.family(this.root).filter(id => id !== this.root &&
+        this.tree.nodes.get(id).browser_session !== false && this.tree.nodes.get(id).attention === "archived").length;
+      this.closedToggle.hidden = !closedCount;
+      this.closedToggle.textContent = (this.view.showClosed ? "Hide closed" : "Show closed") + " (" + closedCount + ")";
+      this.closedToggle.title = (this.view.showClosed ? "Hide" : "Show") + " closed agents";
+      this.closedToggle.setAttribute("aria-label", this.closedToggle.title);
+      this.closedToggle.setAttribute("aria-pressed", String(!!this.view.showClosed));
       this.attention.hidden = !needs.length; this.attention.textContent = needs.length + " need attention";
       this.empty.hidden = !!family.length; this.viewport.hidden = !family.length;
       this.controls.hidden = !family.length; this.toolbar.hidden = !family.length;
       // Closed agents fold to an icon unless they are the root, selected, or opened by the user.
       this.compact = new Set(family.filter(id => id !== this.root && id !== this.selected &&
         !this.view.opened.has(id) && status(this.tree.nodes.get(id)).key === "closed"));
-      const positioned = layout(this.tree, this.root, this.view.collapsed, this.compact);
+      const positioned = layout(this.visibleTree, this.root, this.view.collapsed, this.compact);
       this.positioned = positioned;
       const signature = JSON.stringify([this.root, positioned.nodes, positioned.edges]);
       if (signature !== this.signature) {
@@ -228,7 +263,7 @@ const AgentTree = (() => {
           card.style.left = item.x + "px"; card.style.top = item.y + "px";
           card.classList.toggle("compact", this.compact.has(item.id));
           card.setAttribute("aria-level", item.level);
-          const siblings = item.parent ? this.tree.children.get(item.parent) : [item.id];
+          const siblings = item.parent ? this.visibleTree.children.get(item.parent) : [item.id];
           card.setAttribute("aria-posinset", siblings.indexOf(item.id) + 1); card.setAttribute("aria-setsize", siblings.length);
           this.scene.append(card);
         }
@@ -288,7 +323,7 @@ const AgentTree = (() => {
         (this.tree.nodes.get(recipientId).title || "Agent") + ": message sent";
     }
     renderCard(id) {
-      const card = this.cardEls.get(id), t = this.tree.nodes.get(id), value = status(t), kids = this.tree.children.get(id) || [];
+      const card = this.cardEls.get(id), t = this.tree.nodes.get(id), value = status(t), kids = this.visibleTree.children.get(id) || [];
       const selected = id === this.selected;
       if (this.compact.has(id)) return this.renderCompact(card, id, t, kids);
       card.title = "";
@@ -393,7 +428,7 @@ const AgentTree = (() => {
       if (focus) this.cardEls.get(id)?.focus({preventScroll: true});
     }
     findAttention() {
-      const ids = this.tree.family(this.root).filter(id => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
+      const ids = this.visibleTree.family(this.root).filter(id => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
       const id = ids[(ids.indexOf(this.selected) + 1) % ids.length]; if (!id) return;
       for (let p = this.tree.parents.get(id); p; p = this.tree.parents.get(p)) this.view.collapsed.delete(p);
       this.render(); this.reveal(id); this.onSelect(id);
@@ -413,11 +448,11 @@ const AgentTree = (() => {
       if (e.key === "Home") target = this.root;
       if (e.key === "End") target = order[order.length - 1];
       if (e.key === "ArrowRight") {
-        if (this.view.collapsed.has(id)) this.fold(id); else target = this.tree.children.get(id)?.[0];
+        if (this.view.collapsed.has(id)) this.fold(id); else target = this.visibleTree.children.get(id)?.[0];
       }
       if (e.key === "ArrowLeft") {
-        if (this.tree.children.has(id) && !this.view.collapsed.has(id)) this.fold(id);
-        else target = this.tree.parents.get(id);
+        if (this.visibleTree.children.has(id) && !this.view.collapsed.has(id)) this.fold(id);
+        else target = this.visibleTree.parents.get(id);
       }
       if (target) this.reveal(target);
       if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) e.preventDefault();
@@ -437,7 +472,8 @@ const AgentTree = (() => {
       return {visible: false, rootId: null, selectedId: selectedId || null, ids: [], path: [], family: []};
     }
     const activeId = selectedId && resolvedTree.nodes.has(selectedId) ? selectedId : root;
-    const familyIds = resolvedTree.family(root).filter(id => resolvedTree.nodes.get(id)?.browser_session !== false);
+    const familyIds = resolvedTree.visibleFamily(root, activeId);
+    const openDescendantCount = resolvedTree.openDescendants(root).length;
     const depths = new Map([[root, 0]]);
     for (const id of familyIds) {
       if (id === root) continue;
@@ -472,7 +508,8 @@ const AgentTree = (() => {
       };
     };
     return {
-      visible: familyIds.length > 1,
+      visible: openDescendantCount > 0 || activeId !== root,
+      openDescendantCount,
       rootId: root,
       selectedId: activeId,
       ids: chain,
@@ -494,7 +531,7 @@ const AgentTree = (() => {
     container.classList?.add("agent-breadcrumb");
     container.setAttribute?.("role", "navigation");
     container.setAttribute?.("aria-label", "Agent family");
-    const signature = JSON.stringify([model.rootId, model.selectedId, model.path, model.family]);
+    const signature = JSON.stringify([model.rootId, model.selectedId, model.path, model.family, model.openDescendantCount]);
     if (container.dataset?.signature === signature) return model;
     const existingMenu = container.querySelector?.(".agent-breadcrumb-menu");
     const wasOpen = Boolean(existingMenu?.open);
@@ -538,7 +575,8 @@ const AgentTree = (() => {
         dot.setAttribute("aria-hidden", "true");
         const caret = el("span", "agent-breadcrumb-caret", "▾");
         caret.setAttribute("aria-hidden", "true");
-        const summaryLabel = model.path.length === 1 ? model.family.length + " agents" : step.title;
+        const count = model.openDescendantCount;
+        const summaryLabel = model.path.length === 1 ? count + (count === 1 ? " agent" : " agents") : step.title;
         summary.append(dot, el("span", "agent-breadcrumb-label", summaryLabel), caret);
         const list = el("div", "agent-breadcrumb-list");
         list.setAttribute("role", "menu");

@@ -4107,7 +4107,7 @@ function setupAgentTree() {
     },
     hasAgents(root = this.root) {
       if (!root || !this.tree.nodes.has(root)) return false;
-      return this.tree.family(root).some(id => id !== root && this.tree.nodes.get(id)?.browser_session !== false);
+      return this.childCount(root) > 0 || state.selected !== root && this.tree.family(root).includes(state.selected);
     },
     inventory(open, closed) {
       openThreads = open;
@@ -4118,7 +4118,9 @@ function setupAgentTree() {
     hydrate(id, result) {
       if (!result || !Array.isArray(result.data) || isSessionDraft() || !state.selected || (this.root !== id && state.selected !== id)) return;
       familyThreads = result.data;
-      const hasAgents = result.data.some(t => t.thread_id !== result.root_thread_id && t.browser_session !== false);
+      const family = AgentTree.graph(result.data);
+      const hasAgents = family.openDescendants(result.root_thread_id).length > 0 ||
+        state.selected !== result.root_thread_id && family.family(result.root_thread_id).includes(state.selected);
       if (hasAgents || currentTab()?.tree_root)
         state.threadTabs?.setTree(hasAgents ? result.root_thread_id : null, hasAgents && this.mode === "agents" && !$("context-panel").hidden);
       this.update(); state.listSignature = ""; renderList();
@@ -4187,7 +4189,7 @@ function setupAgentTree() {
       }
       this.applyDefault();
     },
-    childCount(id) { return Math.max(0, this.tree.family(id).filter(child => child !== id && this.tree.nodes.get(child)?.browser_session !== false).length); },
+    childCount(id) { return this.tree.openDescendants(id).length; },
     recipient() {
       const tab = currentTab();
       if (!tab?.tree_root && !this.hasAgents(this.root)) return "";
