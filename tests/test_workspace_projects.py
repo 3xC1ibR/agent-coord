@@ -82,8 +82,10 @@ class WorkspaceProjectTests(unittest.TestCase):
         self.sessions.send(identity, {'message': 'Keep working'})
         self.sessions._await_persistence(identity)
         before = self.sessions.work_thread(identity)
+        provider_calls = list(self.sessions.rpc.calls)
         updated = self.sessions.update_work_thread(identity, {'workspace_project_id': child['id']})
         self.assertEqual(updated['workspace_project_id'], child['id'])
+        self.assertEqual(self.sessions.rpc.calls, provider_calls)
         for field in ('cwd', 'project_cwd', 'workspace_id', 'project_id', 'turn_id', 'turn_active'):
             self.assertEqual(updated[field], before[field], field)
         self.assertEqual(updated['project_id'], group['id'])

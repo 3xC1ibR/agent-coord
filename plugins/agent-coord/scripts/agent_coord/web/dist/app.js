@@ -16946,7 +16946,7 @@ function threadCard(thread, compact = false, inAttention = false) {
 }
 function threadMenuItems(thread, { inbox = false } = {}) {
   const items = [
-    { label: thread.project_id ? "Change group" : "Add to group", run: () => organizeThread(thread) },
+    { label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread)) },
     { label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread)) },
     { label: "Move working directory…", disabled: !!threadMoveUnavailable(thread), run: () => openThreadMove(thread) },
     { label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread)) },
@@ -19814,6 +19814,7 @@ let assigningWorkspaceThread = null;
 async function openWorkspaceProjectMove(thread) {
   if (!thread) return;
   assigningWorkspaceThread = thread;
+  $("workspace-project-thread").textContent = thread.title;
   state.workspaceProjects = (await api("workspace-projects")).data;
   $("workspace-project-choice").replaceChildren(...state.workspaceProjects.map((project) => new Option(project.name, project.id)));
   $("workspace-project-choice").value = thread.workspace_project_id || state.workspaceProjects[0]?.id || "";

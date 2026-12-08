@@ -5172,6 +5172,15 @@ body.mobile-chat .conversation-content > .error button {
   min-height: var(--chat-control-size);
   padding: 0;
 }
+#workspace-project-choice {
+  width: 100%;
+  height: var(--control-md);
+}
+@media (max-width: 720px) {
+  #workspace-project-choice {
+    height: var(--hit-target);
+  }
+}
 .thread-hover {
   position: fixed;
   z-index: var(--layer-drawer);
@@ -6232,6 +6241,7 @@ span.agent-message-peer {
     gap: var(--space-1);
   }
   .mobile-project-picker select {
+    height: var(--hit-target);
     width: auto;
     max-width: 100%;
     field-sizing: content;

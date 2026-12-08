@@ -62,7 +62,7 @@
   main:has(> .welcome:not([hidden])) .mobile-overview { display: flex; flex: 1; min-width: 0; align-items: center; gap: var(--space-1); }
   main:has(> .welcome:not([hidden])) > .conversation-tabs { display: none; }
   .mobile-project-picker { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: var(--space-1); }
-  .mobile-project-picker select { width: auto; max-width: 100%; field-sizing: content; min-width: 0; min-height: var(--hit-target); border: 0; padding: var(--space-1) var(--space-4) var(--space-1) var(--space-0-5); font-size: var(--text-lg); font-weight: 600; background-color: transparent; text-overflow: ellipsis; }
+  .mobile-project-picker select { height: var(--hit-target); width: auto; max-width: 100%; field-sizing: content; min-width: 0; min-height: var(--hit-target); border: 0; padding: var(--space-1) var(--space-4) var(--space-1) var(--space-0-5); font-size: var(--text-lg); font-weight: 600; background-color: transparent; text-overflow: ellipsis; }
   .mobile-project-picker .view-attention { flex-shrink: 0; }
   #mobile-project-activity { display: none; }
   #mobile-project-activity.view-action:not([hidden]) { display: block; }

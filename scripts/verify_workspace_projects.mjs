@@ -49,6 +49,7 @@ for (const engine of ['chromium', 'webkit']) {
     await page.getByRole('button', {name: 'Thread options · HoldCo arbitrary directory', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Move to project…', exact: true}).click();
     await page.locator('#workspace-project-choice').selectOption(f.projects.id);
+    assert.equal(await page.locator('#workspace-project-thread').innerText(), 'HoldCo arbitrary directory');
     await page.screenshot({path: path.join(output, engine + '-move-desktop.png')});
     await page.locator('#save-workspace-project').click();
     await page.locator('#workspace-project-dialog').waitFor({state: 'hidden'});
@@ -63,6 +64,7 @@ for (const engine of ['chromium', 'webkit']) {
     await page.getByRole('button', {name: 'Thread options · HoldCo arbitrary directory', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Move to project…', exact: true}).click();
     await page.locator('#workspace-project-choice').selectOption(f.campaign.id);
+    assert.ok((await page.locator('#workspace-project-choice').boundingBox()).height >= 44);
     await page.screenshot({path: path.join(output, engine + '-move-mobile.png')});
     await page.locator('#save-workspace-project').click();
     await page.locator('#workspace-project-dialog').waitFor({state: 'hidden'});
@@ -70,6 +72,7 @@ for (const engine of ['chromium', 'webkit']) {
     assert.equal(moved.workspace_project_id, f.campaign.id); assert.equal(moved.cwd, f.outside);
     assert.equal(Boolean(moved.turn_active), true); assert.equal(moved.project_id, f.group.id);
     await choose(f.holdco);
+    assert.ok((await page.locator('#mobile-project').boundingBox()).height >= 44);
     await page.locator('#thread-list-overview [data-thread="thread-3"]').first().waitFor();
     await page.screenshot({path: path.join(output, engine + '-holdco-mobile.png')});
     // The conversation header exposes the same action while its provider is running.
@@ -102,7 +105,8 @@ for (const engine of ['chromium', 'webkit']) {
     assert.deepEqual(errors, []);
     results.push({engine, passed: true, checks: ['desktop exclusive tabs', 'idle row move', 'mobile running move', 'running header move', 'legacy Group retained', 'explicit creation with cwd override', 'most-specific root re-homing']});
   } finally {
-    await browser?.close(); lines.close(); fixture.kill('SIGTERM'); await once(fixture, 'exit');
+    await browser?.close(); lines.close();
+    if (fixture.exitCode === null && fixture.signalCode === null) { fixture.kill('SIGTERM'); await once(fixture, 'exit'); }
   }
 }
 await writeFile(path.join(output, 'report.json'), JSON.stringify({results}, null, 2) + '\n');
