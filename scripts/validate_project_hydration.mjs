@@ -62,9 +62,15 @@ try {
       const remote = scenario !== "local-browser";
       const context = await browser.newContext({viewport: {width, height: 900}, colorScheme,
         isMobile: width === 390, hasTouch: width === 390});
-      const page = await context.newPage(), result = {width, colorScheme, scenario, errors: []};
+      const page = await context.newPage(), result = {width, colorScheme, scenario, errors: [], navigationErrors: []};
+      let reloading = false;
       report.cases.push(result);
-      page.on("pageerror", error => result.errors.push(String(error)));
+      page.on("pageerror", error => {
+        // WebKit reports aborted reads from the outgoing document during reload.
+        // Keep the evidence without treating that navigation cancellation as a startup failure.
+        const cancelledRead = reloading && report.engine === "webkit" && /Fetch API cannot load .* due to access control checks/.test(String(error));
+        (cancelledRead ? result.navigationErrors : result.errors).push(String(error));
+      });
       try {
         await page.addInitScript(({scenario}) => {
           const key = "agent-coord.folder.browser:";
@@ -91,8 +97,9 @@ try {
         if (scenario === "first-run") await page.route("**/api/browser/threads?*", route => route.fulfill({json: {data: []}}));
         if (scenario === "direct-thread") await page.route("**/api/browser/threads?*", async route => {
           await new Promise(done => setTimeout(done, 500));
-          const response = await route.fetch();
-          if (response.status() === 304) return route.fulfill({response});
+          const headers = {...route.request().headers()};
+          delete headers["if-none-match"];
+          const response = await route.fetch({headers});
           const inventory = await response.json();
           inventory.data.sort((a, b) => a.thread_id === "compiler" ? -1 : b.thread_id === "compiler" ? 1 : 0);
           await route.fulfill({response, json: inventory});
@@ -148,9 +155,11 @@ try {
           assert.equal(await page.evaluate(() => state.folders.selected), null);
           if (!["unavailable-storage", "direct-thread"].includes(scenario)) {
             // Stop the init script from reseeding this relaunch.
+            reloading = true;
             await page.reload({waitUntil: "domcontentloaded"});
             await page.waitForFunction(() => state.dispatchReady && state.inventoryRevision > 0);
             assert.equal(await page.evaluate(() => state.folders.selected), null);
+            reloading = false;
           }
         }
         assert.deepEqual(result.errors, []);
