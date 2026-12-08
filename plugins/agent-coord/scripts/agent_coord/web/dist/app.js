@@ -12258,6 +12258,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     return list;
   }
   class AskRows {
+    isSnoozed(ask) {
+      if (ask.snoozed_until) return new Date(ask.snoozed_until).getTime() > this.clock();
+      return Boolean(ask.snoozed);
+    }
     node(tag, text, className) {
       const element = this.document.createElement(tag);
       if (text != null && text !== "") element.textContent = text;
@@ -12518,8 +12522,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         age.hidden = !Number.isFinite(current.age_seconds);
         due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : "";
         due.className = "ask-flag" + (current.overdue ? " ask-flag-attention" : "");
-        snoozed.hidden = !current.snoozed;
-        snoozed.textContent = current.snoozed ? "Snoozed until " + formatMoment(current.snoozed_until, now) : "";
+        snoozed.hidden = !this.isSnoozed(current);
+        snoozed.textContent = this.isSnoozed(current) ? "Snoozed until " + formatMoment(current.snoozed_until, now) : "";
         const mark = this.replyOf(current);
         replied.hidden = !mark;
         repliedWhen.textContent = mark ? copy.reply.mark(formatAge((now - new Date(mark.at).getTime()) / 1e3)) : "";
@@ -12748,8 +12752,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       return this.refresh();
     }
     counts() {
-      const snoozed = this.open.filter((ask) => ask.snoozed).length;
-      return { open: this.open.length - snoozed, snoozed, blocking: this.open.filter((ask) => ask.blocking && !ask.snoozed).length };
+      const snoozed = this.open.filter((ask) => this.isSnoozed(ask)).length;
+      return { open: this.open.length - snoozed, snoozed, blocking: this.open.filter((ask) => ask.blocking && !this.isSnoozed(ask)).length };
     }
     filteredResolved() {
       const { project, kind, since } = this.elements;
@@ -12790,7 +12794,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
     renderOpen() {
       const snoozedSection = this.section === "snoozed";
-      const visible = this.open.filter((ask) => Boolean(ask.snoozed) === snoozedSection);
+      const visible = this.open.filter((ask) => this.isSnoozed(ask) === snoozedSection);
       const groups = snoozedSection ? visible.length ? [{
         key: "snoozed",
         title: "",
@@ -13026,12 +13030,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     /* The strip starts unfolded while an ask waits, and folded when every ask is snoozed. */
     expanded() {
       const choice = this.choices.get(this.thread)?.open;
-      return choice != null ? choice : this.openAsks().some((ask) => !ask.snoozed);
+      return choice != null ? choice : this.openAsks().some((ask) => !this.isSnoozed(ask));
     }
     /* Blocking first, then overdue, then oldest first; snoozed asks last. */
     openAsks() {
       if (!this.thread) return [];
-      const rank = (ask) => ask.snoozed ? 3 : ask.blocking ? 0 : ask.overdue ? 1 : 2;
+      const rank = (ask) => this.isSnoozed(ask) ? 3 : ask.blocking ? 0 : ask.overdue ? 1 : 2;
       return this.source.open.filter((ask) => ask.session_id === this.thread).sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
     /* This conversation's resolutions, newest first, as the resolved log lists them. */
@@ -13055,7 +13059,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         this.list.replaceChildren();
         return;
       }
-      const waiting = asks.filter((ask) => !ask.snoozed), blocking = waiting.filter((ask) => ask.blocking).length;
+      const waiting = asks.filter((ask) => !this.isSnoozed(ask)), blocking = waiting.filter((ask) => ask.blocking).length;
       const expanded = this.expanded();
       this.list.hidden = !expanded;
       this.summary.textContent = waiting.length ? copy.thread.waiting(waiting.length) : copy.thread.snoozed(asks.length);
@@ -13068,10 +13072,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const full = this.full = this.unfolded(asks);
       const live = /* @__PURE__ */ new Set();
       for (const ask of asks) {
-        const key = ask.id + ":" + Boolean(ask.snoozed);
+        const key = ask.id + ":" + this.isSnoozed(ask);
         live.add(key);
         if (!this.records.has(key)) {
-          this.records.set(key, this.buildRow(ask, { snoozed: Boolean(ask.snoozed), thread: false, fold: (item) => this.unfold(item) }));
+          this.records.set(key, this.buildRow(ask, { snoozed: this.isSnoozed(ask), thread: false, fold: (item) => this.unfold(item) }));
         }
         const record = this.records.get(key);
         record.update(ask);

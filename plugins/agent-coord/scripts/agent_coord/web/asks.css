@@ -69,8 +69,8 @@
   .ask-later { margin-left: 0; }
 }
 /* Count pill on the navigation toggle when the sidebar is closed. */
-#menu-toggle { position: relative; }
-#menu-toggle .asks-toggle-count { position: absolute; top: var(--asks-toggle-count-offset); right: var(--asks-toggle-count-offset); margin: 0; pointer-events: none; box-shadow: 0 0 0 var(--asks-toggle-count-ring) var(--paper); }
+#menu-toggle { gap: var(--space-1); }
+#menu-toggle .asks-toggle-count { flex: none; margin: 0; pointer-events: none; }
 #menu-toggle[aria-expanded="true"] .asks-toggle-count { display: none; }
 /* Conversation's own asks above its composer. */
 .thread-asks { position: relative; flex-shrink: 0; max-height: var(--thread-asks-height); overflow: auto; margin: 0 var(--thread-asks-inset) var(--space-2); border-top: 1px solid var(--line); }

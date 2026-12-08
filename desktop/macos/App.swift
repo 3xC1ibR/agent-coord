@@ -39,6 +39,8 @@ final class DesktopWindow {
     var titlebarLeading: CGFloat?
     var titlebarObservers: [NSObjectProtocol] = []
     var aligningTitlebar = false
+    var titlebarRealignScheduled = false
+    var titlebarViewObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
     let window: NSWindow
     let webView: WKWebView
     let status: NSStackView
@@ -472,8 +474,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             filePane.holdingPriority = .defaultHigh
             item.split.addSplitViewItem(filePane); item.filesItem = filePane
             window.contentViewController = item.split
-            item.split.splitView.setPosition(max(440, window.frame.width - 310), ofDividerAt: 0)
-            filePane.isCollapsed = !preferences.bool(forKey: "fileBrowserVisible")
+            // Visibility belongs to this window's explicit toggle, never a prior launch.
+            preferences.removeObject(forKey: "fileBrowserVisible")
+            filePane.isCollapsed = true
             item.files.insertPaths = { [weak item] paths in
                 guard let item = item, item.loaded else { return }
                 item.webView.callAsyncJavaScript("return window.agentCoordDesktop.insertPaths(paths, target)",
@@ -484,7 +487,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Apply the saved outer frame after that attachment has completed.
         if let frame = restoredFrame {
             window.setFrame(frame, display: false)
-            if !settings && !conversation { item.split.splitView.setPosition(max(440, frame.width - 310), ofDividerAt: 0) }
         }
         windows.append(item)
         if !settings && !conversation { installTitlebar(item) }
@@ -497,6 +499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         showStatus("Opening Ribbon Field…", failed: false, in: item)
         if saved == nil { window.makeKeyAndOrderFront(nil) }
         else { window.orderFront(nil) }
+        alignTitlebar(item)
+        scheduleTitlebarAlignment(item)
         NSApp.activate(ignoringOtherApps: true)
         if saved?.minimized == true { minimizeWhenOnScreen(window) }
         scheduleWindowSave()
@@ -510,21 +514,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func installTitlebar(_ item: DesktopWindow) {
         item.integratedTitlebar = true
         alignTitlebar(item)
-        let views = IntegratedTitlebar.controlTypes.compactMap { item.window.standardWindowButton($0) }
-            + [item.window.standardWindowButton(.closeButton)?.superview].compactMap { $0 }
+        item.titlebarObservers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self, weak item] _ in
+            guard let self = self, let item = item else { return }
+            self.alignTitlebar(item)
+            self.scheduleTitlebarAlignment(item)
+        })
+    }
+
+    private func observeTitlebarViews(_ item: DesktopWindow) {
+        let views = IntegratedTitlebar.controlViews(item.window)
+        let identities = Set(views.map(ObjectIdentifier.init))
+        for identity in Array(item.titlebarViewObservers.keys) where !identities.contains(identity) {
+            if let observer = item.titlebarViewObservers.removeValue(forKey: identity) {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
         for view in views {
+            let identity = ObjectIdentifier(view)
+            guard item.titlebarViewObservers[identity] == nil else { continue }
             view.postsFrameChangedNotifications = true
-            item.titlebarObservers.append(NotificationCenter.default.addObserver(
+            item.titlebarViewObservers[identity] = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification, object: view, queue: .main) { [weak self, weak item] _ in
                 guard let self = self, let item = item else { return }
-                self.alignTitlebar(item)
-            })
+                self.scheduleTitlebarAlignment(item)
+            }
+        }
+    }
+
+    /// AppKit may change a later control during our own layout notification.
+    /// Defer one coalesced pass so that re-entrant changes are never discarded.
+    private func scheduleTitlebarAlignment(_ item: DesktopWindow) {
+        guard item.integratedTitlebar, !item.titlebarRealignScheduled else { return }
+        item.titlebarRealignScheduled = true
+        DispatchQueue.main.async { [weak self, weak item] in
+            guard let self = self, let item = item else { return }
+            item.titlebarRealignScheduled = false
+            guard self.windows.contains(where: { $0 === item }) else { return }
+            self.alignTitlebar(item)
         }
     }
 
     private func alignTitlebar(_ item: DesktopWindow) {
-        guard item.integratedTitlebar, !item.aligningTitlebar else { return }
+        guard item.integratedTitlebar else { return }
+        guard !item.aligningTitlebar else { scheduleTitlebarAlignment(item); return }
         item.aligningTitlebar = true
+        observeTitlebarViews(item)
         let leading = IntegratedTitlebar.align(item.window)
         item.aligningTitlebar = false
         guard leading != item.titlebarLeading else { return }
@@ -840,7 +875,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
         activations += 1
         item.activation = activations
+        alignTitlebar(item)
+        scheduleTitlebarAlignment(item)
         if !quitting { item.restorable = true; scheduleWindowSave() }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
+        alignTitlebar(item)
+        scheduleTitlebarAlignment(item)
+    }
+
+    func windowDidBecomeMain(_ notification: Notification) {
+        guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
+        alignTitlebar(item)
+        scheduleTitlebarAlignment(item)
+    }
+
+    func windowDidResignMain(_ notification: Notification) {
+        guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
+        alignTitlebar(item)
+        scheduleTitlebarAlignment(item)
     }
 
     func windowDidMove(_ notification: Notification) { scheduleWindowSave() }
@@ -877,6 +932,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         closing.delegate = nil
         item.titlebarObservers.forEach(NotificationCenter.default.removeObserver)
         item.titlebarObservers = []
+        item.titlebarViewObservers.values.forEach(NotificationCenter.default.removeObserver)
+        item.titlebarViewObservers = [:]
         windows.removeAll { $0 === item }
     }
 
@@ -941,10 +998,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc private func openLog() { if let url = backend?.logURL { NSWorkspace.shared.open(url) } }
     @objc private func toggleFiles() {
-        guard let item = current, let pane = item.filesItem else { return }
+        guard let item = current else { return }
+        toggleFiles(in: item)
+    }
+
+    private func toggleFiles(in item: DesktopWindow) {
+        guard let pane = item.filesItem else { return }
         pane.isCollapsed.toggle()
-        preferences.set(!pane.isCollapsed, forKey: "fileBrowserVisible")
-        if !pane.isCollapsed { item.files.refreshFiles() }
+        if !pane.isCollapsed {
+            item.split.splitView.setPosition(max(440, item.window.frame.width - 310), ofDividerAt: 0)
+            item.files.refreshFiles()
+        }
+        alignTitlebar(item)
+        scheduleTitlebarAlignment(item)
     }
 
     private func showStatus(_ message: String, failed: Bool, in target: DesktopWindow? = nil) {
@@ -1256,11 +1322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             replyHandler(true, nil)
         case "toggleFiles":
-            if let pane = owner.filesItem {
-                pane.isCollapsed.toggle()
-                preferences.set(!pane.isCollapsed, forKey: "fileBrowserVisible")
-                if !pane.isCollapsed { owner.files.refreshFiles() }
-            }
+            toggleFiles(in: owner)
             replyHandler(true, nil)
         case "newWindow":
             guard let value = body["url"] as? String, value.count <= 8192,

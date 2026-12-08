@@ -19,31 +19,51 @@ enum IntegratedTitlebar {
         window.titleVisibility = .hidden
     }
 
+    /// Include intermediate containers: AppKit can nest or reparent the zoom control.
+    static func controlViews(_ window: NSWindow) -> [NSView] {
+        guard let theme = window.contentView?.superview else { return [] }
+        var views: [NSView] = []
+        for type in controlTypes {
+            var view: NSView? = window.standardWindowButton(type)
+            while let current = view {
+                if !views.contains(where: { $0 === current }) { views.append(current) }
+                if current === theme { break }
+                view = current.superview
+            }
+        }
+        return views
+    }
+
     /// Moves the window controls to the band center and returns the leading
     /// width they occupy, or nil when the controls are not shown in the window.
     @discardableResult static func align(_ window: NSWindow) -> CGFloat? {
         guard !window.styleMask.contains(.fullScreen), let theme = window.contentView?.superview else { return nil }
         let buttons = controlTypes.compactMap { window.standardWindowButton($0) }
-        guard let titlebar = buttons.first?.superview else { return nil }
         // Extend the titlebar views to the band height so the moved controls are not clipped.
         var chain: [NSView] = []
-        var view: NSView? = titlebar
-        while let current = view, current !== theme { chain.append(current); view = current.superview }
-        guard view === theme else { return nil }
-        for view in chain.reversed() {
+        for button in buttons {
+            var ancestors: [NSView] = []
+            var view = button.superview
+            while let current = view, current !== theme { ancestors.append(current); view = current.superview }
+            guard view === theme else { return nil }
+            for ancestor in ancestors.reversed() where !chain.contains(where: { $0 === ancestor }) {
+                chain.append(ancestor)
+            }
+        }
+        for view in chain {
             guard let parent = view.superview else { continue }
             var frame = view.frame
             frame.size.height = height
             frame.origin.y = parent.isFlipped ? 0 : parent.bounds.height - height
             if view.frame != frame { view.frame = frame }
         }
-        let center = titlebar.convert(NSPoint(x: 0, y: window.frame.height - controlCenter), from: nil).y
-        for button in buttons where button.superview === titlebar {
+        for button in buttons {
+            guard let parent = button.superview else { continue }
+            let center = parent.convert(NSPoint(x: 0, y: window.frame.height - controlCenter), from: nil).y
             let origin = NSPoint(x: button.frame.minX, y: (center - button.frame.height / 2).rounded())
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
         }
-        guard let last = buttons.last else { return nil }
-        return (last.convert(last.bounds, to: nil).maxX + controlSpacing).rounded()
+        return buttons.map { $0.convert($0.bounds, to: nil).maxX }.max().map { ($0 + controlSpacing).rounded() }
     }
 
     /// The control centers measured from the window's top edge, for verification.

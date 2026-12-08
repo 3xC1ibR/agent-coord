@@ -297,8 +297,6 @@
   --context-text-gap: var(--space-2);
   --context-divider-width: 1px;
 
-  --asks-toggle-count-offset: var(--offset-neg-sm);
-  --asks-toggle-count-ring: 2px;
   --thread-asks-inset: var(--space-7);
   --thread-asks-inset-narrow: var(--space-4);
   --thread-asks-inset-phone: var(--space-3);

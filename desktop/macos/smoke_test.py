@@ -333,7 +333,14 @@ def main() -> int:
         report.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result, indent=2))
         return 0
-    titlebar = ("titlebar_controls_centered", "titlebar_page_state", "titlebar_header_in_band",
+    titlebar = ("titlebar_badge_uses_unsnoozed_count", "titlebar_badge_clears_icon_and_band",
+                "files_hidden_initial_window", "files_hidden_fresh_window_with_legacy_preference",
+                "files_hidden_restored_window_with_legacy_preference", "files_legacy_visibility_preference_removed",
+                "titlebar_reentrant_zoom_alignment", "titlebar_nested_zoom_alignment", "titlebar_nested_container_observed",
+                *(f"titlebar_{kind}_{stage}" for kind in ("fresh", "restored")
+                  for stage in ("order_front", "key_window", "files_open", "files_close")),
+                *(f"files_{kind}_explicit_{stage}" for kind in ("fresh", "restored") for stage in ("open", "close")),
+                "titlebar_controls_centered", "titlebar_page_state", "titlebar_header_in_band",
                 "titlebar_sidebar_clears_controls", "titlebar_band_hits_web_view", "titlebar_band_click_reaches_page",
                 "titlebar_collapsed_header_clears_controls", "titlebar_empty_band_requests_drag",
                 "titlebar_content_press_ignored", "titlebar_controls_after_resize", "titlebar_tabs_match_controls", "titlebar_file_pane_band", "titlebar_compact_header_clears_controls")
@@ -366,7 +373,7 @@ def main() -> int:
                 "project_scratchpad_saved_and_focus_restored", "project_scratchpad_tab_and_isolation",
                 "mixed_file_drop", "workspace_folder_drop", "window_drafts_and_navigation_isolated",
                 "file_browser_default_collapsed", "file_browser_collapsed_layout", "file_browser_open_shortcut",
-                "file_browser_opened", "file_browser_visible_preference_restored", "file_browser_hidden_preference_restored",
+                "file_browser_opened", "file_browser_new_window_hidden_after_toggle", "file_browser_hidden_preference_restored",
                 "settings_opened", "settings_single_window", "settings_preferences_shared", "settings_closed",
                 "settings_conversations_preserved", "settings_editor_picker_opens", "settings_editor_picker_cancels",
                 "file_browser_follows_conversation", "file_browser_window_isolation", "file_browser_lazy_expansion",

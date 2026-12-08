@@ -456,3 +456,23 @@ test("opening conversations never repeats another thread's asks in the toggle co
   assert.deepEqual(ui.items.map(ask => ask.id).sort(), [2, 5]);
   assert.equal($("asks-toggle-count").textContent, "2");
 });
+
+test("initial hydration counts saved snooze deadlines before the Queue opens", async () => {
+  const {ui, $, state, calls, toggle} = setup([], {resolved: []});
+  const pending = Array.from({length: 12}, (_, index) => ({...decision, id: index + 1,
+    blocking: index === 11, snoozed_until: index === 11 ? new Date(NOW + DAY).toISOString() : null}));
+  delete pending[11].snoozed;
+  await ui.hydrate(pending);
+  assert.equal(Boolean($("asks-dialog").open), false);
+  assert.equal(calls.length, 0);
+  assert.equal($("asks-toggle-count").textContent, "11");
+  assert.equal($("asks-toggle-count").classList.contains("asks-count-blocking"), false);
+  state.open = pending;
+  await ui.showThread("thread-1");
+  assert.match(toggle("open").text, /11 asks waiting/);
+  state.now = NOW + DAY;
+  ui.viewer.render();
+  assert.equal($("asks-toggle-count").textContent, "12");
+  assert.equal($("asks-toggle-count").classList.contains("asks-count-blocking"), true);
+  assert.match(toggle("open").text, /12 asks waiting/);
+});

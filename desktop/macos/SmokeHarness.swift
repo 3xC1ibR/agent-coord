@@ -21,6 +21,9 @@ extension AppDelegate {
             smokePreferences = "com.agentcoord.desktop.smoke." + UUID().uuidString
         }
         preferences = UserDefaults(suiteName: smokePreferences!)!
+        if CommandLine.arguments.contains("--smoke-titlebar-only") || CommandLine.arguments.contains("--smoke-window-restoration") {
+            preferences.set(true, forKey: "fileBrowserVisible")
+        }
         if !CommandLine.arguments.contains("--smoke-window-restoration") {
             application(NSApp, open: [URL(string: "agentcoord://overview")!])
         }
@@ -900,7 +903,7 @@ extension AppDelegate {
         try smokeCheck("file_browser_opened",
             item.filesItem?.isCollapsed == false && other.filesItem?.isCollapsed == true)
         let visibleWindow = makeWindow()
-        try smokeCheck("file_browser_visible_preference_restored", visibleWindow.filesItem?.isCollapsed == false)
+        try smokeCheck("file_browser_new_window_hidden_after_toggle", visibleWindow.filesItem?.isCollapsed == true)
         visibleWindow.window.close()
         item.window.makeKeyAndOrderFront(nil)
         let base = smokeDirectory!.resolvingSymlinksInPath().appendingPathComponent("Browser fixture", isDirectory: true)
@@ -1778,6 +1781,12 @@ extension AppDelegate {
         let flag = CommandLine.arguments.firstIndex(of: "--smoke-restore-stage")!
         let stage = CommandLine.arguments[flag + 1]
         smokeResults["restore_stage"] = stage
+        let workspaces = windows.filter { !$0.isSettings && !$0.isConversationWindow }
+        try smokeCheck("restore_files_hidden_by_default", workspaces.allSatisfy { $0.filesItem?.isCollapsed == true })
+        try smokeCheck("restore_controls_centered", workspaces.allSatisfy {
+            let centers = IntegratedTitlebar.controlCenters($0.window)
+            return centers.count == 3 && centers.allSatisfy { abs($0 - IntegratedTitlebar.controlCenter) <= 1 }
+        })
         if stage == "seed" {
             let firstProject = smokeDirectory!.resolvingSymlinksInPath().appendingPathComponent("Project A")
             let secondProject = smokeDirectory!.resolvingSymlinksInPath().appendingPathComponent("Project B")
@@ -1994,6 +2003,67 @@ extension AppDelegate {
             IntegratedTitlebar.controlCenters(window).count == 3
                 && IntegratedTitlebar.controlCenters(window).allSatisfy { abs($0 - center) <= 1 }
         }
+        try smokeCheck("files_hidden_initial_window", item.filesItem?.isCollapsed == true)
+        preferences.set(true, forKey: "fileBrowserVisible")
+        let fresh = makeWindow()
+        try await smokeReady(fresh)
+        try smokeCheck("files_hidden_fresh_window_with_legacy_preference", fresh.filesItem?.isCollapsed == true)
+        let saved = RestoredWindow(id: UUID().uuidString.lowercased(), folderSlot: nextFolderSlot,
+            kind: .workspace, route: "/", frame: NSRect(x: 120, y: 120, width: 1100, height: 760),
+            minimized: false)
+        preferences.set(true, forKey: "fileBrowserVisible")
+        let restored = makeWindow(restoring: saved)
+        try await smokeReady(restored)
+        try smokeCheck("files_hidden_restored_window_with_legacy_preference", restored.filesItem?.isCollapsed == true)
+        try smokeCheck("files_legacy_visibility_preference_removed", preferences.object(forKey: "fileBrowserVisible") == nil)
+        for (name, target) in [("fresh", fresh), ("restored", restored)] {
+            target.window.orderFront(nil)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            try smokeCheck("titlebar_\(name)_order_front", aligned(target.window))
+            try await smokeFocus(target)
+            try smokeCheck("titlebar_\(name)_key_window", aligned(target.window))
+            for visible in [true, false] {
+                _ = try await smokeJS("return await webkit.messageHandlers.desktop.postMessage({action: 'toggleFiles'});", in: target.webView)
+                try await Task.sleep(nanoseconds: 150_000_000)
+                try smokeCheck("files_\(name)_explicit_\(visible ? "open" : "close")", target.filesItem?.isCollapsed == !visible)
+                try smokeCheck("titlebar_\(name)_files_\(visible ? "open" : "close")", aligned(target.window))
+            }
+        }
+        fresh.window.close()
+        restored.window.close()
+        try await smokeFocus(item)
+        // An AppKit-style nested mutation must receive a later alignment pass.
+        if let zoom = item.window.standardWindowButton(.zoomButton) {
+            var displaced = false
+            let observer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification,
+                object: zoom, queue: .main) { _ in
+                guard item.aligningTitlebar, !displaced else { return }
+                displaced = true
+                zoom.setFrameOrigin(NSPoint(x: zoom.frame.minX, y: zoom.frame.minY + 8))
+            }
+            zoom.setFrameOrigin(NSPoint(x: zoom.frame.minX, y: zoom.frame.minY + 4))
+            try await Task.sleep(nanoseconds: 150_000_000)
+            NotificationCenter.default.removeObserver(observer)
+            try smokeCheck("titlebar_reentrant_zoom_alignment", displaced && aligned(item.window))
+            if let parent = zoom.superview {
+                let original = zoom.frame
+                let container = NSView(frame: original)
+                zoom.removeFromSuperview()
+                parent.addSubview(container)
+                container.addSubview(zoom)
+                zoom.frame = NSRect(origin: .zero, size: original.size)
+                item.window.setFrame(item.window.frame.insetBy(dx: -1, dy: 0), display: true)
+                try await Task.sleep(nanoseconds: 150_000_000)
+                try smokeCheck("titlebar_nested_zoom_alignment", aligned(item.window))
+                container.setFrameOrigin(NSPoint(x: container.frame.minX, y: container.frame.minY - 5))
+                try await Task.sleep(nanoseconds: 150_000_000)
+                try smokeCheck("titlebar_nested_container_observed", aligned(item.window))
+                zoom.removeFromSuperview()
+                parent.addSubview(zoom)
+                zoom.frame = original
+                container.removeFromSuperview()
+            }
+        }
         // Open two projects so the band shows its tabs.
         let projects = ["Ribbon project", "Second project"].map {
             smokeDirectory!.appendingPathComponent($0, isDirectory: true).resolvingSymlinksInPath().path
@@ -2044,6 +2114,17 @@ extension AppDelegate {
         try smokeCheck("titlebar_band_click_reaches_page", collapsed["collapsed"] as? Bool == true)
         try smokeCheck("titlebar_collapsed_header_clears_controls", collapsed["paddingLeft"] as? Double == leading
             && (collapsed["toggleLeft"] as? Double ?? 0) >= leading)
+        let badge = try await smokeJS("""
+            state.asks.hydrate(Array.from({length: 12}, (_, index) => ({id: index + 1,
+                session_id: 'titlebar-fixture', status: 'open', kind: 'decision', question: 'Fixture decision',
+                blocking: index === 0, snoozed_until: index === 11 ? new Date(Date.now() + 3600000).toISOString() : null})));
+            const badge = document.querySelector('#asks-toggle-count'), icon = document.querySelector('#menu-toggle svg');
+            const rect = badge.getBoundingClientRect(), glyph = icon.getBoundingClientRect();
+            const band = document.querySelector('main > .workspace-bar').getBoundingClientRect();
+            return {count: badge.textContent, clear: rect.left >= glyph.right && rect.top >= band.top && rect.bottom <= band.bottom};
+            """, in: item.webView) as? [String: Any] ?? [:]
+        try smokeCheck("titlebar_badge_uses_unsnoozed_count", badge["count"] as? String == "11")
+        try smokeCheck("titlebar_badge_clears_icon_and_band", badge["clear"] as? Bool == true)
         try await smokeWindowImage(item, suffix: "titlebar-collapsed")
         smokeClick(item, page: NSPoint(x: collapsed["toggleX"] as? Double ?? 0, y: collapsed["toggleY"] as? Double ?? 0))
         try await Task.sleep(nanoseconds: 300_000_000)

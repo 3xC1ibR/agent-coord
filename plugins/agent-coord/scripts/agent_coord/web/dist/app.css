@@ -279,8 +279,6 @@
   --context-section-gap: var(--space-6);
   --context-text-gap: var(--space-2);
   --context-divider-width: 1px;
-  --asks-toggle-count-offset: var(--offset-neg-sm);
-  --asks-toggle-count-ring: 2px;
   --thread-asks-inset: var(--space-7);
   --thread-asks-inset-narrow: var(--space-4);
   --thread-asks-inset-phone: var(--space-3);
@@ -6708,7 +6706,8 @@ main:has(> .conversation:not([hidden])) > .projects-bar {
     display: none;
   }
   .header-tabs #menu-toggle {
-    width: var(--control-sm);
+    width: auto;
+    min-width: var(--control-sm);
     height: var(--control-sm);
     padding: var(--space-1);
     border: 0;
@@ -11236,15 +11235,12 @@ body.html-preview-page {
   }
 }
 #menu-toggle {
-  position: relative;
+  gap: var(--space-1);
 }
 #menu-toggle .asks-toggle-count {
-  position: absolute;
-  top: var(--asks-toggle-count-offset);
-  right: var(--asks-toggle-count-offset);
+  flex: none;
   margin: 0;
   pointer-events: none;
-  box-shadow: 0 0 0 var(--asks-toggle-count-ring) var(--paper);
 }
 #menu-toggle[aria-expanded=true] .asks-toggle-count {
   display: none;
