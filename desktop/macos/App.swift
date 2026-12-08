@@ -999,10 +999,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func openLog() { if let url = backend?.logURL { NSWorkspace.shared.open(url) } }
     @objc private func toggleFiles() {
         guard let item = current else { return }
-        toggleFiles(in: item)
+        toggleFileBrowser(in: item)
     }
 
-    private func toggleFiles(in item: DesktopWindow) {
+    private func toggleFileBrowser(in item: DesktopWindow) {
         guard let pane = item.filesItem else { return }
         pane.isCollapsed.toggle()
         if !pane.isCollapsed {
@@ -1322,7 +1322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             replyHandler(true, nil)
         case "toggleFiles":
-            toggleFiles(in: owner)
+            toggleFileBrowser(in: owner)
             replyHandler(true, nil)
         case "newWindow":
             guard let value = body["url"] as? String, value.count <= 8192,

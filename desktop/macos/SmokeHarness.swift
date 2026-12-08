@@ -2008,7 +2008,7 @@ extension AppDelegate {
         let fresh = makeWindow()
         try await smokeReady(fresh)
         try smokeCheck("files_hidden_fresh_window_with_legacy_preference", fresh.filesItem?.isCollapsed == true)
-        let saved = RestoredWindow(id: UUID().uuidString.lowercased(), folderSlot: nextFolderSlot,
+        let saved = RestoredWindow(id: UUID().uuidString.lowercased(), folderSlot: (windows.map(\.folderSlot).max() ?? -1) + 1,
             kind: .workspace, route: "/", frame: NSRect(x: 120, y: 120, width: 1100, height: 760),
             minimized: false)
         preferences.set(true, forKey: "fileBrowserVisible")
@@ -2035,9 +2035,10 @@ extension AppDelegate {
         // An AppKit-style nested mutation must receive a later alignment pass.
         if let zoom = item.window.standardWindowButton(.zoomButton) {
             var displaced = false
+            let window = item.window
             let observer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification,
                 object: zoom, queue: .main) { _ in
-                guard item.aligningTitlebar, !displaced else { return }
+                guard !displaced, IntegratedTitlebar.controlCenters(window).last.map({ abs($0 - center) <= 1 }) == true else { return }
                 displaced = true
                 zoom.setFrameOrigin(NSPoint(x: zoom.frame.minX, y: zoom.frame.minY + 8))
             }
