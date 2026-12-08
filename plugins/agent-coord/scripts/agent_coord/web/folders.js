@@ -35,13 +35,13 @@ class WorkingFolders {
     this.selected = null; this.projects = []; this.hasSavedState = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
-      this.needsProjectUpgrade = !!saved && saved.workspaceProjectsVersion !== 1 && saved.closed !== true;
       // Older clients wrote an empty snapshot during bootstrap as well as close.
       // Only a marked empty snapshot records an authoritative close.
       this.hasSavedState = (Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true))
         || typeof saved?.cwd === "string" && !!saved.cwd;
       const projects = Array.isArray(saved?.projects) ? saved.projects : saved?.cwd ? [saved] : [];
       this.projects = projects.filter(item => typeof item?.cwd === "string" && item.cwd);
+      this.needsProjectUpgrade = this.projects.length > 0 && saved.workspaceProjectsVersion !== 1 && saved.closed !== true;
       this.selected = this.projects.find(item => item.cwd === saved?.active) || this.projects[0] || null;
     } catch { /* Optional preferences. */ }
   }

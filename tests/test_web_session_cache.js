@@ -1055,3 +1055,12 @@ test("tiled projects restore only after their own saved view is selected", async
   gate.resolve(); await switching;
   assert.deepEqual(restored, ["/a"]);
 });
+
+test("unscoped legacy windows retain all conversation tabs when another window registers a Project", async () => {
+  const c = projectSetup();
+  c.state.projectCwd = ""; c.state.folders.selected = null; c.state.threadTabs.setProject("");
+  await c.select("one"); await c.select("two");
+  assert.equal(c.state.projectCwd, "");
+  assert.deepEqual(c.state.threadTabs.items.map(item => item.thread_id), ["one", "two"]);
+  assert.equal(c.state.selected, "two");
+});

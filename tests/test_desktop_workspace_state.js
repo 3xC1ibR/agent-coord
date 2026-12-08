@@ -85,7 +85,7 @@ function fixture({snapshot = null, conversation = true, panes = false} = {}) {
     runTimers() { for (const [id, timer] of [...timers]) if (timer.delay < 15000) { timers.delete(id); timer.fn(); } }};
 }
 function newDraft(id, cwd, client = "claude") {
-  return {draftId: id, session: {cwd, client, model: "model-choice", effort: "high", yolo: true, project_id: "group"},
+  return {draftId: id, session: {cwd, client, model: "model-choice", effort: "high", yolo: true, project_id: "group", workspace_project_id: "workspace-project"},
     work_thread: {thread_id: "new-session", title: "New session", project_cwd: cwd, client}, thread: {turns: []}};
 }
 function populated() {
@@ -135,6 +135,8 @@ test("native window round trip preloads auxiliary folders/tabs and recovers alia
   assert.equal(s.threadTabs.projects.get("/other")[0].thread_id, "other");
   assert.equal(s.projectDrafts.get("/other").detail.session.client, "codex");
   assert.equal(s.newSessionDraft.session.model, "model-choice");
+  assert.equal(s.newSessionDraft.session.workspace_project_id, "workspace-project");
+  assert.equal(s.projectDrafts.get("/other").detail.session.workspace_project_id, "workspace-project");
   assert.equal(s.newSessionDraft.session.yolo, true); assert.equal(s.draftSequence, 7);
   assert.equal(f.views.activeId, "view-two"); assert.equal(f.views.applied.filters.search, "typed search");
   assert.equal(f.nodes.get("timeline").scrollTop, 123);

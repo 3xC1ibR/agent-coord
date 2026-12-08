@@ -31,6 +31,7 @@ for (const engine of ['chromium', 'webkit']) {
     browser = await playwright[engine].launch({headless: true});
     const page = await browser.newPage({viewport: {width: 1400, height: 950}}), errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(({root, holdco}) => localStorage.setItem('agent-coord.folder.browser:', JSON.stringify({workspaceProjectsVersion: 1, projects: [{cwd: root}, {cwd: holdco}], active: root})), f);
     await page.goto(f.url + '/?directory=' + encodeURIComponent(f.root), {waitUntil: 'domcontentloaded'});
     await page.locator('#thread-list-overview [data-thread="thread-1"]').first().waitFor();
     await page.getByRole('button', {name: 'Skip for now', exact: true}).click();
@@ -112,6 +113,11 @@ for (const engine of ['chromium', 'webkit']) {
     assert.equal(composed.length, 1); assert.equal(composed[0].workspace_project_id, f.campaign.id);
     assert.equal(composed[0].cwd, f.outside);
     assert.equal((await api('workspace-projects')).data.some(project => project.default_cwd === f.outside), false);
+    const freshPage = await browser.newPage();
+    await freshPage.goto(f.url, {waitUntil: 'domcontentloaded'});
+    await freshPage.locator('#welcome-new').waitFor();
+    assert.equal(await freshPage.locator('#view-tabs .project-tab').count(), 0, 'a new window must not adopt another window’s Projects');
+    await freshPage.close();
     assert.deepEqual(errors, []);
     results.push({engine, passed: true, checks: ['desktop exclusive tabs', 'idle row move', 'mobile running move', 'running header move', 'legacy Group retained', 'explicit creation with cwd override', 'most-specific root re-homing']});
   } finally {

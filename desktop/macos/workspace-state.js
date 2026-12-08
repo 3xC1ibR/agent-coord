@@ -45,7 +45,7 @@
   function sessionDraft(value) {
     if (!value?.session || typeof value.draftId !== "string") return null;
     return {...pick(value, ["draftId", "createdId", "commandFeedback"]),
-      session: pick(value.session, ["cwd", "client", "model", "effort", "yolo", "project_id", "repository_id", "name"]),
+      session: pick(value.session, ["cwd", "client", "model", "effort", "yolo", "project_id", "repository_id", "workspace_project_id", "name"]),
       work_thread: {...tab(value.work_thread), thread_id: "new-session", browser_session: true, links: []},
       thread: {turns: []}, requests: [], queuedMessages: [], running: false};
   }

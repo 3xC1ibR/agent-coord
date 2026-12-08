@@ -6451,10 +6451,10 @@ class WorkingFolders {
     this.hasSavedState = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
-      this.needsProjectUpgrade = !!saved && saved.workspaceProjectsVersion !== 1 && saved.closed !== true;
       this.hasSavedState = Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true) || typeof saved?.cwd === "string" && !!saved.cwd;
       const projects = Array.isArray(saved?.projects) ? saved.projects : saved?.cwd ? [saved] : [];
       this.projects = projects.filter((item) => typeof item?.cwd === "string" && item.cwd);
+      this.needsProjectUpgrade = this.projects.length > 0 && saved.workspaceProjectsVersion !== 1 && saved.closed !== true;
       this.selected = this.projects.find((item) => item.cwd === saved?.active) || this.projects[0] || null;
     } catch {
     }
@@ -17478,7 +17478,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
     const inCurrent = !known || belongsInCurrentWorkspace(known);
     const cwd = state.workspaceProjects?.find((project) => project.id === known?.workspace_project_id)?.default_cwd;
     if (!inCurrent && stayInProject) return;
-    if ((!inCurrent || !state.folders?.selected) && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
+    if (!inCurrent && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
       await openProjectDirectory(cwd, { preserveRollUp: rollUp, forConversation: true });
     }
   }
@@ -17586,7 +17586,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   if (state.paneMode) return;
   const displayed = state.detail?.work_thread;
   const displayedCwd = state.workspaceProjects?.find((project) => project.id === displayed?.workspace_project_id)?.default_cwd;
-  if ((!tabId || tabId === id) && !state.conversationWindow && state.folders && (!state.folders.selected || !belongsInCurrentWorkspace(displayed))) {
+  if ((!tabId || tabId === id) && !state.conversationWindow && state.folders && state.folders.selected && !belongsInCurrentWorkspace(displayed)) {
     if (stayInProject) {
       goHome({ restoreDispatcher: false });
       return;
@@ -21940,9 +21940,6 @@ async function boot() {
       if (project.default_cwd && !state.folders.projects.some((item) => item.id === project.id)) state.folders.adopt({ ...project, cwd: project.default_cwd });
     }
     if (active) state.folders.activate(active);
-  }
-  if (!state.folders.hasSavedState && state.workspaceProjects.length) {
-    for (const project of state.workspaceProjects) if (project.default_cwd) state.folders.adopt({ ...project, cwd: project.default_cwd });
   }
   const initialDirectory = projectQuery.get("directory");
   if (initialDirectory) await state.folders.open(initialDirectory).catch(showError);

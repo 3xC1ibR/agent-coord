@@ -400,3 +400,9 @@ test("empty or stale history destinations retain a selected open project", async
   assert.equal(inProject({...t, workspace_project_id: null}, "projects"), false);
   assert.deepEqual(newThreadContext(organization, {}, {id: "holdco", cwd: "/opt/projects/holdco"}), {cwd: "/opt/projects/holdco", project_id: null, workspace_project_id: "holdco"});
 });
+
+test("empty legacy windows do not adopt Projects opened in other windows", () => {
+  const memory = storage(); memory.setItem("agent-coord.folder.browser:", JSON.stringify({projects: [], active: ""}));
+  const folders = new WorkingFolders({storage: memory, api});
+  assert.equal(folders.needsProjectUpgrade, false);
+});

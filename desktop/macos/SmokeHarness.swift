@@ -252,6 +252,7 @@ extension AppDelegate {
         smokePasteboard!.clearContents()
         smokePasteboard!.writeObjects([file as NSURL])
         let dropped = try await smokeJS("""
+            await newSession();
             history.replaceState(null, '', '#desktop-smoke');
             const message = document.querySelector('#message');
             document.querySelector('#conversation').hidden = false;
