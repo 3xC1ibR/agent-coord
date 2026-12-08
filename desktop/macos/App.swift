@@ -880,23 +880,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if !quitting { item.restorable = true; scheduleWindowSave() }
     }
 
-    func windowDidResignKey(_ notification: Notification) {
+    private func realignTitlebar(for notification: Notification) {
         guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
         alignTitlebar(item)
         scheduleTitlebarAlignment(item)
     }
 
-    func windowDidBecomeMain(_ notification: Notification) {
-        guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
-        alignTitlebar(item)
-        scheduleTitlebarAlignment(item)
-    }
-
-    func windowDidResignMain(_ notification: Notification) {
-        guard let item = windows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
-        alignTitlebar(item)
-        scheduleTitlebarAlignment(item)
-    }
+    func windowDidResignKey(_ notification: Notification) { realignTitlebar(for: notification) }
+    func windowDidBecomeMain(_ notification: Notification) { realignTitlebar(for: notification) }
+    func windowDidResignMain(_ notification: Notification) { realignTitlebar(for: notification) }
 
     func windowDidMove(_ notification: Notification) { scheduleWindowSave() }
     func windowDidResize(_ notification: Notification) {
