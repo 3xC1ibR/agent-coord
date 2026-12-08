@@ -459,6 +459,7 @@ def _parser() -> argparse.ArgumentParser:
                           "request: a tool, dataset, account, credential, budget or access that would materially improve the result.")
     ask.add_argument("--option", action="append", dest="options", metavar="TEXT",
                      help="Offer an answer choice for a decision; repeat for each option. Free text is always allowed.")
+    ask.add_argument("--fields-json", help="JSON field definitions, either an array or a data_schema object containing fields.")
     ask_mode = ask.add_mutually_exclusive_group()
     ask_mode.add_argument("--blocking", action="store_true", default=None,
                           help="You cannot make useful progress without the resolution. End your turn after asking unless you --wait.")
@@ -1248,7 +1249,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
 
 
 ASK_CREATION_FLAGS = {
-    "kind": "--kind", "options": "--option", "blocking": "--blocking or --non-blocking", "context": "--context",
+    "fields_json": "--fields-json", "kind": "--kind", "options": "--option", "blocking": "--blocking or --non-blocking", "context": "--context",
     "unblocks": "--unblocks", "effort_minutes": "--effort", "link": "--link", "due_at": "--due",
     "project": "--project", "request_id": "--request-id", "supersedes": "--supersedes", "wait": "--wait",
 }
@@ -1296,7 +1297,11 @@ def run_ask(store, arguments):
     if arguments.wait is not None and (not math.isfinite(arguments.wait) or arguments.wait < 0):
         raise CoordinationError("--wait must be a finite, non-negative number of seconds.")
     question = read_input() if arguments.question == "-" else arguments.question
-    ask = store.asks.create(session_id, question, options=arguments.options, blocking=arguments.blocking,
+    try:
+        fields = json.loads(arguments.fields_json) if arguments.fields_json is not None else None
+    except ValueError as error:
+        raise CoordinationError("--fields-json must contain valid JSON.") from error
+    ask = store.asks.create(session_id, question, options=arguments.options, blocking=arguments.blocking, fields=fields,
                             context=arguments.context, supersedes=arguments.supersedes, kind=arguments.kind,
                             unblocks=arguments.unblocks, effort_minutes=arguments.effort_minutes,
                             link=arguments.link, due_at=arguments.due_at, project=arguments.project,

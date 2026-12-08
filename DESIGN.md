@@ -215,3 +215,11 @@ system typography, and a dark workspace sidebar are the existing signatures.
 | 2026-10-31 | Scheduled prompts include recurrence and quiet lifecycle actions in their existing form and list | Run recurring jobs without introducing another navigation surface or object. |
 | 2026-11-02 | External Codex threads use the existing conversation view with a read-only notice; Continue in browser verifies ownership when requested | Reading saved history does not require execution ownership or an ended-session hook. |
 | 2026-11-09 | Mac workspace windows draw the project tabs in the title bar instead of a separate row | The native title only repeated the active project; tabs keep each project's attention badges visible while returning about 40px to the work. |
+
+### Structured ask responses · 2026-12-08
+
+Fields are attributes of an ask in the existing Queue and conversation strip.
+Use labelled native inputs, 44 px segmented buttons for compact integer ratings,
+and a range with a numeric input for wide ratings. Optional values stay unset
+until chosen, and optional ratings can be cleared. Resolved values are plain
+definition rows; the existing Answer action commits the form.

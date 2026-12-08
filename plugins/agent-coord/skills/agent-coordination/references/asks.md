@@ -87,3 +87,20 @@ agent-coord ask --kind request --non-blocking \
   without saying in the conversation what you still need.
 - Do not ask for routine judgment calls, confirmation of work you are
   authorized to do, or questions you can answer from the code.
+
+## Structured answers
+
+Use `--fields-json` on `agent-coord ask`, or `fields` on MCP `ask_human`, for
+an array of field definitions or a complete Stoic `data_schema` object containing
+`fields`. Define at most 64 unique string `id` values (`key` is accepted), with
+`label` or `name` and type `text`, `textarea`, `number`, `rating`, `boolean`
+(`bool` accepted), `select`, `time` or `date`. Optional metadata: `required`,
+`min`, `max`, `step`, `unit`, typed `default`, `help_text` (`description` alias),
+and select `options` as strings or `{value, label}` objects. Null metadata is
+valid. Small integer ratings use touch buttons; wider ratings use a slider and
+number input. Optional untouched fields remain unset.
+
+The ask record and waited result contain `fields` and exact typed `values`.
+Resolution messages contain a readable answer and a `Values: <JSON object>`
+line. Parse that object for exact values, preserving zero and false. Continue to
+use ordinary free-text or `--option` asks when a form adds no value.
