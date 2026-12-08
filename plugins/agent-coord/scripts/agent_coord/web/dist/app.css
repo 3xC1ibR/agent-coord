@@ -6812,6 +6812,7 @@ main:has(> .conversation:not([hidden])) > .projects-bar {
 }
 html.native-titlebar body > main > .workspace-bar,
 html.native-titlebar main:has(> .conversation:not([hidden])) > .workspace-bar {
+  height: var(--native-titlebar-height);
   min-height: var(--native-titlebar-height);
   padding-top: calc(var(--native-titlebar-height) - var(--native-titlebar-tab-height));
 }

@@ -62,7 +62,7 @@ main:has(> .conversation:not([hidden])) > .projects-bar { display: none; }
 /* Workspace windows in the Mac app draw this header in the title bar. */
 html.native-titlebar body > main > .workspace-bar,
 html.native-titlebar main:has(> .conversation:not([hidden])) > .workspace-bar {
-  min-height: var(--native-titlebar-height); padding-top: calc(var(--native-titlebar-height) - var(--native-titlebar-tab-height));
+  height: var(--native-titlebar-height); min-height: var(--native-titlebar-height); padding-top: calc(var(--native-titlebar-height) - var(--native-titlebar-tab-height));
 }
 html.native-titlebar-controls .sidebar { padding-top: var(--native-titlebar-height); }
 html.native-titlebar-inset body > main > .workspace-bar,
