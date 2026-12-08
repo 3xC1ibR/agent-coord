@@ -328,3 +328,6 @@
     scroll-behavior: auto !important;
   }
 }
+
+:root { --ask-field-height: 88px; }
+:root { --ask-number-width: 88px; }

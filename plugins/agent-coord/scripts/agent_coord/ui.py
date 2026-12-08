@@ -1081,6 +1081,12 @@ def _handler(
                     raise CoordinationError("Ask status must be open, resolved, withdrawn, or all.")
                 since = timestamp(query.get("since", [None])[-1] or None, "Since")
                 self._json(HTTPStatus.OK, {"data": store.asks.overview(status=status, since=since)})
+            elif route.startswith("asks/") and len(route.split("/")) == 2:
+                try:
+                    ask_id = int(route.split("/")[1])
+                except ValueError as error:
+                    raise CoordinationError("Ask ID must be a positive integer.") from error
+                self._json(HTTPStatus.OK, store.asks.show(ask_id))
             elif route.startswith("projects/") and len(route.split("/")) == 2:
                 self._json(HTTPStatus.OK, browser_sessions.store.threads.organization.get_project(unquote(route[9:])))
             elif route == "views":
@@ -1735,10 +1741,10 @@ def _handler(
                             raise CoordinationError("Snooze an ask with until: a future time, or null to show it again.")
                         result = store.asks.snooze(ask_id, body["until"])
                     elif "resolution" in body:
-                        if set(body) - {"resolution", "option", "answer", "note"}:
+                        if set(body) - {"resolution", "option", "answer", "note", "values"}:
                             raise CoordinationError("Resolve an ask with resolution and, where they apply, option, answer and note.")
                         result = store.asks.resolve(ask_id, body["resolution"], option=body.get("option"),
-                                                    answer=body.get("answer"), note=body.get("note"))
+                                                    answer=body.get("answer"), note=body.get("note"), values=body.get("values"))
                     else:
                         # Clients written before kinds answer a decision with one of these bodies.
                         if set(body) not in ({"answer"}, {"option"}):

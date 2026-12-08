@@ -51,6 +51,8 @@ DEFAULT_POLL_SECONDS = 2.0
 THREAD_PREFIX = "ask:"
 
 _ADDED_COLUMNS = (
+    ("fields_json", "TEXT"),
+    ("values_json", "TEXT"),
     ("kind", "TEXT NOT NULL DEFAULT 'decision'"),
     ("unblocks", "TEXT"),
     ("effort_minutes", "INTEGER"),
@@ -222,6 +224,8 @@ def _record(row) -> dict[str, Any]:
         "kind": row["kind"],
         "question": row["question"],
         "options": json.loads(row["options_json"]),
+        "fields": json.loads(row["fields_json"]) if "fields_json" in row.keys() and row["fields_json"] is not None else None,
+        "values": json.loads(row["values_json"]) if "values_json" in row.keys() and row["values_json"] is not None else None,
         "blocking": bool(row["blocking"]),
         "context": row["context"],
         "unblocks": row["unblocks"],
@@ -502,7 +506,7 @@ class AskStore:
     def create(self, session_id: str, question: Any, *, options: Any = None, blocking: Any,
                context: Any = None, supersedes: Any = None, kind: Any = None, unblocks: Any = None,
                effort_minutes: Any = None, link: Any = None, due_at: Any = None, project: Any = None,
-               request_id: Any = None) -> dict[str, Any]:
+               request_id: Any = None, fields: Any = None) -> dict[str, Any]:
         """File an ask. A repeated request_id, or the title of an open ask, returns that ask."""
         if not isinstance(session_id, str) or not session_id.strip():
             raise CoordinationError("No caller session. Pass session_id from your hook context.")
@@ -510,6 +514,9 @@ class AskStore:
             raise CoordinationError("Choose blocking or non-blocking explicitly.")
         kind = _kind(kind)
         text = _text(question, "Question", MAX_QUESTION, required=True)
+        from .ask_fields import normalize_fields
+        fields = normalize_fields(fields)
+        fields_json = json.dumps(fields, allow_nan=False) if fields is not None else None
         choices = _options(options)
         if choices and kind != "decision":
             raise CoordinationError(f"Options apply to decisions; a {kind} is resolved with "
@@ -558,15 +565,15 @@ class AskStore:
                 db.execute("UPDATE asks SET status = 'withdrawn', withdrawn_at = ?, updated_at = ? WHERE id = ?",
                            (now, now, supersedes))
             cursor = db.execute("""INSERT INTO asks (session_id, kind, question, options_json, blocking, context,
-                unblocks, effort_minutes, link, due_at, project, request_id, status, supersedes, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
+                unblocks, effort_minutes, link, due_at, project, request_id, status, supersedes, created_at, updated_at, fields_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)""",
                 (session_id, kind, text, json.dumps(choices), int(blocking), why, gain, effort, target, due,
-                 label, key, supersedes, now, now))
+                 label, key, supersedes, now, now, fields_json))
             row = db.execute("SELECT * FROM asks WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return _record(row)
 
     def resolve(self, ask_id: Any, resolution: Any, *, option: Any = None, answer: Any = None,
-                note: Any = None) -> dict[str, Any]:
+                note: Any = None, values: Any = None) -> dict[str, Any]:
         """Record the user's resolution and deliver it as an ordinary inbox message."""
         current = self.get(ask_id)
         if current["status"] != "open":
@@ -576,8 +583,14 @@ class AskStore:
             raise CoordinationError(f"Ask {ask_id} is {'an' if current['kind'][0] == 'a' else 'a'} {current['kind']}; "
                                     "resolve it with " + ", ".join(allowed[:-1]) + f" or {allowed[-1]}.")
         remark = _text(note, "Note", MAX_NOTE, required=False)
+        from .ask_fields import validate_values, values_summary
+        typed = None
+        if values is not None or (current["fields"] is not None and resolution == ANSWERED):
+            typed = validate_values(current["fields"], values if values is not None else {}, require=resolution != DISMISSED)
         text = None
         if resolution == ANSWERED:
+            if typed is not None and (answer is None or isinstance(answer, str) and not answer.strip()) and option is None:
+                answer = values_summary(current["fields"], typed)[:MAX_ANSWER]
             if (answer is None) == (option is None):
                 raise CoordinationError("Provide exactly one of answer (free text) or option.")
             if option is not None:
@@ -588,9 +601,15 @@ class AskStore:
                 text = _text(answer, "Answer", MAX_ANSWER, required=True)
             body = answer_body(current, text, remark)
         else:
-            if answer is not None or option is not None:
+            if option is not None or answer is not None and typed is None:
                 raise CoordinationError("An answer or option applies to an answered decision; use note for other resolutions.")
             body = resolution_body(current, resolution, remark)
+            if typed is not None:
+                text = _text(answer, "Answer", MAX_ANSWER, required=False) or values_summary(current["fields"], typed)[:MAX_ANSWER]
+                body += "\nAnswer: " + text
+        values_json = json.dumps(typed, ensure_ascii=False, allow_nan=False) if typed is not None else None
+        if values_json is not None:
+            body += "\n\nValues: " + values_json
         now = self.store.clock()
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -603,9 +622,9 @@ class AskStore:
                 body=body, classification="action_required",
                 thread_id=f"{THREAD_PREFIX}{ask_id}", reply_required=False, now=now)
             db.execute("""UPDATE asks SET status = 'resolved', resolution = ?, answer = ?, note = ?,
-                answer_message_id = ?, resolved_at = ?, answered_at = ?, snoozed_until = NULL, updated_at = ?
+                answer_message_id = ?, resolved_at = ?, answered_at = ?, snoozed_until = NULL, updated_at = ?, values_json = ?
                 WHERE id = ?""", (resolution, text, remark, message["id"], now,
-                                  now if resolution == ANSWERED else None, now, ask_id))
+                                  now if resolution == ANSWERED else None, now, values_json, ask_id))
             saved = db.execute("SELECT * FROM asks WHERE id = ?", (ask_id,)).fetchone()
         return _record(saved)
 

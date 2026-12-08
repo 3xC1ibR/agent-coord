@@ -12110,6 +12110,153 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     input.focus?.({ preventScroll: true });
     input.setSelectionRange?.(input.value.length, input.value.length);
   }
+  function structuredAskForm(document2, fields, values = {}, { disabled = false, prefix = "ask" } = {}) {
+    const node2 = (tag, text, className) => {
+      const item = document2.createElement(tag);
+      if (text != null) item.textContent = text;
+      if (className) item.className = className;
+      return item;
+    };
+    const element = node2("div", null, "ask-fields"), controls = [], checks = [];
+    for (const [index, field] of fields.entries()) {
+      const key = field.id, kind = field.type === "bool" ? "boolean" : field.type;
+      if (!Object.hasOwn(values, key)) Object.defineProperty(values, key, { value: field.default ?? null, writable: true, enumerable: true, configurable: true });
+      const section = node2("div", null, "ask-field"), label = node2("label", (field.label || field.name || key) + (field.required ? " *" : ""));
+      const id = `${prefix}-field-${index}`, error = node2("p", null, "ask-field-error");
+      error.id = id + "-error";
+      error.hidden = true;
+      error.setAttribute("role", "alert");
+      section.dataset.fieldId = key;
+      const line = node2("div", null, "ask-field-control");
+      section.append(label, line);
+      const interactive = [], refreshers = [];
+      const change = (value) => {
+        values[key] = value;
+        error.hidden = true;
+        for (const refresh of refreshers) refresh();
+      };
+      const register = (input) => {
+        input.disabled = disabled;
+        controls.push(input);
+        interactive.push(input);
+        input.setAttribute("aria-describedby", (field.help_text ? id + "-help " : "") + id + "-error");
+        return input;
+      };
+      const button = (text, handler) => {
+        const control = register(node2("button", text));
+        control.type = "button";
+        control.onclick = handler;
+        return control;
+      };
+      const numeric = kind === "number" || kind === "rating";
+      const min = field.min ?? void 0, max = field.max ?? void 0;
+      const ranged = kind === "rating" && Number.isFinite(min) && Number.isFinite(max) && max >= min;
+      const compact = ranged && Number.isInteger(min) && Number.isInteger(max) && max >= min && max - min <= 12 && (field.step == null || field.step === 1);
+      if (compact || kind === "boolean") {
+        const group = node2("div", null, "ask-field-choices");
+        group.id = id;
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", label.textContent);
+        const options = kind === "boolean" ? [[true, "Yes"], [false, "No"]] : Array.from({ length: max - min + 1 }, (_, offset) => [min + offset, String(min + offset)]);
+        for (const [value, text] of options) {
+          const choice = button(text, () => change(values[key] === value && !field.required ? null : value));
+          choice.setAttribute("aria-label", (field.label || field.name || key) + ": " + text);
+          refreshers.push(() => choice.setAttribute("aria-pressed", String(values[key] === value)));
+          group.append(choice);
+        }
+        line.append(group);
+      } else {
+        let input;
+        if (kind === "select") {
+          input = register(node2("select"));
+          const blank = node2("option", "Choose…");
+          blank.value = "";
+          input.append(blank);
+          (field.options || []).forEach((raw, position) => {
+            const option = typeof raw === "string" ? { value: raw, label: raw } : raw;
+            const item = node2("option", option.label);
+            item.value = String(position);
+            input.append(item);
+          });
+          const optionValues = (field.options || []).map((option) => typeof option === "string" ? option : option.value);
+          input.value = values[key] == null ? "" : String(optionValues.findIndex((value) => value === values[key]));
+          input.onchange = () => change(input.value === "" ? null : optionValues[Number(input.value)]);
+        } else {
+          input = register(node2(kind === "textarea" ? "textarea" : "input"));
+          if (kind !== "textarea") input.type = numeric ? "number" : kind;
+          if (numeric) {
+            if (min != null) input.min = String(min);
+            if (max != null) input.max = String(max);
+            input.step = String(field.step ?? "any");
+            input.placeholder = "Not set";
+            input.inputMode = "decimal";
+          }
+          input.value = values[key] == null ? "" : String(values[key]);
+          input.oninput = () => change(input.value === "" ? null : numeric ? Number(input.value) : input.value);
+        }
+        input.id = id;
+        label.htmlFor = id;
+        input.required = Boolean(field.required);
+        input.setAttribute("aria-label", field.label || field.name || key);
+        if (ranged) {
+          const slider = register(node2("input"));
+          slider.type = "range";
+          slider.min = String(min);
+          slider.max = String(max);
+          slider.step = String(field.step ?? 1);
+          slider.setAttribute("aria-label", label.textContent + " slider");
+          slider.oninput = () => change(Number(slider.value));
+          refreshers.push(() => {
+            slider.value = String(values[key] ?? min);
+            slider.setAttribute("aria-valuetext", values[key] == null ? "Not set" : String(values[key]) + (field.unit || ""));
+            input.value = values[key] == null ? "" : String(values[key]);
+          });
+          line.append(slider);
+        }
+        line.append(input);
+      }
+      if (field.unit) line.append(node2("span", field.unit, "ask-field-unit"));
+      if (ranged && !compact && !field.required) line.append(button("Clear", () => change(null)));
+      if (field.help_text) {
+        const help = node2("p", field.help_text, "ask-field-help");
+        help.id = id + "-help";
+        section.append(help);
+      }
+      section.append(error);
+      element.append(section);
+      for (const refresh of refreshers) refresh();
+      checks.push(() => {
+        const value = values[key];
+        let message = field.required && (value == null || typeof value === "string" && !value.trim()) ? "Please fill in this field." : "";
+        if (!message && numeric && value != null && (!Number.isFinite(value) || min != null && value < min || max != null && value > max)) {
+          message = "Enter a number" + (min != null ? " from " + min : "") + (max != null ? " to " + max : "") + ".";
+        }
+        error.textContent = message;
+        error.hidden = !message;
+        for (const input of interactive) input.setAttribute("aria-invalid", String(Boolean(message)));
+        return message ? interactive[0] : null;
+      });
+    }
+    return { element, controls, values, validate() {
+      const failed = checks.map((check) => check()).filter(Boolean);
+      failed[0]?.focus();
+      return !failed.length;
+    } };
+  }
+  function structuredAskValues(document2, fields, values) {
+    const list = document2.createElement("dl");
+    list.className = "ask-values";
+    for (const field of fields || []) {
+      const value = values?.[field.id];
+      if (value == null) continue;
+      const label = document2.createElement("dt"), text = document2.createElement("dd");
+      label.textContent = field.label || field.name || field.id;
+      const option = (field.options || []).find((option2) => typeof option2 === "string" ? option2 === value : option2.value === value);
+      text.textContent = typeof value === "boolean" ? value ? "Yes" : "No" : String(option?.label ?? value) + (field.unit === "%" ? "%" : field.unit ? " " + field.unit : "");
+      list.append(label, text);
+    }
+    return list;
+  }
   class AskRows {
     node(tag, text, className) {
       const element = this.document.createElement(tag);
@@ -12216,6 +12363,11 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const resolutions = ask.resolutions || ["answered", "dismissed"];
       const decision = kind === "decision";
       const form = this.node("form", "", "ask-resolve");
+      const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, { prefix: "ask-" + ask.id }) : null;
+      if (structured) {
+        form.noValidate = true;
+        form.append(structured.element);
+      }
       const input = this.node("input", "", "ask-note");
       input.type = "text";
       input.maxLength = 4e3;
@@ -12234,7 +12386,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const error = this.node("p", "", "ask-row-error");
       error.setAttribute("role", "alert");
       error.hidden = true;
-      const controls = [input, send];
+      const controls = [input, send, ...structured?.controls || []];
       const record = { element, controls, error, input };
       record.fold = (folded) => {
         if (!disclosure) return;
@@ -12248,8 +12400,17 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         hint.hidden = !text();
       };
       input.oninput = record.sync;
-      const resolveWith = (resolution) => () => this.resolve(ask, { resolution, ...note() }, record);
+      const fieldValues = () => structured ? { values: { ...structured.values } } : {};
+      const resolveWith = (resolution) => () => {
+        if (resolution !== "dismissed" && structured && !structured.validate()) return;
+        return this.resolve(ask, { resolution, ...note(), ...resolution === "dismissed" ? {} : fieldValues() }, record);
+      };
       const submitAnswer = () => {
+        if (structured) {
+          if (!structured.validate()) return;
+          const resolution = decision ? "answered" : resolutions.find((r) => r !== "dismissed");
+          return this.resolve(ask, { resolution, ...fieldValues(), ...text() ? decision ? { answer: text() } : note() : {} }, record);
+        }
         if (!text()) {
           input.focus?.();
           return;
@@ -12282,7 +12443,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         for (const option of ask.options || []) {
           const choice = this.button(option, () => this.resolve(
             ask,
-            legacy ? { option } : { resolution: "answered", option, ...note() },
+            legacy ? { option } : { resolution: "answered", option, ...note(), ...fieldValues() },
             record
           ), "ask-option");
           controls.push(choice);
@@ -12300,6 +12461,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           controls.push(other);
           entry.append(other);
         }
+      }
+      if (structured) {
+        input.placeholder = "Optional note…";
+        input.setAttribute("aria-label", "Optional note");
       }
       form.append(reply, hint);
       const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
@@ -12381,7 +12546,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       if (thread) meta.append(this.threadControl(ask));
       if (thread && ask.project_label) meta.append(this.node("span", ask.project_label, "ask-project"));
       element.append(head, meta, ...heading.detail);
-      for (const [label, text] of [["Answer", ask.answer], ["Note", ask.note]]) {
+      if (ask.values != null) element.append(structuredAskValues(this.document, ask.fields, ask.values));
+      for (const [label, text] of [["Answer", ask.values != null ? null : ask.answer], ["Note", ask.note]]) {
         if (!text) continue;
         const outcome = this.node("p", "", "ask-unblocks");
         outcome.append(this.node("span", label, "ask-label"), this.node("span", text));
@@ -12946,7 +13112,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           formatMoment(ask.resolved_at, now)
         ].filter(Boolean).join(" · "), "thread-asks-history-outcome");
         item.append(title, outcome);
-        for (const [label, text] of [["Answer", ask.answer], ["Note", ask.note]]) {
+        if (ask.values != null) item.append(structuredAskValues(this.document, ask.fields, ask.values));
+        for (const [label, text] of [["Answer", ask.values != null ? null : ask.answer], ["Note", ask.note]]) {
           if (!text) continue;
           const line = this.node("p", "", "thread-asks-history-text");
           line.append(this.node("span", label, "ask-label"), this.node("span", text));
@@ -13094,7 +13261,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.refresh();
     }
   }
-  const exported = { AsksUI: AsksUI2, AsksView, ThreadAsksView, AsksCopy: copy, addToDraft, formatAge, formatEffort, snoozeUntil, openGroups, linkTarget, splitQuestion, isLong };
+  const exported = { structuredAskForm, structuredAskValues, AsksUI: AsksUI2, AsksView, ThreadAsksView, AsksCopy: copy, addToDraft, formatAge, formatEffort, snoozeUntil, openGroups, linkTarget, splitQuestion, isLong };
   if (typeof module !== "undefined") module.exports = exported;
   globalThis.AsksUI = AsksUI2;
 })();

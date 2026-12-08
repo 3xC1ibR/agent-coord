@@ -274,3 +274,29 @@ written to the Activity ledger, as before. The runtime schema version is
 unchanged: the migration only adds columns and renames one status value, the
 earlier code reads the migrated table, and a higher schema version would forbid
 rolling the backend back.
+
+## Structured forms
+
+`agent-coord ask --blocking --fields-json '{"fields":[{"id":"energy","name":"Energy","type":"rating","min":1,"max":10},{"id":"notes","type":"textarea"}]}' 'Daily check-in'`
+
+`--fields-json` accepts either a field array or a Stoic `data_schema` object
+containing `fields`. MCP `ask_human` accepts the same array or object as `fields`.
+There are at most 64 fields with unique string `id` values (`key` is an alias).
+The normalized record populates both `label` and `name`. Types are `text`,
+`textarea`, `number`, `rating`, `boolean` (`bool` accepted), `select`, `time` and
+`date`. Optional properties are `required` (false by default), `min`, `max`,
+`step`, `unit`, typed `default`, `help_text` (`description` accepted), and select
+`options` (strings or `{value, label}` objects). Null metadata is accepted.
+Defaults are suggestions shown by the form; an API caller can leave optional
+fields omitted or null without applying a default.
+
+Resolve through `POST /api/browser/asks/<id>` with
+`{"resolution":"answered","values":{"energy":8,"notes":"Shipped"}}` and optional
+`answer`, `note` or decision `option`. `GET /api/browser/asks/<id>` returns the
+record. Required fields, numeric bounds, select membership and typed values are
+validated before the resolution and message commit atomically. Dismissal does
+not require completing the form. Legacy text and option asks keep their existing
+contract. Records return nullable `fields` and `values`; waits return these too.
+When values are submitted without an answer, Ribbon Field supplies a readable
+summary. The wake message includes `Values: <JSON object>` after the summary;
+MCP waited resolutions also return the exact typed `values` object.

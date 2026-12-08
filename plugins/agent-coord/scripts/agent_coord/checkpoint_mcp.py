@@ -220,6 +220,9 @@ ASK_TOOL = {
                                     "requested; a request as granted or declined. Any kind may be dismissed."},
             "options": {"type": "array", "maxItems": 8, "description": "Decision only: optional answer choices; free text is always allowed.",
                         "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+            "fields": {"description": "Structured form: up to 64 unique id/key fields. Accepts an array or a Stoic data_schema object containing fields. Types: text, textarea, number, rating, bool/boolean, select, time, date. label/name, required, min/max/step, unit, typed default, options, help_text/description are optional. Resolution includes typed values and a readable answer.",
+                       "anyOf": [{"type": "array", "maxItems": 64, "items": {"type": "object"}},
+                                 {"type": "object", "required": ["fields"], "properties": {"fields": {"type": "array", "maxItems": 64, "items": {"type": "object"}}}}]},
             "blocking": {"type": "boolean", "description": "True only when no useful progress is possible without the resolution."},
             "context": {"type": "string", "maxLength": 4000, "description": "Why you ask and, for non-blocking asks, the default you will use."},
             "unblocks": {"type": "string", "maxLength": 1000,
@@ -324,7 +327,7 @@ def schedule_prompt(arguments, *, store=None):
 
 def ask_human(arguments, *, store=None):
     if not isinstance(arguments, dict) or set(arguments) - ASK_TOOL["inputSchema"]["properties"].keys():
-        raise CoordinationError("Use the ask_human input fields: question, blocking, kind, options, context, unblocks, "
+        raise CoordinationError("Use the ask_human input fields: question, blocking, kind, options, fields, context, unblocks, "
                                 "effort_minutes, link, due_at, project, request_id, supersedes, wait_seconds.")
     session_id = bind_caller(arguments.get("session_id"))
     if not isinstance(session_id, str) or not session_id.strip():
@@ -340,7 +343,7 @@ def ask_human(arguments, *, store=None):
                       supersedes=arguments.get("supersedes"), kind=arguments.get("kind"),
                       unblocks=arguments.get("unblocks"), effort_minutes=arguments.get("effort_minutes"),
                       link=arguments.get("link"), due_at=arguments.get("due_at"), project=arguments.get("project"),
-                      request_id=arguments.get("request_id"))
+                      request_id=arguments.get("request_id"), fields=arguments.get("fields"))
     existing = ask.get("existing", False)
     if wait is not None and ask["status"] == "open":
         ask = asks.wait(ask["id"], session_id, timeout_seconds=float(wait))
@@ -349,6 +352,8 @@ def ask_human(arguments, *, store=None):
         result["existing"] = True
     if ask["status"] == "resolved":
         result["resolution"] = ask["resolution"]
+        if ask.get("values") is not None:
+            result["values"] = ask["values"]
         if ask["answer"] is not None:
             result["answer"] = ask["answer"]
         if ask["note"]:

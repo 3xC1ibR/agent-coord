@@ -102,3 +102,23 @@ body.mobile-chat .thread-asks:focus-within { max-height: var(--thread-asks-heigh
 .thread-asks-history .thread-asks-history-item p, .thread-asks-history > .thread-asks-history-outcome { margin: 0; }
 .thread-asks-history > .thread-asks-history-outcome { margin-top: var(--space-3); }
 .thread-asks-history-outcome { color: var(--muted); }
+/* Structured responses use the existing ask row, without an additional card. */
+.ask-fields { display: grid; gap: var(--space-4); margin-bottom: var(--space-4); }
+.ask-field { min-width: 0; }
+.ask-field > label { display: block; margin-bottom: var(--space-2); color: var(--ink); font-size: var(--text-base); font-weight: 600; }
+.ask-field-control { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.ask-field-control input:not([type="range"]), .ask-field-control textarea, .ask-field-control select { flex: 1; min-width: 0; width: 100%; min-height: var(--hit-target); font: inherit; }
+.ask-field-control textarea { min-height: var(--ask-field-height); resize: vertical; }
+.ask-field-control input[type="range"] { flex: 1 1 var(--panel-md); min-width: 0; min-height: var(--hit-target); accent-color: var(--accent); }
+.ask-field-choices { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.asks-view .ask-field-choices button { min-width: var(--hit-target); min-height: var(--hit-target); padding-inline: var(--space-2); }
+.asks-view .ask-row .ask-field-choices button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.ask-field-help, .ask-field-error { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--muted); }
+.ask-field-error { color: var(--danger); }
+.ask-field-unit { color: var(--muted); }
+.ask-values { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-2) var(--space-3); font-size: inherit; }
+.ask-values dt { color: var(--muted); }
+.ask-values dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-field-control:has(input[type="range"]) input[type="number"] { flex: 0 0 var(--ask-number-width); width: var(--ask-number-width); }
+
+@media (max-width: 640px) { .ask-field-choices:has(button:nth-child(6)) { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; } }
