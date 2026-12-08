@@ -351,7 +351,7 @@ const WorkingSet = (() => {
   // runs and otherwise in Quiet, unless it fails, stalls or needs the user.
   const DAY = 86400, IDLE_CAP = 50;
   // Pinned leads the inbox and is shown only when it holds threads; Attention keeps meaning "needs you now".
-  const SECTIONS = [["pinned", "Pinned"], ["attention", "Attention"], ["working", "Working"], ["quiet", "Quiet"], ["idle", "Idle"]];
+  const SECTIONS = [["pinned", "Pinned"], ["attention", "Attention"], ["working", "Working"], ["idle", "Idle"], ["quiet", "Quiet"]];
   const REQUEST_LABELS = {approval: "Approval needed", question: "Question", reminder: "Reminder", failed: "Failed", "needs-you": "Needs you"};
   const PROVIDERS = {codex: "OpenAI · Codex", claude: "Anthropic · Claude Code", muse: "Meta · Muse Code", kimi: "Moonshot · Kimi Code", antigravity: "Google · Antigravity"};
   // Until the payload carries the user's last message, the latest turn start stands in for it.
@@ -653,10 +653,8 @@ const WorkingSet = (() => {
         const title = options.placement === "later" ? "Later" : "Closed";
         parts.push(section(data, "parked", title, [...data.sections.idle, ...data.sections.empty], options.placement === "later" ? "Nothing set aside." : "No closed threads."));
       } else {
-        const empty = {attention: "Nothing needs you right now.", working: "No agents are working.", idle: "No idle threads."};
-        // Quiet is only shown when it holds threads; most inboxes never use it.
         for (const [name, title] of SECTIONS)
-          if (!["quiet", "pinned"].includes(name) || data.sections[name].length) parts.push(section(data, name, title, data.sections[name], empty[name]));
+          if (data.sections[name].length) parts.push(section(data, name, title, data.sections[name]));
         const blank = data.sections.empty;
         if (blank.length) {
           if (shown.has("empty")) parts.push(section(data, "empty", "Empty", blank, ""));
@@ -666,6 +664,7 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
+      if (!parts.length) parts.push(el("p", "tl-empty", "No threads in this view."));
       // WebKit resets a scrolled ancestor to the top when this content is replaced
       // by new nodes, so background updates would undo the reader's scrolling.
       const scrolled = [];

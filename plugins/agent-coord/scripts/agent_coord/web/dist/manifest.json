@@ -69,7 +69,7 @@
     "activity.js": "8868cd2c4ceb3b59c2b176def0512fe01c66f5c71a79bf5ada752b1f4beed114",
     "agent-messages.js": "efb435608fbbcdd41e3cc3c9957a59dc1ae2004cf41b82657a5ece6688af1b20",
     "agent-tree.js": "9abd1d051a283acf9f32083166fe29c1f1efa175ff17b09921374733a12fd010",
-    "app.js": "558cb9963bc8a68fd9b14dd59b0542e4240e0f43a2ef148febb37f19a3b1d44b",
+    "app.js": "9dab51f089f5f8e949460a2c6d8f6cae4147b0007ac6d1dc07dd493e1da2bc3d",
     "asks.js": "a8e75bfa91ea4b7a37cd7981a0c5b240a15a4d23c6d1dbf21e51cf8be144ead1",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "4e7156c67f6ba172f0c46a9e02c514acb31963b3e635cfc20a754049836d17a4",
@@ -79,7 +79,7 @@
     "dispatch.js": "72d84a74b6cbf5d4615dd765bc00c48486f01851f56153d6332953357492eda2",
     "dispatcher-workspace.js": "92fff6246f518d5e15f5f68dbc142e82fce34cd89ef09cefdf026fe96ca158fa",
     "filter-menu.js": "64975ca4564f74c5716d2885fe80783fc1be039455feada31f24de3a156234b6",
-    "folders.js": "376c1d254d76e7e45e255c177d6ecd00093b16e81b9c425bcd91776118a5f227",
+    "folders.js": "a9f32e1609accf162e58622e3fc313f586063e41947d844027633001eb15ffad",
     "html-preview.js": "a2e246bc3772471f8f05c0a9c057958173f54d9e976a226041069cc0ac039769",
     "image-attachments.js": "cac657efa36216a1d982dd5777a85937d27c6562328ce88e897271f21936a317",
     "jev.js": "28a5354e6f1b8dd3e140d67dd48f01e73c272d63674c608645f850b94de6069b",
@@ -115,7 +115,7 @@
     "transient-notice.js": "4c31b2b03b48ae694957bada7944f5be9c15002da04783a59891993adfa82ee7",
     "view-drops.js": "8131b024b69ada3e376a4777a68914b94136d95b8da34f378190f2f1924b1866",
     "views.js": "7ffaecd63d03ce98eeb25b4b036bcbe0d4dad93a758e4849f8016124f96d35aa",
-    "working-set.js": "bc77f0e774d066025c61d23dbe11ad043161f1b1740723d912022bd4e3b07dc0"
+    "working-set.js": "1f7e3cf62395ac258c507ee754fc4a8eb3779aaef83ebc8879ff128147407602"
   },
   "js_order": [
     "provider-usage.js",
@@ -176,8 +176,8 @@
       "sha256": "0896a4d220e0859bfcb5a62850ea9fc9d6520896765237d2d07baed6dff0ca65"
     },
     "dist/app.js": {
-      "bytes": 1082403,
-      "sha256": "902b53ecf616d63e985bfb9569d01c84e4ebfc54181ec5d84fdcd3548c3fe761"
+      "bytes": 1084149,
+      "sha256": "872d6f4e369ec54651b3a10631ff1109c9116b7d2caf3e7a02ce46b280912fac"
     }
   },
   "version": 1

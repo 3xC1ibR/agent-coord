@@ -27,9 +27,13 @@ class WorkingFolders {
     this.onChange = onChange;
     this.key = "agent-coord.folder." + key + ":" + scope;
     this.recentKey = "agent-coord.folders.recent:" + scope;
-    this.selected = null; this.projects = [];
+    this.selected = null; this.projects = []; this.hasSavedState = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
+      // Older clients wrote an empty snapshot during bootstrap as well as close.
+      // Only a marked empty snapshot records an authoritative close.
+      this.hasSavedState = (Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true))
+        || typeof saved?.cwd === "string" && !!saved.cwd;
       const projects = Array.isArray(saved?.projects) ? saved.projects : saved?.cwd ? [saved] : [];
       this.projects = projects.filter(item => typeof item?.cwd === "string" && item.cwd);
       this.selected = this.projects.find(item => item.cwd === saved?.active) || this.projects[0] || null;
@@ -57,13 +61,17 @@ class WorkingFolders {
     return folder;
   }
   save() {
-    try { this.storage?.setItem(this.key, JSON.stringify({projects: this.projects, active: this.selected?.cwd || ""})); }
+    this.hasSavedState = true;
+    try { this.storage?.setItem(this.key, JSON.stringify({projects: this.projects, active: this.selected?.cwd || "", closed: !this.projects.length})); }
     catch { /* Tabs still work without storage. */ }
     try { this.onChange?.(this.snapshot()); } catch { /* Server sync must not block local project tabs. */ }
   }
   snapshot() { return {projects: this.projects.map(item => item.cwd), active: this.selected?.cwd || ""}; }
   activate(cwd) {
-    this.selected = this.projects.find(item => item.cwd === cwd) || null;
+    // History snapshots from before project hydration can name an empty cwd.
+    // Only closing/resetting projects may leave a workspace without a selection.
+    this.selected = this.projects.find(item => item.cwd === cwd)
+      || this.projects.find(item => item.cwd === this.selected?.cwd) || this.projects[0] || null;
     this.save();
   }
   reset() { this.projects = []; this.selected = null; this.save(); }
@@ -74,15 +82,31 @@ class WorkingFolders {
     this.save();
   }
   async restore(fallback) {
-    const active = this.selected?.cwd || fallback;
+    const active = this.selected?.cwd || (!this.hasSavedState ? fallback : "");
     const paths = [...new Set([...this.projects.map(item => item.cwd), active].filter(Boolean))];
     this.projects = []; this.selected = null;
+    // An absent workspace is different from a deliberately closed set of tabs.
+    // Keep first-use recovery available until inventory or a user action supplies it.
+    if (!paths.length) return;
     let failure;
     for (const path of paths) {
       try { await this.open(path); } catch (error) { failure = error; }
     }
     this.activate(this.projects.some(item => item.cwd === active) ? active : this.projects[0]?.cwd);
     if (failure) throw failure;
+  }
+  recoverFromThreads(threads) {
+    if (this.hasSavedState || this.projects.length) return false;
+    const paths = [...new Set(threads.filter(thread => thread.attention !== "archived")
+      .flatMap(thread => [thread.project_cwd || thread.cwd, ...(thread.workspace_cwds || [])])
+      .filter(path => typeof path === "string" && path.startsWith("/")))];
+    if (!paths.length) return false;
+    // Saved conversations remain readable even after their directory moves.
+    // Launching new work still validates the selected directory on the server.
+    this.projects = paths.map(cwd => ({cwd}));
+    this.selected = this.projects[0];
+    this.save();
+    return true;
   }
   async replace(paths, active = "") {
     const previous = this.selected?.cwd || "";

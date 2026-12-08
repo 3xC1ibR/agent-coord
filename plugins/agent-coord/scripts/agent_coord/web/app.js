@@ -289,6 +289,19 @@ async function loadThreadList(view, request, {background = false, priority = "au
   state.inventoryOpen = open; state.inventoryClosed = closed;
   state.sessions = (closed || open).data.map(overlayPendingAttention);
   state.viewThreads = open.data.map(overlayPendingAttention);
+  // Standalone apps have their own storage, and the live desktop tab inventory
+  // can be empty after the interface disconnects. Recover first use from the
+  // same open inventory we are about to display, before drawing project chrome.
+  const selectedThread = state.selected && (state.detail?.work_thread?.thread_id === state.selected
+    ? state.detail.work_thread : state.viewThreads.find(thread => thread.thread_id === state.selected));
+  const recoveryThreads = selectedThread ? [selectedThread, ...state.viewThreads] : state.viewThreads;
+  if ((!state.selected || selectedThread) && !globalThis.agentCoordDesktop && state.folders?.recoverFromThreads?.(recoveryThreads)) {
+    state.projectCwd = state.folders.selected.cwd;
+    state.threadTabs?.setProject(state.projectCwd);
+    if (selectedThread) state.threadTabs?.open?.(selectedThread);
+    await savedViews?.setProject(state.projectCwd);
+    if (request !== listRequest || view !== $("view").value) return;
+  }
   state.inventoryRevision = (state.inventoryRevision || 0) + 1;
   state.agentTreeController?.inventory(state.viewThreads, closed?.data);
   state.threadTabs?.update([...(state.conversationWindow ? state.sessions : state.viewThreads), ...(closed?.data || [])]);
@@ -399,7 +412,7 @@ async function switchProject({restoreConversation = true, preserveRollUp = false
     if (state.projectCwd === cwd && renderOverview) renderList();
   });
   let opening;
-  if (restoreConversation) {
+  if (restoreConversation && cwd) {
     const destination = destinations.get(cwd);
     if (destination?.tiled) {
       const revision = state.navigationRevision;
@@ -422,6 +435,7 @@ async function switchProject({restoreConversation = true, preserveRollUp = false
 }
 async function restoreProjectTab(id = state.threadTabs?.destination(), {refreshInventory = true} = {}) {
   const cwd = state.projectCwd;
+  if (!cwd) return;
   if (id === "project-scratchpad") { openProjectScratchpad(); return; }
   if (!id || !state.threadTabs?.items.some(item => item.thread_id === id)
       || id === "new-session" && !state.newSessionDraft) return;
@@ -1219,7 +1233,7 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
     const inCurrent = !known || belongsInCurrentWorkspace(known);
     const cwd = known?.project_cwd || known?.cwd;
     if (!inCurrent && stayInProject) return;
-    if (!inCurrent && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
+    if ((!inCurrent || !state.folders?.selected) && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
       await openProjectDirectory(cwd, {preserveRollUp: rollUp, forConversation: true});
     }
   }
@@ -1325,15 +1339,17 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   // Streamed updates can invalidate the snapshot without changing the provider.
   // Load its controls even when another detail refresh is already scheduled.
   if (state.detail?.work_thread.browser_session && state.detail.transferReadSource !== "saved") loadSessionModels();
-  if (fresh === false) return;
   if (state.paneMode) return;
-  const displayed = state.detail.work_thread;
-  if ((!tabId || tabId === id) && !state.conversationWindow && !belongsInCurrentWorkspace(displayed)
-      && displayed.project_cwd && state.folders && displayed.project_cwd !== state.folders.selected?.cwd) {
+  const displayed = state.detail?.work_thread;
+  const displayedCwd = displayed?.project_cwd || displayed?.cwd;
+  if ((!tabId || tabId === id) && !state.conversationWindow && state.folders
+      && (!state.folders.selected || !belongsInCurrentWorkspace(displayed))
+      && displayedCwd && displayedCwd !== state.folders.selected?.cwd) {
     if (stayInProject) { goHome({restoreDispatcher: false}); return; }
-    await openProjectDirectory(displayed.project_cwd, {preserveRollUp: rollUp, forConversation: true});
+    await openProjectDirectory(displayedCwd, {preserveRollUp: rollUp, forConversation: true});
     return select(id, {rollUp});
   }
+  if (fresh === false || !displayed) return;
   const checkpoint = displayed.checkpoint?.id || 0, completion = displayed.turn_completion?.id || 0;
   if (!dock && !state.detail?.deferReadAcknowledgment &&
       (checkpoint > (displayed.seen_checkpoint_id || 0) || completion > (displayed.seen_completion_id || 0))) {
@@ -5183,10 +5199,11 @@ async function boot() {
   else await state.folders.restore(state.config.workspaceRoot).catch(showError);
   const initialDirectory = projectQuery.get("directory");
   if (initialDirectory) await state.folders.open(initialDirectory).catch(showError);
-  if (state.config.remote) {
+  // Desktop tabs seed a new device; saved browser choices, including Close, win.
+  if (state.config.remote && !state.folders.hasSavedState) {
     const shared = await api("desktop-projects").catch(error => { showError(error); return null; });
     if (shared?.projects?.length) await state.folders.replace(shared.projects, shared.active).catch(showError);
-  } else if (desktop) {
+  } else if (!state.config.remote && desktop) {
     await publishDesktopProjects(state.folders.snapshot()).catch(showError);
     window.addEventListener("pagehide", () => fetch("/api/browser/desktop-projects", {
       method: "POST", keepalive: true,

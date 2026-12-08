@@ -794,13 +794,13 @@ test("quiet threads stay out of Attention except for failures, stalls and reques
     listThread("agent", {supervisor_thread_id: "lead", status: "running", response_state: "working"})], {now: NOW, workspace: "/work"});
   assert.deepEqual(family.sections.working.map(t => t.thread_id), ["lead"]);
 });
-test("the Quiet section appears between Working and Idle only when it holds threads", () => {
+test("the Quiet section follows Idle and empty active sections are absent", () => {
   const c = listSetup();
   const headings = () => c.host.querySelectorAll(".tl-section").map(node => node.dataset.section);
   c.render([listThread("plain", {checkpoint: {id: 1}})]);
-  assert.deepEqual(headings(), ["attention", "working", "idle"]);
+  assert.deepEqual(headings(), ["idle"]);
   c.render([listThread("plain", {checkpoint: {id: 1}}), listThread("writer", {quiet: true, unread_result: true, checkpoint: {id: 2}})]);
-  assert.deepEqual(headings(), ["attention", "working", "quiet", "idle"]);
+  assert.deepEqual(headings(), ["idle", "quiet"]);
   assert.deepEqual(c.rows("quiet"), ["writer"]); assert.deepEqual(c.rows("attention"), []);
   const heading = c.host.querySelectorAll(".tl-section").find(node => node.dataset.section === "quiet").querySelectorAll(".tl-heading")[0];
   assert.equal(heading.textContent, "Quiet"); assert.equal(heading.text, "1");
@@ -956,4 +956,34 @@ test("the inbox row Dismiss action and the row menu share one dismissible rule",
   // The menu derives its item from the same function the row uses.
   const app = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
   assert.match(app, /if \(WorkingSet\.dismissible\(thread\)\)\s*items\.unshift\(\{label: "Dismiss from Attention"/);
+});
+
+
+test("a fully empty active list has one message and parked lists retain their messages", () => {
+  const c = listSetup();
+  c.render([]);
+  assert.equal(c.host.querySelectorAll(".tl-section").length, 0);
+  assert.equal(c.host.querySelectorAll(".tl-empty").length, 1);
+  assert.equal(c.host.querySelectorAll(".tl-empty")[0].textContent, "No threads in this view.");
+  for (const [placement, message] of [["later", "Nothing set aside."], ["archived", "No closed threads."]]) {
+    c.render([], {placement});
+    assert.equal(c.host.querySelectorAll(".tl-section").length, 1);
+    assert.equal(c.host.querySelectorAll(".tl-empty").length, 1);
+    assert.equal(c.host.querySelectorAll(".tl-empty")[0].textContent, message);
+  }
+});
+
+test("every populated active section retains its order with Quiet above the empty-thread fold", () => {
+  const c = listSetup();
+  c.render([
+    listThread("pinned", {pinned: true, checkpoint: {id: 1}}),
+    listThread("request", {open_ask: {id: 2, question: "Which project?"}, checkpoint: {id: 2}}),
+    listThread("running", {status: "running", response_state: "working", checkpoint: {id: 3}}),
+    listThread("idle", {checkpoint: {id: 4}}),
+    listThread("quiet", {quiet: true, checkpoint: {id: 5}}),
+    listThread("blank"),
+  ]);
+  assert.deepEqual(c.host.querySelectorAll(".tl-section").map(node => node.dataset.section),
+    ["pinned", "attention", "working", "idle", "quiet"]);
+  assert.equal(c.host.children.at(-1).classList.contains("tl-fold"), true);
 });

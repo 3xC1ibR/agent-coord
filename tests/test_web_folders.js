@@ -360,3 +360,83 @@ test("phones switch, open, and close projects from one header picker", async () 
   assert.deepEqual(folders.projects.map(p => p.cwd), ["/p/a"]); assert.equal(folders.selected.cwd, "/p/a"); assert.equal(switches, 2);
   delete global.threadViews;
 });
+
+test("isolated PWA storage recovers projects from visible threads when desktop tabs are absent", async () => {
+  const memory = storage(), folders = new WorkingFolders({storage: memory, api});
+  await folders.restore();
+  assert.equal(folders.hasSavedState, false, "an empty bootstrap is not an explicit close");
+  assert.equal(folders.recoverFromThreads([
+    {project_cwd: "/projects/compiler", cwd: "/projects/compiler/.worktrees/change", workspace_cwds: ["/projects/planner"]},
+    {cwd: "/projects/compiler"}, {cwd: "/closed", attention: "archived"}, {cwd: "relative"},
+  ]), true);
+  assert.deepEqual(folders.snapshot(), {projects: ["/projects/compiler", "/projects/planner"], active: "/projects/compiler"});
+  const reopened = new WorkingFolders({storage: memory, api});
+  assert.deepEqual(reopened.snapshot(), folders.snapshot());
+  assert.equal(reopened.recoverFromThreads([{cwd: "/other"}]), false);
+});
+
+test("first-use recovery waits for threads and never reopens an explicitly closed project", async () => {
+  const memory = storage(), folders = new WorkingFolders({storage: memory, api});
+  await folders.restore();
+  assert.equal(folders.recoverFromThreads([]), false);
+  assert.equal(folders.selected, null, "true first run keeps its empty state");
+  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), true);
+  folders.close("/work");
+  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), false);
+  const reopened = new WorkingFolders({storage: memory, api});
+  await reopened.restore();
+  assert.equal(reopened.recoverFromThreads([{cwd: "/work"}]), false);
+  assert.equal(reopened.selected, null);
+});
+
+test("a malformed workspace can recover but rejected saved projects retain the user's state", async () => {
+  const memory = storage();
+  memory.setItem("agent-coord.folder.browser:", "{broken");
+  const folders = new WorkingFolders({storage: memory, api});
+  await folders.restore();
+  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), true);
+  await folders.open("/missing").catch(() => {});
+  memory.setItem(folders.key, JSON.stringify({projects: [{cwd: "/missing"}], active: "/missing"}));
+  const missing = new WorkingFolders({storage: memory, api});
+  await assert.rejects(missing.restore());
+  assert.equal(missing.recoverFromThreads([{cwd: "/work"}]), false);
+});
+
+
+test("legacy empty bootstrap snapshots migrate without treating them as an explicit close", async () => {
+  const memory = storage();
+  memory.setItem("agent-coord.folder.browser:", JSON.stringify({projects: [], active: ""}));
+  const folders = new WorkingFolders({storage: memory, api});
+  await folders.restore();
+  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), true);
+  folders.close("/work");
+  assert.equal(JSON.parse(memory.getItem(folders.key)).closed, true);
+  const closed = new WorkingFolders({storage: memory, api});
+  await closed.restore();
+  assert.equal(closed.recoverFromThreads([{cwd: "/work"}]), false);
+});
+
+
+test("a scoped server default cannot reopen an explicitly closed project", async () => {
+  const memory = storage(), folders = new WorkingFolders({storage: memory, api});
+  await folders.restore("/work");
+  folders.close("/work");
+  const reopened = new WorkingFolders({storage: memory, api});
+  await reopened.restore("/work");
+  assert.equal(reopened.selected, null);
+  assert.equal(reopened.recoverFromThreads([{cwd: "/work"}]), false);
+});
+
+
+test("empty or stale history destinations retain a selected open project", async () => {
+  const folders = new WorkingFolders({storage: storage(), api});
+  await folders.open("/first"); await folders.open("/second");
+  folders.activate("");
+  assert.equal(folders.selected.cwd, "/second");
+  folders.activate("/removed");
+  assert.equal(folders.selected.cwd, "/second");
+  folders.close("/second");
+  assert.equal(folders.selected.cwd, "/first");
+  folders.close("/first"); folders.activate("");
+  assert.equal(folders.selected, null);
+});

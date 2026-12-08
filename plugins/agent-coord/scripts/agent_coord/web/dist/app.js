@@ -3418,7 +3418,7 @@ const WorkingSet = (() => {
     };
   }
   const DAY = 86400, IDLE_CAP = 50;
-  const SECTIONS = [["pinned", "Pinned"], ["attention", "Attention"], ["working", "Working"], ["quiet", "Quiet"], ["idle", "Idle"]];
+  const SECTIONS = [["pinned", "Pinned"], ["attention", "Attention"], ["working", "Working"], ["idle", "Idle"], ["quiet", "Quiet"]];
   const REQUEST_LABELS = { approval: "Approval needed", question: "Question", reminder: "Reminder", failed: "Failed", "needs-you": "Needs you" };
   const PROVIDERS = { codex: "OpenAI · Codex", claude: "Anthropic · Claude Code", muse: "Meta · Muse Code", kimi: "Moonshot · Kimi Code", antigravity: "Google · Antigravity" };
   const engagedAt = (t) => t.last_user_message_at || t.turn_started_at || t.created_at || 0;
@@ -3749,9 +3749,8 @@ const WorkingSet = (() => {
         const title = options.placement === "later" ? "Later" : "Closed";
         parts.push(section(data, "parked", title, [...data.sections.idle, ...data.sections.empty], options.placement === "later" ? "Nothing set aside." : "No closed threads."));
       } else {
-        const empty = { attention: "Nothing needs you right now.", working: "No agents are working.", idle: "No idle threads." };
         for (const [name, title] of SECTIONS)
-          if (!["quiet", "pinned"].includes(name) || data.sections[name].length) parts.push(section(data, name, title, data.sections[name], empty[name]));
+          if (data.sections[name].length) parts.push(section(data, name, title, data.sections[name]));
         const blank = data.sections.empty;
         if (blank.length) {
           if (shown.has("empty")) parts.push(section(data, "empty", "Empty", blank, ""));
@@ -3768,6 +3767,7 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
+      if (!parts.length) parts.push(el("p", "tl-empty", "No threads in this view."));
       const scrolled = [];
       for (let el2 = host; el2; el2 = el2.parentElement) if (el2.scrollTop || el2.scrollLeft) scrolled.push([el2, el2.scrollTop, el2.scrollLeft]);
       host.replaceChildren(...parts);
@@ -6458,8 +6458,10 @@ class WorkingFolders {
     this.recentKey = "agent-coord.folders.recent:" + scope;
     this.selected = null;
     this.projects = [];
+    this.hasSavedState = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
+      this.hasSavedState = Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true) || typeof saved?.cwd === "string" && !!saved.cwd;
       const projects = Array.isArray(saved?.projects) ? saved.projects : saved?.cwd ? [saved] : [];
       this.projects = projects.filter((item) => typeof item?.cwd === "string" && item.cwd);
       this.selected = this.projects.find((item) => item.cwd === saved?.active) || this.projects[0] || null;
@@ -6491,8 +6493,9 @@ class WorkingFolders {
     return folder;
   }
   save() {
+    this.hasSavedState = true;
     try {
-      this.storage?.setItem(this.key, JSON.stringify({ projects: this.projects, active: this.selected?.cwd || "" }));
+      this.storage?.setItem(this.key, JSON.stringify({ projects: this.projects, active: this.selected?.cwd || "", closed: !this.projects.length }));
     } catch {
     }
     try {
@@ -6504,7 +6507,7 @@ class WorkingFolders {
     return { projects: this.projects.map((item) => item.cwd), active: this.selected?.cwd || "" };
   }
   activate(cwd) {
-    this.selected = this.projects.find((item) => item.cwd === cwd) || null;
+    this.selected = this.projects.find((item) => item.cwd === cwd) || this.projects.find((item) => item.cwd === this.selected?.cwd) || this.projects[0] || null;
     this.save();
   }
   reset() {
@@ -6519,10 +6522,11 @@ class WorkingFolders {
     this.save();
   }
   async restore(fallback) {
-    const active = this.selected?.cwd || fallback;
+    const active = this.selected?.cwd || (!this.hasSavedState ? fallback : "");
     const paths = [...new Set([...this.projects.map((item) => item.cwd), active].filter(Boolean))];
     this.projects = [];
     this.selected = null;
+    if (!paths.length) return;
     let failure;
     for (const path of paths) {
       try {
@@ -6533,6 +6537,15 @@ class WorkingFolders {
     }
     this.activate(this.projects.some((item) => item.cwd === active) ? active : this.projects[0]?.cwd);
     if (failure) throw failure;
+  }
+  recoverFromThreads(threads) {
+    if (this.hasSavedState || this.projects.length) return false;
+    const paths = [...new Set(threads.filter((thread) => thread.attention !== "archived").flatMap((thread) => [thread.project_cwd || thread.cwd, ...thread.workspace_cwds || []]).filter((path) => typeof path === "string" && path.startsWith("/")))];
+    if (!paths.length) return false;
+    this.projects = paths.map((cwd) => ({ cwd }));
+    this.selected = this.projects[0];
+    this.save();
+    return true;
   }
   async replace(paths, active = "") {
     const previous = this.selected?.cwd || "";
@@ -16191,6 +16204,15 @@ async function loadThreadList(view, request, { background = false, priority = "a
   state.inventoryClosed = closed;
   state.sessions = (closed || open).data.map(overlayPendingAttention);
   state.viewThreads = open.data.map(overlayPendingAttention);
+  const selectedThread = state.selected && (state.detail?.work_thread?.thread_id === state.selected ? state.detail.work_thread : state.viewThreads.find((thread) => thread.thread_id === state.selected));
+  const recoveryThreads = selectedThread ? [selectedThread, ...state.viewThreads] : state.viewThreads;
+  if ((!state.selected || selectedThread) && !globalThis.agentCoordDesktop && state.folders?.recoverFromThreads?.(recoveryThreads)) {
+    state.projectCwd = state.folders.selected.cwd;
+    state.threadTabs?.setProject(state.projectCwd);
+    if (selectedThread) state.threadTabs?.open?.(selectedThread);
+    await savedViews?.setProject(state.projectCwd);
+    if (request !== listRequest || view !== $("view").value) return;
+  }
   state.inventoryRevision = (state.inventoryRevision || 0) + 1;
   state.agentTreeController?.inventory(state.viewThreads, closed?.data);
   state.threadTabs?.update([...state.conversationWindow ? state.sessions : state.viewThreads, ...closed?.data || []]);
@@ -16310,7 +16332,7 @@ async function switchProject({ restoreConversation = true, preserveRollUp = fals
     if (state.projectCwd === cwd && renderOverview) renderList();
   });
   let opening;
-  if (restoreConversation) {
+  if (restoreConversation && cwd) {
     const destination = destinations.get(cwd);
     if (destination?.tiled) {
       const revision = state.navigationRevision;
@@ -16334,6 +16356,7 @@ async function switchProject({ restoreConversation = true, preserveRollUp = fals
 }
 async function restoreProjectTab(id = state.threadTabs?.destination(), { refreshInventory = true } = {}) {
   const cwd = state.projectCwd;
+  if (!cwd) return;
   if (id === "project-scratchpad") {
     openProjectScratchpad();
     return;
@@ -17256,7 +17279,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
     const inCurrent = !known || belongsInCurrentWorkspace(known);
     const cwd = known?.project_cwd || known?.cwd;
     if (!inCurrent && stayInProject) return;
-    if (!inCurrent && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
+    if ((!inCurrent || !state.folders?.selected) && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
       await openProjectDirectory(cwd, { preserveRollUp: rollUp, forConversation: true });
     }
   }
@@ -17361,17 +17384,18 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
     else $("timeline").scrollTop = restorePosition.scroll;
   }
   if (state.detail?.work_thread.browser_session && state.detail.transferReadSource !== "saved") loadSessionModels();
-  if (fresh === false) return;
   if (state.paneMode) return;
-  const displayed = state.detail.work_thread;
-  if ((!tabId || tabId === id) && !state.conversationWindow && !belongsInCurrentWorkspace(displayed) && displayed.project_cwd && state.folders && displayed.project_cwd !== state.folders.selected?.cwd) {
+  const displayed = state.detail?.work_thread;
+  const displayedCwd = displayed?.project_cwd || displayed?.cwd;
+  if ((!tabId || tabId === id) && !state.conversationWindow && state.folders && (!state.folders.selected || !belongsInCurrentWorkspace(displayed)) && displayedCwd && displayedCwd !== state.folders.selected?.cwd) {
     if (stayInProject) {
       goHome({ restoreDispatcher: false });
       return;
     }
-    await openProjectDirectory(displayed.project_cwd, { preserveRollUp: rollUp, forConversation: true });
+    await openProjectDirectory(displayedCwd, { preserveRollUp: rollUp, forConversation: true });
     return select(id, { rollUp });
   }
+  if (fresh === false || !displayed) return;
   const checkpoint = displayed.checkpoint?.id || 0, completion = displayed.turn_completion?.id || 0;
   if (!dock && !state.detail?.deferReadAcknowledgment && (checkpoint > (displayed.seen_checkpoint_id || 0) || completion > (displayed.seen_completion_id || 0))) {
     await api(
@@ -21613,13 +21637,13 @@ async function boot() {
   else await state.folders.restore(state.config.workspaceRoot).catch(showError);
   const initialDirectory = projectQuery.get("directory");
   if (initialDirectory) await state.folders.open(initialDirectory).catch(showError);
-  if (state.config.remote) {
+  if (state.config.remote && !state.folders.hasSavedState) {
     const shared = await api("desktop-projects").catch((error) => {
       showError(error);
       return null;
     });
     if (shared?.projects?.length) await state.folders.replace(shared.projects, shared.active).catch(showError);
-  } else if (desktop) {
+  } else if (!state.config.remote && desktop) {
     await publishDesktopProjects(state.folders.snapshot()).catch(showError);
     window.addEventListener("pagehide", () => fetch("/api/browser/desktop-projects", {
       method: "POST",
