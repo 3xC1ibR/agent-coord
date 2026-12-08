@@ -245,7 +245,7 @@ function projectAppFixture({known = true} = {}) {
   };
   const c = {listRequest: 0, state: {projectCwd: "/home", selected: null, drafts: new Map(), updatingThreads: new Set(),
     sessions: known ? items.slice() : [], viewThreads: [],
-    folders: {selected: {cwd: "/home"}, adopt(folder) { this.selected = folder; }}}, $, items,
+    folders: {selected: {id: "/home", cwd: "/home"}, adopt(folder) { this.selected = {...folder, id: folder.id || folder.cwd}; }}}, $, items,
     document: {getElementById: $, querySelector: () => null, addEventListener() {}}, setupRollUp,
     Option: function (text, value) { Object.assign(this, {text, value}); },
     inProject, showError: assert.fail,
@@ -262,6 +262,8 @@ function projectAppFixture({known = true} = {}) {
       if (path.startsWith("threads/") && body?.seen) return {};
       throw new Error("Unexpected API call: " + path);
     }};
+  c.state.workspaceProjects = ["/home", "/first", "/second", "/third", "/arrival", "/manual"].map(cwd => ({id: cwd, default_cwd: cwd}));
+  for (const item of items) item.workspace_project_id = item.project_cwd || item.cwd;
   vm.createContext(c);
   for (const [start, end] of [["async function refreshList(", "function currentProjectDispatcher("],
     ["function threadsInProject(", "async function restoreProjectTab("],

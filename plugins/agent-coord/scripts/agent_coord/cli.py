@@ -260,6 +260,7 @@ def _parser() -> argparse.ArgumentParser:
                               help="Start a top-level conversation with the literal prompt. Excludes --mode, --reply-required, --interactive and --subscribe.")
     create_agent.add_argument("--mode", choices=["orchestration"],
                               help="Record orchestration intent for this creation (default: unspecified).")
+    create_agent.add_argument("--workspace-project", dest="workspace_project_id", help="Top-level Project ID, name or root; cwd can be chosen independently.")
     create_agent.add_argument("--model")
     create_agent.add_argument("--effort")
     create_agent.add_argument("--yolo", action="store_true", help="Explicitly authorize full machine access without approval prompts.")
@@ -341,6 +342,7 @@ def _parser() -> argparse.ArgumentParser:
     thread_update = thread_commands.add_parser("update")
     thread_update.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
     thread_update.add_argument("--title")
+    thread_update.add_argument("--workspace-project", dest="workspace_project_id", default=argparse.SUPPRESS, metavar="ID_OR_NAME_OR_ROOT", help="Assign a top-level Project without changing execution cwd.")
     domain_options = thread_update.add_mutually_exclusive_group()
     domain_options.add_argument("--domain", default=argparse.SUPPRESS, help="Set a protected assignment domain.")
     domain_options.add_argument("--no-domain", dest="domain", action="store_const", const=None,
@@ -355,6 +357,17 @@ def _parser() -> argparse.ArgumentParser:
         options = thread_update.add_mutually_exclusive_group()
         options.add_argument("--" + field, dest=field + "_id", default=argparse.SUPPRESS, metavar="ID")
         options.add_argument("--no-" + field, dest=field + "_id", action="store_const", const=None, default=argparse.SUPPRESS)
+
+    workspace_project = subcommands.add_parser("workspace-project", help="Manage top-level Projects independently of execution folders and Groups.")
+    workspace_commands = workspace_project.add_subparsers(dest="workspace_project_command", required=True)
+    workspace_commands.add_parser("list")
+    workspace_create = workspace_commands.add_parser("create")
+    workspace_create.add_argument("--name", required=True)
+    workspace_create.add_argument("--cwd", required=True)
+    workspace_create.add_argument("--root", action="append", dest="roots")
+    workspace_rename = workspace_commands.add_parser("rename")
+    workspace_rename.add_argument("project")
+    workspace_rename.add_argument("--name", required=True)
 
     project = subcommands.add_parser("project", help="Create or list named projects independent of repositories.")
     project_commands = project.add_subparsers(dest="project_command", required=True)
@@ -949,7 +962,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                         operation = "create-user-thread"
                     if arguments.subscribe is not None:
                         payload["subscribe"] = arguments.subscribe
-                    payload.update({key: getattr(arguments, key) for key in ("model", "effort", "mode") if getattr(arguments, key) is not None})
+                    payload.update({key: getattr(arguments, key) for key in ("model", "effort", "mode", "workspace_project_id") if getattr(arguments, key) is not None})
             receipt = control.request(operation, arguments.from_session, payload,
                                       thread_id=getattr(arguments, "session_id", None), request_id=arguments.request_id)
             return control.status(receipt["request_id"], wait=arguments.wait)
@@ -991,7 +1004,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                 return control.cancel(arguments.session_id)
             return control.status(arguments.session_id)
         return store.threads.update(arguments.session_id, title=arguments.title, attention=arguments.attention,
-                                    **{key: getattr(arguments, key) for key in ("domain", "quiet") if hasattr(arguments, key)},
+                                    **{key: getattr(arguments, key) for key in ("domain", "quiet", "workspace_project_id") if hasattr(arguments, key)},
                                     **associations)
     if command == "session-control":
         from .session_control import SessionControl
@@ -1019,6 +1032,13 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             payload["message"] = read_input(100001) if arguments.message == "-" else arguments.message
         receipt = control.request("session", arguments.from_session, payload, thread_id=arguments.thread, request_id=arguments.request_id)
         return control.status(receipt["request_id"], wait=arguments.wait)
+    if command == "workspace-project":
+        projects = store.threads.workspace_projects
+        if arguments.workspace_project_command == "create":
+            return projects.create(arguments.name, arguments.cwd, roots=arguments.roots)
+        if arguments.workspace_project_command == "rename":
+            return projects.rename(arguments.project, arguments.name)
+        return projects.list()
     if command == "project":
         if arguments.project_command == "create":
             return store.threads.organization.create_project(arguments.name, arguments.cwd)

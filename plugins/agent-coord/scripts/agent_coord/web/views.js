@@ -20,23 +20,8 @@ const threadViews = (() => {
     }
     return null;
   }
-  function inWorkspace(thread, cwd, {groups = [], filters: viewFilters = {}, threads = []} = {}) {
-    if (!cwd || cwd === "all") return true;
-    if (!thread) return false;
-    const {inProject: matchesDir} = folderUtils();
-    if (!thread.cwd && !thread.project_cwd) return true;
-    if (matchesDir(thread, cwd)) return true;
-    const allowed = new Set();
-    for (const group of groups) {
-      if (!group?.id) continue;
-      if (!group.cwd || matchesDir({project_cwd: group.cwd, workspace_cwds: group.workspace_cwds}, cwd)) allowed.add(group.id);
-    }
-    const f = filters(viewFilters);
-    if (f.project && f.project !== "__none__") allowed.add(f.project);
-    if (!allowed.size) return false;
-    const byId = threads.length ? new Map(threads.map(item => [item.thread_id, item])) : null;
-    const projectId = ownerProjectId(thread, byId);
-    return Boolean(projectId && allowed.has(projectId));
+  function inWorkspace(thread, project) {
+    return folderUtils().inProject(thread, project);
   }
   function matches(thread, values) {
     const f = filters(values);
@@ -259,9 +244,9 @@ class SavedViews {
       try { order = JSON.parse(this.preferences?.getItem(this.key + ".group-order") || "[]"); } catch { /* Optional preference. */ }
       this.groupOrders.set(this.key, Array.isArray(order) ? order.filter(id => typeof id === "string") : []);
     }
-    const {inProject: matchesDir} = typeof module !== "undefined" ? require("./folders.js") : {inProject};
+    const {inDirectory: matchesDir} = typeof module !== "undefined" ? require("./folders.js") : {inDirectory};
     const activeProjectIds = new Set((this.threads || [])
-      .filter(t => this.cwd === undefined || !this.cwd || matchesDir(t, this.cwd))
+      .filter(t => threadViews.inWorkspace(t, this.workspaceProjectId))
       .map(t => t.project_id).filter(Boolean));
     const rank = new Map(this.groupOrders.get(this.key).map((id, index) => [id, index]));
     return this.groups.filter(group => this.cwd === undefined || !this.cwd ||
@@ -273,7 +258,7 @@ class SavedViews {
   }
   workspaceThreads(threads = this.threads, view = this.current()) {
     if (!this.cwd) return threads;
-    return threads.filter(thread => threadViews.inWorkspace(thread, this.cwd, {
+    return threads.filter(thread => threadViews.inWorkspace(thread, this.workspaceProjectId, {
       groups: this.groups,
       filters: this.effective(view).filters,
       threads,
@@ -323,7 +308,8 @@ class SavedViews {
   }
   rebuild() { this.items = [this.all, ...this.groupItems(), ...this.scoped(this.saved)]; }
   async openGroup(id) { return this.activate(id ? "group-" + id : "all"); }
-  async setProject(cwd) {
+  async setProject(cwd, workspaceProjectId) {
+    this.workspaceProjectId = workspaceProjectId;
     this.clearGroupDrag();
     this.remember();
     const version = ++this.switchVersion;

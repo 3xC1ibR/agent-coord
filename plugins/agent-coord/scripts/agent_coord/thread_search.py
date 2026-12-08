@@ -1038,7 +1038,10 @@ def search_browser_threads(store, sessions, query):
                     for t in threads
                     if t[field + "_id"] == (None if selected == "__none__" else selected)
                 ]
-    if scope != "all_projects" and "project_cwd" in query:
+    if scope != "all_projects" and "workspace_project_id" in query:
+        identity = query["workspace_project_id"][0]
+        threads = [t for t in threads if t["workspace_project_id"] == identity]
+    elif scope != "all_projects" and "project_cwd" in query:
         directory = query["project_cwd"][0]
         directory = str(Path(directory).expanduser().resolve()) if directory else ""
         threads = [t for t in threads if t["project_cwd"] == directory]

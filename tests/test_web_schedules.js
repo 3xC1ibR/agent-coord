@@ -399,10 +399,10 @@ test("opening a thread does not suppress its newly visible cancel action while n
 test("Later schedule selection follows workspace and view filters without moving the destination thread", () => {
   const fs = require("node:fs"), vm = require("node:vm");
   const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
-  const thread = {thread_id: "a", cwd: "/repo", title: "Checkout", attention: "now", project_id: "shop", work_phase: "implementation"};
-  const rows = [scheduled("existing", {target_thread_id: "a"}), scheduled("new"), scheduled("elsewhere", {cwd: "/other"})];
+  const thread = {thread_id: "a", workspace_project_id: "repo", cwd: "/repo", title: "Checkout", attention: "now", project_id: "shop", work_phase: "implementation"};
+  const rows = [scheduled("existing", {target_thread_id: "a"}), scheduled("new", {settings: {workspace_project_id: "repo"}}), scheduled("elsewhere", {cwd: "/other", settings: {workspace_project_id: "other"}})];
   const controls = {view: {value: "later"}, "phase-filter": {value: ""}, project: {value: ""}, repository: {value: ""}};
-  const context = {state: {sessions: [thread], folders: {selected: {cwd: "/repo"}},
+  const context = {state: {sessions: [thread], folders: {selected: {id: "repo", cwd: "/repo"}},
     schedules: {upcoming: options => upcomingPrompts(rows, options)}}, $: id => controls[id],
     threadViews: require("../plugins/agent-coord/scripts/agent_coord/web/views.js").threadViews,
     inProject: require("../plugins/agent-coord/scripts/agent_coord/web/folders.js").inProject};
@@ -417,7 +417,7 @@ test("Later schedule selection follows workspace and view filters without moving
   assert.deepEqual(ids(""), ["existing"]);
   controls["phase-filter"].value = ""; controls.view.value = "active";
   assert.deepEqual(ids(""), []);
-  controls.view.value = "later"; context.state.folders.selected.cwd = "/other";
+  controls.view.value = "later"; context.state.folders.selected = {id: "other", cwd: "/other"};
   assert.deepEqual(ids(""), ["elsewhere"]);
 });
 

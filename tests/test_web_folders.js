@@ -1,7 +1,7 @@
 "use strict";
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {WorkingFolders, ProjectTabs, FolderPicker, newThreadContext, inProject} = require("../plugins/agent-coord/scripts/agent_coord/web/folders.js");
+const {WorkingFolders, ProjectTabs, FolderPicker, newThreadContext, inProject, inDirectory} = require("../plugins/agent-coord/scripts/agent_coord/web/folders.js");
 const rig = {id: "rig", root: "/projects/rig"};
 const stoic = {id: "stoic", root: "/projects/stoic"};
 const organization = {repositories: [rig, stoic], projects: [{id: "evaluation"}]};
@@ -12,23 +12,23 @@ const storage = () => {
 const api = async (route, body) => {
   assert.equal(route, "workspaces/open");
   if (body.path === "/missing") throw new Error("Folder unavailable");
-  return {cwd: body.path, repository: body.path.startsWith(rig.root) ? rig : null};
+  return {id: body.path, cwd: body.path, repository: body.path.startsWith(rig.root) ? rig : null};
 };
 
 test("inProject matches empty/all workspace filters, subdirectories, orchestration workspaces, and workspace_cwds", () => {
   const child = {project_cwd: "/projects/foobar", cwd: "/projects/foobar/src",
     orchestration_workspaces: ["/another-repo"], workspace_cwds: ["/shared-workspace"]};
-  assert.equal(inProject(child, "/projects"), true);
-  assert.equal(inProject(child, "/projects/"), true);
-  assert.equal(inProject(child, "/another-repo"), true);
-  assert.equal(inProject(child, "/another"), false);
-  assert.equal(inProject(child, "/shared-workspace"), true);
-  assert.equal(inProject(child, "/projects/foobar"), true);
-  assert.equal(inProject(child, "/projects/foobar/src"), false);
-  assert.equal(inProject(child, "/"), false);
-  assert.equal(inProject(child, ""), true);
-  assert.equal(inProject(child, "all"), true);
-  assert.equal(inProject({cwd: "/projects-other"}, "/projects"), false);
+  assert.equal(inDirectory(child, "/projects"), true);
+  assert.equal(inDirectory(child, "/projects/"), true);
+  assert.equal(inDirectory(child, "/another-repo"), true);
+  assert.equal(inDirectory(child, "/another"), false);
+  assert.equal(inDirectory(child, "/shared-workspace"), true);
+  assert.equal(inDirectory(child, "/projects/foobar"), true);
+  assert.equal(inDirectory(child, "/projects/foobar/src"), false);
+  assert.equal(inDirectory(child, "/"), false);
+  assert.equal(inDirectory(child, ""), true);
+  assert.equal(inDirectory(child, "all"), true);
+  assert.equal(inDirectory({cwd: "/projects-other"}, "/projects"), false);
 });
 
 test("project dots identify the project needing action and update when only the blocker reason changes", async () => {
@@ -42,8 +42,8 @@ test("project dots identify the project needing action and update when only the 
     const controls = Object.fromEntries(["view-tabs", "mobile-project", "mobile-project-attention", "mobile-project-activity"].map(id => [id, element()]));
     const tabs = Object.assign(Object.create(ProjectTabs.prototype), {folders,
       doc: {getElementById: id => controls[id], createElement: element}});
-    const running = {thread_id: "running", project_cwd: "/a", attention: "now", response_state: "working"};
-    const blocked = {thread_id: "blocked", project_cwd: "/b", attention: "now", response_state: "action", needs_attention: true, attention_reason: "blocked"};
+    const running = {thread_id: "running", workspace_project_id: "/a", project_cwd: "/a", attention: "now", response_state: "working"};
+    const blocked = {thread_id: "blocked", workspace_project_id: "/b", project_cwd: "/b", attention: "now", response_state: "action", needs_attention: true, attention_reason: "blocked"};
     const dot = index => controls["view-tabs"].children[index].children[0].children.find(child => /view-(action|active|completed)$/.test(child.className));
     tabs.render([running, blocked]);
     assert.equal(dot(0).className, "view-active"); assert.equal(dot(1).className, "view-action");
@@ -73,14 +73,14 @@ test("a project tab badge counts its overview's Attention for the active layout"
     const now = Date.now() / 1000, day = 86400;
     const threads = [
       // A live question is in Attention under every rule.
-      {thread_id: "question", project_cwd: "/a", attention: "now", status: "idle", response_state: "input", needs_attention: true,
+      {thread_id: "question", workspace_project_id: "/a", project_cwd: "/a", attention: "now", status: "idle", response_state: "input", needs_attention: true,
         open_ask: {id: 1, question: "Which release?"}, created_at: now - 3600},
       // An undismissed result from three days ago has left the List's Attention.
-      {thread_id: "stale", project_cwd: "/a", attention: "now", status: "idle", response_state: "reply", needs_attention: true,
+      {thread_id: "stale", workspace_project_id: "/a", project_cwd: "/a", attention: "now", status: "idle", response_state: "reply", needs_attention: true,
         unhandled_response: true, unread_result: true, attention_since: now - 3 * day, turn_completion: {id: 4, completed_at: now - 3 * day}},
       // An app agent's reply belongs to its supervisor's row.
-      {thread_id: "lead", project_cwd: "/a", attention: "now", status: "idle", response_state: "available", needs_attention: false, created_at: now - day},
-      {thread_id: "agent", project_cwd: "/a", supervisor_thread_id: "lead", attention: "now", status: "idle", response_state: "reply",
+      {thread_id: "lead", workspace_project_id: "/a", project_cwd: "/a", attention: "now", status: "idle", response_state: "available", needs_attention: false, created_at: now - day},
+      {thread_id: "agent", workspace_project_id: "/a", project_cwd: "/a", supervisor_thread_id: "lead", attention: "now", status: "idle", response_state: "reply",
         needs_attention: true, unhandled_response: true, unread_result: true, attention_since: now - 60, turn_completion: {id: 5, completed_at: now - 60}},
     ];
     const badge = () => controls["view-tabs"].children[0].children[0].children.find(child => child.className === "view-attention")?.textContent;
@@ -225,12 +225,12 @@ test("dropdown chooses a native folder from first use and retains it on cancella
 test("project membership matches launch directory and subdirectories without false prefix collisions", () => {
   const parent = {project_cwd: "/projects", cwd: "/projects/website"};
   const child = {project_cwd: "/projects/website", cwd: "/projects"};
-  assert.equal(inProject(parent, "/projects"), true);
-  assert.equal(inProject(child, "/projects"), true);
-  assert.equal(inProject(parent, "/projects/website"), false);
-  assert.equal(inProject(child, "/projects/website"), true);
-  assert.equal(inProject({project_cwd: "/projects-extra"}, "/projects"), false);
-  assert.equal(inProject(parent, ""), true);
+  assert.equal(inDirectory(parent, "/projects"), true);
+  assert.equal(inDirectory(child, "/projects"), true);
+  assert.equal(inDirectory(parent, "/projects/website"), false);
+  assert.equal(inDirectory(child, "/projects/website"), true);
+  assert.equal(inDirectory({project_cwd: "/projects-extra"}, "/projects"), false);
+  assert.equal(inDirectory(parent, ""), true);
 });
 
 test("ProjectTabs switching and closing is not blocked by unrelated background work", async () => {
@@ -345,7 +345,7 @@ test("phones switch, open, and close projects from one header picker", async () 
   const tabs = Object.assign(Object.create(ProjectTabs.prototype), {folders, canSwitch: () => true, onError: error => { throw error; },
     doc: {getElementById: id => ids[id] || null, createElement: node}, onSwitch: async () => { switches++; },
     activate: async cwd => { folders.activate(cwd); await tabs.onSwitch(); tabs.renderMobilePicker([]); },
-    render() { this.renderMobilePicker([{project_cwd: "/p/b", needs_attention: true}, {project_cwd: "/p/a", needs_attention: true}]); }});
+    render() { this.renderMobilePicker([{workspace_project_id: "/p/b", project_cwd: "/p/b", needs_attention: true}, {workspace_project_id: "/p/a", project_cwd: "/p/a", needs_attention: true}]); }});
   tabs.bindMobilePicker(); tabs.render();
   const picker = ids["mobile-project"];
   assert.deepEqual(picker.children.map(o => [o.value, o.textContent]), [["/p/a", "a"], ["/p/b", "b · 1 need attention"], ["__open__", "Open project…"]]);
@@ -361,61 +361,12 @@ test("phones switch, open, and close projects from one header picker", async () 
   delete global.threadViews;
 });
 
-test("isolated PWA storage recovers projects from visible threads when desktop tabs are absent", async () => {
-  const memory = storage(), folders = new WorkingFolders({storage: memory, api});
+test("historical execution directories never create top-level Projects", async () => {
+  const folders = new WorkingFolders({storage: storage(), api});
   await folders.restore();
-  assert.equal(folders.hasSavedState, false, "an empty bootstrap is not an explicit close");
-  assert.equal(folders.recoverFromThreads([
-    {project_cwd: "/projects/compiler", cwd: "/projects/compiler/.worktrees/change", workspace_cwds: ["/projects/planner"]},
-    {cwd: "/projects/compiler"}, {cwd: "/closed", attention: "archived"}, {cwd: "relative"},
-  ]), true);
-  assert.deepEqual(folders.snapshot(), {projects: ["/projects/compiler", "/projects/planner"], active: "/projects/compiler"});
-  const reopened = new WorkingFolders({storage: memory, api});
-  assert.deepEqual(reopened.snapshot(), folders.snapshot());
-  assert.equal(reopened.recoverFromThreads([{cwd: "/other"}]), false);
+  assert.equal(folders.recoverFromThreads([{cwd: "/work"}, {project_cwd: "/temporary"}]), false);
+  assert.deepEqual(folders.projects, []);
 });
-
-test("first-use recovery waits for threads and never reopens an explicitly closed project", async () => {
-  const memory = storage(), folders = new WorkingFolders({storage: memory, api});
-  await folders.restore();
-  assert.equal(folders.recoverFromThreads([]), false);
-  assert.equal(folders.selected, null, "true first run keeps its empty state");
-  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), true);
-  folders.close("/work");
-  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), false);
-  const reopened = new WorkingFolders({storage: memory, api});
-  await reopened.restore();
-  assert.equal(reopened.recoverFromThreads([{cwd: "/work"}]), false);
-  assert.equal(reopened.selected, null);
-});
-
-test("a malformed workspace can recover but rejected saved projects retain the user's state", async () => {
-  const memory = storage();
-  memory.setItem("agent-coord.folder.browser:", "{broken");
-  const folders = new WorkingFolders({storage: memory, api});
-  await folders.restore();
-  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), true);
-  await folders.open("/missing").catch(() => {});
-  memory.setItem(folders.key, JSON.stringify({projects: [{cwd: "/missing"}], active: "/missing"}));
-  const missing = new WorkingFolders({storage: memory, api});
-  await assert.rejects(missing.restore());
-  assert.equal(missing.recoverFromThreads([{cwd: "/work"}]), false);
-});
-
-
-test("legacy empty bootstrap snapshots migrate without treating them as an explicit close", async () => {
-  const memory = storage();
-  memory.setItem("agent-coord.folder.browser:", JSON.stringify({projects: [], active: ""}));
-  const folders = new WorkingFolders({storage: memory, api});
-  await folders.restore();
-  assert.equal(folders.recoverFromThreads([{cwd: "/work"}]), true);
-  folders.close("/work");
-  assert.equal(JSON.parse(memory.getItem(folders.key)).closed, true);
-  const closed = new WorkingFolders({storage: memory, api});
-  await closed.restore();
-  assert.equal(closed.recoverFromThreads([{cwd: "/work"}]), false);
-});
-
 
 test("a scoped server default cannot reopen an explicitly closed project", async () => {
   const memory = storage(), folders = new WorkingFolders({storage: memory, api});
@@ -439,4 +390,13 @@ test("empty or stale history destinations retain a selected open project", async
   assert.equal(folders.selected.cwd, "/first");
   folders.close("/first"); folders.activate("");
   assert.equal(folders.selected, null);
+});
+
+ test("top-level membership is exclusive regardless of paths, Groups and lineage", () => {
+  const t = {workspace_project_id: "holdco", project_cwd: "/opt/projects", cwd: "/opt/projects/out/campaign", project_id: "group", orchestration_workspaces: ["/opt/projects"], workspace_cwds: ["/opt/projects"]};
+  assert.equal(inProject(t, "holdco"), true);
+  assert.equal(inProject(t, "projects"), false);
+  assert.equal(inProject(t, "/opt/projects"), false);
+  assert.equal(inProject({...t, workspace_project_id: null}, "projects"), false);
+  assert.deepEqual(newThreadContext(organization, {}, {id: "holdco", cwd: "/opt/projects/holdco"}), {cwd: "/opt/projects/holdco", project_id: null, workspace_project_id: "holdco"});
 });

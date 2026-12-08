@@ -986,6 +986,8 @@ def _handler(
             elif route == "performance":
                 from .database_writer import performance_snapshot
                 self._json(HTTPStatus.OK, performance_snapshot(browser_sessions))
+            elif route == "workspace-projects":
+                self._json(HTTPStatus.OK, {"data": store.threads.workspace_projects.list()})
             elif route == "desktop-projects":
                 self._json(HTTPStatus.OK, browser_sessions.desktop_projects())
             elif route == "html-preview" or route.startswith("html-preview-content/"):
@@ -1675,7 +1677,7 @@ def _handler(
                     )
                     self._json(HTTPStatus.OK, store.threads.project_scratchpad(directory, body["text"]))
                     return
-                if route == ["api", "browser", "workspaces", "open"]:
+                if route in (["api", "browser", "workspaces", "open"], ["api", "browser", "workspaces", "resolve"]):
                     if set(body) != {"path"}:
                         raise CoordinationError("Opening a folder accepts a path.")
                     directory = resolve_workspace(
@@ -1683,9 +1685,14 @@ def _handler(
                         workspace=browser_sessions.cwd,
                         extra_workspaces=getattr(browser_sessions, "extra_workspaces", ()),
                     )
+                    if route[-1] == "resolve":
+                        self._json(HTTPStatus.OK, {"cwd": directory})
+                        return
                     repository = (browser_sessions.store.threads.organization.add_repository(directory)
                                   if repository_root(directory) else None)
-                    self._json(HTTPStatus.OK, {"cwd": directory, "repository": repository})
+                    project = store.threads.workspace_projects.open(directory)
+                    browser_sessions._publish("browser/changed", {})
+                    self._json(HTTPStatus.OK, {**project, "repository": repository})
                     return
                 if route == ["api", "browser", "projects"]:
                     if set(body) - {"name", "cwd"} or "name" not in body:

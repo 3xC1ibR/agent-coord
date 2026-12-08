@@ -6,10 +6,10 @@ function newThreadContext(organization, filters, folder) {
   const project = organization.projects.find(item => item.id === filters.project);
   if (filters.project && filters.project !== "__none__" && !project)
     throw new Error("This group is unavailable. Choose another group.");
-  return {cwd: folder?.cwd || project?.cwd || "", project_id: project?.id || null};
+  return {cwd: folder?.cwd || project?.cwd || "", project_id: project?.id || null, ...(folder?.id ? {workspace_project_id: folder.id} : {})};
 }
 
-function inProject(thread, cwd, {projectIds} = {}) {
+function inDirectory(thread, cwd, {projectIds} = {}) {
   if (!cwd || cwd === "all") return true;
   if (!thread) return false;
   const prefix = cwd.endsWith("/") ? cwd : cwd + "/";
@@ -21,6 +21,11 @@ function inProject(thread, cwd, {projectIds} = {}) {
     Boolean(thread.project_id && projectIds?.has?.(thread.project_id));
 }
 
+function inProject(thread, project) {
+  const identity = typeof project === "object" ? project?.id : project;
+  return !identity || identity === "all" ? true : !!thread && thread.workspace_project_id === identity;
+}
+
 class WorkingFolders {
   constructor({storage, fallbackStorage, preferences, key = "browser", scope = "", api, onChange}) {
     this.storage = storage; this.preferences = preferences; this.api = api;
@@ -30,6 +35,7 @@ class WorkingFolders {
     this.selected = null; this.projects = []; this.hasSavedState = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
+      this.needsProjectUpgrade = !!saved && saved.workspaceProjectsVersion !== 1 && saved.closed !== true;
       // Older clients wrote an empty snapshot during bootstrap as well as close.
       // Only a marked empty snapshot records an authoritative close.
       this.hasSavedState = (Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true))
@@ -62,7 +68,7 @@ class WorkingFolders {
   }
   save() {
     this.hasSavedState = true;
-    try { this.storage?.setItem(this.key, JSON.stringify({projects: this.projects, active: this.selected?.cwd || "", closed: !this.projects.length})); }
+    try { this.storage?.setItem(this.key, JSON.stringify({workspaceProjectsVersion: 1, projects: this.projects, active: this.selected?.cwd || "", closed: !this.projects.length})); }
     catch { /* Tabs still work without storage. */ }
     try { this.onChange?.(this.snapshot()); } catch { /* Server sync must not block local project tabs. */ }
   }
@@ -96,17 +102,8 @@ class WorkingFolders {
     if (failure) throw failure;
   }
   recoverFromThreads(threads) {
-    if (this.hasSavedState || this.projects.length) return false;
-    const paths = [...new Set(threads.filter(thread => thread.attention !== "archived")
-      .flatMap(thread => [thread.project_cwd || thread.cwd, ...(thread.workspace_cwds || [])])
-      .filter(path => typeof path === "string" && path.startsWith("/")))];
-    if (!paths.length) return false;
-    // Saved conversations remain readable even after their directory moves.
-    // Launching new work still validates the selected directory on the server.
-    this.projects = paths.map(cwd => ({cwd}));
-    this.selected = this.projects[0];
-    this.save();
-    return true;
+    // Historical execution folders never create top-level Projects.
+    return false;
   }
   async replace(paths, active = "") {
     const previous = this.selected?.cwd || "";
@@ -172,8 +169,8 @@ class ProjectTabs {
   }
   // A project's badge counts what its overview shows under Attention: the rule its
   // group tabs use for the current layout (List, Focus or Atlas).
-  counts(threads, cwd) {
-    return threadViews.badges(threads.filter(t => inProject(t, cwd)), {}, {layout: this.getLayout?.(), workspace: cwd});
+  counts(threads, project) {
+    return threadViews.badges(threads.filter(t => inProject(t, project.id)), {}, {layout: this.getLayout?.(), workspace: project.cwd});
   }
   renderMobilePicker(threads, counted = new Map()) {
     const picker = this.doc.getElementById("mobile-project");
@@ -182,10 +179,10 @@ class ProjectTabs {
     let selectedCounts = {};
     for (const project of this.folders.projects) {
       const option = this.doc.createElement("option"), selected = project.cwd === this.folders.selected?.cwd;
-      const counts = counted.get(project.cwd) || this.counts(threads, project.cwd);
+      const counts = counted.get(project.cwd) || this.counts(threads, project);
       if (selected) selectedCounts = counts;
       option.value = project.cwd;
-      option.textContent = (project.cwd.split("/").filter(Boolean).pop() || "/") + (selected ? "" :
+      option.textContent = (project.name || project.cwd.split("/").filter(Boolean).pop() || "/") + (selected ? "" :
         (counts.attention ? " · " + counts.attention + " need attention" : "") +
         (counts.active ? " · Working" : counts.completed ? " · New responses" : ""));
       picker.append(option);
@@ -220,7 +217,7 @@ class ProjectTabs {
     this.threads = threads;
     const tabs = this.doc.getElementById("view-tabs");
     // The counts are the cache key: the List rule also depends on pins, supervision and the time.
-    const counted = new Map(this.folders.projects.map(project => [project.cwd, this.counts(threads, project.cwd)]));
+    const counted = new Map(this.folders.projects.map(project => [project.cwd, this.counts(threads, project)]));
     const signature = JSON.stringify([this.folders.projects, this.folders.selected?.cwd, [...counted]]);
     if (signature === this.signature) return;
     this.signature = signature;
@@ -235,7 +232,7 @@ class ProjectTabs {
       tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(selected));
       tab.setAttribute("aria-controls", "welcome"); tab.tabIndex = selected ? 0 : -1;
       tab.title = project.cwd;
-      label.className = "view-tab-name"; label.textContent = project.cwd.split("/").filter(Boolean).pop() || "/";
+      label.className = "view-tab-name"; label.textContent = project.name || project.cwd.split("/").filter(Boolean).pop() || "/";
       const icon = this.doc.createElement("span"); icon.className = "project-folder-icon";
       icon.setAttribute("aria-hidden", "true");
       icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2h6a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>';
@@ -259,9 +256,9 @@ class ProjectTabs {
 }
 
 class FolderPicker {
-  constructor({document, folders, api, desktop, remote, onOpened, onError, canSwitch = () => true}) {
+  constructor({document, folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch = () => true}) {
     this.doc = document; this.$ = id => document.getElementById(id);
-    Object.assign(this, {folders, api, desktop, onOpened, onError, canSwitch});
+    Object.assign(this, {folders, api, desktop, onOpened, onError, onWorkingDirectory, canSwitch});
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -269,7 +266,8 @@ class FolderPicker {
       if (!path) return;
       if (!this.canSwitch()) { this.render(); return; }
       try {
-        if (path === "__choose_folder__") await this.choose();
+        if (path === "__choose_folder__") await this.choose({workingDirectory: !!this.onWorkingDirectory});
+        else if (this.onWorkingDirectory) await this.onWorkingDirectory(path);
         else { await folders.open(path); await onOpened(); }
       }
       catch (error) { onError(error); }
@@ -280,7 +278,7 @@ class FolderPicker {
       if (this.$("folder-submit").disabled) return;
       this.$("folder-submit").disabled = true;
       try {
-        this.chosen = await this.api("workspaces/open", {path: this.$("folder-path").value});
+        this.chosen = await this.api(this.choosingWorkingDirectory ? "workspaces/resolve" : "workspaces/open", {path: this.$("folder-path").value});
         this.accepted = true; this.$("folder-dialog").close();
       } catch (error) {
         this.$("folder-error").textContent = error.message; this.$("folder-error").hidden = false;
@@ -304,14 +302,14 @@ class FolderPicker {
     select.value = current; select.title = current || "Choose where new sessions will work";
     this.$("folder-welcome").hidden = !onboarding || !!current;
   }
-  async choose({navigate = true} = {}) {
+  async choose({navigate = true, workingDirectory = false} = {}) {
     if (this.pending || !this.canSwitch()) return false;
-    this.pending = true;
+    this.pending = true; this.choosingWorkingDirectory = workingDirectory;
     try {
       let accepted = false;
       if (this.desktop?.chooseFolder) {
         const path = await this.desktop.chooseFolder();
-        if (path) { this.chosen = await this.api("workspaces/open", {path}); accepted = true; }
+        if (path) { this.chosen = await this.api(workingDirectory ? "workspaces/resolve" : "workspaces/open", {path}); accepted = true; }
       } else {
         this.accepted = false;
         this.$("folder-error").hidden = true;
@@ -323,6 +321,10 @@ class FolderPicker {
           if (dialog.open) this.$("folder-choices").replaceChildren(...result.data.map(item => new Option(item.cwd, item.cwd)));
         }).catch(() => {});
         await closed; accepted = this.accepted;
+      }
+      if (accepted && workingDirectory) {
+        await this.onWorkingDirectory(this.chosen.cwd);
+        return true;
       }
       if (accepted) {
         const target = this.$("project-target-dialog");
@@ -348,4 +350,4 @@ class FolderPicker {
   }
 }
 
-if (typeof module !== "undefined") module.exports = {WorkingFolders, ProjectTabs, FolderPicker, newThreadContext, inProject};
+if (typeof module !== "undefined") module.exports = {WorkingFolders, ProjectTabs, FolderPicker, newThreadContext, inProject, inDirectory};

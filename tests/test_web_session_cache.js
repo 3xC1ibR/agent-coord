@@ -55,6 +55,7 @@ function setup() {
   c.state.timelineScroll = {following: false, position: () => c.$("timeline").scrollTop,
     reset() {}, afterRender() {}, latest: () => { c.$("timeline").scrollTop = 999; },
     restore: top => { c.$("timeline").scrollTop = top; }};
+  c.inProject = require("../plugins/agent-coord/scripts/agent_coord/web/folders.js").inProject;
   vm.createContext(c);
   vm.runInContext(source.slice(source.indexOf("function reconcileAttentionSnapshot("), source.indexOf("async function markThreadHandled(")), c);
   vm.runInContext(source.slice(source.indexOf("function conversationEntry("), source.indexOf("function renderThread(")), c);
@@ -800,8 +801,9 @@ test("tab navigation preserves drafts and reading positions beyond the transcrip
 
 function projectSetup(storage) {
   const c = setup();
+  c.state.workspaceProjects = ["/a", "/b", "/project"].map(cwd => ({id: cwd, default_cwd: cwd}));
   c.state.projectCwd = "/a";
-  c.state.folders = {selected: {cwd: "/a"}, adopt(folder) { this.selected = folder; }};
+  c.state.folders = {selected: {id: "/a", cwd: "/a"}, adopt(folder) { this.selected = {...folder, id: folder.id || folder.cwd}; }};
   c.savedViews.setProject = async () => {};
   c.renderFolders = () => {};
   c.sessionContext = () => ({cwd: c.state.projectCwd});
@@ -810,7 +812,7 @@ function projectSetup(storage) {
   c.state.attachments = {drafts: new Map(), highlight() {}};
   c.state.mentions = {drafts: new Map()};
   for (const [id, cwd] of [["one", "/a"], ["two", "/a"], ["three", "/b"]]) {
-    const detail = fixture(id); detail.work_thread.project_cwd = cwd;
+    const detail = fixture(id); detail.work_thread.project_cwd = cwd; detail.work_thread.workspace_project_id = cwd;
     c.replies.set(id, detail); c.state.sessions.push(detail.work_thread);
   }
   vm.runInContext(source.slice(source.indexOf("async function switchProject("), source.indexOf("function renderFolders(")), c);
@@ -823,8 +825,9 @@ test("cross-folder children open and restore in the initiating project without o
   const values = new Map(), storage = {getItem: key => values.get(key), setItem: (key, value) => values.set(key, value)};
   const c = projectSetup(storage);
   const child = c.state.sessions.find(t => t.thread_id === "three");
+  child.workspace_project_id = "/a";
   child.orchestration_workspaces = ["/a"];
-  c.replies.get("three").work_thread.orchestration_workspaces = ["/a"];
+  c.replies.get("three").work_thread.workspace_project_id = "/a";
   await c.select("one");
   await c.select("three");
   assert.equal(c.state.selected, "three");
@@ -833,8 +836,8 @@ test("cross-folder children open and restore in the initiating project without o
   assert.deepEqual(c.state.threadTabs.items.map(t => t.thread_id), ["one", "three"]);
   assert.equal(c.state.threadTabs.projects.has("/b"), false);
   const restarted = projectSetup(storage);
-  restarted.state.sessions.find(t => t.thread_id === "three").orchestration_workspaces = ["/a"];
-  restarted.replies.get("three").work_thread.orchestration_workspaces = ["/a"];
+  restarted.state.sessions.find(t => t.thread_id === "three").workspace_project_id = "/a";
+  restarted.replies.get("three").work_thread.workspace_project_id = "/a";
   await restarted.restoreProjectTab();
   assert.equal(restarted.state.selected, "three");
   assert.equal(restarted.state.projectCwd, "/a");
@@ -844,7 +847,7 @@ test("cross-folder children open and restore in the initiating project without o
 test("a child absent from inventory uses fresh relationship data to stay in the initiating project", async () => {
   const c = projectSetup();
   c.state.sessions = c.state.sessions.filter(t => t.thread_id !== "three");
-  c.replies.get("three").work_thread.orchestration_workspaces = ["/a"];
+  c.replies.get("three").work_thread.workspace_project_id = "/a";
   await c.select("three");
   assert.equal(c.state.selected, "three");
   assert.equal(c.state.projectCwd, "/a");
@@ -952,9 +955,9 @@ test("missing tabs, unavailable threads and moved threads fall back to Overview"
         return api(path, body);
       };
     }
-    if (reason === "moved") c.state.sessions[0] = {...c.state.sessions[0], project_cwd: "/elsewhere"};
+    if (reason === "moved") c.state.sessions[0] = {...c.state.sessions[0], workspace_project_id: "/elsewhere", project_cwd: "/elsewhere"};
     if (reason === "moved-during-refresh") {
-      const detail = clone(c.replies.get("one")); detail.work_thread.project_cwd = "/elsewhere";
+      const detail = clone(c.replies.get("one")); detail.work_thread.project_cwd = "/elsewhere"; detail.work_thread.workspace_project_id = "/elsewhere";
       c.replies.set("one", detail);
     }
     await c.switchTo("/a");

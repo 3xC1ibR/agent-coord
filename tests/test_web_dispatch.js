@@ -97,6 +97,7 @@ function startHarness(threads = []) {
     api: async (path, body) => { calls.push([path, body]); return {session: {thread_id: "created"}}; },
     select: async (id, options) => { calls.push(["select", id, options]); },
     refreshList: async () => {}, showError: error => { throw error; }};
+  context.threadsInProject = records => records;
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf("function currentProjectDispatcher("), source.indexOf("function sessionContext(")), context);
   return {context, calls, preferences};

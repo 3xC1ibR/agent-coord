@@ -56,6 +56,8 @@ def project_root(cwd: str) -> str:
 class ThreadStore:
     def __init__(self, store, *, initialize=True):
         self.store = store
+        from .workspace_projects import WorkspaceProjectStore
+        self.workspace_projects = WorkspaceProjectStore(store)
         if initialize:
             self._initialize_schema()
         self.organization = OrganizationStore(store, initialize=initialize)
@@ -137,6 +139,7 @@ class ThreadStore:
             """)
             # Serialize upgrades across independently running terminal hooks.
             db.execute("BEGIN IMMEDIATE")
+            self.workspace_projects.initialize(db)
             notification_policy.initialize(db)
             from .stall_notifications import initialize as initialize_stalls
             initialize_stalls(db)
@@ -270,6 +273,8 @@ class ThreadStore:
             if existing is not None and existing["project_cwd"] is None:
                 db.execute("UPDATE work_threads SET project_cwd = ? WHERE thread_id = ? AND project_cwd IS NULL",
                            (launch_directory, session_id))
+            if not existing:
+                self.workspace_projects.bind_new(db, session_id, session["cwd"])
             self.organization.ensure_thread(db, session_id, session["cwd"])
             if session["bead_id"]:
                 link_project = existing["project_id"] if existing else project_id
@@ -446,6 +451,7 @@ class ThreadStore:
                           original_request = ?, title_source = 'auto' WHERE thread_id = ?""",
                        (source["thread_id"], turn_id, source["original_request"], thread_id))
             self.organization.update(db, thread_id, repository_id=source["repository_id"], project_id=source["project_id"])
+            self.workspace_projects.inherit(db, thread_id, source["thread_id"])
 
     def wake_snoozes(self):
         # Persist wake-up on observation, including the first read after restart.
@@ -506,7 +512,7 @@ class ThreadStore:
     def update(self, thread_id: str, *, title=None, domain=UNSET, attention=None, pinned=UNSET, quiet=UNSET, seen=False,
                seen_checkpoint_id=None, seen_completion_id=None, auto_handle=False, handled=False,
                handled_checkpoint_id=None, handled_completion_id=None, handled_attention_key=None,
-               repository_id=UNSET, project_id=UNSET,
+               repository_id=UNSET, project_id=UNSET, workspace_project_id=UNSET,
                snoozed_until=UNSET, resume_snooze=UNSET, return_thread=True,
                _live_blocked=False, out_receipt: dict | None = None) -> dict | None:
         self.get(thread_id)
@@ -572,6 +578,8 @@ class ThreadStore:
                                       handled_completion_id = MAX(handled_completion_id, seen_completion_id)
                                   WHERE thread_id = ?""", (thread_id,))
                     auto_handled = True
+            if workspace_project_id is not UNSET:
+                self.workspace_projects.assign(db, thread_id, workspace_project_id)
             self.organization.update(db, thread_id, repository_id=repository_id, project_id=project_id)
             if title is not None:
                 db.execute("UPDATE work_threads SET title = ?, title_source = 'user' WHERE thread_id = ?", (title, thread_id))

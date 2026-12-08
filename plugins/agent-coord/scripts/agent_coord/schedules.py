@@ -206,7 +206,7 @@ class ScheduledPrompts:
             settings = {key: record[key] for key in ("cwd", "client", "model", "effort", "yolo")}
             return message, run_at, timezone, settings, mentions, target, recurrence, deadline
         settings = body.get("settings")
-        if not isinstance(settings, dict) or set(settings) - {"cwd", "client", "model", "effort", "yolo", "repository_id", "project_id"}:
+        if not isinstance(settings, dict) or set(settings) - {"cwd", "client", "model", "effort", "yolo", "repository_id", "project_id", "workspace_project_id"}:
             raise CoordinationError("Choose workspace, model, reasoning, and permissions.")
         self.sessions._text(settings.get("cwd"), "Workspace", 4096)
         self.sessions._text(settings.get("model"), "Model", 200)

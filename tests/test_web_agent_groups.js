@@ -46,14 +46,14 @@ function harness(threads) {
 }
 
 test("cross-folder descendants render in the parent's project with working-directory labels", async () => {
-  const root = thread("parent", null, {project_cwd: "/projects/main", cwd: "/projects/main"});
-  const child = thread("child", "parent", {project_cwd: "/projects/foobar", cwd: "/projects/foobar",
+  const root = thread("parent", null, {workspace_project_id: "main", project_cwd: "/projects/main", cwd: "/projects/main"});
+  const child = thread("child", "parent", {workspace_project_id: "main", project_cwd: "/projects/foobar", cwd: "/projects/foobar",
     orchestration_workspaces: ["/projects/main"]});
   const unrelated = thread("unrelated", null, {project_cwd: "/projects/other", cwd: "/projects/other"});
   const c = harness([root, child, unrelated]);
   const {inProject} = require("../plugins/agent-coord/scripts/agent_coord/web/folders.js");
   c.state.projectCwd = "/projects/main";
-  c.threadsInProject = records => records.filter(t => inProject(t, c.state.projectCwd));
+  c.threadsInProject = records => records.filter(t => inProject(t, c.state.projectCwd === "/projects/main" ? "main" : "other"));
   c.renderList();
   assert.deepEqual(c.cards(), ["parent"]);
   assert.deepEqual(c.rows().map(row => row.dataset.thread), ["child"]);
@@ -66,15 +66,9 @@ test("cross-folder descendants render in the parent's project with working-direc
   assert.deepEqual(c.cards(), ["child"]);
   assert.ok(withClass(c.$("sessions"), "placement-label").some(label =>
     label.textContent === "foobar" && label.title === "Working folder: /projects/foobar"));
-  let menu, opened;
-  c.state.threadActions = {showMenu: (_trigger, _title, items) => { menu = items; }};
-  c.openProjectDirectory = cwd => { opened = cwd; };
-  withClass(c.threadCard(child), "card-more")[0].onclick({stopPropagation() {}});
-  await menu.find(item => item.label === "Open agent’s project").run();
-  assert.equal(opened, "/projects/foobar");
-  // The agent's own project shows the same conversation, with no duplicate row.
+  // The execution folder does not grant membership in another Project.
   c.state.projectCwd = "/projects/foobar"; c.renderList();
-  assert.deepEqual(c.cards(), ["child"]);
+  assert.deepEqual(c.cards(), []);
 });
 
 test("an orchestration escalation has one card with a link to the child and survives filtering", () => {

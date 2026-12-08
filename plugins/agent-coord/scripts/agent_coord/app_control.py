@@ -522,6 +522,9 @@ class AppControlWorker:
                 provider_started = True
                 created = self.sessions.create(payload, on_created=lambda tid: self.control.identified(request["request_id"], tid))
                 thread_id = created["session"]["thread_id"]
+                if mode == "orchestration":
+                    with self.control.store._connection() as db:
+                        self.control.store.threads.workspace_projects.inherit(db, thread_id, request["sender_session_id"])
                 if request["operation"] == "create-user-thread":
                     from .codex_app_server import BrowserBusyError, BrowserNotSubmittedError
                     try:

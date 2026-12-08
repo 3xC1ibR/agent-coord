@@ -145,7 +145,10 @@ Do not add global style overrides for a local report.
 
 ## Conceptual model
 A thread is the durable conversation. Projects, domains and groups organize
-threads. Activity is a retrospective view of recorded interactions with those
+threads. Every thread belongs to one top-level Project independently of its
+working directory. Project tabs and badges use that membership. The thread menu
+offers Move to project for immediate organization, and Move working directory
+for changing where execution runs. Legacy Groups remain a separate attribute. Activity is a retrospective view of recorded interactions with those
 threads: messages, visits, returns and answered decisions. It is not a productivity
 score. A visit is a foreground interaction or return; background restores and
 agent output are not human visits. An unfinished visit is not a no-message visit.
@@ -180,6 +183,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-08 | Top-level Project membership is independent of execution folders; reuse the thread menu and labelled native select | Keep each thread in one Project while agents work across folders and repositories. |
 | --- | --- | --- |
 | 2026-12-08 | Conversation family counts match Overview: open descendants only, with closed history hidden until requested | Historical agents and the supervisor inflated counts; explicit historical navigation retains the path back to the supervisor. |
 | 2026-12-01 | The inbox row Dismiss button and the row menu share one dismissible rule; list row metrics live in tokens.css | Phone rows keep triage actions in the menu, so a narrower menu rule would hide Dismiss there; the token file is the single source of dimensions |

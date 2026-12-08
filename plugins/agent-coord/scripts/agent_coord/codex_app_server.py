@@ -2798,7 +2798,7 @@ class BrowserSessions:
     def _update_work_thread(self, thread_id: str, body: dict, *, minimal_receipt: bool) -> dict:
         if set(body) - {"attention", "title", "domain", "pinned", "quiet", "seen", "seen_checkpoint_id", "seen_completion_id",
                         "auto_handle", "handled", "handled_checkpoint_id", "handled_completion_id", "handled_attention_key",
-                        "repository_id", "project_id", "snoozed_until", "resume_snooze"}:
+                        "repository_id", "project_id", "workspace_project_id", "snoozed_until", "resume_snooze"}:
             raise CoordinationError("Thread update accepts attention, title, domain, pinned, quiet, read and handled markers, snoozed_until, resume_snooze, repository_id, and project_id.")
         associations = {key: body[key] for key in ("repository_id", "project_id") if key in body}
         self.store.threads.organization.validate_assignments(**associations)
@@ -2854,7 +2854,7 @@ class BrowserSessions:
             out_receipt=out_receipt,
             **({"domain": body["domain"]} if "domain" in body else {}),
             **{key: body[key] for key in ("snoozed_until", "resume_snooze") if key in body},
-            **{key: body[key] for key in ("pinned", "quiet") if key in body},
+            **{key: body[key] for key in ("pinned", "quiet", "workspace_project_id") if key in body},
             **associations,
         )
         if "title" in body or "domain" in body:
@@ -3412,7 +3412,8 @@ class BrowserSessions:
             raise CoordinationError("Quiet must be true or false.")
         associations = {key: body[key] for key in ("repository_id", "project_id") if key in body}
         self.store.threads.organization.validate_assignments(**associations)
-        cwd = body.get("cwd") or self.cwd or os.getcwd()
+        workspace_project = self.store.threads.workspace_projects.get(body["workspace_project_id"]) if "workspace_project_id" in body else None
+        cwd = body.get("cwd") or (workspace_project or {}).get("default_cwd") or self.cwd or os.getcwd()
         if not isinstance(cwd, str):
             raise CoordinationError("Choose a workspace directory.")
         repository = str(Path(cwd).expanduser().resolve())
@@ -3441,6 +3442,8 @@ class BrowserSessions:
         self._validate_service_tier(record["service_tier"], client, record["model"])
         if record["model"] or record["effort"]:
             self._validate_settings(record["model"], record["effort"], client)
+        if workspace_project is not None:
+            associations["workspace_project_id"] = workspace_project["id"]
         return record, associations
 
     def create(self, body: dict, *, on_created=None, on_validated=None) -> dict:

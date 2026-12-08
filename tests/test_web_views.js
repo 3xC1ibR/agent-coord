@@ -791,12 +791,12 @@ test("workspace groups include subdirectory groups and cross-repo threads belong
     c.views.cwd = cwd;
     assert.deepEqual(c.views.groupItems().map(view => view.id), expected);
   }
-  await c.views.setProject("/projects");
+  await c.views.setProject("/projects", "projects");
   const crossRepoThreads = [
-    thread("local-launch", {cwd: "/projects", project_cwd: "/projects", repository_id: "main", project_id: "a", response_state: "input", needs_attention: true}),
-    thread("remote-launch", {cwd: "/opt/other-repo", project_cwd: "/opt/other-repo", repository_id: "other", project_id: "a", response_state: "input", needs_attention: true}),
-    thread("external-saved", {cwd: "/opt/third-repo", project_cwd: "/opt/third-repo", repository_id: "third", project_id: "external-group", response_state: "input", needs_attention: true}),
-    thread("unrelated-remote", {cwd: "/opt/unrelated", project_cwd: "/opt/unrelated", repository_id: "unrelated", project_id: null, response_state: "input", needs_attention: true}),
+    thread("local-launch", {workspace_project_id: "projects", cwd: "/projects", project_cwd: "/projects", repository_id: "main", project_id: "a", response_state: "input", needs_attention: true}),
+    thread("remote-launch", {workspace_project_id: "projects", cwd: "/opt/other-repo", project_cwd: "/opt/other-repo", repository_id: "other", project_id: "a", response_state: "input", needs_attention: true}),
+    thread("external-saved", {workspace_project_id: "projects", cwd: "/opt/third-repo", project_cwd: "/opt/third-repo", repository_id: "third", project_id: "external-group", response_state: "input", needs_attention: true}),
+    thread("unrelated-remote", {workspace_project_id: "other", cwd: "/opt/unrelated", project_cwd: "/opt/unrelated", repository_id: "unrelated", project_id: null, response_state: "input", needs_attention: true}),
   ];
   c.views.render(crossRepoThreads);
   const groupTab = c.controls["saved-view-tabs"].children.find(tab => tab.dataset.viewId === "group-a");

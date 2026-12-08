@@ -202,7 +202,7 @@ _LISTED = """SELECT json_group_array(json_array(t.thread_id, s.cwd,
         o.thread_id IS NOT NULL,
         o.repository_id, o.project_id, t.thread_id IN (SELECT d.child_session_id FROM delegations d
             JOIN work_threads parent ON parent.thread_id = d.parent_session_id
-            WHERE d.child_session_id IS NOT NULL)))
+            WHERE d.child_session_id IS NOT NULL), t.workspace_project_id))
     FROM work_threads t JOIN work_projects p ON p.id = t.project_id
     JOIN sessions s ON s.session_id = t.thread_id
     LEFT JOIN thread_organization o ON o.thread_id = t.thread_id"""
@@ -226,12 +226,12 @@ def listed_threads(threads, db, workspace=None):
                 row[5], row[6] = association["repository_id"], association["project_id"]
     matches = {}
     listed = []
-    for thread_id, cwd, project_cwd, attention, _, repository_id, project_id, delegated in rows:
+    for thread_id, cwd, project_cwd, attention, _, repository_id, project_id, delegated, workspace_project_id in rows:
         if delegated:
             continue
         if cwd not in matches:
             matches[cwd] = matches_workspace(cwd, workspace)
         if matches[cwd]:
             listed.append({"thread_id": thread_id, "attention": attention, "project_cwd": project_cwd,
-                           "repository_id": repository_id, "project_id": project_id})
+                           "repository_id": repository_id, "project_id": project_id, "workspace_project_id": workspace_project_id})
     return listed
