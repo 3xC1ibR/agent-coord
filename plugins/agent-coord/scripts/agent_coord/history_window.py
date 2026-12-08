@@ -5,6 +5,8 @@ complete tool outputs are read on demand from ``turns.full.jsonl`` by byte offse
 """
 from __future__ import annotations
 
+import copy
+
 from .timeline_clock import seconds
 from .zellij_wake import WAKE_PROMPT
 
@@ -29,7 +31,7 @@ def _shorten(value):
 
 def _abridged_item(item: dict, *, blob_ref: dict | None = None) -> dict:
     if item.get("type") in COMPLETE_ITEM_TYPES:
-        return item
+        return copy.deepcopy(item)
     shortened, cut = _shorten(item)
     if cut:
         shortened["abridged"] = True
@@ -79,6 +81,78 @@ def recent_view(
         view["beforeSeq"] = start
     view["view"] = "recent"
     return view
+
+
+INLINE_RECENT_ITEM_TYPES = frozenset({
+    "userMessage",
+    "agentMessage",
+    "contextCompaction",
+    "reviewReceipt",
+    "dispatchReceipt",
+})
+
+
+def defer_completed_turn_work(thread: dict, *, live_turn: str | None = None) -> dict:
+    """Replace collapsed work drawers on finalized turns with lightweight anchors.
+
+    The running turn and turns lacking durable identifiers keep their items
+    inline; expanding a finalized turn's drawer reads ``/turns/<id>/full``.
+    """
+    turns = thread.get("turns")
+    if not isinstance(turns, list) or not turns:
+        return thread
+    projected_turns = []
+    changed = False
+    for turn in turns:
+        turn_id = turn.get("id")
+        status = turn.get("status")
+        items = turn.get("items")
+        if (
+            not isinstance(turn_id, str)
+            or not turn_id
+            or turn_id == live_turn
+            or status not in {"completed", "failed", "interrupted"}
+            or not isinstance(items, list)
+            or not items
+        ):
+            projected_turns.append(turn)
+            continue
+        inline_items = []
+        work_item_count = 0
+        tool_call_count = 0
+        unknown_tool_count = 0
+        anchor_placed = False
+        anchor = None
+        for item in items:
+            item_type = item.get("type") if isinstance(item, dict) else None
+            if item_type in INLINE_RECENT_ITEM_TYPES:
+                inline_items.append(item)
+                continue
+            work_item_count += 1
+            if item_type not in {"reasoning", "plan"}:
+                tool_call_count += 1
+            if isinstance(item, dict) and item.get("status") == "unknown":
+                unknown_tool_count += 1
+            if not anchor_placed:
+                anchor_placed = True
+                anchor = {
+                    "id": f"deferred-work:{turn_id}",
+                    "type": "deferredTurnWork",
+                }
+                if isinstance(item, dict) and "timelineAt" in item:
+                    anchor["timelineAt"] = item["timelineAt"]
+                inline_items.append(anchor)
+        if work_item_count == 0 or anchor is None:
+            projected_turns.append(turn)
+            continue
+        anchor["workItemCount"] = work_item_count
+        anchor["toolCallCount"] = tool_call_count
+        anchor["unknownToolCount"] = unknown_tool_count
+        projected_turns.append({**turn, "items": inline_items})
+        changed = True
+    if not changed:
+        return thread
+    return {**thread, "turns": projected_turns}
 
 
 def turn_messages(turn: dict, turn_index: int = 0):

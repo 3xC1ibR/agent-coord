@@ -225,7 +225,9 @@ final class Backend {
                     do { try self.accept(status, preloadedConfig: decodedConfig, preloadedPendingVersion: pendingVersion) }
                     catch { self.exited?(error.localizedDescription); return }
                     self.timer?.invalidate()
-                    self.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+                    let pollTimer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+                    RunLoop.main.add(pollTimer, forMode: .common)
+                    self.timer = pollTimer
                 }
             } catch { DispatchQueue.main.async { self.starting = false; self.exited?(error.localizedDescription) } }
         }
@@ -426,7 +428,9 @@ final class Backend {
                 }
             } catch { DispatchQueue.main.async {
                 self.stopping = false
-                self.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+                let pollTimer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+                RunLoop.main.add(pollTimer, forMode: .common)
+                self.timer = pollTimer
                 completion(error)
             } }
         }

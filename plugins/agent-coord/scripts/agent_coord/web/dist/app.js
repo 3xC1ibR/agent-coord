@@ -10208,7 +10208,9 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$ = (id) => document2.getElementById(id);
       this.catalogs = /* @__PURE__ */ new Map();
       this.items = [];
+      this.threadItems = /* @__PURE__ */ new Map();
       this.revision = 0;
+      this.serverRevision = null;
       if (typeof ThreadMentions !== "undefined") {
         this.mentions = new ThreadMentions({
           input: this.$("schedule-message"),
@@ -10453,11 +10455,17 @@ else globalThis.PermissionMenu = PermissionMenu;
         }
       }, 5e3);
     }
-    hydrate(items) {
+    hydrate(items, serverRevision = null) {
       if (!Array.isArray(items)) return;
       ++this.revision;
+      if (typeof serverRevision === "string" && serverRevision) this.serverRevision = serverRevision;
+      this.threadItems.clear();
       this.update(items);
       this.lastReadAt = Date.now();
+    }
+    hydrateThread(threadId, items) {
+      if (!threadId || !Array.isArray(items)) return;
+      this.threadItems.set(threadId, items);
     }
     async refresh({ background = false } = {}) {
       if (background && globalThis.agentCoordEventsConnected && this.lastReadAt !== void 0) return;
@@ -10466,8 +10474,11 @@ else globalThis.PermissionMenu = PermissionMenu;
       const request = { revision: ++this.revision };
       this.pending = request;
       request.promise = (async () => {
-        const items = (await this.api("schedules", void 0, { priority: background ? "low" : "auto" })).data;
+        const response = await this.api("schedules", void 0, { priority: background ? "low" : "auto" });
+        const items = response.data;
         if (request.revision !== this.revision) return;
+        if (typeof response.revision === "string" && response.revision) this.serverRevision = response.revision;
+        this.threadItems.clear();
         this.update(items);
         this.lastReadAt = Date.now();
       })();
@@ -10485,9 +10496,14 @@ else globalThis.PermissionMenu = PermissionMenu;
     }
     accept(item) {
       ++this.revision;
+      this.serverRevision = null;
+      if (item?.target_thread_id) this.threadItems.delete(item.target_thread_id);
       this.update([item, ...this.items.filter((previous) => previous.id !== item.id)]);
     }
     upcoming(options) {
+      if (options?.threadId && this.lastReadAt === void 0 && this.threadItems.has(options.threadId)) {
+        return upcomingPrompts(this.threadItems.get(options.threadId), options);
+      }
       return upcomingPrompts(this.items, options);
     }
     renderThread(area, threadId) {
@@ -10899,7 +10915,7 @@ else globalThis.PermissionMenu = PermissionMenu;
     });
     return row;
   }
-  function card(document2, message, { open, expanded = false, prompt = null, titleOf = null } = {}) {
+  function card(document2, message, { open, expanded = false, prompt = null, titleOf = null, onExpandAbridged = null } = {}) {
     const el = (tag, text2, className) => {
       const element = document2.createElement(tag);
       if (text2 != null) element.textContent = text2;
@@ -10937,6 +10953,10 @@ else globalThis.PermissionMenu = PermissionMenu;
     const details = el("details", null, "agent-message-content");
     details.dataset.id = "agent-message:" + message.id;
     details.open = expanded;
+    if (message.body_abridged && onExpandAbridged) {
+      details.onDisclosureOpen = () => onExpandAbridged(message);
+      if (expanded) onExpandAbridged(message);
+    }
     const compactText = previewText(message, text, titleOf).replace(/\s+/g, " ");
     const preview = compactText.slice(0, 180) + (compactText.length > 180 ? "…" : "");
     const summary = el("summary");
@@ -11618,6 +11638,16 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       interventions.max = "10";
       interventions.value = "2";
       interventions.required = true;
+      continuous.onchange = () => {
+        reviews.min = continuous.checked ? "0" : "1";
+        reviews.max = continuous.checked ? "10000" : "100";
+        interventions.min = continuous.checked ? "0" : "1";
+        interventions.max = continuous.checked ? "1000" : "10";
+        if (!continuous.checked) {
+          if (Number(reviews.value) < 1 || Number(reviews.value) > 100) reviews.value = "20";
+          if (Number(interventions.value) < 1 || Number(interventions.value) > 10) interventions.value = "2";
+        }
+      };
       form.append(this.node("p", "Reviews use the selected agent's model. The sidecar receives saved messages and tool results from this conversation. This monitors work after it happens; it does not block actions.", "sidecar-note"));
       const error = this.node("p", "", "sidecar-error");
       error.setAttribute("role", "alert");
@@ -15304,11 +15334,13 @@ const AgentTree = (() => {
     return seconds >= 60 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : seconds + "s";
   }
   class Panel {
-    constructor({ document: document2, window: window2, host, onSelect, onMode, providerLogo }) {
-      Object.assign(this, { document: document2, window: window2, host, onSelect, onMode, providerLogo });
+    constructor({ document: document2, window: window2, host, onSelect, onMode, onLoadClosed, providerLogo }) {
+      Object.assign(this, { document: document2, window: window2, host, onSelect, onMode, onLoadClosed, providerLogo });
       this.views = /* @__PURE__ */ new Map();
       this.cardEls = /* @__PURE__ */ new Map();
       this.mode = "context";
+      this.closedCount = 0;
+      this.partialClosed = false;
       this.messages = /* @__PURE__ */ new Map();
       this.lastMessageId = 0;
       const el = this.el = (tag, cls, text) => {
@@ -15351,6 +15383,7 @@ const AgentTree = (() => {
       this.zoomLabel = el("span", "agent-tree-zoom");
       this.closedToggle = button("", "Show closed agents", () => {
         this.view.showClosed = !this.view.showClosed;
+        if (this.view.showClosed && this.partialClosed) this.onLoadClosed?.();
         this.render();
       });
       this.controls.append(
@@ -15410,8 +15443,10 @@ const AgentTree = (() => {
       this.mode = mode === "agents" ? "agents" : "context";
       this.onMode?.(this.mode);
     }
-    update(threads, root, selected) {
+    update(threads, root, selected, options = {}) {
       const changedSelection = this.selected !== selected || this.root !== root;
+      this.closedCount = Number.isInteger(options.closedCount) ? options.closedCount : 0;
+      this.partialClosed = Boolean(options.partialClosed);
       this.tree = graph(threads);
       this.root = root;
       this.selected = selected;
@@ -15436,7 +15471,8 @@ const AgentTree = (() => {
       const needs = family.filter((id) => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
       const count = this.tree.openDescendants(this.root).length;
       this.summary.textContent = count + (count === 1 ? " agent" : " agents");
-      const closedCount = this.tree.family(this.root).filter((id) => id !== this.root && this.tree.nodes.get(id).browser_session !== false && this.tree.nodes.get(id).attention === "archived").length;
+      const loadedClosed = this.tree.family(this.root).filter((id) => id !== this.root && this.tree.nodes.get(id).browser_session !== false && this.tree.nodes.get(id).attention === "archived").length;
+      const closedCount = Math.max(loadedClosed, this.closedCount || 0);
       this.closedToggle.hidden = !closedCount;
       this.closedToggle.textContent = (this.view.showClosed ? "Hide closed" : "Show closed") + " (" + closedCount + ")";
       this.closedToggle.title = (this.view.showClosed ? "Hide" : "Show") + " closed agents";
@@ -16389,8 +16425,12 @@ function refreshDecisionsIfDue(background) {
   refreshDecisionsAndSchedules(background);
 }
 function refreshDecisionsAndSchedules(background = false) {
-  state.schedules?.refresh({ background }).catch(showError);
-  state.asks?.refresh({ background }).catch(showError);
+  state.schedules?.refresh({ background }).catch((error) => {
+    if (!background || state.schedules?.lastReadAt === void 0) showError(error);
+  });
+  state.asks?.refresh({ background }).catch((error) => {
+    if (!background) showError(error);
+  });
 }
 async function loadThreadList(view, request, { background = false, priority = "auto" } = {}) {
   const entities = state.inventoryEntities ||= { open: {}, closed: {} };
@@ -16582,9 +16622,10 @@ async function restoreProjectTab(id = state.threadTabs?.destination(), { refresh
     if (error.status !== 404) throw error;
   }
 }
-async function openProjectDirectory(cwd, { preserveRollUp = false, forConversation = false } = {}) {
-  if (!cwd || state.folders.selected?.cwd === cwd) return;
-  const project = state.workspaceProjects?.find((project2) => project2.default_cwd === cwd || project2.cwd === cwd);
+async function openProjectDirectory(cwd, { preserveRollUp = false, forConversation = false, projectId = null } = {}) {
+  if (!cwd) return;
+  if (projectId ? state.folders.selected?.id === projectId : state.folders.selected?.cwd === cwd) return;
+  const project = projectId && state.workspaceProjects?.find((item) => item.id === projectId) || state.workspaceProjects?.find((item) => item.default_cwd === cwd || item.cwd === cwd);
   if (project) state.folders.adopt({ ...project, cwd });
   else await state.folders.open(cwd);
   await switchProject({ restoreConversation: false, preserveRollUp, awaitInventory: !forConversation, renderOverview: !forConversation });
@@ -17474,7 +17515,7 @@ function sameConversation(first, second) {
     let parts = (turn.id || "") + ":" + (turn.status || "") + ":" + (turn.error?.message || "") + ":" + items.length;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" + (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" + (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.outputRetention?.characters ?? "") + ":" + (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+      parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" + (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" + (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.outputRetention?.characters ?? "") + ":" + (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0) + ":" + (item.type === "deferredTurnWork" ? (item.toolCallCount ?? "") + "." + (item.workItemCount ?? "") + "." + (item.unknownToolCount ?? "") : "");
       if (item.type === "userMessage") {
         for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
           parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
@@ -17487,7 +17528,7 @@ function sameConversation(first, second) {
   }
   return true;
 }
-async function select(id, { rollUp = false, dock = false, focus = true, stayInProject = false, refreshInventory = true, tabId = null } = {}) {
+async function select(id, { rollUp = false, dock = false, focus = true, stayInProject = false, refreshInventory = true, tabId = null, skipInitialRefresh = false } = {}) {
   const belongsInCurrentWorkspace = (thread) => !thread || !state.folders?.selected || inProject(thread, state.folders.selected.id);
   const activitySource = state.paneMode || globalThis.agentCoordPanes?.active ? "programmatic" : state.activity?.source();
   const previousTab = state.threadTabs?.selected;
@@ -17498,10 +17539,11 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   if ((!tabId || tabId === id) && !state.paneMode && !state.conversationWindow) {
     const known = state.sessions?.find((thread) => thread.thread_id === id) || state.conversations?.get(id)?.detail?.work_thread;
     const inCurrent = !known || belongsInCurrentWorkspace(known);
-    const cwd = state.workspaceProjects?.find((project) => project.id === known?.workspace_project_id)?.default_cwd;
+    const knownProject = state.workspaceProjects?.find((project) => project.id === known?.workspace_project_id);
+    const cwd = knownProject?.default_cwd;
     if (!inCurrent && stayInProject) return;
-    if (!inCurrent && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
-      await openProjectDirectory(cwd, { preserveRollUp: rollUp, forConversation: true });
+    if (!inCurrent && cwd && (knownProject?.id ? knownProject.id !== state.folders?.selected?.id : cwd !== state.folders?.selected?.cwd) && typeof openProjectDirectory === "function") {
+      await openProjectDirectory(cwd, { preserveRollUp: rollUp, forConversation: true, projectId: knownProject?.id || null });
     }
   }
   $("conversation").classList.remove("session-draft");
@@ -17598,7 +17640,17 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   const restorePosition = !cached.detail && state.conversationPositions?.get(id);
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(renderList, 0));
   else renderList();
-  const fresh = await refreshDetail({ markSeen: false });
+  let fresh;
+  if (skipInitialRefresh && cached.detail) {
+    fresh = true;
+  } else {
+    try {
+      fresh = await refreshDetail({ markSeen: false });
+    } catch (error) {
+      if (state.selected !== id) return;
+      throw error;
+    }
+  }
   if (state.selected !== id) return;
   if (restorePosition && !restorePosition.following) {
     if (state.timelineScroll) state.timelineScroll.restore(restorePosition.scroll);
@@ -17607,15 +17659,16 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   if (state.detail?.work_thread.browser_session && state.detail.transferReadSource !== "saved") loadSessionModels();
   if (state.paneMode) return;
   const displayed = state.detail?.work_thread;
-  const displayedCwd = state.workspaceProjects?.find((project) => project.id === displayed?.workspace_project_id)?.default_cwd;
-  if ((!tabId || tabId === id) && !state.conversationWindow && state.folders && state.folders.selected && !belongsInCurrentWorkspace(displayed)) {
+  const displayedProject = state.workspaceProjects?.find((project) => project.id === displayed?.workspace_project_id);
+  const displayedCwd = displayedProject?.default_cwd;
+  if (!skipInitialRefresh && (!tabId || tabId === id) && !state.conversationWindow && state.folders && state.folders.selected && !belongsInCurrentWorkspace(displayed)) {
     if (stayInProject) {
       goHome({ restoreDispatcher: false });
       return;
     }
-    if (displayedCwd && displayedCwd !== state.folders.selected?.cwd) {
-      await openProjectDirectory(displayedCwd, { preserveRollUp: rollUp, forConversation: true });
-      return select(id, { rollUp });
+    if (displayedCwd && (displayedProject?.id ? displayedProject.id !== state.folders.selected?.id : displayedCwd !== state.folders.selected?.cwd) && typeof openProjectDirectory === "function") {
+      await openProjectDirectory(displayedCwd, { preserveRollUp: rollUp, forConversation: true, projectId: displayedProject?.id || null });
+      return select(id, { rollUp, dock, focus, refreshInventory, skipInitialRefresh: true });
     }
   }
   if (fresh === false || !displayed) return;
@@ -17661,24 +17714,43 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     try {
       if (state.config?.compositeOpen) {
         const viewParam = entry.completeHistory ? "complete" : "recent";
-        const held = state.openRevalidation;
-        const entity = held?.id === id && held.view === viewParam && held.detail === entry.detail && entry.detail ? { tag: held.tag, text: held.text, metadata: held.metadata } : { text: null };
-        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, void 0, { ...options, entity });
+        const candidate = state.openRevalidation?.id === id ? state.openRevalidation : state.openRevalidations?.get(id);
+        const held = candidate?.id === id && candidate.view === viewParam && candidate.detail === entry.detail && entry.detail ? candidate : null;
+        const entity = held ? { tag: held.tag, text: held.text, metadata: held.metadata } : { text: null };
+        const openHeaders = state.schedules && viewParam === "recent" ? { ...options.headers, "X-Agent-Coord-Schedules-Revision": state.schedules.serverRevision || "defer" } : options.headers;
+        detail = await api(
+          "conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam,
+          void 0,
+          openHeaders ? { ...options, headers: openHeaders, entity } : { ...options, entity }
+        );
         unmodified = entity.unmodified === true;
-        state.openRevalidation = entity.tag ? {
+        const nextRevalidation = entity.tag ? {
           id,
           view: viewParam,
           tag: entity.tag,
           text: entity.text,
           metadata: entity.metadata,
           detail,
-          persisted: unmodified && held.persisted && !entity.metadataChanged
+          persisted: unmodified && Boolean(held?.persisted) && !entity.metadataChanged
         } : null;
+        state.openRevalidation = nextRevalidation;
+        const revalidationMap = state.openRevalidations ||= /* @__PURE__ */ new Map();
+        revalidationMap.delete(id);
+        if (nextRevalidation) {
+          revalidationMap.set(id, nextRevalidation);
+          while (revalidationMap.size > 4) revalidationMap.delete(revalidationMap.keys().next().value);
+        }
         work = detail.work_thread;
         entry.sidecars = detail.sidecars || null;
         if (detail.asks) state.asks?.hydrate?.(detail.asks, { threadId: id, resolved: detail.resolved_asks });
         if (detail.agent_tree) state.agentTreeController?.hydrate?.(id, detail.agent_tree);
-        if (detail.schedules) state.schedules?.hydrate?.(detail.schedules);
+        if (Array.isArray(detail.schedules)) {
+          state.schedules?.hydrate?.(detail.schedules, detail.schedulesRevision);
+        } else {
+          if (Array.isArray(detail.threadSchedules)) state.schedules?.hydrateThread?.(id, detail.threadSchedules);
+          if (state.schedules && !state.schedules.serverRevision) state.schedules.refresh?.({ background: true })?.catch(() => {
+          });
+        }
         if (Array.isArray(detail.models) && work?.client) (state.modelCatalogs ||= /* @__PURE__ */ new Map()).set(work.client, detail.models);
       } else if (state.config?.conversationSnapshotControls) {
         detail = await api(sessionPath(id), void 0, {
@@ -17751,13 +17823,40 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
       detail.work_thread.execution = { ...responseWait, ...streamedWait };
       overlaid = true;
     }
-    const recovering = !!entry.refreshError;
+    if (entry.hydratedTurns?.size && Array.isArray(detail.thread?.turns)) {
+      for (let index = 0; index < detail.thread.turns.length; index++) {
+        const currentTurn = detail.thread.turns[index];
+        const hydratedTurn = currentTurn?.id && entry.hydratedTurns.get(currentTurn.id);
+        if (hydratedTurn && (currentTurn.items || []).some((item) => item?.type === "deferredTurnWork")) {
+          detail.thread.turns[index] = { ...currentTurn, items: hydratedTurn.items };
+          overlaid = true;
+        }
+      }
+    }
+    if (entry.fullMessageBodies?.size && Array.isArray(detail.coordinationMessages)) {
+      for (const msg of detail.coordinationMessages) {
+        if (msg?.body_abridged && entry.fullMessageBodies.has(msg.id)) {
+          msg.body = entry.fullMessageBodies.get(msg.id);
+          delete msg.body_abridged;
+          overlaid = true;
+        }
+      }
+    }
+    const previousRefreshError = entry.refreshError;
+    const recovering = !!previousRefreshError;
     const same = sameConversation(entry.detail, detail);
     entry.refreshError = null;
     entry.refreshFailures = 0;
     entry.requestsRefreshing = false;
     entry.detail = detail;
-    const revalidation = state.openRevalidation?.detail === detail ? state.openRevalidation : null;
+    if (recovering && id === state.selected && typeof errorNotice !== "undefined") {
+      const errorEl = $("error");
+      if (errorEl && !errorEl.hidden && errorEl.querySelector?.("span")?.textContent === previousRefreshError) {
+        errorNotice.dismiss();
+      }
+    }
+    const matchingRevalidation = state.openRevalidation?.detail === detail ? state.openRevalidation : state.openRevalidations?.get(id);
+    const revalidation = matchingRevalidation?.detail === detail ? matchingRevalidation : null;
     if (!(unmodified && revalidation?.persisted && !overlaid) && typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDetail(id, detail);
     if (revalidation) revalidation.persisted = !overlaid;
     if (!same) entry.nodes = null;
@@ -18783,6 +18882,10 @@ function earlierTurnsControl(count) {
           if (page.thread?.beforeSeq != null) state.detail.thread.beforeSeq = page.thread.beforeSeq;
           else delete state.detail.thread.beforeSeq;
           entry.allTurns = true;
+          if (state.detail.coordinationMessagesWindowed && typeof refreshAgentMessages === "function") {
+            refreshAgentMessages().catch(() => {
+            });
+          }
           renderTimeline();
         }
       } catch (error) {
@@ -18892,6 +18995,37 @@ function storedOutputControl(item, turn) {
   link.href = base + sessionPath(state.selected) + "/turns/" + encodeURIComponent(turn.id) + "/items/" + encodeURIComponent(item.id) + "/output";
   link.download = "command-output.txt";
   return link;
+}
+function hydrateDeferredTurnWork(threadId, turnId) {
+  if (typeof api !== "function" || typeof sessionPath !== "function" || !threadId || !turnId) return;
+  const entry = conversationEntry(threadId);
+  const loading = entry.loadingTurns ||= /* @__PURE__ */ new Map();
+  if (loading.has(turnId)) return loading.get(turnId);
+  (entry.deferredWorkErrors ||= /* @__PURE__ */ new Map()).delete(turnId);
+  const request = api(sessionPath(threadId) + "/turns/" + encodeURIComponent(turnId) + "/full").then((response) => {
+    const fullTurn = response?.turn;
+    if (!fullTurn) return;
+    const hydrated = entry.hydratedTurns ||= /* @__PURE__ */ new Map();
+    hydrated.delete(turnId);
+    hydrated.set(turnId, fullTurn);
+    while (hydrated.size > 16) hydrated.delete(hydrated.keys().next().value);
+    for (const targetDetail of /* @__PURE__ */ new Set([entry.detail, state.selected === threadId ? state.detail : null])) {
+      const turns = targetDetail?.thread?.turns;
+      if (!Array.isArray(turns)) continue;
+      const index = turns.findIndex((t) => t.id === turnId);
+      if (index >= 0) turns[index] = { ...turns[index], items: fullTurn.items };
+    }
+    entry.nodes = null;
+    if (state.selected === threadId) renderTimeline();
+  }).catch((error) => {
+    (entry.deferredWorkErrors ||= /* @__PURE__ */ new Map()).set(turnId, error?.message || "Could not load tool calls.");
+    entry.nodes = null;
+    if (state.selected === threadId) renderTimeline();
+  }).finally(() => {
+    loading.delete(turnId);
+  });
+  loading.set(turnId, request);
+  return request;
 }
 function completeOutputControl(turn) {
   const button = node("button", "Show full output", "quiet tool-complete");
@@ -19029,16 +19163,54 @@ function renderTimeline() {
   const disclosureListeners = conversation.disclosureListeners ||= /* @__PURE__ */ new WeakSet();
   for (const entry of entries) {
     if (entry.message) {
+      const expandAbridged = entry.message.body_abridged && typeof refreshAgentMessages === "function" ? () => refreshAgentMessages().catch(() => {
+      }) : null;
       fragment.append(AgentMessages.card(document, entry.message, {
         open: openAgentMessage,
         expanded: open.has("agent-message:" + entry.message.id),
         prompt: deliveredPrompts.get(entry.message.id),
-        titleOf
+        titleOf,
+        onExpandAbridged: expandAbridged
       }));
       continue;
     }
     const turn = entry.turn;
     for (const item of entry.item ? [entry.item] : entry.end ? [] : turn.items || []) {
+      if (item.type === "deferredTurnWork" && ["completed", "failed", "interrupted"].includes(turn.status)) {
+        const group = node("details", null, "turn-work");
+        group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
+        group.open = open.has(group.dataset.id);
+        group.dataset.status = turn.status;
+        const count = Number.isInteger(item.toolCallCount) ? item.toolCallCount : 0;
+        const unknown = Number.isInteger(item.unknownToolCount) ? item.unknownToolCount : 0;
+        const summary = node("summary");
+        const icon = node("span", null, "tool-icon");
+        icon.setAttribute("aria-hidden", "true");
+        const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
+        const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown + " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
+        const completion = node("span", turn.status === "completed" ? unknown ? "?" : "✓" : turn.status === "failed" ? "!" : "■", "work-state");
+        completion.setAttribute("aria-label", outcome);
+        completion.title = outcome;
+        summary.append(icon, node("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
+        group.append(summary);
+        const threadId = state.selected;
+        const loadError = conversation.deferredWorkErrors?.get(turn.id);
+        const statusNotice = node("p", loadError || "Loading tool calls…", "empty");
+        statusNotice.setAttribute("role", "status");
+        group.append(statusNotice);
+        if (loadError && turn.id) {
+          const retryButton = node("button", "Retry", "quiet tool-complete");
+          retryButton.type = "button";
+          retryButton.onclick = () => hydrateDeferredTurnWork(threadId, turn.id);
+          group.append(retryButton);
+        }
+        if (turn.id) {
+          group.onDisclosureOpen = () => hydrateDeferredTurnWork(threadId, turn.id);
+          if (group.open) hydrateDeferredTurnWork(threadId, turn.id);
+        }
+        fragment.append(group);
+        continue;
+      }
       if (item.type === "reviewReceipt") {
         fragment.append(ReviewUI.card(document, item.review, {
           render: (text) => messageMarkdown.render(text),
@@ -19237,7 +19409,10 @@ function renderTimeline() {
   const disclosureThread = state.selected;
   for (const detail of el.querySelectorAll("details[data-id]")) {
     if (!disclosureListeners.has(detail)) {
-      detail.addEventListener("toggle", () => rememberDisclosure(detail, open, disclosureThread));
+      detail.addEventListener("toggle", () => {
+        rememberDisclosure(detail, open, disclosureThread);
+        if (detail.open) detail.onDisclosureOpen?.();
+      });
       disclosureListeners.add(detail);
     }
   }
@@ -19318,7 +19493,12 @@ async function openAgentMessage(thread, id) {
     }
     state.messageTarget = { thread, id };
     await select(thread);
-    if (state.selected === thread) focusAgentMessage(id);
+    if (state.selected === thread) {
+      if (!document.getElementById("agent-message-" + id) && state.detail?.coordinationMessagesWindowed) {
+        await refreshAgentMessages();
+      }
+      if (state.selected === thread) focusAgentMessage(id);
+    }
   } catch (error) {
     showError(error);
   }
@@ -19329,6 +19509,9 @@ async function refreshAgentMessages() {
   const entry = conversationEntry(id), request = entry.messageRequest = (entry.messageRequest || 0) + 1;
   const result = await api(threadPath(id) + "/messages");
   if (state.selected !== id || state.conversations.get(id) !== entry || request !== entry.messageRequest) return;
+  const bodies = entry.fullMessageBodies ||= /* @__PURE__ */ new Map();
+  for (const item of result.data || []) if (item && typeof item.body === "string") bodies.set(item.id, item.body);
+  state.detail.coordinationMessagesWindowed = false;
   if (JSON.stringify(state.detail.coordinationMessages) === JSON.stringify(result.data)) return;
   state.detail.coordinationMessages = result.data;
   entry.detail = state.detail;
@@ -19600,16 +19783,20 @@ function backgroundRefreshAllowed(kind, { ssePush = false } = {}) {
   (state.backgroundReads ||= {})[kind] = now;
   return true;
 }
+function reportBackgroundRefreshError(error, hasLoadedState) {
+  if (!hasLoadedState) showError(error);
+}
 function refreshBackgroundView({ reconcile = false } = {}) {
   if (!state.paneMode && (reconcile && state.backgroundListPending || backgroundRefreshAllowed("list", { ssePush: reconcile }))) {
     state.backgroundListPending = false;
-    refreshList({ background: true }).catch(showError);
+    refreshList({ background: true }).catch((error) => reportBackgroundRefreshError(error, Boolean(state.inventoryOpen)));
   }
   if (reconcile && state.backgroundDetailPending || backgroundRefreshAllowed("detail", { ssePush: reconcile })) {
+    const hasDetail = () => Boolean(state.detail || state.selected && state.conversations?.get(state.selected)?.detail);
     if (reconcile || state.backgroundDetailPending) {
       state.backgroundDetailPending = false;
-      refreshDetail({ background: true }).catch(showError);
-    } else refreshThread({ background: true }).catch(showError);
+      refreshDetail({ background: true }).catch((error) => reportBackgroundRefreshError(error, hasDetail()));
+    } else refreshThread({ background: true }).catch((error) => reportBackgroundRefreshError(error, hasDetail()));
     window.agentCoordPanes?.refresh();
   }
 }
@@ -19621,7 +19808,7 @@ function scheduleList() {
     listScheduledAt = Date.now();
     if (backgroundRefreshAllowed("list", { ssePush: Boolean(globalThis.agentCoordEventsConnected) })) {
       state.backgroundListPending = false;
-      refreshList({ background: true }).catch(showError);
+      refreshList({ background: true }).catch((error) => reportBackgroundRefreshError(error, Boolean(state.inventoryOpen)));
     } else state.backgroundListPending = true;
   }, wait);
 }
@@ -19630,7 +19817,8 @@ function scheduleDetail() {
   detailTimer = setTimeout(() => {
     if (backgroundRefreshAllowed("detail", { ssePush: Boolean(globalThis.agentCoordEventsConnected) })) {
       state.backgroundDetailPending = false;
-      refreshDetail({ background: true }).catch(showError);
+      const hasDetail = () => Boolean(state.detail || state.selected && state.conversations?.get(state.selected)?.detail);
+      refreshDetail({ background: true }).catch((error) => reportBackgroundRefreshError(error, hasDetail()));
     } else state.backgroundDetailPending = true;
   }, 100);
 }
@@ -19861,7 +20049,7 @@ async function submitWorkspaceProjectMove() {
     $("workspace-project-dialog").close();
     const target = state.workspaceProjects.find((project) => project.id === updated.workspace_project_id);
     if (state.selected === thread.thread_id && target?.default_cwd) {
-      await openProjectDirectory(target.default_cwd, { forConversation: true });
+      await openProjectDirectory(target.default_cwd, { forConversation: true, projectId: target.id });
       await select(thread.thread_id);
     } else await refreshList();
   } catch (error) {
@@ -20610,6 +20798,7 @@ const compactContext = window.matchMedia("(max-width: 1100px)");
 function setupAgentTree() {
   const records = /* @__PURE__ */ new Map();
   let openThreads = [], closedThreads = [], familyThreads = [], pending, defaultPending = false;
+  let familyClosedCount = 0, familyPartialClosed = false;
   const currentTab = () => state.threadTabs?.items.find((item) => item.thread_id === state.threadTabs.selected);
   const controller = state.agentTreeController = {
     mode: "context",
@@ -20630,8 +20819,24 @@ function setupAgentTree() {
     },
     hydrate(id, result) {
       if (!result || !Array.isArray(result.data) || isSessionDraft() || !state.selected || this.root !== id && state.selected !== id) return;
-      familyThreads = result.data;
-      const family = AgentTree.graph(result.data);
+      const nextPartial = Boolean(result.partial_closed);
+      const nextClosedCount = Number.isInteger(result.closed_browser_count) ? result.closed_browser_count : 0;
+      const showingClosed = Boolean(panel.views?.get(result.root_thread_id)?.showClosed);
+      if (nextPartial && showingClosed && familyThreads.length && !familyPartialClosed) {
+        const refreshedById = new Map(result.data.map((item) => [item.thread_id, item]));
+        familyThreads = [
+          ...familyThreads.map((item) => refreshedById.get(item.thread_id) || item),
+          ...result.data.filter((item) => !familyThreads.some((existing) => existing.thread_id === item.thread_id))
+        ];
+        familyClosedCount = Math.max(familyClosedCount, nextClosedCount);
+      } else {
+        familyThreads = result.data;
+        familyPartialClosed = nextPartial;
+        familyClosedCount = nextClosedCount;
+        if (nextPartial && showingClosed) this.load().catch(() => {
+        });
+      }
+      const family = AgentTree.graph(familyThreads);
       const hasAgents = family.openDescendants(result.root_thread_id).length > 0 || state.selected !== result.root_thread_id && family.family(result.root_thread_id).includes(state.selected);
       if (hasAgents || currentTab()?.tree_root)
         state.threadTabs?.setTree(hasAgents ? result.root_thread_id : null, hasAgents && this.mode === "agents" && !$("context-panel").hidden);
@@ -20695,7 +20900,12 @@ function setupAgentTree() {
       }
       if (tab?.tree_root && (!hasAgents || this.root !== tab.tree_root))
         state.threadTabs.setTree(hasAgents ? this.root : null, hasAgents && tab.tree_open);
-      if (this.root && this.tree.nodes.has(this.root)) panel.update([...this.tree.nodes.values()], this.root, state.selected);
+      if (this.root && this.tree.nodes.has(this.root)) {
+        panel.update([...this.tree.nodes.values()], this.root, state.selected, {
+          closedCount: familyClosedCount,
+          partialClosed: familyPartialClosed
+        });
+      }
       $("panel-agents").hidden = !hasAgents;
       $("panel-context").hidden = !hasAgents;
       $("context-info").setAttribute("role", hasAgents ? "tabpanel" : "region");
@@ -20716,7 +20926,11 @@ function setupAgentTree() {
       return (state.detail?.work_thread?.thread_id === state.selected ? state.detail.work_thread.title : this.tree.nodes.get(state.selected)?.title) || "selected agent";
     },
     bind({ preservePanel = false, dock = false } = {}) {
-      if (!preservePanel) familyThreads = [];
+      if (!preservePanel) {
+        familyThreads = [];
+        familyClosedCount = 0;
+        familyPartialClosed = false;
+      }
       const draft = !state.selected || isSessionDraft() || state.selected === "new-session";
       defaultPending = !preservePanel && !dock && !state.paneMode && !draft;
       if (!preservePanel || draft) {
@@ -20797,6 +21011,7 @@ function setupAgentTree() {
     window,
     host: $("agent-tree-panel"),
     providerLogo: globalThis.providerLogo,
+    onLoadClosed: () => controller.load().catch(showError),
     onSelect: (id) => action(async () => {
       if (id === state.selected) return;
       const tabId = state.threadTabs?.selected;

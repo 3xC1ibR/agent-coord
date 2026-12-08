@@ -1339,6 +1339,58 @@ class AdmissionTests(unittest.TestCase):
             finally:
                 sessions.close()
 
+    def test_prune_obsolete_payloads_retains_referenced_rollback_recent_and_staged_entries(self):
+        from agent_coord import runtime_update
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime_dir = runtime.runtime_directory(Path(temporary) / "state.sqlite3")
+            payloads_dir = runtime_dir / "payloads"
+            payloads_dir.mkdir(exist_ok=True, mode=0o700)
+            digests = [f"{index:064x}" for index in range(1, 9)]
+            for idx, digest in enumerate(digests):
+                folder = payloads_dir / digest
+                folder.mkdir()
+                (folder / "backend.json").write_text("{}")
+                timestamp = 1_700_000_000 + idx * 10
+                os.utime(folder, (timestamp, timestamp))
+            staging = payloads_dir / "stage-inflight"
+            staging.mkdir()
+
+            active_payload = payloads_dir / digests[2]
+            rollback_payload = payloads_dir / digests[1]
+            selected_payload = payloads_dir / digests[3]
+            runtime.atomic_json(
+                runtime_dir / "discovery.json",
+                {"payload": str(active_payload), "pending": None},
+            )
+            runtime.atomic_json(
+                runtime_dir / "selected.json",
+                {"payload": str(selected_payload)},
+            )
+            # Non-terminal update prevents any pruning.
+            inflight_update = runtime_update.write(
+                runtime_dir,
+                {"id": "inflight", "phase": "accepted", "previous": str(rollback_payload), "target": str(active_payload)},
+            )
+            self.assertEqual(
+                runtime.prune_obsolete_payloads(runtime_dir, keep_recent=2, inspect_live_processes=False),
+                [],
+            )
+
+            # Once terminal, only unreferenced older 64-hex directories are pruned; stage-* and newest 2 survive.
+            runtime_update.write(runtime_dir, inflight_update, phase="committed")
+            pruned = runtime.prune_obsolete_payloads(
+                runtime_dir,
+                keep_recent=2,
+                extra_protected=(active_payload,),
+                inspect_live_processes=False,
+            )
+            self.assertEqual(set(pruned), {digests[0], digests[4], digests[5]})
+            remaining = {entry.name for entry in payloads_dir.iterdir()}
+            self.assertEqual(
+                remaining,
+                {digests[1], digests[2], digests[3], digests[6], digests[7], "stage-inflight"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -289,7 +289,7 @@
     });
     return row;
   }
-  function card(document, message, {open, expanded = false, prompt = null, titleOf = null} = {}) {
+  function card(document, message, {open, expanded = false, prompt = null, titleOf = null, onExpandAbridged = null} = {}) {
     const el = (tag, text, className) => {
       const element = document.createElement(tag);
       if (text != null) element.textContent = text;
@@ -326,6 +326,10 @@
     const details = el("details", null, "agent-message-content");
     details.dataset.id = "agent-message:" + message.id;
     details.open = expanded;
+    if (message.body_abridged && onExpandAbridged) {
+      details.onDisclosureOpen = () => onExpandAbridged(message);
+      if (expanded) onExpandAbridged(message);
+    }
     const compactText = previewText(message, text, titleOf).replace(/\s+/g, " ");
     const preview = compactText.slice(0, 180) + (compactText.length > 180 ? "…" : "");
     const summary = el("summary");

@@ -266,8 +266,8 @@ function refreshDecisionsIfDue(background) {
   refreshDecisionsAndSchedules(background);
 }
 function refreshDecisionsAndSchedules(background = false) {
-  state.schedules?.refresh({background}).catch(showError);
-  state.asks?.refresh({background}).catch(showError);
+  state.schedules?.refresh({background}).catch(error => { if (!background || state.schedules?.lastReadAt === undefined) showError(error); });
+  state.asks?.refresh({background}).catch(error => { if (!background) showError(error); });
 }
 async function loadThreadList(view, request, {background = false, priority = "auto"} = {}) {
   const entities = state.inventoryEntities ||= {open: {}, closed: {}};
@@ -449,11 +449,13 @@ async function restoreProjectTab(id = state.threadTabs?.destination(), {refreshI
     if (error.status !== 404) throw error;
   }
 }
-async function openProjectDirectory(cwd, {preserveRollUp = false, forConversation = false} = {}) {
-  if (!cwd || state.folders.selected?.cwd === cwd) return;
+async function openProjectDirectory(cwd, {preserveRollUp = false, forConversation = false, projectId = null} = {}) {
+  if (!cwd) return;
+  if (projectId ? state.folders.selected?.id === projectId : state.folders.selected?.cwd === cwd) return;
   // A saved conversation remains accessible if its directory was moved/deleted.
   // New session creation still validates the directory on the server.
-  const project = state.workspaceProjects?.find(project => project.default_cwd === cwd || project.cwd === cwd);
+  const project = (projectId && state.workspaceProjects?.find(item => item.id === projectId))
+    || state.workspaceProjects?.find(item => item.default_cwd === cwd || item.cwd === cwd);
   if (project) state.folders.adopt({...project, cwd});
   else await state.folders.open(cwd);
   // Opening a conversation in another project must not wait for that
@@ -1216,7 +1218,8 @@ function sameConversation(first, second) {
       parts += ";" + (item.id || i) + ":" + (item.type || "") + ":" + (item.status || "") + ":" +
         (item.text ? item.text.length + ":" + item.text.slice(-24) : "") + ":" +
         (item.aggregatedOutput ? item.aggregatedOutput.length : "") + ":" + (item.outputRetention?.characters ?? "") + ":" +
-        (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0);
+        (item.abridged ? "1" : "0") + ":" + (item.content?.length || 0) + ":" +
+        (item.type === "deferredTurnWork" ? (item.toolCallCount ?? "") + "." + (item.workItemCount ?? "") + "." + (item.unknownToolCount ?? "") : "");
       // A saved image can change representation (inline data or route) between reads.
       if (item.type === "userMessage") for (const part of item.content || []) if (part?.type === "image" && typeof part.url === "string")
         parts += ":" + (part.url.startsWith("data:") ? part.url.length + "@" + part.url.slice(-24) : part.url);
@@ -1228,7 +1231,7 @@ function sameConversation(first, second) {
   }
   return true;
 }
-async function select(id, {rollUp = false, dock = false, focus = true, stayInProject = false, refreshInventory = true, tabId = null} = {}) {
+async function select(id, {rollUp = false, dock = false, focus = true, stayInProject = false, refreshInventory = true, tabId = null, skipInitialRefresh = false} = {}) {
   const belongsInCurrentWorkspace = thread => !thread || !state.folders?.selected || inProject(thread, state.folders.selected.id);
   const activitySource = state.paneMode || globalThis.agentCoordPanes?.active ? "programmatic" : state.activity?.source();
   const previousTab = state.threadTabs?.selected;
@@ -1239,10 +1242,12 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   if ((!tabId || tabId === id) && !state.paneMode && !state.conversationWindow) {
     const known = state.sessions?.find(thread => thread.thread_id === id) || state.conversations?.get(id)?.detail?.work_thread;
     const inCurrent = !known || belongsInCurrentWorkspace(known);
-    const cwd = state.workspaceProjects?.find(project => project.id === known?.workspace_project_id)?.default_cwd;
+    const knownProject = state.workspaceProjects?.find(project => project.id === known?.workspace_project_id);
+    const cwd = knownProject?.default_cwd;
     if (!inCurrent && stayInProject) return;
-    if (!inCurrent && cwd && cwd !== state.folders?.selected?.cwd && typeof openProjectDirectory === "function") {
-      await openProjectDirectory(cwd, {preserveRollUp: rollUp, forConversation: true});
+    if (!inCurrent && cwd && (knownProject?.id ? knownProject.id !== state.folders?.selected?.id : cwd !== state.folders?.selected?.cwd)
+        && typeof openProjectDirectory === "function") {
+      await openProjectDirectory(cwd, {preserveRollUp: rollUp, forConversation: true, projectId: knownProject?.id || null});
     }
   }
   $("conversation").classList.remove("session-draft");
@@ -1338,7 +1343,17 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   // Draw the opened conversation before redrawing the overview beside it.
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(renderList, 0));
   else renderList();
-  const fresh = await refreshDetail({markSeen: false});
+  let fresh;
+  if (skipInitialRefresh && cached.detail) {
+    fresh = true;
+  } else {
+    try {
+      fresh = await refreshDetail({markSeen: false});
+    } catch (error) {
+      if (state.selected !== id) return;
+      throw error;
+    }
+  }
   if (state.selected !== id) return;
   if (restorePosition && !restorePosition.following) {
     if (state.timelineScroll) state.timelineScroll.restore(restorePosition.scroll);
@@ -1349,14 +1364,15 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   if (state.detail?.work_thread.browser_session && state.detail.transferReadSource !== "saved") loadSessionModels();
   if (state.paneMode) return;
   const displayed = state.detail?.work_thread;
-  const displayedCwd = state.workspaceProjects?.find(project => project.id === displayed?.workspace_project_id)?.default_cwd;
-  if ((!tabId || tabId === id) && !state.conversationWindow && state.folders
-      && state.folders.selected && !belongsInCurrentWorkspace(displayed)
-      ) {
+  const displayedProject = state.workspaceProjects?.find(project => project.id === displayed?.workspace_project_id);
+  const displayedCwd = displayedProject?.default_cwd;
+  if (!skipInitialRefresh && (!tabId || tabId === id) && !state.conversationWindow && state.folders
+      && state.folders.selected && !belongsInCurrentWorkspace(displayed)) {
     if (stayInProject) { goHome({restoreDispatcher: false}); return; }
-    if (displayedCwd && displayedCwd !== state.folders.selected?.cwd) {
-      await openProjectDirectory(displayedCwd, {preserveRollUp: rollUp, forConversation: true});
-      return select(id, {rollUp});
+    if (displayedCwd && (displayedProject?.id ? displayedProject.id !== state.folders.selected?.id : displayedCwd !== state.folders.selected?.cwd)
+        && typeof openProjectDirectory === "function") {
+      await openProjectDirectory(displayedCwd, {preserveRollUp: rollUp, forConversation: true, projectId: displayedProject?.id || null});
+      return select(id, {rollUp, dock, focus, refreshInventory, skipInitialRefresh: true});
     }
   }
   if (fresh === false || !displayed) return;
@@ -1409,21 +1425,38 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
         const viewParam = entry.completeHistory ? "complete" : "recent";
         // Focus, visibility and stream reconnects revalidate the open
         // conversation; an unchanged one returns 304 and is parsed again from
-        // the retained text, because the displayed copy changes locally. Only
-        // one conversation's text is retained, so memory stays bounded.
-        const held = state.openRevalidation;
-        const entity = held?.id === id && held.view === viewParam && held.detail === entry.detail && entry.detail
-          ? {tag: held.tag, text: held.text, metadata: held.metadata} : {text: null};
-        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, undefined, {...options, entity});
+        // the retained text, because the displayed copy changes locally. Retain
+        // up to four recent conversations so active tab switches also hit 304.
+        const candidate = state.openRevalidation?.id === id ? state.openRevalidation : state.openRevalidations?.get(id);
+        const held = candidate?.id === id && candidate.view === viewParam && candidate.detail === entry.detail && entry.detail
+          ? candidate : null;
+        const entity = held ? {tag: held.tag, text: held.text, metadata: held.metadata} : {text: null};
+        const openHeaders = state.schedules && viewParam === "recent"
+          ? {...options.headers, "X-Agent-Coord-Schedules-Revision": state.schedules.serverRevision || "defer"}
+          : options.headers;
+        detail = await api("conversations/" + encodeURIComponent(id) + "/open?view=" + viewParam, undefined,
+          openHeaders ? {...options, headers: openHeaders, entity} : {...options, entity});
         unmodified = entity.unmodified === true;
         // persisted: the cache holds exactly this representation, without stream overlays.
-        state.openRevalidation = entity.tag ? {id, view: viewParam, tag: entity.tag, text: entity.text, metadata: entity.metadata,
-          detail, persisted: unmodified && held.persisted && !entity.metadataChanged} : null;
+        const nextRevalidation = entity.tag ? {id, view: viewParam, tag: entity.tag, text: entity.text, metadata: entity.metadata,
+          detail, persisted: unmodified && Boolean(held?.persisted) && !entity.metadataChanged} : null;
+        state.openRevalidation = nextRevalidation;
+        const revalidationMap = state.openRevalidations ||= new Map();
+        revalidationMap.delete(id);
+        if (nextRevalidation) {
+          revalidationMap.set(id, nextRevalidation);
+          while (revalidationMap.size > 4) revalidationMap.delete(revalidationMap.keys().next().value);
+        }
         work = detail.work_thread;
         entry.sidecars = detail.sidecars || null;
         if (detail.asks) state.asks?.hydrate?.(detail.asks, {threadId: id, resolved: detail.resolved_asks});
         if (detail.agent_tree) state.agentTreeController?.hydrate?.(id, detail.agent_tree);
-        if (detail.schedules) state.schedules?.hydrate?.(detail.schedules);
+        if (Array.isArray(detail.schedules)) {
+          state.schedules?.hydrate?.(detail.schedules, detail.schedulesRevision);
+        } else {
+          if (Array.isArray(detail.threadSchedules)) state.schedules?.hydrateThread?.(id, detail.threadSchedules);
+          if (state.schedules && !state.schedules.serverRevision) state.schedules.refresh?.({background: true})?.catch(() => {});
+        }
         if (Array.isArray(detail.models) && work?.client) (state.modelCatalogs ||= new Map()).set(work.client, detail.models);
       } else if (state.config?.conversationSnapshotControls) {
         detail = await api(sessionPath(id), undefined, {...sessionOptions,
@@ -1490,13 +1523,40 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
       detail.work_thread.execution = {...responseWait, ...streamedWait};
       overlaid = true;
     }
-    const recovering = !!entry.refreshError;
+    if (entry.hydratedTurns?.size && Array.isArray(detail.thread?.turns)) {
+      for (let index = 0; index < detail.thread.turns.length; index++) {
+        const currentTurn = detail.thread.turns[index];
+        const hydratedTurn = currentTurn?.id && entry.hydratedTurns.get(currentTurn.id);
+        if (hydratedTurn && (currentTurn.items || []).some(item => item?.type === "deferredTurnWork")) {
+          detail.thread.turns[index] = {...currentTurn, items: hydratedTurn.items};
+          overlaid = true;
+        }
+      }
+    }
+    if (entry.fullMessageBodies?.size && Array.isArray(detail.coordinationMessages)) {
+      for (const msg of detail.coordinationMessages) {
+        if (msg?.body_abridged && entry.fullMessageBodies.has(msg.id)) {
+          msg.body = entry.fullMessageBodies.get(msg.id);
+          delete msg.body_abridged;
+          overlaid = true;
+        }
+      }
+    }
+    const previousRefreshError = entry.refreshError;
+    const recovering = !!previousRefreshError;
     const same = sameConversation(entry.detail, detail);
     entry.refreshError = null;
     entry.refreshFailures = 0;
     entry.requestsRefreshing = false;
     entry.detail = detail;
-    const revalidation = state.openRevalidation?.detail === detail ? state.openRevalidation : null;
+    if (recovering && id === state.selected && typeof errorNotice !== "undefined") {
+      const errorEl = $("error");
+      if (errorEl && !errorEl.hidden && errorEl.querySelector?.("span")?.textContent === previousRefreshError) {
+        errorNotice.dismiss();
+      }
+    }
+    const matchingRevalidation = state.openRevalidation?.detail === detail ? state.openRevalidation : state.openRevalidations?.get(id);
+    const revalidation = matchingRevalidation?.detail === detail ? matchingRevalidation : null;
     // A 304 skips the cache write only when the cache already holds the validated representation.
     if (!(unmodified && revalidation?.persisted && !overlaid) && typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDetail(id, detail);
     if (revalidation) revalidation.persisted = !overlaid;
@@ -2480,6 +2540,9 @@ function earlierTurnsControl(count) {
           if (page.thread?.beforeSeq != null) state.detail.thread.beforeSeq = page.thread.beforeSeq;
           else delete state.detail.thread.beforeSeq;
           entry.allTurns = true;
+          if (state.detail.coordinationMessagesWindowed && typeof refreshAgentMessages === "function") {
+            refreshAgentMessages().catch(() => {});
+          }
           renderTimeline();
         }
       } catch (error) {
@@ -2591,6 +2654,38 @@ function storedOutputControl(item, turn) {
   link.href = base + sessionPath(state.selected) + "/turns/" + encodeURIComponent(turn.id) + "/items/" + encodeURIComponent(item.id) + "/output";
   link.download = "command-output.txt";
   return link;
+}
+function hydrateDeferredTurnWork(threadId, turnId) {
+  if (typeof api !== "function" || typeof sessionPath !== "function" || !threadId || !turnId) return;
+  const entry = conversationEntry(threadId);
+  const loading = entry.loadingTurns ||= new Map();
+  if (loading.has(turnId)) return loading.get(turnId);
+  (entry.deferredWorkErrors ||= new Map()).delete(turnId);
+  const request = api(sessionPath(threadId) + "/turns/" + encodeURIComponent(turnId) + "/full")
+    .then(response => {
+      const fullTurn = response?.turn;
+      if (!fullTurn) return;
+      const hydrated = entry.hydratedTurns ||= new Map();
+      hydrated.delete(turnId);
+      hydrated.set(turnId, fullTurn);
+      while (hydrated.size > 16) hydrated.delete(hydrated.keys().next().value);
+      for (const targetDetail of new Set([entry.detail, state.selected === threadId ? state.detail : null])) {
+        const turns = targetDetail?.thread?.turns;
+        if (!Array.isArray(turns)) continue;
+        const index = turns.findIndex(t => t.id === turnId);
+        if (index >= 0) turns[index] = {...turns[index], items: fullTurn.items};
+      }
+      entry.nodes = null;
+      if (state.selected === threadId) renderTimeline();
+    })
+    .catch(error => {
+      (entry.deferredWorkErrors ||= new Map()).set(turnId, error?.message || "Could not load tool calls.");
+      entry.nodes = null;
+      if (state.selected === threadId) renderTimeline();
+    })
+    .finally(() => { loading.delete(turnId); });
+  loading.set(turnId, request);
+  return request;
 }
 function completeOutputControl(turn) {
   const button = node("button", "Show full output", "quiet tool-complete");
@@ -2728,12 +2823,48 @@ function renderTimeline() {
   const disclosureListeners = conversation.disclosureListeners ||= new WeakSet();
   for (const entry of entries) {
     if (entry.message) {
+      const expandAbridged = entry.message.body_abridged && typeof refreshAgentMessages === "function"
+        ? () => refreshAgentMessages().catch(() => {}) : null;
       fragment.append(AgentMessages.card(document, entry.message, {open: openAgentMessage, expanded: open.has("agent-message:" + entry.message.id),
-        prompt: deliveredPrompts.get(entry.message.id), titleOf}));
+        prompt: deliveredPrompts.get(entry.message.id), titleOf, onExpandAbridged: expandAbridged}));
       continue;
     }
     const turn = entry.turn;
     for (const item of entry.item ? [entry.item] : entry.end ? [] : turn.items || []) {
+      if (item.type === "deferredTurnWork" && ["completed", "failed", "interrupted"].includes(turn.status)) {
+        const group = node("details", null, "turn-work");
+        group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
+        group.open = open.has(group.dataset.id);
+        group.dataset.status = turn.status;
+        const count = Number.isInteger(item.toolCallCount) ? item.toolCallCount : 0;
+        const unknown = Number.isInteger(item.unknownToolCount) ? item.unknownToolCount : 0;
+        const summary = node("summary");
+        const icon = node("span", null, "tool-icon"); icon.setAttribute("aria-hidden", "true");
+        const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
+        const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown +
+          " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
+        const completion = node("span", turn.status === "completed" ? (unknown ? "?" : "✓") : turn.status === "failed" ? "!" : "■", "work-state");
+        completion.setAttribute("aria-label", outcome); completion.title = outcome;
+        summary.append(icon, node("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
+        group.append(summary);
+        const threadId = state.selected;
+        const loadError = conversation.deferredWorkErrors?.get(turn.id);
+        const statusNotice = node("p", loadError || "Loading tool calls…", "empty");
+        statusNotice.setAttribute("role", "status");
+        group.append(statusNotice);
+        if (loadError && turn.id) {
+          const retryButton = node("button", "Retry", "quiet tool-complete");
+          retryButton.type = "button";
+          retryButton.onclick = () => hydrateDeferredTurnWork(threadId, turn.id);
+          group.append(retryButton);
+        }
+        if (turn.id) {
+          group.onDisclosureOpen = () => hydrateDeferredTurnWork(threadId, turn.id);
+          if (group.open) hydrateDeferredTurnWork(threadId, turn.id);
+        }
+        fragment.append(group);
+        continue;
+      }
       if (item.type === "reviewReceipt") {
         fragment.append(ReviewUI.card(document, item.review, {render: text => messageMarkdown.render(text),
           open: id => select(id).catch(showError), expanded: open.has("review:" + item.review.id)}));
@@ -2925,7 +3056,10 @@ function renderTimeline() {
   const disclosureThread = state.selected;
   for (const detail of el.querySelectorAll("details[data-id]")) {
     if (!disclosureListeners.has(detail)) {
-      detail.addEventListener("toggle", () => rememberDisclosure(detail, open, disclosureThread));
+      detail.addEventListener("toggle", () => {
+        rememberDisclosure(detail, open, disclosureThread);
+        if (detail.open) detail.onDisclosureOpen?.();
+      });
       disclosureListeners.add(detail);
     }
   }
@@ -2998,7 +3132,12 @@ async function openAgentMessage(thread, id) {
     if (window.agentCoordPanes?.active) { await window.agentCoordPanes.openThread(thread, {messageId: id}); return; }
     state.messageTarget = {thread, id};
     await select(thread);
-    if (state.selected === thread) focusAgentMessage(id);
+    if (state.selected === thread) {
+      if (!document.getElementById("agent-message-" + id) && state.detail?.coordinationMessagesWindowed) {
+        await refreshAgentMessages();
+      }
+      if (state.selected === thread) focusAgentMessage(id);
+    }
   } catch (error) { showError(error); }
 }
 async function refreshAgentMessages() {
@@ -3007,6 +3146,9 @@ async function refreshAgentMessages() {
   const entry = conversationEntry(id), request = entry.messageRequest = (entry.messageRequest || 0) + 1;
   const result = await api(threadPath(id) + "/messages");
   if (state.selected !== id || state.conversations.get(id) !== entry || request !== entry.messageRequest) return;
+  const bodies = entry.fullMessageBodies ||= new Map();
+  for (const item of result.data || []) if (item && typeof item.body === "string") bodies.set(item.id, item.body);
+  state.detail.coordinationMessagesWindowed = false;
   if (JSON.stringify(state.detail.coordinationMessages) === JSON.stringify(result.data)) return;
   state.detail.coordinationMessages = result.data;
   entry.detail = state.detail; entry.nodes = null;
@@ -3229,16 +3371,20 @@ function backgroundRefreshAllowed(kind, {ssePush = false} = {}) {
   (state.backgroundReads ||= {})[kind] = now;
   return true;
 }
+function reportBackgroundRefreshError(error, hasLoadedState) {
+  if (!hasLoadedState) showError(error);
+}
 function refreshBackgroundView({reconcile = false} = {}) {
   if (!state.paneMode && (reconcile && state.backgroundListPending || backgroundRefreshAllowed("list", {ssePush: reconcile}))) {
     state.backgroundListPending = false;
-    refreshList({background: true}).catch(showError);
+    refreshList({background: true}).catch(error => reportBackgroundRefreshError(error, Boolean(state.inventoryOpen)));
   }
   if (reconcile && state.backgroundDetailPending || backgroundRefreshAllowed("detail", {ssePush: reconcile})) {
+    const hasDetail = () => Boolean(state.detail || (state.selected && state.conversations?.get(state.selected)?.detail));
     if (reconcile || state.backgroundDetailPending) {
       state.backgroundDetailPending = false;
-      refreshDetail({background: true}).catch(showError);
-    } else refreshThread({background: true}).catch(showError);
+      refreshDetail({background: true}).catch(error => reportBackgroundRefreshError(error, hasDetail()));
+    } else refreshThread({background: true}).catch(error => reportBackgroundRefreshError(error, hasDetail()));
     window.agentCoordPanes?.refresh();
   }
 }
@@ -3249,7 +3395,7 @@ function scheduleList() {
     listTimer = null; listScheduledAt = Date.now();
     if (backgroundRefreshAllowed("list", {ssePush: Boolean(globalThis.agentCoordEventsConnected)})) {
       state.backgroundListPending = false;
-      refreshList({background: true}).catch(showError);
+      refreshList({background: true}).catch(error => reportBackgroundRefreshError(error, Boolean(state.inventoryOpen)));
     } else state.backgroundListPending = true;
   }, wait);
 }
@@ -3258,7 +3404,8 @@ function scheduleDetail() {
   detailTimer = setTimeout(() => {
     if (backgroundRefreshAllowed("detail", {ssePush: Boolean(globalThis.agentCoordEventsConnected)})) {
       state.backgroundDetailPending = false;
-      refreshDetail({background: true}).catch(showError);
+      const hasDetail = () => Boolean(state.detail || (state.selected && state.conversations?.get(state.selected)?.detail));
+      refreshDetail({background: true}).catch(error => reportBackgroundRefreshError(error, hasDetail()));
     } else state.backgroundDetailPending = true;
   }, 100);
 }
@@ -3480,7 +3627,7 @@ async function submitWorkspaceProjectMove() {
     $("workspace-project-dialog").close();
     const target = state.workspaceProjects.find(project => project.id === updated.workspace_project_id);
     if (state.selected === thread.thread_id && target?.default_cwd) {
-      await openProjectDirectory(target.default_cwd, {forConversation: true});
+      await openProjectDirectory(target.default_cwd, {forConversation: true, projectId: target.id});
       await select(thread.thread_id);
     } else await refreshList();
   } catch (error) {
@@ -4147,6 +4294,7 @@ const compactContext = window.matchMedia("(max-width: 1100px)");
 function setupAgentTree() {
   const records = new Map();
   let openThreads = [], closedThreads = [], familyThreads = [], pending, defaultPending = false;
+  let familyClosedCount = 0, familyPartialClosed = false;
   const currentTab = () => state.threadTabs?.items.find(item => item.thread_id === state.threadTabs.selected);
   const controller = state.agentTreeController = {
     mode: "context", root: null, tree: AgentTree.graph([]),
@@ -4165,8 +4313,23 @@ function setupAgentTree() {
     },
     hydrate(id, result) {
       if (!result || !Array.isArray(result.data) || isSessionDraft() || !state.selected || (this.root !== id && state.selected !== id)) return;
-      familyThreads = result.data;
-      const family = AgentTree.graph(result.data);
+      const nextPartial = Boolean(result.partial_closed);
+      const nextClosedCount = Number.isInteger(result.closed_browser_count) ? result.closed_browser_count : 0;
+      const showingClosed = Boolean(panel.views?.get(result.root_thread_id)?.showClosed);
+      if (nextPartial && showingClosed && familyThreads.length && !familyPartialClosed) {
+        const refreshedById = new Map(result.data.map(item => [item.thread_id, item]));
+        familyThreads = [
+          ...familyThreads.map(item => refreshedById.get(item.thread_id) || item),
+          ...result.data.filter(item => !familyThreads.some(existing => existing.thread_id === item.thread_id)),
+        ];
+        familyClosedCount = Math.max(familyClosedCount, nextClosedCount);
+      } else {
+        familyThreads = result.data;
+        familyPartialClosed = nextPartial;
+        familyClosedCount = nextClosedCount;
+        if (nextPartial && showingClosed) this.load().catch(() => {});
+      }
+      const family = AgentTree.graph(familyThreads);
       const hasAgents = family.openDescendants(result.root_thread_id).length > 0 ||
         state.selected !== result.root_thread_id && family.family(result.root_thread_id).includes(state.selected);
       if (hasAgents || currentTab()?.tree_root)
@@ -4226,7 +4389,12 @@ function setupAgentTree() {
       }
       if (tab?.tree_root && (!hasAgents || this.root !== tab.tree_root))
         state.threadTabs.setTree(hasAgents ? this.root : null, hasAgents && tab.tree_open);
-      if (this.root && this.tree.nodes.has(this.root)) panel.update([...this.tree.nodes.values()], this.root, state.selected);
+      if (this.root && this.tree.nodes.has(this.root)) {
+        panel.update([...this.tree.nodes.values()], this.root, state.selected, {
+          closedCount: familyClosedCount,
+          partialClosed: familyPartialClosed,
+        });
+      }
       $("panel-agents").hidden = !hasAgents;
       $("panel-context").hidden = !hasAgents;
       $("context-info").setAttribute("role", hasAgents ? "tabpanel" : "region");
@@ -4245,7 +4413,7 @@ function setupAgentTree() {
       return (state.detail?.work_thread?.thread_id === state.selected ? state.detail.work_thread.title : this.tree.nodes.get(state.selected)?.title) || "selected agent";
     },
     bind({preservePanel = false, dock = false} = {}) {
-      if (!preservePanel) familyThreads = [];
+      if (!preservePanel) { familyThreads = []; familyClosedCount = 0; familyPartialClosed = false; }
       const draft = !state.selected || isSessionDraft() || state.selected === "new-session";
       defaultPending = !preservePanel && !dock && !state.paneMode && !draft;
       if (!preservePanel || draft) {
@@ -4316,6 +4484,7 @@ function setupAgentTree() {
     },
   };
   const panel = new AgentTree.Panel({document, window, host: $("agent-tree-panel"), providerLogo: globalThis.providerLogo,
+    onLoadClosed: () => controller.load().catch(showError),
     onSelect: id => action(async () => {
       if (id === state.selected) return;
       const tabId = state.threadTabs?.selected;

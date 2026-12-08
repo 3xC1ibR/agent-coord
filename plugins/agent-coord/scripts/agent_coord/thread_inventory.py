@@ -54,10 +54,18 @@ def has_table(db, name):
 
 
 class ThreadInventory:
-    def __init__(self, threads, db, *, archived=False, cards_only=False):
+    def __init__(self, threads, db, *, archived=False, cards_only=False, thread_ids=None):
         self.threads = threads
-        self.selected = "SELECT thread_id FROM work_threads WHERE (attention = 'archived') = ?"
-        self.params = (int(archived),)
+        self._explicit_ids = thread_ids is not None
+        if self._explicit_ids:
+            packed_ids = json.dumps(list(dict.fromkeys(thread_ids)))
+            self._where = "t.thread_id IN (SELECT value FROM json_each(?))"
+            self.selected = "SELECT value FROM json_each(?)"
+            self.params = (packed_ids,)
+        else:
+            self._where = "(t.attention = 'archived') = ?"
+            self.selected = "SELECT thread_id FROM work_threads WHERE (attention = 'archived') = ?"
+            self.params = (int(archived),)
         # Status and placement can change between queries. Keep every batch on
         # one SQLite snapshot; a normal read does not acquire the writer lock.
         writing = db.in_transaction
@@ -88,25 +96,24 @@ class ThreadInventory:
         self.latest = {row["thread_id"]: dict(row) for row in db.execute("""
             SELECT c.* FROM work_threads t CROSS JOIN thread_checkpoints c
             ON c.id = (SELECT id FROM thread_checkpoints WHERE thread_id = t.thread_id ORDER BY id DESC LIMIT 1)
-            WHERE (t.attention = 'archived') = ?""", self.params)}
+            WHERE """ + self._where, self.params)}
         self.notification_contexts = {row["thread_id"]: dict(row) for row in db.execute("""
             SELECT n.* FROM work_threads t CROSS JOIN turn_notification_context n
             ON n.thread_id = t.thread_id AND n.turn_key = t.turn_key
-            WHERE (t.attention = 'archived') = ?""", self.params)}
+            WHERE """ + self._where, self.params)}
         self.automatic_turns = {row[0] for row in db.execute("""SELECT t.thread_id FROM work_threads t
-            WHERE (t.attention = 'archived') = ? AND EXISTS (SELECT 1 FROM messages m
+            WHERE """ + self._where + """ AND EXISTS (SELECT 1 FROM messages m
                 WHERE m.recipient_session_id = t.thread_id AND m.wake_turn_id = t.turn_id)""", self.params)}
         # Walk each thread's checkpoint index from the newest entry instead of
         # grouping every checkpoint by phase.
         self.prior = {row["thread_id"]: row["phase"] for row in db.execute("""
             SELECT thread_id, phase FROM (SELECT t.thread_id, (SELECT c.phase FROM thread_checkpoints c
                 WHERE c.thread_id = t.thread_id AND c.phase != 'finished' ORDER BY c.id DESC LIMIT 1) AS phase
-            FROM work_threads t WHERE (t.attention = 'archived') = ?) WHERE phase IS NOT NULL""", self.params)}
+            FROM work_threads t WHERE """ + self._where + """) WHERE phase IS NOT NULL""", self.params)}
         self.completions = {row["thread_id"]: dict(row) for row in db.execute("""
             SELECT c.thread_id, c.id, c.status, c.completed_at FROM work_threads t
             CROSS JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
-            WHERE (t.attention = 'archived') = ?
-        """, self.params)}
+            WHERE """ + self._where, self.params)}
         self.prior_responses = prior_responses(db, (context for thread_id, context in self.notification_contexts.items()
                                                    if uses_prior_receipts(context, self.completions.get(thread_id))))
         self.link_counts = None
@@ -131,13 +138,13 @@ class ThreadInventory:
             SELECT r.* FROM work_threads t
             CROSS JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
             CROSS JOIN response_classification_cache r ON r.completion_id = c.id
-            WHERE (t.attention = 'archived') = ? AND r.model = ? AND r.policy_version = ?
+            WHERE """ + self._where + """ AND r.model = ? AND r.policy_version = ?
         """, (*self.params, MODEL, POLICY_VERSION)):
             self.classifications[(row["completion_id"], row["checkpoint_id"], row["model"], row["policy_version"])] = row
 
     def _base(self, db):
         rows = db.execute(self.threads._SELECT +
-            " WHERE (t.attention = 'archived') = ? ORDER BY t.updated_at DESC, t.thread_id",
+            " WHERE " + self._where + " ORDER BY t.updated_at DESC, t.thread_id",
             self.params).fetchall()
         associations = {}
         for row in db.execute("""
@@ -177,14 +184,16 @@ class ThreadInventory:
             self.params).fetchone()[0]))
         self.dispatchers = {row[0] for row in db.execute(
             "SELECT thread_id FROM dispatch_settings WHERE enabled != 0 AND thread_id IN (" + self.selected + ")", self.params)}
-        self.delegated = {row[0] for row in db.execute("""SELECT d.child_session_id FROM delegations d
+        self.delegated = set() if self._explicit_ids else {row[0] for row in db.execute("""SELECT d.child_session_id FROM delegations d
             JOIN work_threads p ON p.thread_id = d.parent_session_id WHERE d.child_session_id IS NOT NULL""")}
         # Titles are read only for the sources of listed forks.
         self.titles = {row[0]: row[1] for row in db.execute("""SELECT thread_id, title FROM work_threads
             WHERE thread_id IN (SELECT forked_from_thread_id FROM work_threads
             WHERE thread_id IN (""" + self.selected + "))", self.params)}
         from .asks import AskStore
-        self.blocking_asks = AskStore.open_blocking(db)
+        self.blocking_asks = AskStore.open_blocking(
+            db, [row["thread_id"] for row in self.rows] if self._explicit_ids else None
+        )
         self.forks = defaultdict(list)
         for row in db.execute("""SELECT thread_id, title, created_at, forked_from_turn_id, forked_from_thread_id
             FROM work_threads WHERE forked_from_thread_id IN (""" + self.selected +

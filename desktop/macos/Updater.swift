@@ -187,7 +187,11 @@ final class RibbonUpdater: NSObject, NSMenuItemValidation {
     private var decision = 0
     private var notifiedBackendUpdates = Set<String>()
     private var presentingBackendUpdate = false
+    private var activeBackendAlert: NSAlert?
+    private var activeBackendIdentifier: String?
+    private var scheduledBackendOffer: Timer?
     private let presentUpdate: (NSAlert) -> NSApplication.ModalResponse
+    private let dismissUpdate: (NSAlert) -> Void
     private(set) var lastDeferral: Error?
     #if canImport(Sparkle)
     private var sparkleUpdater: SPUUpdater?
@@ -200,9 +204,16 @@ final class RibbonUpdater: NSObject, NSMenuItemValidation {
 
     init(compatibility: @escaping ([String: Any]) throws -> Void = { _ in },
          presentUpdate: @escaping (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() },
+         dismissUpdate: @escaping (NSAlert) -> Void = { alert in
+             if NSApp.modalWindow === alert.window {
+                 NSApp.stopModal(withCode: .alertSecondButtonReturn)
+             }
+             alert.window.orderOut(nil)
+         },
          preflight: @escaping RibbonUpdateGate.Preflight) {
         gate = RibbonUpdateGate(compatibility: compatibility, preflight: preflight)
         self.presentUpdate = presentUpdate
+        self.dismissUpdate = dismissUpdate
         super.init()
     }
 
@@ -281,14 +292,59 @@ final class RibbonUpdater: NSObject, NSMenuItemValidation {
     }
 
     func notifyBackendUpdate() {
+        reconcileActiveBackendAlert()
         guard started, deferredInstall == nil, backendUpdateAvailable?() == true,
               backendUpdateRequiresConfirmation?() == true,
+              backendUpdateInProgress?() != true,
               let identifier = backendUpdateIdentifier?(),
               !notifiedBackendUpdates.contains(identifier) else { return }
         offerBackendUpdate()
     }
 
+    /// Reconcile staged backend prompt state from main-queue health polls without
+    /// entering NSAlert.runModal inside _dispatch_main_queue_drain.
+    func reconcileBackendUpdate(appActive: Bool) {
+        reconcileActiveBackendAlert()
+        guard appActive, started, deferredInstall == nil,
+              !checking, !presentingBackendUpdate, scheduledBackendOffer == nil,
+              backendUpdateAvailable?() == true,
+              backendUpdateRequiresConfirmation?() == true,
+              backendUpdateInProgress?() != true,
+              let identifier = backendUpdateIdentifier?(),
+              !notifiedBackendUpdates.contains(identifier) else { return }
+        let timer = Timer(timeInterval: 0, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.scheduledBackendOffer = nil
+            self.reconcileActiveBackendAlert()
+            guard self.started, self.deferredInstall == nil,
+                  self.backendUpdateAvailable?() == true,
+                  self.backendUpdateRequiresConfirmation?() == true,
+                  self.backendUpdateInProgress?() != true,
+                  let pendingIdentifier = self.backendUpdateIdentifier?(),
+                  !self.notifiedBackendUpdates.contains(pendingIdentifier) else { return }
+            self.offerBackendUpdate()
+        }
+        scheduledBackendOffer = timer
+        RunLoop.main.add(timer, forMode: .default)
+    }
+
+    private func reconcileActiveBackendAlert() {
+        let currentPending = (deferredInstall == nil && backendUpdateAvailable?() == true && backendUpdateInProgress?() != true)
+            ? backendUpdateIdentifier?() : nil
+        if let scheduled = scheduledBackendOffer, currentPending == nil {
+            scheduled.invalidate()
+            scheduledBackendOffer = nil
+        }
+        if let alert = activeBackendAlert, currentPending == nil || currentPending != activeBackendIdentifier {
+            activeBackendAlert = nil
+            activeBackendIdentifier = nil
+            dismissUpdate(alert)
+        }
+    }
+
     private func offerBackendUpdate() {
+        scheduledBackendOffer?.invalidate()
+        scheduledBackendOffer = nil
         guard !checking, !presentingBackendUpdate, NSApp.modalWindow == nil,
               backendUpdateInProgress?() != true, let apply = applyBackendUpdate else { return }
         let identifier = backendUpdateIdentifier?()
@@ -303,7 +359,13 @@ final class RibbonUpdater: NSObject, NSMenuItemValidation {
             alert.buttons[0].title = "Update and Continue"
             alert.buttons[1].title = "Cancel"
         }
+        activeBackendAlert = alert
+        activeBackendIdentifier = identifier
         let response = presentUpdate(alert)
+        if activeBackendAlert === alert {
+            activeBackendAlert = nil
+            activeBackendIdentifier = nil
+        }
         presentingBackendUpdate = false
         guard response == .alertFirstButtonReturn, backendUpdateAvailable?() == true,
               backendUpdateIdentifier?() == identifier, backendUpdateInProgress?() != true else { return }

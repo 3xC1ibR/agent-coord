@@ -358,6 +358,48 @@ class SidecarTests(unittest.TestCase):
         cli("report", watch["id"], "--review", str(review), "--verdict", "complete", "--finding", "Verified tests", caller=watch["sidecar_id"])
         self.assertEqual(cli("show", watch["id"])["state"], "complete")
 
+    def test_continuous_standing_watch_supports_unlimited_and_renewable_budgets(self):
+        for bad_kwargs in (
+            {"continuous": False, "max_reviews": 0},
+            {"continuous": False, "max_reviews": 101},
+            {"continuous": False, "max_interventions": 0},
+            {"continuous": False, "max_interventions": 11},
+            {"continuous": True, "max_reviews": -1},
+            {"continuous": True, "max_reviews": 10001},
+            {"continuous": True, "max_interventions": 1001},
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs), self.assertRaises(CoordinationError):
+                self.watches.validate("owner", dict(target_id=self.target, purpose="Check bounds", **bad_kwargs))
+
+        unlimited = self.attach(continuous=True, mode="message", max_reviews=0, max_interventions=0)
+        for step in range(3):
+            review_id = self.review(unlimited)
+            self.assertIsNotNone(review_id)
+            inbox_prompt = self.store.inbox(unlimited["sidecar_id"], mark_delivered=False)[-1]["body"]
+            self.assertIn("Remaining corrective messages: unlimited", inbox_prompt)
+            self.report(unlimited, review_id, verdict="watching", message=f"Follow-up {step}")
+            self.store.inbox(self.target)
+            self.finish_target(f"Step {step} done")
+        self.assertEqual(self.watches.get(unlimited["id"])["state"], "active")
+        self.assertEqual(self.watches.get(unlimited["id"])["reviews"], 3)
+        self.assertEqual(self.watches.get(unlimited["id"])["interventions"], 3)
+        self.watches.change(unlimited["id"], "detach", caller="owner")
+
+        renewable = self.attach(continuous=True, mode="message", max_reviews=1, max_interventions=1)
+        first_review = self.review(renewable)
+        self.report(renewable, first_review, verdict="watching", message="One correction")
+        self.store.inbox(self.target)
+        self.finish_target("Next turn")
+        self.runtime.process_once()
+        exhausted = self.watches.get(renewable["id"])
+        self.assertEqual(exhausted["state"], "attention")
+        resumed = self.watches.change(renewable["id"], "resume", caller="owner")
+        self.assertEqual(resumed["state"], "active")
+        self.assertEqual(resumed["reviews"], 0)
+        self.assertEqual(resumed["interventions"], 0)
+        renewed_review = self.review(renewable)
+        self.assertIsNotNone(renewed_review)
+
 
 if __name__ == "__main__":
     unittest.main()

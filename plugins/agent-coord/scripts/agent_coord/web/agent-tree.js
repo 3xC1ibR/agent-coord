@@ -133,9 +133,10 @@ const AgentTree = (() => {
   }
 
   class Panel {
-    constructor({document, window, host, onSelect, onMode, providerLogo}) {
-      Object.assign(this, {document, window, host, onSelect, onMode, providerLogo});
+    constructor({document, window, host, onSelect, onMode, onLoadClosed, providerLogo}) {
+      Object.assign(this, {document, window, host, onSelect, onMode, onLoadClosed, providerLogo});
       this.views = new Map(); this.cardEls = new Map(); this.mode = "context";
+      this.closedCount = 0; this.partialClosed = false;
       this.messages = new Map(); this.lastMessageId = 0;
       const el = this.el = (tag, cls, text) => {
         const n = document.createElement(tag); if (cls) n.className = cls;
@@ -162,7 +163,9 @@ const AgentTree = (() => {
       this.controls = el("div", "agent-tree-controls");
       this.zoomLabel = el("span", "agent-tree-zoom");
       this.closedToggle = button("", "Show closed agents", () => {
-        this.view.showClosed = !this.view.showClosed; this.render();
+        this.view.showClosed = !this.view.showClosed;
+        if (this.view.showClosed && this.partialClosed) this.onLoadClosed?.();
+        this.render();
       });
       this.controls.append(button("−", "Zoom out", () => this.zoom(.8)), this.zoomLabel,
         button("+", "Zoom in", () => this.zoom(1.25)), button("Fit", "Fit full tree", () => this.fit()),
@@ -195,8 +198,10 @@ const AgentTree = (() => {
       }
     }
     setMode(mode) { this.mode = mode === "agents" ? "agents" : "context"; this.onMode?.(this.mode); }
-    update(threads, root, selected) {
+    update(threads, root, selected, options = {}) {
       const changedSelection = this.selected !== selected || this.root !== root;
+      this.closedCount = Number.isInteger(options.closedCount) ? options.closedCount : 0;
+      this.partialClosed = Boolean(options.partialClosed);
       this.tree = graph(threads); this.root = root; this.selected = selected;
       if (!this.views.has(root)) this.views.set(root, {x: 0, y: 0, scale: 1, collapsed: new Set(), opened: new Set(), fitted: true, fullFit: false});
       this.view = this.views.get(root);
@@ -221,8 +226,9 @@ const AgentTree = (() => {
       const needs = family.filter(id => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
       const count = this.tree.openDescendants(this.root).length;
       this.summary.textContent = count + (count === 1 ? " agent" : " agents");
-      const closedCount = this.tree.family(this.root).filter(id => id !== this.root &&
+      const loadedClosed = this.tree.family(this.root).filter(id => id !== this.root &&
         this.tree.nodes.get(id).browser_session !== false && this.tree.nodes.get(id).attention === "archived").length;
+      const closedCount = Math.max(loadedClosed, this.closedCount || 0);
       this.closedToggle.hidden = !closedCount;
       this.closedToggle.textContent = (this.view.showClosed ? "Hide closed" : "Show closed") + " (" + closedCount + ")";
       this.closedToggle.title = (this.view.showClosed ? "Hide" : "Show") + " closed agents";

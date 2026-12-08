@@ -353,6 +353,167 @@ class ConversationOpenTests(unittest.TestCase):
                     f"Expected median /open latency < {budget_ms} ms ({mode}), got {median_ms:.3f} ms",
                 )
 
+    def test_recent_open_bounds_turn_work_messages_closed_family_and_schedules_with_lossless_hydration(self) -> None:
+        parent = self.sessions.create({"name": "Standing coordinator"})["session"]["thread_id"]
+        control_worker = AppControlWorker(self.sessions)
+        self.addCleanup(control_worker.close)
+        open_child_req = control_worker.control.request(
+            "create",
+            parent,
+            {"cwd": str(self.root), "prompt": "Active worker assignment.", "mode": "orchestration"},
+        )
+        closed_child_req = control_worker.control.request(
+            "create",
+            parent,
+            {"cwd": str(self.root), "prompt": "Historical worker assignment.", "mode": "orchestration"},
+        )
+        control_worker.process_once()
+        control_worker.process_once()
+        open_child = control_worker.control.status(open_child_req["request_id"])["thread_id"]
+        closed_child = control_worker.control.status(closed_child_req["request_id"])["thread_id"]
+        self.sessions.close_work_thread(closed_child)
+
+        # Send 40 historical settled messages plus 1 older awaiting-reply message.
+        urgent_message = self.store.send_message(
+            sender_session_id=open_child,
+            recipient_session_id=parent,
+            body="Urgent question " + ("q" * 1200),
+            classification="action_required",
+            reply_required=True,
+        )
+        now_ts = self.store.clock()
+        for index in range(40):
+            settled = self.store.send_message(
+                sender_session_id=open_child,
+                recipient_session_id=parent,
+                body=f"Historical update {index}: " + ("h" * 1500),
+                classification="informational",
+                reply_required=False,
+            )
+            with self.store._connection() as db:
+                db.execute(
+                    "UPDATE messages SET created_at = ?, delivered_at = ? WHERE id = ?",
+                    (now_ts - 3600 + index, now_ts - 3600 + index, settled["id"]),
+                )
+
+        thread_schedule = self.sessions.schedules.create(
+            {
+                "id": str(uuid.uuid4()),
+                "message": "Morning review",
+                "run_at": self.store.clock() + 1800,
+                "timezone": "UTC",
+                "target_thread_id": parent,
+            }
+        )
+        self.sessions.schedules.create(
+            {
+                "id": str(uuid.uuid4()),
+                "message": "Workspace digest " + ("s" * 4000),
+                "run_at": self.store.clock() + 3600,
+                "timezone": "UTC",
+                "settings": {"cwd": str(self.root), "model": "available-model"},
+            }
+        )
+
+        turns = [
+            {
+                "id": "turn-done",
+                "status": "completed",
+                "startedAt": now_ts,
+                "items": [
+                    {"id": "u-1", "type": "userMessage", "content": [{"type": "text", "text": "Inspect system."}]},
+                    {"id": "r-1", "type": "reasoning", "summary": ["Detailed analysis " * 60], "timelineAt": now_ts + 1},
+                    {
+                        "id": "c-1",
+                        "type": "commandExecution",
+                        "command": "python3 -m unittest",
+                        "status": "completed",
+                        "aggregatedOutput": "ok\n" * 400,
+                        "timelineAt": now_ts + 2,
+                    },
+                    {"id": "a-1", "type": "agentMessage", "text": "Inspection complete."},
+                ],
+            }
+        ]
+        self.sessions._remember_thread({"id": parent, "turns": turns, "status": {"type": "idle"}})
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=parent))
+
+        status, schedules_catalog = self.request("/api/browser/schedules")
+        self.assertEqual(status, 200)
+        schedules_rev = schedules_catalog["revision"]
+        self.assertTrue(schedules_rev)
+
+        # Cold deferred schedules read followed by revision-matched ETag revalidation.
+        req_defer = urllib.request.Request(
+            self.url + f"/api/browser/conversations/{parent}/open?view=recent",
+            headers={"X-Agent-Coord-Schedules-Revision": "defer"},
+        )
+        with urllib.request.urlopen(req_defer, timeout=5) as resp_defer:
+            tag_defer = resp_defer.headers.get("ETag")
+            recent = json.loads(resp_defer.read())
+
+        self.assertIsNone(recent["schedules"])
+        self.assertEqual(recent["schedulesRevision"], schedules_rev)
+        self.assertEqual([s["id"] for s in recent["threadSchedules"]], [thread_schedule["id"]])
+
+        # Revalidating with the concrete schedules revision must produce the exact same ETag (304).
+        req_revalidate = urllib.request.Request(
+            self.url + f"/api/browser/conversations/{parent}/open?view=recent",
+            headers={
+                "X-Agent-Coord-Schedules-Revision": schedules_rev,
+                "If-None-Match": tag_defer,
+            },
+        )
+        try:
+            resp_revalidate = urllib.request.urlopen(req_revalidate, timeout=5)
+            revalidate_status = resp_revalidate.status
+            resp_revalidate.close()
+        except urllib.error.HTTPError as exc:
+            revalidate_status = exc.code
+            exc.close()
+        self.assertEqual(revalidate_status, 304)
+
+        # Finalized turn work is folded to a single deferredTurnWork anchor; /turns/<id>/full restores all items.
+        recent_items = recent["thread"]["turns"][0]["items"]
+        self.assertEqual([item["type"] for item in recent_items], ["userMessage", "deferredTurnWork", "agentMessage"])
+        self.assertEqual(recent_items[1]["toolCallCount"], 1)
+        self.assertEqual(recent_items[1]["workItemCount"], 2)
+        status, full_turn_payload = self.request(f"/api/browser/sessions/{parent}/turns/turn-done/full")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [item["type"] for item in full_turn_payload["turn"]["items"]],
+            ["userMessage", "reasoning", "commandExecution", "agentMessage"],
+        )
+
+        # Coordination messages retain the old awaiting-reply message unabridged while windowing historical settled traffic.
+        self.assertTrue(recent.get("coordinationMessagesWindowed"))
+        self.assertGreater(recent.get("earlierCoordinationMessages", 0), 0)
+        by_msg_id = {m["id"]: m for m in recent["coordinationMessages"]}
+        self.assertIn(urgent_message["id"], by_msg_id)
+        self.assertFalse(by_msg_id[urgent_message["id"]].get("body_abridged"))
+        self.assertEqual(len(by_msg_id[urgent_message["id"]]["body"]), len("Urgent question ") + 1200)
+        status, all_messages = self.request(f"/api/browser/threads/{parent}/messages")
+        self.assertEqual(status, 200)
+        self.assertGreater(len(all_messages["data"]), len(recent["coordinationMessages"]))
+        self.assertFalse(any(m.get("body_abridged") for m in all_messages["data"]))
+
+        # Closed children are omitted in view=recent on the parent, counted accurately, and included when selected directly or in view=complete.
+        self.assertTrue(recent["agent_tree"].get("partial_closed"))
+        self.assertEqual(recent["agent_tree"].get("closed_browser_count"), 1)
+        self.assertEqual({n["thread_id"] for n in recent["agent_tree"]["data"]}, {parent, open_child})
+
+        status, opened_closed_child = self.request(f"/api/browser/conversations/{closed_child}/open?view=recent")
+        self.assertEqual(status, 200)
+        self.assertIn(closed_child, {n["thread_id"] for n in opened_closed_child["agent_tree"]["data"]})
+
+        status, complete = self.request(f"/api/browser/conversations/{parent}/open?view=complete")
+        self.assertEqual(status, 200)
+        self.assertEqual({n["thread_id"] for n in complete["agent_tree"]["data"]}, {parent, open_child, closed_child})
+        self.assertEqual(
+            [item["type"] for item in complete["thread"]["turns"][0]["items"]],
+            ["userMessage", "reasoning", "commandExecution", "agentMessage"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

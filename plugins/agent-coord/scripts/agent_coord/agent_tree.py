@@ -1,17 +1,192 @@
 """Read-only agent and fork families, independent of filters and placement."""
 from collections import defaultdict
+import json
 
+from .inventory_projection import list_card
 from .store import CoordinationError
 from .supervision import overrides as supervision_overrides
+from .workspaces import matches_any_workspace
+
+TREE_CARD_SUMMARY_CHARACTERS = 320
 
 
-def agent_tree(sessions, thread_id):
+def tree_card(thread: dict) -> dict:
+    """Project a family card with bounded summaries and no execution/history blobs."""
+    card = list_card(thread)
+    for key in ("checkpoints", "usage", "children", "close_when_done", "execution", "completion_summary", "orchestration_workspaces"):
+        card.pop(key, None)
+    checkpoint = card.get("checkpoint")
+    has_checkpoint_summary = False
+    if isinstance(checkpoint, dict):
+        summary = checkpoint.get("summary")
+        next_action = checkpoint.get("next_action")
+        has_checkpoint_summary = bool(isinstance(summary, str) and summary.strip())
+        if (isinstance(summary, str) and len(summary) > TREE_CARD_SUMMARY_CHARACTERS) or (
+            isinstance(next_action, str) and len(next_action) > TREE_CARD_SUMMARY_CHARACTERS
+        ):
+            checkpoint = dict(checkpoint)
+            if isinstance(summary, str) and len(summary) > TREE_CARD_SUMMARY_CHARACTERS:
+                checkpoint["summary"] = summary[:TREE_CARD_SUMMARY_CHARACTERS]
+            if isinstance(next_action, str) and len(next_action) > TREE_CARD_SUMMARY_CHARACTERS:
+                checkpoint["next_action"] = next_action[:TREE_CARD_SUMMARY_CHARACTERS]
+            card["checkpoint"] = checkpoint
+    request = card.get("original_request")
+    if isinstance(request, str):
+        if card.get("attention") == "archived" and has_checkpoint_summary:
+            card["original_request"] = ""
+        elif len(request) > TREE_CARD_SUMMARY_CHARACTERS:
+            card["original_request"] = request[:TREE_CARD_SUMMARY_CHARACTERS]
+            card["original_request_truncated"] = True
+    if card.get("attention") == "archived":
+        card["last_tool"] = None
+    return card
+
+
+def _break_cycles(parents: dict[str, str]) -> dict[str, str]:
+    cleaned = dict(parents)
+    for child in sorted(cleaned):
+        seen, parent = {child}, cleaned.get(child)
+        while parent and parent not in seen:
+            seen.add(parent)
+            parent = cleaned.get(parent)
+        if parent:
+            cleaned.pop(child, None)
+    return cleaned
+
+
+def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, parents=None):
+    """Project an agent/fork family in one batched SQLite snapshot."""
     # This must not resume a provider, mark messages read, or recover usage logs.
-    selected = sessions.work_thread(thread_id, history=False)
-    creators = sessions._app_agent_creators()
+    if creators is None:
+        creators = sessions._app_agent_creators()
     with sessions.store.reading(), sessions.store._connection() as db:
-        parents = family_parents(db, creators, supervision_overrides(db))
-    return project_family(selected, parents, lambda ident: sessions.work_thread(ident, history=False, _creators=creators))
+        db.execute("BEGIN")
+        if parents is None:
+            parents = family_parents(db, creators, supervision_overrides(db))
+        acyclic_parents = _break_cycles(parents)
+        children = defaultdict(list)
+        for child, parent in acyclic_parents.items():
+            children[parent].append(child)
+
+        candidate_root = thread_id
+        while acyclic_parents.get(candidate_root):
+            candidate_root = acyclic_parents[candidate_root]
+        component_ids = []
+        stack = [candidate_root]
+        seen_component = set()
+        while stack:
+            current = stack.pop()
+            if current in seen_component:
+                continue
+            seen_component.add(current)
+            component_ids.append(current)
+            stack.extend(children.get(current, ()))
+
+        has_organization = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_organization'"
+        ).fetchone() is not None
+        packed_component = json.dumps(component_ids)
+        if has_organization:
+            meta_rows = db.execute(
+                """SELECT t.thread_id, t.attention, s.cwd,
+                          EXISTS(SELECT 1 FROM browser_sessions b WHERE b.thread_id = t.thread_id) AS is_browser,
+                          p.id AS group_id, p.cwd AS group_cwd
+                   FROM work_threads t
+                   JOIN sessions s ON s.session_id = t.thread_id
+                   LEFT JOIN thread_organization o ON o.thread_id = t.thread_id
+                   LEFT JOIN named_projects p ON p.id = o.project_id
+                   WHERE t.thread_id IN (SELECT value FROM json_each(?))""",
+                (packed_component,),
+            ).fetchall()
+        else:
+            meta_rows = db.execute(
+                """SELECT t.thread_id, t.attention, s.cwd,
+                          EXISTS(SELECT 1 FROM browser_sessions b WHERE b.thread_id = t.thread_id) AS is_browser,
+                          NULL AS group_id, NULL AS group_cwd
+                   FROM work_threads t
+                   JOIN sessions s ON s.session_id = t.thread_id
+                   WHERE t.thread_id IN (SELECT value FROM json_each(?))""",
+                (packed_component,),
+            ).fetchall()
+
+    extras = tuple(getattr(sessions, "extra_workspaces", ()))
+    workspace_cache: dict[str, bool] = {}
+
+    def _allowed_cwd(directory: str) -> bool:
+        if sessions.cwd is None:
+            return True
+        cached = workspace_cache.get(directory)
+        if cached is None:
+            cached = matches_any_workspace(directory, sessions.cwd, extras)
+            workspace_cache[directory] = cached
+        return cached
+
+    accessible_meta = {}
+    for row in meta_rows:
+        allowed = _allowed_cwd(row["cwd"]) or (
+            row["group_id"] is not None and (row["group_cwd"] is None or _allowed_cwd(row["group_cwd"]))
+        )
+        if allowed:
+            accessible_meta[row["thread_id"]] = (row["attention"], bool(row["is_browser"]))
+
+    if thread_id not in accessible_meta:
+        raise CoordinationError("Work thread not found in this workspace.")
+
+    root = thread_id
+    while acyclic_parents.get(root) in accessible_meta:
+        root = acyclic_parents[root]
+    visible_ids = []
+    visible_set = set()
+    pending = [root]
+    while pending:
+        identifier = pending.pop()
+        if identifier in visible_set or identifier not in accessible_meta:
+            continue
+        visible_set.add(identifier)
+        visible_ids.append(identifier)
+        pending.extend(children.get(identifier, ()))
+
+    closed_browser_count = sum(
+        1
+        for identifier in visible_ids
+        if identifier != root
+        and accessible_meta[identifier][0] == "archived"
+        and accessible_meta[identifier][1]
+    )
+
+    if include_closed:
+        retained_ids = visible_ids
+    else:
+        retained_set = {root, thread_id}
+        for identifier in visible_ids:
+            if accessible_meta[identifier][0] != "archived" or identifier == thread_id:
+                cursor = identifier
+                while cursor and cursor in visible_set:
+                    retained_set.add(cursor)
+                    if cursor == root:
+                        break
+                    cursor = acyclic_parents.get(cursor)
+        retained_ids = [identifier for identifier in visible_ids if identifier in retained_set]
+
+    records = sessions.work_threads_by_ids(retained_ids, cards_only=True, _creators=creators)
+    retained_visible = set(records)
+    data = []
+    for identifier in retained_ids:
+        record = records.get(identifier)
+        if record is None:
+            continue
+        parent = acyclic_parents.get(identifier)
+        while parent and parent not in retained_visible:
+            parent = acyclic_parents.get(parent) if parent in visible_set else None
+        card = tree_card(record)
+        card["agent_parent_id"] = parent if parent in retained_visible else None
+        data.append(card)
+    data.sort(key=lambda t: (t["created_at"], t["thread_id"]))
+    result = {"root_thread_id": root, "data": data}
+    if not include_closed and len(retained_ids) < len(visible_ids):
+        result["partial_closed"] = True
+        result["closed_browser_count"] = closed_browser_count
+    return result
 
 
 def family_parents(db, creators, overrides):

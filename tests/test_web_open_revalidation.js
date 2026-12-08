@@ -160,3 +160,27 @@ test("tool row signatures change only with item content", () => {
   assert.notEqual(c.toolSignature(replaced), extended);
   assert.equal(c.toolSignature({...replaced}), c.toolSignature(replaced), "equal content has an equal signature");
 });
+
+test("switching between recent tabs retains per-conversation validators and hits 304 on return", async () => {
+  const c = setup();
+  c.fetch = async (address, options = {}) => {
+    const id = address.includes("/one/") ? "one" : "two";
+    const expectedTag = '"' + id + '-v1"';
+    const status = c.unchanged && options.headers?.["If-None-Match"] === expectedTag ? 304 : 200;
+    c.calls.push({id, tag: options.headers?.["If-None-Match"], status});
+    const body = JSON.stringify(fixture(id));
+    const headers = status === 200 ? {ETag: expectedTag} : {};
+    return {status, ok: status === 200, headers: {get: name => headers[name] ?? null},
+      async text() { return body; }, async json() { return JSON.parse(body); }};
+  };
+  c.state.selected = "one";
+  await c.refreshDetail({background: true});
+  c.state.selected = "two";
+  await c.refreshDetail({background: true});
+  assert.equal(c.state.openRevalidation.id, "two");
+  c.unchanged = true;
+  c.state.selected = "one";
+  await c.refreshDetail({background: true});
+  assert.equal(c.calls.at(-1).status, 304, "returning to tab one reuses its retained ETag validator");
+  assert.equal(c.state.openRevalidation.id, "one");
+});

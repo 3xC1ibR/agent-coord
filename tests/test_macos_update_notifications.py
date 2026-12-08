@@ -83,6 +83,96 @@ precondition(alerts == 5 && installs == 2)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_reconcile_drains_main_queue_during_modal_and_dismisses_externally_committed_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            main = root / "main.swift"
+            main.write_text(r'''import Cocoa
+let application = NSApplication.shared
+application.setActivationPolicy(.prohibited)
+var identifier: String? = "candidate-a"
+var inProgress = false
+var modalSpinning = false
+var mainQueueDrainedDuringModal = false
+var presentedAlerts = 0
+var dismissedAlerts = 0
+var installs = 0
+
+var updater: RibbonUpdater!
+updater = RibbonUpdater(
+    presentUpdate: { _ in
+        presentedAlerts += 1
+        modalSpinning = true
+        // Queue a DispatchQueue.main work item while the modal loop is active.
+        // Calling presentUpdate inside _dispatch_main_queue_drain would deadlock this block.
+        DispatchQueue.main.async {
+            mainQueueDrainedDuringModal = true
+        }
+        // Simulate Backend's .common-mode health poll observing an external commit while inactive.
+        let healthPoll = Timer(timeInterval: 0.02, repeats: false) { _ in
+            identifier = nil
+            updater.reconcileBackendUpdate(appActive: false)
+        }
+        RunLoop.main.add(healthPoll, forMode: .common)
+        let deadline = Date().addingTimeInterval(2.0)
+        while modalSpinning && Date() < deadline {
+            RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(0.005))
+        }
+        precondition(!modalSpinning, "Stale backend update modal was not dismissed when pending cleared")
+        return .alertSecondButtonReturn
+    },
+    dismissUpdate: { _ in
+        dismissedAlerts += 1
+        modalSpinning = false
+    },
+    preflight: { _, reply in reply(nil) }
+)
+updater.backendUpdateIdentifier = { identifier }
+updater.backendUpdateVersion = { "0.1.92+146" }
+updater.backendUpdateAvailable = { identifier != nil }
+updater.backendUpdateRequiresConfirmation = { true }
+updater.backendUpdateInProgress = { inProgress }
+updater.applyBackendUpdate = { reply in installs += 1; inProgress = true; reply(nil) }
+updater.start()
+
+var finished = false
+DispatchQueue.main.async {
+    updater.reconcileBackendUpdate(appActive: true)
+}
+let overallDeadline = Date().addingTimeInterval(3.0)
+while !finished && Date() < overallDeadline {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    if presentedAlerts == 1 && dismissedAlerts == 1 && !modalSpinning {
+        finished = true
+    }
+}
+precondition(finished, "Scheduled backend update modal did not complete reconciliation cycle")
+precondition(mainQueueDrainedDuringModal, "DispatchQueue.main did not drain while backend update modal was active")
+precondition(installs == 0, "Externally cleared update unexpectedly invoked applyBackendUpdate")
+
+// Also verify a scheduled offer is cancelled before presentation if pending clears first.
+identifier = "candidate-b"
+DispatchQueue.main.async {
+    updater.reconcileBackendUpdate(appActive: true)
+    identifier = nil
+    updater.reconcileBackendUpdate(appActive: false)
+}
+let cancelDeadline = Date().addingTimeInterval(0.15)
+while Date() < cancelDeadline {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+}
+precondition(presentedAlerts == 1, "Cancelled pending update still presented a modal prompt")
+''')
+            binary = root / "reconcile-modal-test"
+            result = subprocess.run(
+                ["xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", str(root / "modules"),
+                 str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
+                capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
 
 @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("RIBBON_SPARKLE_TEST_CACHE"),
                      "set RIBBON_SPARKLE_TEST_CACHE for signed feed acceptance")

@@ -29,7 +29,7 @@ from .browser_queue import BrowserMessageQueue
 from .thread_inventory import WAKE_PAUSES, has_table, wake_acknowledged, wake_attention_key, wake_fields
 from .inventory_projection import entity_tag, list_card
 from .conversation_residency import Resident, releasable
-from .history_window import RECENT_TURNS, recent_view
+from .history_window import RECENT_TURNS, defer_completed_turn_work, recent_view
 from .history_persistence import (HistoryPersistence, SavedHistoryWindows, ensure_schema as ensure_history_schema,
                                   read_history)
 from .transcript_store import LIVE_MARK_FIELD, JournalBusy, SavedHistory, migrate_if_needed
@@ -42,7 +42,7 @@ from .thread_usage import codex_totals
 from .app_agent_failures import notify_agent_failure
 from .message_delivery import MessageDelivery, SCHEDULED_PROMPT_LABEL, label_automatic_prompt
 from .browser_wake import BrowserInboxWake
-from .message_timeline import message_timeline
+from .message_timeline import message_timeline, message_timeline_window
 from .timeline_clock import preserve_timing, restore_timing, set_time, seconds
 from .schedules import ScheduledPrompts
 from .claude_code import ClaudeRPC
@@ -2701,7 +2701,7 @@ class BrowserSessions:
         if thread["forked_from_thread_id"]:
             source_id = thread["forked_from_thread_id"]
             source_title = (self.store.threads.get(source_id)["title"] if _inventory is None
-                            else _inventory.titles[source_id])
+                            else _inventory.titles.get(source_id) or self.store.threads.get(source_id)["title"])
             thread["forked_from"] = {"thread_id": source_id, "title": source_title}
         if _inventory is None:
             with self.store.reading(), self.store._connection() as db:
@@ -2768,6 +2768,62 @@ class BrowserSessions:
         return notification_policy.group_attention([
             self.work_thread(thread_id, history=False, _creators=inventory.creators, _inventory=inventory)
             for thread_id in inventory.projected])
+
+    def work_threads_by_ids(
+        self,
+        thread_ids,
+        *,
+        cards_only: bool = True,
+        _creators=None,
+    ) -> dict[str, dict]:
+        """Project an explicit set of work threads in one SQLite snapshot and one provider lock scope."""
+        from .thread_inventory import ThreadInventory
+        unique_ids = [tid for tid in dict.fromkeys(thread_ids) if isinstance(tid, str) and tid]
+        if not unique_ids:
+            return {}
+        with self.store.reading(), self.store._connection() as db:
+            inventory = ThreadInventory(self.store.threads, db, cards_only=cards_only, thread_ids=unique_ids)
+            inventory.load_runtime(db)
+            if hasattr(self, "reviews"):
+                inventory.reviews = self.reviews.inventory(db)
+            inventory.creators = self._app_agent_creators(db=db) if _creators is None else _creators
+            from .supervision import relations
+            inventory.supervision = relations(db)
+            allowed_groups = set()
+            if self.cwd is not None and has_table(db, "named_projects"):
+                allowed_groups = {
+                    g["id"]
+                    for g in db.execute("SELECT id, cwd FROM named_projects")
+                    if g["cwd"] is None or self.allows_workspace(g["cwd"])
+                }
+
+            def _inventory_row_allowed(row):
+                if self.cwd is None or self.allows_workspace(row["cwd"]):
+                    return True
+                assoc = inventory.associations.get(row["thread_id"])
+                return bool(assoc and assoc["project_id"] in allowed_groups)
+
+            inventory.projected = {
+                row["thread_id"]: inventory.read(db, row)
+                for row in inventory.rows
+                if _inventory_row_allowed(row)
+            }
+        with self.lock:
+            inventory.active, inventory.loaded = set(self.active), set(self.loaded)
+            inventory.waiting = {}
+            for key, request in self.requests.items():
+                tid = request["params"].get("threadId")
+                if tid in inventory.projected:
+                    inventory.waiting.setdefault(tid, {})[key] = request.copy()
+            inventory.health = self.watchdog.snapshots() if hasattr(self, "watchdog") else {}
+        return {
+            tid: (
+                list_card(self.work_thread(tid, history=False, _creators=inventory.creators, _inventory=inventory))
+                if cards_only
+                else self.work_thread(tid, history=False, _creators=inventory.creators, _inventory=inventory)
+            )
+            for tid in inventory.projected
+        }
 
     def update_work_thread(self, thread_id: str, body: dict, *, prefer_minimal=False) -> dict:
         with self._thread_lock(thread_id):
@@ -3738,6 +3794,7 @@ class BrowserSessions:
         before_seq: int | None = None,
         limit: int = RECENT_TURNS,
         synchronized: bool = False,
+        include_messages: bool = True,
     ) -> dict:
         """Open from saved history and received events, without provider admission."""
         record = self._record(thread_id)
@@ -3767,7 +3824,14 @@ class BrowserSessions:
                         start = max(0, end - limit)
                         omitted_turns = start
                         meta = {k: copy.deepcopy(v) for k, v in resident.items() if k != "turns"}
-                        meta["turns"] = copy.deepcopy(turns[start:end])
+                        # Only a live turn mutates under provider streaming; finalized turns
+                        # are abridged into fresh structures after releasing self.lock.
+                        meta["turns"] = [
+                            copy.deepcopy(turn)
+                            if turn.get("status") == "inProgress" or turn.get("id") == active_turn
+                            else {**turn, "items": list(turn.get("items") or ())}
+                            for turn in turns[start:end]
+                        ]
                         thread = meta
                     else:
                         snap, _ = self._snapshot_for_save_locked(thread_id)
@@ -3807,6 +3871,7 @@ class BrowserSessions:
                 before_seq=before_seq,
                 limit=limit,
                 synchronized=True,
+                include_messages=include_messages,
             )
         if saved_window and needs_outcome:
             if any(turn.get("id") == work_thread["turn_id"] for turn in thread.get("turns", [])):
@@ -3833,7 +3898,7 @@ class BrowserSessions:
                 else:
                     self._schedule_saved_completion(thread_id, thread, work_thread, revision)
             if recent or before_seq is not None:
-                thread = recent_view(thread, live_turn=active_turn)
+                thread = recent_view(thread, live_turn=active_turn, limit=limit)
                 thread["earlierTurns"] += omitted_turns
                 if thread["earlierTurns"] > 0:
                     thread["beforeSeq"] = thread["earlierTurns"]
@@ -3842,7 +3907,7 @@ class BrowserSessions:
                 "acceptedMessages": self.submissions.accepted(thread_id, thread, active_turn=active_turn),
                 "work_thread": work_thread, "requests": self._public_requests(waiting.values()),
                 "activeTurn": active_turn, "running": running,
-                "coordinationMessages": self._message_timeline(thread_id, record["cwd"]),
+                "coordinationMessages": self._message_timeline(thread_id, record["cwd"]) if include_messages else [],
                 "dispatchRequests": self.dispatch.receipts(thread_id),
                 "dispatchSettings": self.dispatch.settings(thread_id),
                 "reviews": self.reviews.list(thread_id), "queuedMessages": self.queue.list(thread_id)}
@@ -3911,6 +3976,46 @@ class BrowserSessions:
                 requests.append(item)
         return {"watches": watches, "requests": requests}
 
+    @staticmethod
+    def _visible_turn_message_anchors(turns: list[dict]) -> tuple[list[str], set[int], float | None]:
+        turn_ids: list[str] = []
+        referenced_ids: set[int] = set()
+        earliest_at: float | None = None
+        delivery_prefix = "[Automatic Agent Coord message delivery — not a human message]"
+        for turn in turns:
+            if not isinstance(turn, dict):
+                continue
+            tid = turn.get("id")
+            if isinstance(tid, str) and tid:
+                turn_ids.append(tid)
+            turn_ts = seconds(turn.get("startedAt") or turn.get("started_at"))
+            if turn_ts is not None and (earliest_at is None or turn_ts < earliest_at):
+                earliest_at = turn_ts
+            for item in turn.get("items") or ():
+                if not isinstance(item, dict):
+                    continue
+                item_ts = seconds(item.get("timelineAt"))
+                if item_ts is not None and (earliest_at is None or item_ts < earliest_at):
+                    earliest_at = item_ts
+                if item.get("type") == "userMessage":
+                    text = "\n".join(
+                        part.get("text", "")
+                        for part in (item.get("content") or ())
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    )
+                    if text.startswith(delivery_prefix):
+                        for line in text.splitlines()[2:]:
+                            stripped = line.strip()
+                            if not stripped or not stripped.startswith("{"):
+                                continue
+                            try:
+                                parsed = json.loads(stripped)
+                            except ValueError:
+                                continue
+                            if isinstance(parsed, dict) and type(parsed.get("id")) is int:
+                                referenced_ids.add(parsed["id"])
+        return turn_ids, referenced_ids, earliest_at
+
     def open_conversation(
         self,
         thread_id: str,
@@ -3918,13 +4023,15 @@ class BrowserSessions:
         recent: bool = True,
         before_seq: int | None = None,
         limit: int = RECENT_TURNS,
+        schedules_revision: str | None = None,
     ) -> dict:
         """Composite read-only conversation open payload without provider process resumes or DB writes."""
-        from .agent_tree import family_parents, project_family
+        from .agent_tree import agent_tree, family_parents
         from .supervision import overrides as supervision_overrides
         from .thread_control import ThreadControl
 
         self._refresh_provider_outputs(thread_id)
+        recent_open = bool(recent and before_seq is None)
         with self.store.reading():
             is_browser = self.store.threads.is_browser_session(thread_id)
             if is_browser:
@@ -3933,6 +4040,7 @@ class BrowserSessions:
                     recent=recent or before_seq is not None,
                     before_seq=before_seq,
                     limit=limit,
+                    include_messages=False,
                 )
             else:
                 work = self.work_thread(thread_id)
@@ -3957,31 +4065,63 @@ class BrowserSessions:
                     "requests": [],
                     "running": False,
                     "activeTurn": None,
-                    "coordinationMessages": self._message_timeline(thread_id, work["cwd"]),
+                    "coordinationMessages": [],
                     "dispatchRequests": [],
                     "reviews": [],
                     "queuedMessages": [],
                 }
             work = detail["work_thread"]
+            thread_cwd = detail["session"].get("cwd") or work["cwd"]
+            if recent_open:
+                visible_turn_ids, referenced_message_ids, earliest_turn_at = self._visible_turn_message_anchors(
+                    detail["thread"].get("turns") or []
+                )
+                messages, omitted_messages, messages_windowed = message_timeline_window(
+                    self.store,
+                    thread_id,
+                    self.cwd if matches_workspace(thread_cwd, self.cwd) else None,
+                    visible_turn_ids=visible_turn_ids,
+                    referenced_message_ids=referenced_message_ids,
+                    earliest_turn_at=earliest_turn_at,
+                    include_dispatcher_handoffs=bool(work.get("dispatcher")),
+                )
+                detail["coordinationMessages"] = messages
+                if messages_windowed:
+                    detail["coordinationMessagesWindowed"] = True
+                    detail["earlierCoordinationMessages"] = omitted_messages
+                if is_browser or self.store.transcripts.has_thread(thread_id):
+                    detail["thread"] = defer_completed_turn_work(
+                        detail["thread"],
+                        live_turn=detail.get("activeTurn"),
+                    )
+            else:
+                detail["coordinationMessages"] = self._message_timeline(thread_id, thread_cwd)
             close_status = ThreadControl(self.store).status(work["thread_id"])
             work["close_when_done"] = close_status
             detail["close_when_done"] = close_status
             # The conversation's own open asks; the workspace list and its count come from GET /api/asks.
             detail["asks"] = self.store.asks.overview(status="open", session_id=thread_id)
             creators = self._app_agent_creators(shared=True)
-            selected_card = {
-                k: v for k, v in work.items() if k not in {"checkpoints", "usage", "children", "close_when_done"}
-            }
             with self.store._connection() as db:
                 parents = family_parents(db, creators, supervision_overrides(db))
                 sidecars = self._read_sidecars_snapshot(db, thread_id, is_browser_session=is_browser)
-            detail["agent_tree"] = project_family(
-                selected_card,
-                parents,
-                lambda ident: self.work_thread(ident, history=False, _creators=creators),
+            detail["agent_tree"] = agent_tree(
+                self,
+                thread_id,
+                include_closed=not recent_open,
+                creators=creators,
+                parents=parents,
             )
             detail["sidecars"] = sidecars
-            detail["schedules"] = self.schedules.list()
+            effective_schedules_revision = schedules_revision if recent_open else None
+            sched_rev, sched_list, thread_scheds = self.schedules.for_conversation_open(
+                thread_id,
+                client_revision=effective_schedules_revision,
+            )
+            detail["schedules"] = sched_list
+            detail["schedulesRevision"] = sched_rev
+            if sched_list is None:
+                detail["threadSchedules"] = thread_scheds
             client = detail["session"].get("client") or work.get("client") or "codex"
             detail["models"] = self.cached_models(client) if is_browser else None
             return detail

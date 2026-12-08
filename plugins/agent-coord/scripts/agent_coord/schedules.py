@@ -10,7 +10,9 @@ becomes ``review``.
 """
 from __future__ import annotations
 
+import copy
 from datetime import datetime
+import hashlib
 import json
 import logging
 import math
@@ -83,6 +85,8 @@ class ScheduledPrompts:
         # by destination so schedules waiting on one thread share one read.
         self.reconciled = {}
         self.worker = None
+        self._list_cache_lock = threading.Lock()
+        self._list_cache = None
         with self.store._connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS scheduled_prompts (
@@ -99,6 +103,8 @@ class ScheduledPrompts:
                     state TEXT NOT NULL, error TEXT, thread_id TEXT, turn_id TEXT, finished_at REAL NOT NULL,
                     UNIQUE(schedule_id, run_at)
                 );
+                CREATE INDEX IF NOT EXISTS scheduled_prompt_runs_latest
+                    ON scheduled_prompt_runs(schedule_id, id);
             """)
 
             columns = {row[1] for row in db.execute("PRAGMA table_info(scheduled_prompts)")}
@@ -154,13 +160,144 @@ class ScheduledPrompts:
             raise CoordinationError("Scheduled prompt not found in this workspace.")
         return row
 
-    def list(self):
+    def _database_stamp(self, db):
+        schedules_digest = db.execute(
+            """SELECT COUNT(*), COALESCE(SUM(version), 0), COALESCE(MAX(updated_at), 0),
+                      COALESCE(GROUP_CONCAT(
+                          id || ':' || version || ':' || state || ':' || COALESCE(recurrence_status, '') || ':'
+                          || COALESCE(waiting_reason, '') || ':' || COALESCE(thread_id, '') || ':'
+                          || COALESCE(turn_id, '') || ':' || COALESCE(error, ''),
+                          '|'
+                      ), '')
+               FROM (
+                   SELECT id, version, updated_at, state, recurrence_status, waiting_reason, thread_id, turn_id, error
+                   FROM scheduled_prompts ORDER BY id
+               )"""
+        ).fetchone()
+        runs_digest = db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM scheduled_prompt_runs"
+        ).fetchone()
+        return (self.sessions.cwd, tuple(schedules_digest), tuple(runs_digest))
+
+    @staticmethod
+    def _revision_for_stamp(stamp) -> str:
+        return hashlib.sha256(repr(stamp).encode("utf-8")).hexdigest()[:24]
+
+    def _project_rows(self, rows, latest_runs) -> list[dict]:
+        workspace_matches: dict[str, bool] = {}
+        projected = []
+        for row in rows:
+            cwd = row["cwd"]
+            allowed = workspace_matches.get(cwd)
+            if allowed is None:
+                allowed = matches_workspace(cwd, self.sessions.cwd)
+                workspace_matches[cwd] = allowed
+            if allowed:
+                projected.append({**self._describe(row), "last_run": latest_runs.get(row["id"])})
+        return projected
+
+    def list_with_revision(self) -> tuple[str, list[dict]]:
         with self.store.reading(), self.store._connection() as db:
+            db.execute("BEGIN")
+            stamp = self._database_stamp(db)
+            with self._list_cache_lock:
+                cached = self._list_cache
+                if cached is not None and cached[0] == stamp:
+                    return cached[1], copy.deepcopy(cached[2])
             rows = db.execute("SELECT * FROM scheduled_prompts ORDER BY run_at DESC, id").fetchall()
-            latest = {row["schedule_id"]: dict(row) for row in db.execute("""SELECT r.* FROM scheduled_prompt_runs r
-                WHERE r.id = (SELECT MAX(p.id) FROM scheduled_prompt_runs p WHERE p.schedule_id = r.schedule_id)""")}
-        return [{**self._describe(row), "last_run": latest.get(row["id"])}
-                for row in rows if matches_workspace(row["cwd"], self.sessions.cwd)]
+            latest = {
+                row["schedule_id"]: dict(row)
+                for row in db.execute(
+                    """SELECT r.* FROM scheduled_prompt_runs r
+                       WHERE r.id = (
+                           SELECT MAX(p.id) FROM scheduled_prompt_runs p WHERE p.schedule_id = r.schedule_id
+                       )"""
+                )
+            }
+        items = self._project_rows(rows, latest)
+        revision = self._revision_for_stamp(stamp)
+        with self._list_cache_lock:
+            self._list_cache = (stamp, revision, copy.deepcopy(items))
+        return revision, items
+
+    def list(self):
+        return self.list_with_revision()[1]
+
+    def for_conversation_open(
+        self,
+        thread_id: str,
+        *,
+        client_revision: str | None = None,
+    ) -> tuple[str, list[dict] | None, list[dict]]:
+        """Return ``(revision, full_list_or_none, upcoming_for_thread)`` for composite open."""
+        upcoming_states = {"scheduled", "waiting", "starting"}
+        if client_revision is None:
+            revision, items = self.list_with_revision()
+            thread_items = [
+                item for item in items
+                if item.get("target_thread_id") == thread_id and item.get("state") in upcoming_states
+            ]
+            return revision, items, thread_items
+
+        with self.store.reading(), self.store._connection() as db:
+            db.execute("BEGIN")
+            stamp = self._database_stamp(db)
+            revision = self._revision_for_stamp(stamp)
+            with self._list_cache_lock:
+                cached = self._list_cache if self._list_cache is not None and self._list_cache[0] == stamp else None
+            if client_revision == revision or client_revision == "defer":
+                if cached is not None:
+                    thread_items = copy.deepcopy([
+                        item for item in cached[2]
+                        if item.get("target_thread_id") == thread_id and item.get("state") in upcoming_states
+                    ])
+                    return revision, None, thread_items
+                target_rows = db.execute(
+                    """SELECT * FROM scheduled_prompts
+                       WHERE target_thread_id = ? AND state IN ('scheduled', 'waiting', 'starting')
+                       ORDER BY run_at DESC, id""",
+                    (thread_id,),
+                ).fetchall()
+                target_latest = {}
+                if target_rows:
+                    packed_ids = json.dumps([row["id"] for row in target_rows])
+                    target_latest = {
+                        row["schedule_id"]: dict(row)
+                        for row in db.execute(
+                            """SELECT r.* FROM scheduled_prompt_runs r
+                               WHERE r.schedule_id IN (SELECT value FROM json_each(?))
+                                 AND r.id = (
+                                     SELECT MAX(p.id) FROM scheduled_prompt_runs p WHERE p.schedule_id = r.schedule_id
+                                 )""",
+                            (packed_ids,),
+                        )
+                    }
+                return revision, None, self._project_rows(target_rows, target_latest)
+            if cached is not None:
+                items = copy.deepcopy(cached[2])
+                thread_items = [
+                    item for item in items
+                    if item.get("target_thread_id") == thread_id and item.get("state") in upcoming_states
+                ]
+                return revision, items, thread_items
+            rows = db.execute("SELECT * FROM scheduled_prompts ORDER BY run_at DESC, id").fetchall()
+            latest = {
+                row["schedule_id"]: dict(row)
+                for row in db.execute(
+                    """SELECT r.* FROM scheduled_prompt_runs r
+                       WHERE r.id = (
+                           SELECT MAX(p.id) FROM scheduled_prompt_runs p WHERE p.schedule_id = r.schedule_id
+                       )"""
+                )
+            }
+        items = self._project_rows(rows, latest)
+        with self._list_cache_lock:
+            self._list_cache = (stamp, revision, copy.deepcopy(items))
+        thread_items = [
+            item for item in items
+            if item.get("target_thread_id") == thread_id and item.get("state") in upcoming_states
+        ]
+        return revision, items, thread_items
 
     def _validate(self, body):
         if set(body) - {"id", "version", "message", "run_at", "timezone", "settings", "mentions", "target_thread_id", "recurrence",
@@ -331,6 +468,8 @@ class ScheduledPrompts:
             raise CoordinationError("The schedule request is no longer running.")
 
     def _changed(self):
+        with self._list_cache_lock:
+            self._list_cache = None
         self.sessions._publish("browser/schedules", {})
 
     def _set_state(self, schedule_id, state, error=None, *, run_at, version=None, owner=None, new_owner=None):

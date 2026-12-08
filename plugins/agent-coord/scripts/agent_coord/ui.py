@@ -1073,7 +1073,8 @@ def _handler(
             elif route == "speech/voices":
                 self._json(HTTPStatus.OK, {"voices": speech.voices()})
             elif route == "schedules":
-                self._json(HTTPStatus.OK, {"data": browser_sessions.schedules.list()})
+                schedules_rev, schedules_data = browser_sessions.schedules.list_with_revision()
+                self._json(HTTPStatus.OK, {"data": schedules_data, "revision": schedules_rev})
             elif route == "organization":
                 self._json(HTTPStatus.OK, browser_sessions.store.threads.organization.list())
             elif route == "asks":
@@ -1237,12 +1238,14 @@ def _handler(
                             raise ValueError
                     except ValueError as exc:
                         raise CoordinationError("History limit must be between 1 and 200.") from exc
+                schedules_revision = (self.headers.get("X-Agent-Coord-Schedules-Revision") or "").strip() or None
                 with store.reading():
                     result = browser_sessions.open_conversation(
                         thread_id,
                         recent=view == "recent" or before_seq is not None,
                         before_seq=before_seq,
                         limit=limit,
+                        schedules_revision=schedules_revision,
                     )
                 # Focus, visibility and stream reconnects revalidate the open
                 # conversation. An unchanged one costs no transfer, parse or render.

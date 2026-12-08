@@ -219,11 +219,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             updater.cancelBackendAuthorization = { [weak self] in self?.backend.cancelUpdateAuthorization() }
             backend.updateAvailable = { [weak self] in
-                guard let self = self, !self.quitting, NSApp.isActive else { return }
+                guard let self = self, !self.quitting else { return }
                 #if RIBBON_SMOKE_TESTS
                 if self.smokeReport != nil { return }
                 #endif
-                self.updater.notifyBackendUpdate()
+                self.updater.reconcileBackendUpdate(appActive: NSApp.isActive)
             }
             backend.updateStatus = { [weak self] message, failed in
                 guard let self = self else { return }

@@ -81,12 +81,25 @@ class Sidecars:
         target = self.text(payload.get("target_id"), "Target", 200)
         purpose = self.text(payload.get("purpose"), "Responsibility")
         mode = payload.get("mode", "notify")
-        if mode not in {"notify", "message"} or type(payload.get("continuous", False)) is not bool:
+        continuous = payload.get("continuous", False)
+        if mode not in {"notify", "message"} or type(continuous) is not bool:
             raise CoordinationError("Choose notify or message and a boolean continuous setting.")
         limits = {"max_reviews": payload.get("max_reviews", 20), "max_interventions": payload.get("max_interventions", 2)}
-        for name, value in limits.items():
-            if type(value) is not int or not 1 <= value <= (100 if name == "max_reviews" else 10):
-                raise CoordinationError("Choose 1–100 reviews and 1–10 corrective messages.")
+        if continuous:
+            review_ceiling, intervention_ceiling = 10000, 1000
+            if (
+                type(limits["max_reviews"]) is not int
+                or not 0 <= limits["max_reviews"] <= review_ceiling
+                or type(limits["max_interventions"]) is not int
+                or not 0 <= limits["max_interventions"] <= intervention_ceiling
+            ):
+                raise CoordinationError(
+                    f"Continuous watches accept 0 (unlimited) or 1–{review_ceiling} reviews and 0 (unlimited) or 1–{intervention_ceiling} corrective messages."
+                )
+        else:
+            for name, value in limits.items():
+                if type(value) is not int or not 1 <= value <= (100 if name == "max_reviews" else 10):
+                    raise CoordinationError("Choose 1–100 reviews and 1–10 corrective messages.")
         with self.store._connection() as db:
             record = self._app(db, target)
             if record["attention"] == "archived":
@@ -227,7 +240,7 @@ class Sidecars:
                 raise CoordinationError("Only the watch's creator can change it.")
             if row["state"] in {"complete", "detached"}:
                 raise CoordinationError("Attach a new watch to monitor another assignment.")
-            if action == "resume" and row["reviews"] >= row["max_reviews"]:
+            if action == "resume" and not row["continuous"] and row["max_reviews"] > 0 and row["reviews"] >= row["max_reviews"]:
                 raise CoordinationError("The review budget is exhausted. Attach a new watch to continue.")
             state = {"pause": "paused", "resume": "active", "detach": "detached"}[action]
             db.execute("UPDATE sidecar_watches SET state=?, finding=CASE WHEN ?='active' THEN '' ELSE finding END WHERE id=?", (state, state, watch_id))
@@ -241,7 +254,16 @@ class Sidecars:
                 WHERE substr(thread_id,1,?)=? AND delivered_at IS NULL""", (now, now, len(prefix), prefix))
             db.execute("UPDATE sidecar_reviews SET completed_at=? WHERE watch_id=? AND completed_at IS NULL", (now, watch_id))
             if action == "resume":
-                db.execute("UPDATE sidecar_watches SET last_review_at=NULL WHERE id=?", (watch_id,))
+                if row["continuous"] and (
+                    (row["max_reviews"] > 0 and row["reviews"] >= row["max_reviews"])
+                    or (row["max_interventions"] > 0 and row["interventions"] >= row["max_interventions"])
+                ):
+                    db.execute(
+                        "UPDATE sidecar_watches SET last_review_at=NULL, reviews=0, interventions=0 WHERE id=?",
+                        (watch_id,),
+                    )
+                else:
+                    db.execute("UPDATE sidecar_watches SET last_review_at=NULL WHERE id=?", (watch_id,))
         return self.get(watch_id)
 
     def evidence(self, watch_id, review_id, caller):
@@ -285,7 +307,7 @@ class Sidecars:
                 if reason or target["turn_active"] or target["turn_key"] != evidence["target_turn_id"]:
                     raise CoordinationError("Target activity changed or is paused. Report watching without a message and review fresh evidence.")
             if message:
-                if watch["mode"] != "message" or watch["interventions"] >= watch["max_interventions"]:
+                if watch["mode"] != "message" or (watch["max_interventions"] > 0 and watch["interventions"] >= watch["max_interventions"]):
                     raise CoordinationError("This watch cannot send another corrective message. Report attention instead.")
                 self.store._insert_message(db, sender_session_id=caller, recipient_session_id=watch["target_id"],
                     body="Sidecar review: " + finding + "\n\n" + message, classification="action_required",
@@ -377,8 +399,13 @@ class SidecarRuntime:
                     continue
                 if watch["last_review_at"] is not None and (cursor <= watch["cursor"] or target["turn_active"]):
                     continue
-                if watch["reviews"] >= watch["max_reviews"]:
-                    db.execute("UPDATE sidecar_watches SET state='attention',finding='Review budget reached. Attach a new watch to continue.' WHERE id=?", (watch["id"],))
+                if watch["max_reviews"] > 0 and watch["reviews"] >= watch["max_reviews"]:
+                    budget_finding = (
+                        "Review budget reached. Resume to renew the budget or attach a new watch."
+                        if watch["continuous"]
+                        else "Review budget reached. Attach a new watch to continue."
+                    )
+                    db.execute("UPDATE sidecar_watches SET state='attention',finding=? WHERE id=?", (budget_finding, watch["id"]))
                     continue
                 now = self.store.clock()
                 if watch["last_review_at"] is not None and now - watch["last_review_at"] < 10:
@@ -386,6 +413,11 @@ class SidecarRuntime:
                 evidence = dict(snapshot, target_id=watch["target_id"], target_turn_id=target["turn_key"],
                                 assignment=json.loads(watch["assignment_json"]), purpose=watch["purpose"], completion_cursor=cursor)
                 review_id = db.execute("INSERT INTO sidecar_reviews(watch_id,evidence_json,created_at) VALUES (?,?,?)", (watch["id"], json.dumps(evidence), now)).lastrowid
+                remaining_interventions = (
+                    "unlimited"
+                    if watch["max_interventions"] == 0
+                    else str(max(0, watch["max_interventions"] - watch["interventions"]))
+                )
                 prompt = (
                     "You are a dedicated sidecar reviewing another app agent. Read the bounded evidence with:\n"
                     f"agent-coord sidecar evidence {shlex.quote(watch['id'])} --review {review_id}\n"
@@ -401,7 +433,7 @@ class SidecarRuntime:
                     "If the target changed or is still working, report watching without a message. "
                     + ("This watch continues across future assignments; evaluate the latest user task. " if watch["continuous"] else "The watch ends when you verify this assignment is complete; do not expand it to unrelated work. ")
                     + "After reporting, give the user a concise finding in this conversation and end your turn. The runtime will wake you when another review is due.\n\n"
-                    + f"Responsibility: {watch['purpose']}\nRemaining corrective messages: {watch['max_interventions'] - watch['interventions']}"
+                    + f"Responsibility: {watch['purpose']}\nRemaining corrective messages: {remaining_interventions}"
                 )
                 message, _ = self.store._insert_message(db, sender_session_id=watch["sidecar_id"], recipient_session_id=watch["sidecar_id"],
                     body=prompt, classification="action_required", thread_id=f"event:sidecar:{watch['id']}:review:{review_id}", reply_required=False, now=now)

@@ -60,7 +60,9 @@
       this.$ = id => document.getElementById(id);
       this.catalogs = new Map();
       this.items = [];
+      this.threadItems = new Map();
       this.revision = 0;
+      this.serverRevision = null;
       if (typeof ThreadMentions !== "undefined") {
         this.mentions = new ThreadMentions({input: this.$("schedule-message"), menu: this.$("schedule-mentions"), references: this.$("schedule-references"),
           getThread: () => this.requestId, canComplete: () => this.$("schedule-dialog").open && !this.saving,
@@ -276,11 +278,18 @@
       }, 5000);
     }
 
-    hydrate(items) {
+    hydrate(items, serverRevision = null) {
       if (!Array.isArray(items)) return;
       ++this.revision;
+      if (typeof serverRevision === "string" && serverRevision) this.serverRevision = serverRevision;
+      this.threadItems.clear();
       this.update(items);
       this.lastReadAt = Date.now();
+    }
+
+    hydrateThread(threadId, items) {
+      if (!threadId || !Array.isArray(items)) return;
+      this.threadItems.set(threadId, items);
     }
 
     async refresh({background = false} = {}) {
@@ -293,8 +302,11 @@
       const request = {revision: ++this.revision};
       this.pending = request;
       request.promise = (async () => {
-        const items = (await this.api("schedules", undefined, {priority: background ? "low" : "auto"})).data;
+        const response = await this.api("schedules", undefined, {priority: background ? "low" : "auto"});
+        const items = response.data;
         if (request.revision !== this.revision) return;
+        if (typeof response.revision === "string" && response.revision) this.serverRevision = response.revision;
+        this.threadItems.clear();
         this.update(items);
         this.lastReadAt = Date.now();
       })();
@@ -312,10 +324,17 @@
     accept(item) {
       // Publish the mutation immediately; an older in-flight read cannot undo it.
       ++this.revision;
+      this.serverRevision = null;
+      if (item?.target_thread_id) this.threadItems.delete(item.target_thread_id);
       this.update([item, ...this.items.filter(previous => previous.id !== item.id)]);
     }
 
-    upcoming(options) { return upcomingPrompts(this.items, options); }
+    upcoming(options) {
+      if (options?.threadId && this.lastReadAt === undefined && this.threadItems.has(options.threadId)) {
+        return upcomingPrompts(this.threadItems.get(options.threadId), options);
+      }
+      return upcomingPrompts(this.items, options);
+    }
 
     renderThread(area, threadId) {
       if (!area) return;

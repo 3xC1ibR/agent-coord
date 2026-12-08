@@ -234,3 +234,48 @@ test("completed compaction remains visible beside collapsed tool calls", () => {
   assert.match(row.children[0].children[2].textContent, /4,000 to 800/);
   assert.equal(groups(view)[0].children[0].children[1].textContent, "Tool calls · 1");
 });
+
+test("deferredTurnWork renders summary immediately and hydrates full items on disclosure open", async () => {
+  const deferredTurn = {
+    id: "deferred-1",
+    status: "completed",
+    startedAt: 100,
+    completedAt: 160,
+    items: [
+      user,
+      {id: "deferred-work:deferred-1", type: "deferredTurnWork", timelineAt: 110, toolCallCount: 1, workItemCount: 2, unknownToolCount: 0},
+      answer,
+    ],
+  };
+  const h = harness([deferredTurn]);
+  let fetchedPaths = [];
+  const entries = new Map();
+  const ctx = vm.createContext({
+    state: h.state,
+    AgentMessages,
+    node: element,
+    $: () => h.timeline,
+    document: {createElement: element, createDocumentFragment: () => element("fragment")},
+    conversationEntry: id => { if (!entries.has(id)) entries.set(id, {detail: h.state.detail}); return entries.get(id); },
+    sessionStorage: {getItem: k => h.storage.get(k), setItem: (k, v) => h.storage.set(k, v)},
+    messageMarkdown: {render: t => t},
+    ChatImageAttachments: {appendPreviews() {}},
+    openAgentMessage() {},
+    focusAgentMessage() {},
+    sessionPath: id => "sessions/" + id,
+    api: async path => {
+      fetchedPaths.push(path);
+      return {turn: turn("completed", "deferred-1")};
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf("function itemText("), source.indexOf("function focusAgentMessage(")), ctx);
+  vm.runInContext("renderTimeline()", ctx);
+  assert.equal(groups(h).length, 1);
+  assert.equal(groups(h)[0].children[0].children[1].textContent, "Tool calls · 1");
+  assert.equal(fetchedPaths.length, 0, "collapsed drawer never fetches full turn items eagerly");
+  groups(h)[0].open = true;
+  groups(h)[0].listeners.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fetchedPaths, ["sessions/test/turns/deferred-1/full"]);
+  assert.deepEqual(groups(h)[0].children.slice(1).map(n => n.dataset.id), ["thinking", "command"]);
+});
