@@ -19828,7 +19828,11 @@ async function submitWorkspaceProjectMove() {
     for (const item of state.sessions || []) if (item.thread_id === thread.thread_id) Object.assign(item, updated);
     if (state.detail?.work_thread.thread_id === thread.thread_id) Object.assign(state.detail.work_thread, updated);
     $("workspace-project-dialog").close();
-    await refreshList();
+    const target = state.workspaceProjects.find((project) => project.id === updated.workspace_project_id);
+    if (state.selected === thread.thread_id && target?.default_cwd) {
+      await openProjectDirectory(target.default_cwd, { forConversation: true });
+      await select(thread.thread_id);
+    } else await refreshList();
   } catch (error) {
     $("workspace-project-error").textContent = error.message;
     $("workspace-project-error").hidden = false;
@@ -19857,8 +19861,6 @@ async function submitThreadMove() {
     const moved = await api(threadPath(thread.thread_id) + "/move", { cwd: $("move-thread-directory").value.trim() });
     $("move-thread-dialog").close();
     if (state.selected === thread.thread_id) {
-      await state.threadTabs?.close(thread.thread_id, { force: true });
-      await openProjectDirectory(moved.project_cwd);
       await select(thread.thread_id);
     } else await refreshList();
   } catch (error) {

@@ -2264,6 +2264,35 @@ Recording begins with the updated backend (and updated hooks for terminal
 sessions); historical turns are not backfilled. Plugin refresh alone does not
 activate app lifecycle recording in an already-running backend.
 
+## Top-level Projects and execution folders
+
+A top-level Project owns each thread through `workspace_project_id`. Its roots
+supply automatic defaults; the most-specific matching root wins. Opening a more
+specific Project reassigns automatically bound threads, while explicit assignments
+and inherited memberships remain protected. Saved/open Project tabs seed Projects;
+historical execution folders and legacy Groups do not create Project tabs.
+
+Use **Move to project…** in a thread's options to organize a running or idle thread
+immediately. **Move working directory…** changes where an app conversation runs
+and waits for idle. Groups (`--project`) remain independent.
+
+```sh
+agent-coord workspace-project list
+agent-coord workspace-project create --name Campaigns --cwd /path/to/campaigns
+agent-coord workspace-project rename PROJECT_ID --name Research
+agent-coord thread update --session-id THREAD --workspace-project PROJECT_ID
+agent-coord thread create --cwd /another/directory --workspace-project PROJECT_ID 'Inspect the work.'
+```
+
+Project references accept a unique ID, name or root. Orchestration app agents and
+terminal delegates inherit their creator's Project even outside its roots.
+
+Browser verification uses disposable databases and fake providers:
+
+```sh
+node scripts/verify_workspace_projects.mjs --playwright-module /path/to/playwright --python /path/to/python3
+```
+
 ## Refresh installed plugins after changes
 
 For local development on an existing Codex and Claude installation, run the

@@ -30,7 +30,7 @@ function setup() {
   return c;
 }
 
-test("move offers other open projects and moves both values before navigating", async () => {
+test("working-directory moves preserve the current Project and refresh the conversation", async () => {
   const c = setup();
   c.openThreadMove(c.thread);
   assert.equal(c.$("move-thread-dialog").open, true);
@@ -39,7 +39,7 @@ test("move offers other open projects and moves both values before navigating", 
   await c.submitThreadMove();
   assert.equal(c.calls[0][0], "threads/one/move");
   assert.equal(c.calls[0][1].cwd, "/A");
-  assert.deepEqual(c.calls.slice(1), [["closeTab", "one"], ["openProject", "/A"], ["select", "one"]]);
+  assert.deepEqual(c.calls.slice(1), [["select", "one"]]);
   assert.equal(c.$("move-thread-dialog").open, false);
 });
 
