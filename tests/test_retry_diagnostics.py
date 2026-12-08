@@ -259,3 +259,14 @@ class RetryDiagnosticTests(unittest.TestCase):
         event = self.sessions.events[-1]
         self.assertFalse(event['params']['retryDiagnostic']['willRetry'])
         self.assertNotIn('private draft', json.dumps(event))
+
+    def test_late_events_cannot_clear_a_new_turn_start_reservation(self):
+        self.retry()
+        self.complete()
+        self.sessions.active[self.identity] = None
+        self.retry()
+        self.sessions._event({'method': 'turn/completed', 'params': {
+            'threadId': self.identity, 'turn': copy.deepcopy(self.turn)}})
+        self.assertIn(self.identity, self.sessions.active)
+        self.assertIsNone(self.sessions.active[self.identity])
+        self.assertEqual(self.starts(), 1)

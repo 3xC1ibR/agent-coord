@@ -1032,6 +1032,7 @@ class BrowserSessions:
         public, review_stage = self.reviews.public_event(method, params) if hasattr(self, "reviews") else (params, False)
         live_journal_frame = None
         with self.lock:
+            historical_completion = False
             if params.get("outputRefresh"):
                 # A refresh of streamed output never reopens an item that has since finished
                 # and never replaces a display of more received output.
@@ -1041,14 +1042,13 @@ class BrowserSessions:
                 if stale_output_refresh(current, item):
                     return
             # A late completion for an older turn must not end a newer turn.
-            if (method == "turn/completed" and self.active.get(thread_id)
+            if (method == "turn/completed" and thread_id in self.active
                     and self.active[thread_id] != params.get("turn", {}).get("id")):
                 return
-            if method == "turn/completed" and not self.active.get(thread_id):
+            if method == "turn/completed" and thread_id not in self.active:
                 known = (self.histories.get(thread_id) or {}).get("turns") or []
                 completed_id = params.get("turn", {}).get("id")
-                if completed_id and any(turn.get("id") == completed_id for turn in known[:-1]):
-                    return
+                historical_completion = bool(completed_id and any(turn.get("id") == completed_id for turn in known[:-1]))
             if method == "turn/retry":
                 turn_id = params.get("turnId")
                 turn = next((t for t in (self.histories.get(thread_id) or {}).get("turns", [])
@@ -1136,8 +1136,9 @@ class BrowserSessions:
                 stopped = (turn.get("termination") or {}).get("origin") == "user"
                 state = ("idle" if turn.get("status") == "completed" else "stopped" if stopped
                          else "failed" if turn.get("status") == "failed" else "interrupted")
-                self.execution.capture(thread_id, state=state, source="user_stop" if state == "stopped" else "provider_event",
-                                       turn_id=turn.get("id"))
+                if not historical_completion:
+                    self.execution.capture(thread_id, state=state, source="user_stop" if state == "stopped" else "provider_event",
+                                           turn_id=turn.get("id"))
             disconnected = set()
             disconnected_turns = {}
             if method == "thread/closed" and thread_id:
@@ -1656,8 +1657,9 @@ class BrowserSessions:
                     earlier["retryDiagnostic"] = finish_retry(diagnostic, "superseded", now)
         if method == "turn/completed":
             set_time(incoming_turn, "completedAt", turn.get("completedAt") or now)
-            from .retry_diagnostics import finish_retry
-            incoming_turn["retryDiagnostic"] = finish_retry(turn.get("retryDiagnostic"), incoming_turn.get("status"), now)
+            if "retryDiagnostic" in turn:
+                from .retry_diagnostics import finish_retry
+                incoming_turn["retryDiagnostic"] = finish_retry(turn.get("retryDiagnostic"), incoming_turn.get("status"), now)
         if turn.get("startedAt") is not None:
             set_time(incoming_turn, "startedAt", turn["startedAt"])
         if method == "turn/completed":
