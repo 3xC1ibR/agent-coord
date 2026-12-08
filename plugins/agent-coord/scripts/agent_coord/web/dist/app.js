@@ -11465,7 +11465,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.catalogSequence = 0;
       this.dialog = this.node("dialog", "", "sidecar-dialog");
       this.dialog.setAttribute("aria-labelledby", "sidecar-heading");
-      this.document.body.append(this.dialog);
+      this.list = this.node("dialog", "", "sidecar-dialog sidecar-list-dialog");
+      this.list.id = "sidecars-dialog";
+      this.list.setAttribute("aria-labelledby", "sidecars-heading");
+      this.document.body.append(this.dialog, this.list);
       this.timer = setInterval(() => {
         if (this.thread && !this.hasZeroSidecars && !this.document.hidden && !globalThis.agentCoordEventsConnected) {
           this.refresh().catch(onError);
@@ -11495,17 +11498,17 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       option.value = value;
       return option;
     }
-    showThread(thread, container, preloadedSidecars) {
+    showThread(thread, indicator, preloadedSidecars) {
       const id = thread?.browser_session && thread.thread_id !== "new-session" ? thread.thread_id : null;
-      this.container = container;
+      this.container = indicator;
+      this.threadRecord = id ? thread : null;
       const changed = this.thread !== id;
       this.thread = id;
       if (!id) {
         this.hasZeroSidecars = false;
         if (changed) {
           this.sequence++;
-          container.replaceChildren();
-          container.hidden = true;
+          this.clear();
         }
         return;
       }
@@ -11525,10 +11528,18 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       else if (changed) this.hasZeroSidecars = false;
       if (changed) {
         this.sequence++;
-        container.replaceChildren();
-        container.hidden = true;
+        this.clear();
         this.refresh().catch(this.onError);
       }
+    }
+    clear() {
+      this.data = null;
+      if (this.container) {
+        this.container.hidden = true;
+        this.container.onclick = null;
+        this.container.dataset.status = "";
+      }
+      if (this.list.open) this.list.close();
     }
     async refresh() {
       const id = this.thread, sequence = ++this.sequence;
@@ -11538,21 +11549,54 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.hasZeroSidecars = !data.watches?.length && !data.requests?.length;
       this.render(data);
     }
+    statusOf(data) {
+      const live = data.watches.filter((watch) => !["complete", "detached"].includes(watch.state));
+      if (live.some((watch) => watch.status === "needs_attention" || watch.waiting_reason) || data.requests.some((request) => request.error)) return "needs_attention";
+      for (const status of ["reviewing", "watching"]) if (live.some((watch) => watch.status === status)) return status;
+      if (data.requests.length) return "attaching";
+      return live.length ? live.every((watch) => watch.state === "paused") ? "paused" : live[0].status : null;
+    }
     render(data) {
-      const container = this.container;
-      if (!container) return;
-      container.replaceChildren();
+      const indicator = this.container;
+      if (!indicator) return;
+      this.data = data;
+      const status = this.statusOf(data);
+      const own = data.watches.some((watch) => watch.target_id === this.thread);
+      const name = own || !data.watches.length ? "Attached sidecars" : "Sidecar of " + data.watches[0].target_title;
+      const label = name + " (" + (status === "attaching" ? "Attaching" : labels[status] || status) + ")";
+      indicator.hidden = !status;
+      indicator.dataset.status = status || "";
+      indicator.setAttribute("aria-label", label);
+      indicator.title = label;
+      indicator.onclick = status ? () => this.showList() : null;
+      if (this.list.open) this.renderList();
+    }
+    showList() {
+      this.renderList();
+      if (!this.list.open) this.list.showModal();
+    }
+    renderList() {
+      const data = this.data || { watches: [], requests: [] }, signature = JSON.stringify([this.thread, data]);
+      if (this.listSignature === signature && this.list.children.length) return;
+      this.listSignature = signature;
+      const heading = this.node("h2", "Sidecars");
+      heading.id = "sidecars-heading";
+      const items = this.node("div", "", "sidecar-list");
       for (const watch of data.watches) {
         const targetView = watch.target_id === this.thread;
-        const row = this.node("div", "", "sidecar-row");
-        const description = this.node("div", "", "sidecar-description");
-        description.append(
+        const row = this.node("article", "", "sidecar-row");
+        row.dataset.status = watch.waiting_reason ? "needs_attention" : watch.status;
+        const head = this.node("div", "", "sidecar-row-head");
+        const title = this.node("div", "", "sidecar-description");
+        title.append(
           this.node("strong", targetView ? watch.sidecar_title : "Watching " + watch.target_title),
           this.node("span", labels[watch.status] || watch.status, "sidecar-status")
         );
-        if (watch.waiting_reason || watch.finding) description.append(this.node("p", watch.waiting_reason || watch.finding));
         const controls = this.node("div", "", "sidecar-controls");
-        controls.append(this.button(targetView ? "Open" : "Open target", () => this.openThread(targetView ? watch.sidecar_id : watch.target_id)));
+        controls.append(this.button(targetView ? "Open" : "Open target", () => {
+          this.list.close();
+          return this.openThread(targetView ? watch.sidecar_id : watch.target_id);
+        }));
         if (targetView && !["complete", "detached"].includes(watch.state)) {
           const change = async (action2) => {
             for (const button of controls.children) button.disabled = true;
@@ -11568,23 +11612,39 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
             this.button("Detach", () => change("detach"))
           );
         }
-        row.append(description, controls);
-        container.append(row);
+        head.append(title, controls);
+        row.append(head);
+        if (watch.waiting_reason || watch.finding) row.append(this.node("p", watch.waiting_reason || watch.finding, "sidecar-finding"));
+        items.append(row);
       }
       for (const request of data.requests) {
-        const row = this.node("div", "", "sidecar-row");
-        row.append(this.node("span", request.error || (request.status === "queued" ? "Sidecar queued for attachment…" : "Attaching sidecar…")));
-        if (request.thread_id) row.append(this.button("Open agent", () => this.openThread(request.thread_id)));
+        const row = this.node("article", "", "sidecar-row");
+        row.dataset.status = request.error ? "needs_attention" : "attaching";
+        const head = this.node("div", "", "sidecar-row-head");
+        const controls = this.node("div", "", "sidecar-controls");
+        head.append(this.node("span", request.error || (request.status === "queued" ? "Sidecar queued for attachment…" : "Attaching sidecar…"), "sidecar-description"), controls);
+        if (request.thread_id) controls.append(this.button("Open agent", () => {
+          this.list.close();
+          return this.openThread(request.thread_id);
+        }));
         if (request.status === "queued") {
           const target = this.thread;
-          row.append(this.button("Cancel", async () => {
+          controls.append(this.button("Cancel", async () => {
             await this.api("threads/" + encodeURIComponent(target) + "/sidecars", { cancel_request: request.request_id });
             await this.refresh();
           }));
         }
-        container.append(row);
+        row.append(head);
+        items.append(row);
       }
-      container.hidden = !container.children.length;
+      const actions = this.node("div", "", "sidecar-controls dialog-actions");
+      const attach = this.button("Attach sidecar…", () => {
+        this.list.close();
+        return this.open(this.threadRecord);
+      });
+      attach.hidden = !this.threadRecord || this.threadRecord.attention === "archived";
+      actions.append(attach, this.button("Close", () => this.list.close()));
+      this.list.replaceChildren(heading, items, actions);
     }
     async open(thread) {
       if (!thread?.browser_session || thread.thread_id === "new-session" || thread.attention === "archived") return;
@@ -18206,7 +18266,7 @@ async function saveSessionPermissions(mode, { id = state.selected, client = stat
 function renderStatus() {
   globalThis.OpenUIThread?.availability(state.selected, !state.detail?.work_thread?.browser_session || state.detail.work_thread.attention === "archived" || state.closing?.has(state.selected));
   const preloadedSidecars = state.conversations?.get(state.selected)?.sidecars;
-  state.sidecars?.showThread(state.detail?.work_thread, $("thread-sidecars"), preloadedSidecars);
+  state.sidecars?.showThread(state.detail?.work_thread, $("thread-sidecars-toggle"), preloadedSidecars);
   const sidecarButton = $("attach-sidecar");
   if (sidecarButton) sidecarButton.hidden = isSessionDraft() || !state.detail?.work_thread?.browser_session || state.detail?.work_thread?.attention === "archived";
   state.schedules?.renderThread($("thread-schedules"), state.selected);
@@ -20659,7 +20719,7 @@ $("thread-actions").onclick = (event) => state.threadActions.showMenu(
   event
 );
 function goHome({ restoreDispatcher = true, rememberTab = true, preserveRollUp = false, render = true } = {}) {
-  state.sidecars?.showThread(null, $("thread-sidecars"));
+  state.sidecars?.showThread(null, $("thread-sidecars-toggle"));
   state.projectScratchpad?.hideTab();
   state.navigationRevision = (state.navigationRevision || 0) + 1;
   state.dispatchRestore = restoreDispatcher;

@@ -1855,7 +1855,7 @@ function renderStatus() {
   globalThis.OpenUIThread?.availability(state.selected, !state.detail?.work_thread?.browser_session ||
     state.detail.work_thread.attention === "archived" || state.closing?.has(state.selected));
   const preloadedSidecars = state.conversations?.get(state.selected)?.sidecars;
-  state.sidecars?.showThread(state.detail?.work_thread, $("thread-sidecars"), preloadedSidecars);
+  state.sidecars?.showThread(state.detail?.work_thread, $("thread-sidecars-toggle"), preloadedSidecars);
   const sidecarButton = $("attach-sidecar");
   if (sidecarButton) sidecarButton.hidden = isSessionDraft() || !state.detail?.work_thread?.browser_session || state.detail?.work_thread?.attention === "archived";
   state.schedules?.renderThread($("thread-schedules"), state.selected);
@@ -4188,7 +4188,7 @@ function headerMenuItems() {
 $("thread-actions").onclick = event => state.threadActions.showMenu($("thread-actions"),
   state.detail?.work_thread?.title || "Thread", headerMenuItems(), event);
 function goHome({restoreDispatcher = true, rememberTab = true, preserveRollUp = false, render = true} = {}) {
-  state.sidecars?.showThread(null, $("thread-sidecars"));
+  state.sidecars?.showThread(null, $("thread-sidecars-toggle"));
   state.projectScratchpad?.hideTab();
   state.navigationRevision = (state.navigationRevision || 0) + 1;
   state.dispatchRestore = restoreDispatcher;

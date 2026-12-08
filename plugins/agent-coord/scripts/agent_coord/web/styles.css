@@ -746,7 +746,7 @@ body.mobile-chat .conversation-controls { flex-shrink: 0; }
 body.mobile-chat .mobile-chat-control { display: inline-flex; align-items: center; justify-content: center; }
 body.mobile-chat button.mobile-chat-control { min-width: var(--chat-control-size); min-height: var(--chat-control-size); padding: var(--mobile-chat-control-padding); border-color: transparent; }
 body.mobile-chat .mobile-chat-control svg { width: var(--chat-control-icon); height: var(--chat-control-icon); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-body.mobile-chat #thread-schedules { min-width: var(--chat-control-size); min-height: var(--chat-control-size); padding: var(--mobile-chat-control-padding); border-color: transparent; }
+body.mobile-chat :is(#thread-schedules, #thread-sidecars-toggle) { min-width: var(--chat-control-size); min-height: var(--chat-control-size); padding: var(--mobile-chat-control-padding); border-color: transparent; }
 body.mobile-chat .mobile-chat-status { width: var(--dot-md); height: var(--dot-md); flex-shrink: 0; border-radius: var(--radius-pill); background: var(--muted); }
 body.mobile-chat .mobile-chat-status[data-status="running"] { background: var(--accent); }
 body.mobile-chat .mobile-chat-status[data-status="input"] { background: var(--warm); }

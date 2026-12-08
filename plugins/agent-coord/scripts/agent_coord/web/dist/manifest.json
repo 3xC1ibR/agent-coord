@@ -20,14 +20,14 @@
     "provider-usage.css": "d04a2b1f4040f6bb108f7b454aee190e88e72da1bf23b5c2ace817286329aed4",
     "reviews.css": "8df98d8e617cb6eafc085a37fbcdf572165823922cfcb61dc537d046706dbd0c",
     "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
-    "sidecars.css": "3ca7faed0b9ac300903ee0112e54d705256cee1cf4a5881fe9468624917e27f9",
+    "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
-    "styles.css": "9f1924355bcff959595eb0ead854fe4ce404f5e73fcc9330795c267b50fb85bc",
+    "styles.css": "ca1b153e8230225b9dad6611e2bc7f50b272d9441a6a4411ce2b769b767775e3",
     "theme.css": "3b6a12a9961a64e17ce62fbf1ee8d363e9a71f3e4eea05eb023ab909f91bb26d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
     "thread-mentions.css": "cbd7a5919a2b604cec9e634420431f42cc778fb9ae7f4b811969731d05da4c6b",
     "thread-panes.css": "ea288aa550c81207e3dbeff05065fd9d75b2ed9722803bdf55ee5495f8928f98",
-    "thread-tabs.css": "d26667e7e8f78f386b9083bd16c881c214a8cefba1ca7e92fb7d46198acf263d",
+    "thread-tabs.css": "31a87dd4bf2286ea6e95381a6f7289784a0dcd9b19db7ed29db810e11dfc96ab",
     "tokens.css": "b879299a47882e804509164e43a89cfb2efdf00580fc99cbf49b8dc12bfc4db7",
     "views.css": "153d7402aff0e3296482a9c10cf6217eca482a3661998754c5003dbf0ae4f181",
     "working-set.css": "8156f1f47a4323e0a699cabd362637e74acc57e2373b3628d6aa9b6f9f553d1b"
@@ -69,7 +69,7 @@
     "activity.js": "8868cd2c4ceb3b59c2b176def0512fe01c66f5c71a79bf5ada752b1f4beed114",
     "agent-messages.js": "e2d0e200034846ee00fa52c4f419d7a1d06c8424eeeabb956d1ccda2795056cd",
     "agent-tree.js": "b129070bdbf46473b36339d284dc3a54238924b12b06cc84181db1eaa427b67c",
-    "app.js": "6cceab92845e7803c330bfb0de94fa44173c9eb3793b6fdce78fcfb982c8ed37",
+    "app.js": "acd84d34659fa1e02a3ccadb316d08609ea0396ea03f41b33f1ade353f258061",
     "asks.js": "81e3f6a558c303b099ef755605210a626b6fb96b1b11c8719cbbbbd8a6cd88a6",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "4e7156c67f6ba172f0c46a9e02c514acb31963b3e635cfc20a754049836d17a4",
@@ -102,7 +102,7 @@
     "scratchpad.js": "2a9963161443787893ae87dcdb612703281f5a043c1039cdf95c538b1738b5e6",
     "send-work.js": "ea70da5093ce5a079bd5cc70fd48c700f721ce222604b3f6871f6905e7d4ef90",
     "settings.js": "e4e82ee1a9a9509e540a54349c2e3646c64e80fe6afbe8a4f5a48df461555b27",
-    "sidecars.js": "aa1db21b62792229682ba2089392156d92e377fd9c332a32715f3e9d24ae8381",
+    "sidecars.js": "e0edf420f85b6a240350a951f2f85e377c15ddbf725b7352c0c5aa8537403411",
     "slash-commands.js": "2d6038ff1bd79c5b197ea80146e0d0169c8030719a4a3a66617f659afa6a1c8a",
     "speech.js": "fff304e8bbdf3ab496dc00beeabe0dfe022ab25564b21e2c415b200db759bfa5",
     "thread-actions.js": "66383fc55b40cea1291ef8aca2bf9d30989d8f3c790fac223f3cb2b6b56f7bfd",
@@ -172,12 +172,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 330375,
-      "sha256": "f31129212b6b4dffbfd69355b9a03258a1687887f96c1f866ee413e208373c15"
+      "bytes": 331383,
+      "sha256": "a9f6a297bb701307cc41aded5521b0c3b02e27fe9d67b239e7e5734753c8924d"
     },
     "dist/app.js": {
-      "bytes": 1116659,
-      "sha256": "e515a9b2006c7e0472b55714b8b0dc23d4204a604a48e88d14eab76f85c6c325"
+      "bytes": 1119715,
+      "sha256": "e4af1b5a48ff16e501553c2257c68aa1d1359e54c4f6d8cc2d656a4a09103394"
     }
   },
   "version": 1
