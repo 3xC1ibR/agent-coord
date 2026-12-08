@@ -116,13 +116,15 @@ def _parser() -> argparse.ArgumentParser:
     attach.add_argument("--target", required=True, help="App conversation to watch.")
     attach.add_argument("--purpose", required=True, help="What the sidecar should check.")
     attach.add_argument("--mode", choices=["notify", "message"], default="notify")
+    attach.add_argument("--context-mode", choices=["delta", "stateless"], default="delta", help="Review context lifecycle (delta or stateless).")
     attach.add_argument("--continuous", action="store_true", help="Continue across future assignments.")
     attach.add_argument("--existing", dest="existing_id", help="Reuse an idle app agent in the same project.")
     attach.add_argument("--client", choices=["codex", "claude", "antigravity", "kimi", "muse"], default="codex")
     attach.add_argument("--model")
     attach.add_argument("--effort")
-    attach.add_argument("--max-reviews", type=int, default=20)
-    attach.add_argument("--max-interventions", type=int, default=2)
+    attach.add_argument("--yolo", action="store_true", help="Grant autonomous tool execution permissions to a newly created dedicated sidecar.")
+    attach.add_argument("--max-reviews", type=int, default=20, help="Maximum reviews (0 for unlimited).")
+    attach.add_argument("--max-interventions", type=int, default=2, help="Maximum corrective messages (0 for unlimited).")
     attach.add_argument("--request-id", help="Stable retry key.")
     attach.add_argument("--wait", type=float, default=0)
     for name in ("list", "show", "pause", "resume", "detach", "evidence", "report"):
@@ -829,7 +831,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         watches = Sidecars(store)
         operation = arguments.sidecar_command
         if operation == "attach":
-            payload = {key: getattr(arguments, key) for key in ("purpose", "mode", "continuous", "existing_id", "client", "model", "effort", "max_reviews", "max_interventions")}
+            payload = {key: getattr(arguments, key) for key in ("purpose", "mode", "context_mode", "continuous", "existing_id", "client", "model", "effort", "yolo", "max_reviews", "max_interventions")}
             payload["target_id"] = arguments.target
             control = AppControl(store)
             receipt = control.request("sidecar", arguments.from_session, payload, request_id=arguments.request_id)

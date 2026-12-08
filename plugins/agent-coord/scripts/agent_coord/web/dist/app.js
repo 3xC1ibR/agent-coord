@@ -11621,33 +11621,27 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       client.value = thread.client || "codex";
       const model = this.field("Model", this.node("select"), settings);
       const effort = this.field("Reasoning", this.node("select"), settings);
+      const contextMode = this.field("Context mode", this.node("select"), form);
+      contextMode.append(
+        this.option("delta", "Stateful delta (daily rotation when continuous)"),
+        this.option("stateless", "Fresh critic per review (stateless)")
+      );
+      contextMode.value = "delta";
       const continuous = this.field("Keep watching future assignments", this.node("input"), form);
       continuous.type = "checkbox";
       const limits = this.node("details");
       limits.append(this.node("summary", "Review limits"));
       form.append(limits);
-      const reviews = this.field("Maximum reviews", this.node("input"), limits);
+      const reviews = this.field("Maximum reviews (0 for unlimited)", this.node("input"), limits);
       reviews.type = "number";
-      reviews.min = "1";
-      reviews.max = "100";
+      reviews.min = "0";
       reviews.value = "20";
       reviews.required = true;
-      const interventions = this.field("Maximum corrective messages", this.node("input"), limits);
+      const interventions = this.field("Maximum corrective messages (0 for unlimited)", this.node("input"), limits);
       interventions.type = "number";
-      interventions.min = "1";
-      interventions.max = "10";
+      interventions.min = "0";
       interventions.value = "2";
       interventions.required = true;
-      continuous.onchange = () => {
-        reviews.min = continuous.checked ? "0" : "1";
-        reviews.max = continuous.checked ? "10000" : "100";
-        interventions.min = continuous.checked ? "0" : "1";
-        interventions.max = continuous.checked ? "1000" : "10";
-        if (!continuous.checked) {
-          if (Number(reviews.value) < 1 || Number(reviews.value) > 100) reviews.value = "20";
-          if (Number(interventions.value) < 1 || Number(interventions.value) > 10) interventions.value = "2";
-        }
-      };
       form.append(this.node("p", "Reviews use the selected agent's model. The sidecar receives saved messages and tool results from this conversation. This monitors work after it happens; it does not block actions.", "sidecar-note"));
       const error = this.node("p", "", "sidecar-error");
       error.setAttribute("role", "alert");
@@ -11705,6 +11699,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           request_id: this.requestId,
           purpose: purpose.value,
           mode: mode.value,
+          context_mode: contextMode.value || "delta",
           continuous: continuous.checked,
           max_reviews: Number(reviews.value),
           max_interventions: Number(interventions.value),

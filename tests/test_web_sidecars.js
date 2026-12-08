@@ -169,3 +169,44 @@ test("preloaded sidecars and zero-sidecar threads avoid extra HTTP fetches and S
     delete globalThis.agentCoordEventsConnected;
   }
 });
+
+test("sidecar dialog exposes context mode selector and unbounded review limits", async () => {
+  const submissions = [];
+  const {ui} = setup(async (path, body) => {
+    if (path.startsWith("models")) return {data: [{model: "critic-model", supportedReasoningEfforts: []}]};
+    submissions.push({path, body: structuredClone(body)});
+    return {status: "queued"};
+  });
+  await ui.open(target);
+  const selects = ui.form.querySelectorAll("select");
+  const contextSelect = selects[5];
+  assert.deepEqual(
+    contextSelect.children.map(option => [option.value, option.textContent]),
+    [
+      ["delta", "Stateful delta (daily rotation when continuous)"],
+      ["stateless", "Fresh critic per review (stateless)"],
+    ],
+  );
+  assert.equal(contextSelect.value, "delta");
+
+  const numberInputs = ui.form.querySelectorAll("input").filter(input => input.type === "number");
+  assert.equal(numberInputs.length, 2);
+  const [reviewsInput, interventionsInput] = numberInputs;
+  assert.equal(reviewsInput.value, "20");
+  assert.equal(interventionsInput.value, "2");
+  assert.equal(reviewsInput.min, "0");
+  assert.equal(interventionsInput.min, "0");
+  assert.equal(reviewsInput.max, undefined);
+  assert.equal(interventionsInput.max, undefined);
+
+  selects[3].value = "critic-model";
+  contextSelect.value = "stateless";
+  reviewsInput.value = "0";
+  interventionsInput.value = "250";
+  await ui.form.onsubmit({preventDefault() {}});
+
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].body.context_mode, "stateless");
+  assert.equal(submissions[0].body.max_reviews, 0);
+  assert.equal(submissions[0].body.max_interventions, 250);
+});

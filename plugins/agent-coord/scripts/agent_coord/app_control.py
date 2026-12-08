@@ -128,8 +128,17 @@ class AppControl:
             if prior:
                 saved = json.loads(prior["payload_json"])
                 candidate = dict(payload)
-                for key, value in {"mode": "notify", "continuous": False, "max_reviews": 20, "max_interventions": 2}.items():
+                defaults = {
+                    "mode": "notify",
+                    "context_mode": "delta",
+                    "continuous": False,
+                    "yolo": False,
+                    "max_reviews": 20,
+                    "max_interventions": 2,
+                }
+                for key, value in defaults.items():
                     candidate.setdefault(key, value)
+                    saved.setdefault(key, value)
                 candidate["purpose"] = Sidecars.text(candidate.get("purpose"), "Responsibility")
                 candidate["target_id"] = Sidecars.text(candidate.get("target_id"), "Target", 200)
                 candidate["cwd"] = saved.get("cwd")
@@ -480,7 +489,7 @@ class AppControlWorker:
             elif request["operation"] == "sidecar":
                 payload = self.sessions.sidecars.watches.validate(request["sender_session_id"], payload)
                 if not payload.get("existing_id"):
-                    self.sessions._creation_settings({key: payload[key] for key in ("cwd", "client", "model", "effort") if key in payload})
+                    self.sessions._creation_settings({key: payload[key] for key in ("cwd", "client", "model", "effort", "yolo") if key in payload})
                     provider_started = True
                 result = self.sessions.sidecars.watches.attach(self.sessions, request,
                     on_created=lambda tid: self.control.identified(request["request_id"], tid))

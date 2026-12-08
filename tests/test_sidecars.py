@@ -360,22 +360,36 @@ class SidecarTests(unittest.TestCase):
 
     def test_continuous_standing_watch_supports_unlimited_and_renewable_budgets(self):
         for bad_kwargs in (
-            {"continuous": False, "max_reviews": 0},
-            {"continuous": False, "max_reviews": 101},
-            {"continuous": False, "max_interventions": 0},
-            {"continuous": False, "max_interventions": 11},
-            {"continuous": True, "max_reviews": -1},
-            {"continuous": True, "max_reviews": 10001},
-            {"continuous": True, "max_interventions": 1001},
+            {"max_reviews": -1},
+            {"max_interventions": -1},
+            {"max_reviews": True},
+            {"max_interventions": False},
+            {"context_mode": "invalid"},
+            {"yolo": "yes"},
         ):
             with self.subTest(bad_kwargs=bad_kwargs), self.assertRaises(CoordinationError):
                 self.watches.validate("owner", dict(target_id=self.target, purpose="Check bounds", **bad_kwargs))
+
+        # Arbitrary 100 / 10 ceilings are lifted for both bounded and continuous watches; 0 means unlimited.
+        high_limits = self.watches.validate(
+            "owner",
+            dict(target_id=self.target, purpose="High budget", continuous=False, max_reviews=500, max_interventions=50),
+        )
+        self.assertEqual(high_limits["max_reviews"], 500)
+        self.assertEqual(high_limits["max_interventions"], 50)
+        zero_limits = self.watches.validate(
+            "owner",
+            dict(target_id=self.target, purpose="Unlimited budget", continuous=False, max_reviews=0, max_interventions=0),
+        )
+        self.assertEqual(zero_limits["max_reviews"], 0)
+        self.assertEqual(zero_limits["max_interventions"], 0)
 
         unlimited = self.attach(continuous=True, mode="message", max_reviews=0, max_interventions=0)
         for step in range(3):
             review_id = self.review(unlimited)
             self.assertIsNotNone(review_id)
             inbox_prompt = self.store.inbox(unlimited["sidecar_id"], mark_delivered=False)[-1]["body"]
+            self.assertIn("Remaining reviews: unlimited", inbox_prompt)
             self.assertIn("Remaining corrective messages: unlimited", inbox_prompt)
             self.report(unlimited, review_id, verdict="watching", message=f"Follow-up {step}")
             self.store.inbox(self.target)
@@ -399,6 +413,217 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(resumed["interventions"], 0)
         renewed_review = self.review(renewable)
         self.assertIsNotNone(renewed_review)
+
+    def test_delta_mode_sends_only_unreviewed_turns_with_fallback_and_skipped_count(self):
+        initial_ids = [self.finish_target(f"Initial turn {idx}") for idx in range(7)]
+        watch = self.attach(context_mode="delta")
+        self.assertEqual(watch["context_mode"], "delta")
+        self.assertTrue(self.store.threads.get(watch["sidecar_id"])["quiet"])
+
+        # First review sends bounded catch-up history[-6:] and records 1 skipped earlier turn.
+        r1 = self.review(watch)
+        ev1 = self.watches.evidence(watch["id"], r1, watch["sidecar_id"])
+        self.assertEqual([t["turn_id"] for t in ev1["turns"]], initial_ids[-6:])
+        self.assertEqual(ev1["skipped_turns"], 1)
+        self.assertTrue(ev1["truncated"])
+        self.report(watch, r1, verdict="watching", finding="Initial catch-up reviewed.")
+
+        # Second review slices ONLY the single newly completed turn (no 6x duplication).
+        t8 = self.finish_target("Incremental turn 8")
+        r2 = self.review(watch)
+        ev2 = self.watches.evidence(watch["id"], r2, watch["sidecar_id"])
+        self.assertEqual([t["turn_id"] for t in ev2["turns"]], [t8])
+        self.assertEqual(ev2["skipped_turns"], 0)
+        self.assertFalse(ev2["truncated"])
+        self.report(watch, r2, verdict="watching", finding="Turn 8 reviewed.")
+
+        # Coalesced unreviewed turns exceeding 18 KB truncate older unreviewed turns and record exact skipped_turns.
+        oversized_ids = [self.finish_target(f"Large payload {idx}: " + ("Z" * 5000)) for idx in range(6)]
+        r3 = self.review(watch)
+        ev3 = self.watches.evidence(watch["id"], r3, watch["sidecar_id"])
+        included_ids = [t["turn_id"] for t in ev3["turns"]]
+        self.assertEqual(included_ids[-1], oversized_ids[-1])
+        self.assertLess(len(included_ids), len(oversized_ids))
+        self.assertEqual(ev3["skipped_turns"], len(oversized_ids) - len(included_ids))
+        self.assertTrue(ev3["truncated"])
+        self.report(watch, r3, verdict="watching", finding="Oversized delta reviewed.")
+
+        # If last_turn_id is no longer in saved display history, delta mode falls back to [-6:].
+        with self.sessions.lock:
+            self.sessions._history(self.target)["turns"] = [
+                {"id": f"compacted-{idx}", "status": "completed", "items": [{"id": f"m-{idx}", "type": "agentMessage", "text": f"Compacted {idx}"}]}
+                for idx in range(8)
+            ]
+        t_after_compaction = self.finish_target("Post-compaction turn")
+        r4 = self.review(watch)
+        ev4 = self.watches.evidence(watch["id"], r4, watch["sidecar_id"])
+        self.assertEqual(len(ev4["turns"]), 6)
+        self.assertEqual(ev4["turns"][-1]["turn_id"], t_after_compaction)
+        self.assertEqual(ev4["skipped_turns"], 3)
+
+    def test_daily_rotation_in_continuous_delta_mode_and_yolo_quiet_preservation(self):
+        watch = self.attach(continuous=True, context_mode="delta", mode="message", yolo=True)
+        day1_sidecar = watch["sidecar_id"]
+        self.assertTrue(self.control.settings(day1_sidecar)["yolo"])
+        self.assertTrue(self.store.threads.get(day1_sidecar)["quiet"])
+
+        t1 = self.finish_target("Day 1 work")
+        r1 = self.review(watch)
+        self.report(watch, r1, verdict="watching", finding="Day 1 checkpoint verified.")
+
+        # Same calendar day: second review stays on day1_sidecar and receives only delta t2.
+        t2 = self.finish_target("Day 1 afternoon work")
+        r2 = self.review(watch)
+        self.assertEqual(self.watches.get(watch["id"])["sidecar_id"], day1_sidecar)
+        ev2 = self.watches.evidence(watch["id"], r2, day1_sidecar)
+        self.assertEqual([t["turn_id"] for t in ev2["turns"]], [t2])
+        self.report(watch, r2, verdict="watching", finding="Day 1 afternoon verified.")
+
+        # Advance local clock by 24 hours: next due review rotates to a fresh dedicated session and closes day1_sidecar.
+        self.now += 86400
+        t3 = self.finish_target("Day 2 morning work")
+        r3 = self.review(watch)
+        updated = self.watches.get(watch["id"])
+        day2_sidecar = updated["sidecar_id"]
+        self.assertNotEqual(day2_sidecar, day1_sidecar)
+        self.assertEqual(self.store.threads.get(day1_sidecar)["attention"], "archived")
+        self.assertTrue(self.control.settings(day2_sidecar)["yolo"])
+        self.assertTrue(self.store.threads.get(day2_sidecar)["quiet"])
+        ev3 = self.watches.evidence(watch["id"], r3, day2_sidecar)
+        self.assertEqual([t["turn_id"] for t in ev3["turns"]], [t1, t2, t3])
+        self.assertEqual(ev3["previous_finding"], "Day 1 afternoon verified.")
+        self.assertEqual(ev3["reviews"], 2)
+
+    def test_stateless_mode_rotates_clean_critic_per_review_and_preserves_existing_peer(self):
+        # Dedicated stateless critic rotates and closes prior ephemeral session on every subsequent review.
+        watch = self.attach(context_mode="stateless", mode="message", max_reviews=0, max_interventions=0)
+        s1 = watch["sidecar_id"]
+        self.finish_target("Draft 1")
+        r1 = self.review(watch)
+        ev1 = self.watches.evidence(watch["id"], r1, s1)
+        self.assertEqual(ev1["context_mode"], "stateless")
+        self.assertEqual(ev1["previous_finding"], "")
+        self.assertEqual(ev1["reviews"], 0)
+        self.assertEqual(ev1["interventions"], 0)
+        self.report(watch, r1, verdict="watching", finding="Missing validation test.", message="Add negative-input test.")
+        self.store.inbox(self.target)
+
+        self.finish_target("Draft 2")
+        r2 = self.review(watch)
+        after = self.watches.get(watch["id"])
+        s2 = after["sidecar_id"]
+        self.assertNotEqual(s2, s1)
+        self.assertEqual(self.store.threads.get(s1)["attention"], "archived")
+        self.assertEqual(len(self.store.inbox(s2, include_delivered=True, mark_delivered=False)), 1)
+        ev2 = self.watches.evidence(watch["id"], r2, s2)
+        self.assertEqual(ev2["previous_finding"], "Missing validation test.")
+        self.assertEqual(ev2["reviews"], 1)
+        self.assertEqual(ev2["interventions"], 1)
+        self.assertEqual(len(ev2["turns"]), 2)
+        self.watches.change(watch["id"], "detach", caller="owner")
+
+        # Attaching an --existing session with yolo=True in stateless mode preserves settings on rotation without closing the user's peer thread.
+        peer = self.sessions.create({"name": "User Peer", "cwd": str(self.root), "yolo": True})["session"]["thread_id"]
+        existing_watch = self.attach(context_mode="stateless", existing_id=peer)
+        self.finish_target("Draft 3")
+        r_peer = self.review(existing_watch)
+        rotated = self.watches.get(existing_watch["id"])["sidecar_id"]
+        self.assertNotEqual(rotated, peer)
+        self.assertNotEqual(self.store.threads.get(peer)["attention"], "archived")
+        self.assertTrue(self.control.settings(rotated)["yolo"])
+        self.assertTrue(self.store.threads.get(rotated)["quiet"])
+        self.assertIsNotNone(r_peer)
+
+    def test_silent_background_completions_advance_cursor_without_waking_sidecar(self):
+        watch = self.attach()
+        r1 = self.review(watch)
+        self.report(watch, r1, verdict="watching", finding="Baseline checked.")
+        initial_cursor = self.watches.get(watch["id"])["cursor"]
+
+        # Simulate an automatic scheduled/message turn requesting silent completion.
+        self.store.threads.start_turn(self.target, turn_id="silent-auto-1", notification_context={"origin": "schedule"})
+        self.store.touch(self.target, turn_active=True)
+        turn_key = self.store.threads.get(self.target)["turn_key"]
+        self.store.threads.request_silent_completion(self.target, turn_key=turn_key)
+        self.store.threads.finish_turn(self.target, turn_id="silent-auto-1", status="completed")
+        self.store.touch(self.target, turn_active=False)
+        self.now += 11
+
+        with patch.object(self.runtime, "snapshot", side_effect=AssertionError("Silent turns must not copy history")):
+            self.runtime.process_once()
+
+        after_silent = self.watches.get(watch["id"])
+        self.assertGreater(after_silent["cursor"], initial_cursor)
+        self.assertEqual(after_silent["reviews"], 1)
+        self.assertIsNone(after_silent["review_id"])
+
+        # A failed automatic turn with silent_requested=1 MUST still wake the sidecar.
+        self.store.threads.start_turn(self.target, turn_id="silent-failed-2", notification_context={"origin": "schedule"})
+        self.store.touch(self.target, turn_active=True)
+        failed_key = self.store.threads.get(self.target)["turn_key"]
+        self.store.threads.request_silent_completion(self.target, turn_key=failed_key)
+        self.store.threads.finish_turn(self.target, turn_id="silent-failed-2", status="failed")
+        self.store.touch(self.target, turn_active=False)
+        self.now += 11
+
+        r2 = self.review(watch)
+        self.assertIsNotNone(r2)
+        self.assertEqual(self.watches.get(watch["id"])["reviews"], 2)
+
+    def test_legacy_schema_migrates_idempotently_and_cli_supports_context_mode_yolo_and_unbounded_limits(self):
+        legacy_db = self.root / "legacy.sqlite3"
+        legacy_store = CoordinationStore(legacy_db, clock=lambda: self.now)
+        with legacy_store._connection() as db:
+            db.executescript("""
+                CREATE TABLE sidecar_watches (
+                    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, target_id TEXT NOT NULL,
+                    sidecar_id TEXT NOT NULL, cwd TEXT NOT NULL, purpose TEXT NOT NULL,
+                    mode TEXT NOT NULL, continuous INTEGER NOT NULL,
+                    max_reviews INTEGER NOT NULL, max_interventions INTEGER NOT NULL,
+                    reviews INTEGER NOT NULL DEFAULT 0, interventions INTEGER NOT NULL DEFAULT 0,
+                    state TEXT NOT NULL DEFAULT 'active', cursor INTEGER NOT NULL DEFAULT 0,
+                    assignment_json TEXT NOT NULL, finding TEXT NOT NULL DEFAULT '',
+                    last_review_at REAL, created_at REAL NOT NULL);
+                CREATE TABLE sidecar_reviews (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, watch_id TEXT NOT NULL REFERENCES sidecar_watches(id),
+                    evidence_json TEXT NOT NULL, message_id INTEGER, report_json TEXT,
+                    created_at REAL NOT NULL, completed_at REAL);
+            """)
+        migrated_once = Sidecars(legacy_store)
+        migrated_twice = Sidecars(legacy_store)
+        self.assertIsNotNone(migrated_once)
+        self.assertIsNotNone(migrated_twice)
+        with legacy_store._connection() as db:
+            cols = {row[1] for row in db.execute("PRAGMA table_info(sidecar_watches)").fetchall()}
+        self.assertTrue({"context_mode", "last_turn_id", "rotation_date", "dedicated"}.issubset(cols))
+
+        completed = subprocess.run(
+            [
+                str(PLUGIN_SCRIPTS / "agent-coord"),
+                "--db", str(self.store.database_path),
+                "sidecar", "attach",
+                "--target", self.target,
+                "--purpose", "Stateless high-limit audit",
+                "--context-mode", "stateless",
+                "--yolo",
+                "--continuous",
+                "--max-reviews", "0",
+                "--max-interventions", "250",
+                "--request-id", "cli-stateless-yolo",
+            ],
+            cwd=self.root,
+            env=dict(os.environ, AGENT_COORD_SESSION_ID="owner"),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.worker.process_once()
+        created = self.control.status("cli-stateless-yolo")["result"]
+        self.assertEqual(created["context_mode"], "stateless")
+        self.assertEqual(created["max_reviews"], 0)
+        self.assertEqual(created["max_interventions"], 250)
+        self.assertTrue(self.control.settings(created["sidecar_id"])["yolo"])
 
 
 if __name__ == "__main__":
