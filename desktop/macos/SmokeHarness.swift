@@ -1918,12 +1918,17 @@ extension AppDelegate {
                 try smokeCheck("restore_minimized_\(item.folderSlot)", item.window.isMiniaturized == frame["minimized"] as? Bool)
             }
             try smokeCheck("restore_settings_and_monitor", windows.contains(where: \.isSettings) && windows.contains { $0.launchRoute == "/monitor" })
+            let focusFlag = CommandLine.arguments.firstIndex(of: "--smoke-restore-expected-focus")
+            let expectedFocus = focusFlag.map { CommandLine.arguments[$0 + 1] } ?? expected[2]["id"] as? String ?? ""
+            let actualFocus = windows.first { $0.window === NSApp.keyWindow }?.id ?? ""
+            smokeResults["restore_focus_debug"] = ["expected": expectedFocus, "actual": actualFocus, "active": NSApp.isActive]
             // macOS cooperative activation keeps a probe launched in the background
             // inactive, with no key window to compare; record that instead of guessing.
-            if NSApp.isActive {
-                try smokeCheck("restore_focused_window", current?.id == expected[2]["id"] as? String)
+            if NSApp.isActive && !expectedFocus.isEmpty {
+                try smokeCheck("restore_focused_window", actualFocus == expectedFocus)
             } else {
-                smokeResults["restore_focus_unverified_inactive_app"] = expected[2]["id"] as? String ?? ""
+                smokeResults["restore_focus_unverified_inactive_app"] = expectedFocus
+                smokeResults["restore_focus_unverified_reason"] = !NSApp.isActive ? "inactive application" : "no eligible saved focus"
             }
             if stage == "verify", let first = windows.first(where: { $0.id == expected[0]["id"] as? String }) {
                 _ = try await smokeJS("document.querySelector('#message').value = 'alpha final keystroke'; return true;", in: first.webView)

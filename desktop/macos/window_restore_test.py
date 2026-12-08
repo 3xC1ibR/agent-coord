@@ -38,6 +38,13 @@ def main() -> int:
                 output = report.parent / (stage + ".json")
                 output.unlink(missing_ok=True)
                 command = common + ["--smoke-test", str(output), "--smoke-restore-stage", stage]
+                state_file = directory / "windows/state.json"
+                if state_file.exists():
+                    # Duplicate launches and explicit closes can change the next saved focus.
+                    saved_focus = json.loads(state_file.read_text())
+                    focused = saved_focus.get("focusedWindow")
+                    eligible = any(window["id"] == focused and not window["minimized"] for window in saved_focus["windows"])
+                    command += ["--smoke-restore-expected-focus", focused if eligible else ""]
                 ready = directory / "ready"
                 proceed = directory / "continue"
                 for path in (ready, proceed):
