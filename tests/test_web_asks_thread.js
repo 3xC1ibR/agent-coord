@@ -73,14 +73,14 @@ test("a conversation lists its own open asks: blocking, overdue, oldest, then sn
   assert.equal(strip.getAttribute("aria-label"), AsksCopy.thread.label);
   assert.deepEqual(rows("open").map(row => row.dataset.id), ["1", "3", "2", "4"]);
   // Unfolded, the blocking row says so itself; the line repeats it only when folded.
-  assert.equal(toggle("open").text, "▾ 3 asks waiting for you");
+  assert.equal(toggle("open").text, "▾ 3 asks");
   assert.equal(toggle("open").getAttribute("aria-expanded"), "true");
   assert.equal(toggle("open").getAttribute("aria-controls"), "thread-asks-open");
   assert.equal(list("open").hidden, false);
   const [first, second, , last] = rows("open");
   // The conversation is the thread, so its rows do not name it; no heading says Blocking, so the row does.
   assert.equal(first.byClass("ask-thread").length, 0);
-  assert.match(first.text, /Decision asked 50m ago Blocking/);
+  assert.match(first.text, /Decision 50m ago Blocking/);
   assert.doesNotMatch(second.text, /Blocking/);
   assert.match(second.text, /Overdue · due/);
   assert.match(last.text, /Snoozed until/);
@@ -88,7 +88,7 @@ test("a conversation lists its own open asks: blocking, overdue, oldest, then sn
 
   await ui.showThread("thread-2");
   assert.deepEqual(rows("open").map(row => row.dataset.id), ["5"]);
-  assert.equal(toggle("open").text, "▾ 1 ask waiting for you");
+  assert.equal(toggle("open").text, "▾ 1 ask");
   await ui.showThread("thread-9");
   assert.equal(strip.hidden, true, "a conversation without asks has no strip");
   await ui.showThread(null);
@@ -173,7 +173,7 @@ test("Discuss in thread with empty input quotes the ask in the conversation's dr
   const row = rows("open")[0], field = row.byClass("ask-note")[0];
   draft.value = "Half a thought";
   field.value = "";
-  control(row, "Discuss in thread").onclick();
+  control(row, "Discuss").onclick();
   await settle();
   assert.deepEqual(state.opened, ["thread-1"]);
   assert.equal(draft.value, 'Half a thought\n\nRe ask #2 "Provide a Stripe test key" (still open): ');
@@ -182,7 +182,7 @@ test("Discuss in thread with empty input quotes the ask in the conversation's dr
   assert.equal(posts().length, 0, "nothing is sent until the user sends the message");
   // Asking again does not repeat a reference the draft already has.
   draft.value = 'Re ask #2 "Provide a Stripe test key" (still open): ';
-  control(row, "Discuss in thread").onclick();
+  control(row, "Discuss").onclick();
   await settle();
   assert.equal(draft.value, 'Re ask #2 "Provide a Stripe test key" (still open): ');
 });
@@ -203,7 +203,7 @@ test("a conversation whose draft cannot take text still opens when Discuss in th
   const {ui, state, draft, rows, control} = setup([request], {resolved: [], composer: false});
   await ui.refresh();
   await ui.showThread("thread-1");
-  control(rows("open")[0], "Discuss in thread").onclick();
+  control(rows("open")[0], "Discuss").onclick();
   await settle();
   assert.deepEqual(state.opened, ["thread-1"]);
   assert.equal(draft.value, "");
@@ -282,13 +282,13 @@ test("folding is remembered for each conversation and a typed note survives a re
   await ui.refresh();
   assert.equal(rows("open")[0].byClass("ask-note")[0], input, "the row is reused");
   assert.equal(input.value, "Annual, with a monthly toggle");
-  assert.match(rows("open")[0].text, /asked 2h ago/);
+  assert.match(rows("open")[0].text, /2h ago/);
 
   toggle("open").onclick();
   await settle();
   assert.equal(list("open").hidden, true);
   // Folded, the line says what blocks and names the first ask.
-  assert.equal(toggle("open").text, "▸ 2 asks waiting for you 1 blocking Which plan leads?");
+  assert.equal(toggle("open").text, "▸ 2 asks 1 blocking Which plan leads?");
   assert.equal(toggle("open").getAttribute("aria-expanded"), "false");
   await ui.refresh();
   assert.equal(list("open").hidden, true, "a refresh does not unfold it");
@@ -349,9 +349,10 @@ test("snoozing in the conversation keeps the ask there, and a conversation with 
     respond: (path, body) => ({id: 2, snoozed_until: body.until == null ? null : "2026-11-23T15:00:00+00:00"})});
   await ui.refresh();
   await ui.showThread("thread-1");
-  const select = rows("open")[0].byClass("ask-snooze")[0];
-  select.value = "tomorrow";
-  select.onchange();
+  const snooze = rows("open")[0].byClass("ask-snooze-toggle")[0];
+  await snooze.onclick();
+  assert.equal(snooze.getAttribute("aria-expanded"), "true");
+  rows("open")[0].byTag("button").find(button => button.textContent === "Tomorrow at 9 AM").onclick();
   await settle();
   assert.equal(posts()[0].path, "asks/2/snooze");
   assert.equal($("asks-count").hidden, true, "a snoozed ask leaves the count");
@@ -365,7 +366,7 @@ test("snoozing in the conversation keeps the ask there, and a conversation with 
   rows("open")[0].byTag("button").find(button => button.textContent === "Show now").onclick();
   await settle();
   assert.deepEqual(posts()[1].body, {until: null});
-  assert.equal(toggle("open").text, "▾ 1 ask waiting for you");
+  assert.equal(toggle("open").text, "▾ 1 ask");
 
   state.open = [{...snoozed, session_id: "thread-3"}];
   await ui.refresh();
@@ -469,10 +470,28 @@ test("initial hydration counts saved snooze deadlines before the Queue opens", a
   assert.equal($("asks-toggle-count").classList.contains("asks-count-blocking"), false);
   state.open = pending;
   await ui.showThread("thread-1");
-  assert.match(toggle("open").text, /11 asks waiting/);
+  assert.match(toggle("open").text, /11 asks/);
   state.now = NOW + DAY;
   ui.viewer.render();
   assert.equal($("asks-toggle-count").textContent, "12");
   assert.equal($("asks-toggle-count").classList.contains("asks-count-blocking"), true);
-  assert.match(toggle("open").text, /12 asks waiting/);
+  assert.match(toggle("open").text, /12 asks/);
+});
+
+
+test("an ask keeps its consequence visible and preserves the draft while context opens and folds", async () => {
+  const {ui, rows, control} = setup([{...decision, context: "The existing dismissal resets after a reload.", unblocks: "The checklist storage change."}]);
+  await ui.refresh(); await ui.showThread("thread-1");
+  const row = rows("open")[0], background = row.byClass("ask-background")[0];
+  const input = row.byClass("ask-note")[0], details = control(row, "Context");
+  input.value = "Until all steps are complete";
+  assert.equal(background.hidden, true);
+  assert.match(row.text, /The checklist storage change/);
+  assert.doesNotMatch(row.text, /existing dismissal resets/);
+  await details.onclick();
+  assert.equal(details.getAttribute("aria-expanded"), "true");
+  assert.match(row.text, /existing dismissal resets/);
+  await details.onclick();
+  assert.equal(background.hidden, true);
+  assert.equal(input.value, "Until all steps are complete");
 });

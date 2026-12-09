@@ -36,6 +36,7 @@ class MobileChat {
     this.$("mobile-sheet-back").onclick = () => this.open("actions");
     this.dialog.addEventListener("close", () => {
       this.trigger.setAttribute("aria-expanded", String(this.dialog.open));
+      this.$("composer-more")?.setAttribute("aria-expanded", String(this.dialog.open));
       this.layoutContext();
     });
     this.dialog.addEventListener("click", event => {
@@ -64,6 +65,8 @@ class MobileChat {
 
   sync() {
     this.close();
+    this.$("composer-tools")?.hidePopover?.();
+    this.$("composer-tooltip")?.hidePopover?.();
     this.doc.body.classList.toggle("mobile-chat", this.matches);
     if (this.matches) {
       this.$("mobile-sheet-actions").append(this.actions);
@@ -140,6 +143,7 @@ class MobileChat {
     if (context) this.$("thread-context").open = true;
     if (!this.dialog.open) this.dialog.showModal();
     this.trigger.setAttribute("aria-expanded", "true");
+    this.$("composer-more")?.setAttribute("aria-expanded", "true");
     this.layoutContext();
     if (context) this.$("mobile-sheet-back").focus({preventScroll: true});
   }

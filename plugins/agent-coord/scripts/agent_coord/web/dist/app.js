@@ -9634,6 +9634,7 @@ class MobileChat {
     this.$("mobile-sheet-back").onclick = () => this.open("actions");
     this.dialog.addEventListener("close", () => {
       this.trigger.setAttribute("aria-expanded", String(this.dialog.open));
+      this.$("composer-more")?.setAttribute("aria-expanded", String(this.dialog.open));
       this.layoutContext();
     });
     this.dialog.addEventListener("click", (event) => {
@@ -9659,6 +9660,8 @@ class MobileChat {
   }
   sync() {
     this.close();
+    this.$("composer-tools")?.hidePopover?.();
+    this.$("composer-tooltip")?.hidePopover?.();
     this.doc.body.classList.toggle("mobile-chat", this.matches);
     if (this.matches) {
       this.$("mobile-sheet-actions").append(this.actions);
@@ -9730,6 +9733,7 @@ class MobileChat {
     if (context) this.$("thread-context").open = true;
     if (!this.dialog.open) this.dialog.showModal();
     this.trigger.setAttribute("aria-expanded", "true");
+    this.$("composer-more")?.setAttribute("aria-expanded", "true");
     this.layoutContext();
     if (context) this.$("mobile-sheet-back").focus({ preventScroll: true });
   }
@@ -12406,7 +12410,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     // A conversation's own asks: the open ones above its composer, its resolutions in the side panel.
     thread: {
       label: "Asks from this conversation",
-      waiting: (count) => count + (count === 1 ? " ask" : " asks") + " waiting for you",
+      waiting: (count) => count + (count === 1 ? " ask" : " asks"),
       snoozed: (count) => count + (count === 1 ? " snoozed ask" : " snoozed asks"),
       blocking: (count) => count + " blocking",
       history: "Resolved asks",
@@ -12600,6 +12604,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         group.setAttribute("role", "group");
         group.setAttribute("aria-label", label.textContent);
         const options = kind === "boolean" ? [[true, "Yes"], [false, "No"]] : Array.from({ length: max - min + 1 }, (_, offset) => [min + offset, String(min + offset)]);
+        section.style?.setProperty("--ask-choice-count", String(options.length));
         for (const [value, text] of options) {
           const choice = button(text, () => change(values[key] === value && !field.required ? null : value));
           choice.setAttribute("aria-label", (field.label || field.name || key) + ": " + text);
@@ -12793,22 +12798,36 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const snoozed = this.node("span", "", "ask-flag");
       meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
-      if (effort) meta.append(this.node("span", "takes about " + effort, "ask-effort"));
+      if (effort) meta.append(this.node("span", (thread ? "takes about " : "") + effort, "ask-effort"));
       meta.append(age, ...thread ? [this.threadControl(ask)] : [], blocking, stale, due, snoozed);
       const link = this.linkControl(ask);
       if (link) meta.append(link);
-      element.append(head, meta, ...heading.detail);
+      element.append(head, meta);
+      const background = thread ? element : this.node("div", "", "ask-background");
+      background.append(...heading.detail);
       if (ask.unblocks) {
         const unblocks = this.node("p", "", "ask-unblocks");
         unblocks.append(this.node("span", "Unblocks", "ask-label"), this.node("span", ask.unblocks));
-        element.append(unblocks);
+        (thread ? background : element).append(unblocks);
       }
-      if (ask.context) element.append(...this.passage(ask.context, "ask-context"));
+      if (ask.context) background.append(...this.passage(ask.context, "ask-context"));
+      if (!thread && background.children.length) {
+        background.id = "ask-background-" + ask.id;
+        background.hidden = true;
+        const details = this.button("Context", () => {
+          background.hidden = !background.hidden;
+          details.setAttribute("aria-expanded", String(!background.hidden));
+        }, "ask-context-toggle ask-text-control");
+        details.setAttribute("aria-expanded", "false");
+        details.setAttribute("aria-controls", background.id);
+        meta.append(details);
+        element.append(background);
+      }
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
       const resolutions = ask.resolutions || ["answered", "dismissed"];
       const decision = kind === "decision";
-      const form = this.node("form", "", "ask-resolve");
+      const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
       const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, { prefix: "ask-" + ask.id }) : null;
       if (structured) {
         form.noValidate = true;
@@ -12885,6 +12904,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       };
       const entry = this.node("div", "", "ask-entry");
       const later = this.node("div", "", "ask-later");
+      const choices = !thread && decision ? this.node("div", "", "ask-choices") : entry;
       if (decision) {
         for (const option of ask.options || []) {
           const choice = this.button(option, () => this.resolve(
@@ -12893,7 +12913,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
             record
           ), "ask-option");
           controls.push(choice);
-          entry.append(choice);
+          choices.append(choice);
         }
       } else {
         const [affirm, ...others] = resolutions.filter((resolution) => resolution !== "dismissed");
@@ -12912,13 +12932,15 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         input.placeholder = "Optional note…";
         input.setAttribute("aria-label", "Optional note");
       }
+      if (!thread && decision && choices.children.length) form.append(choices);
       form.append(reply, hint);
       const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
       const converse = this.button(
-        thread ? copy.reply.converse : copy.reply.converseHere,
+        thread ? copy.reply.converse : "Discuss",
         discuss,
         "ask-text-control"
       );
+      converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
       converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
       controls.push(converse);
       later.append(converse);
@@ -12927,6 +12949,29 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const show = this.button("Show now", () => this.snooze(ask, null, record), "ask-text-control");
         controls.push(show);
         later.append(show);
+      } else if (!thread) {
+        const choices2 = this.node("div", "", "ask-snooze-choices");
+        choices2.hidden = true;
+        choices2.setAttribute("role", "group");
+        choices2.setAttribute("aria-label", "Snooze until");
+        choices2.id = "ask-snooze-choices-" + ask.id;
+        const snooze = this.button("Snooze…", () => {
+          const open = choices2.hidden;
+          for (const child of later.children) child.hidden = open && child !== snooze && child !== choices2;
+          choices2.hidden = !open;
+          snooze.setAttribute("aria-expanded", String(open));
+          record.positionOptions?.();
+        }, "ask-text-control ask-snooze-toggle");
+        snooze.setAttribute("aria-label", "Snooze: " + ask.question);
+        snooze.setAttribute("aria-expanded", "false");
+        snooze.setAttribute("aria-controls", choices2.id);
+        for (const [value, label] of SNOOZE_CHOICES) {
+          const choice = this.button(label, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          controls.push(choice);
+          choices2.append(choice);
+        }
+        controls.push(snooze);
+        later.append(snooze, choices2);
       } else {
         const select2 = this.node("select", "", "ask-snooze");
         select2.setAttribute("aria-label", "Snooze: " + ask.question);
@@ -12951,12 +12996,51 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         controls.push(dismiss);
         later.append(dismiss);
       }
+      if (!thread) {
+        later.id = "ask-options-" + ask.id;
+        later.setAttribute("popover", "auto");
+        later.setAttribute("role", "dialog");
+        later.setAttribute("aria-label", "Ask options");
+        const more = this.button("⋯", () => {
+        }, "ask-options-toggle");
+        more.setAttribute("aria-label", "More options for this ask");
+        more.setAttribute("aria-expanded", "false");
+        more.setAttribute("popovertarget", later.id);
+        controls.push(more);
+        (structured ? entry : reply).append(more);
+        if (structured) {
+          later.append(input);
+          reply.hidden = true;
+        }
+        record.positionOptions = () => {
+          if (!later.matches?.(":popover-open")) return;
+          const view = this.document.defaultView, rect = more.getBoundingClientRect();
+          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
+          later.style.left = Math.max(gap, Math.min(rect.right - later.offsetWidth, view.innerWidth - later.offsetWidth - gap)) + "px";
+          later.style.top = Math.max(gap, rect.top - later.offsetHeight - gap) + "px";
+        };
+        later.addEventListener("toggle", (event) => {
+          const open = event.newState === "open";
+          more.setAttribute("aria-expanded", String(open));
+          if (open) record.positionOptions();
+          else {
+            const choices2 = later.querySelector(".ask-snooze-choices");
+            if (choices2) {
+              for (const child of later.children) child.hidden = child === choices2;
+              later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
+            }
+          }
+        });
+        later.addEventListener("click", (event) => {
+          if (event.target.closest("button") && !event.target.closest(".ask-snooze-toggle") && !event.target.disabled) later.hidePopover();
+        }, { capture: true });
+      }
       entry.append(later);
       form.append(entry);
       element.append(replied, form, error);
       record.update = (current) => {
         const now = this.clock();
-        age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
+        age.textContent = (thread ? "asked " : "") + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed" ? "Stale · thread closed" : "Stale · thread idle " + formatAge(current.idle_seconds);
@@ -12991,7 +13075,9 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       );
       if (thread) meta.append(this.threadControl(ask));
       if (thread && ask.project_label) meta.append(this.node("span", ask.project_label, "ask-project"));
-      element.append(head, meta, ...heading.detail);
+      element.append(head, meta);
+      const background = thread ? element : this.node("div", "", "ask-background");
+      background.append(...heading.detail);
       if (ask.values != null) element.append(structuredAskValues(this.document, ask.fields, ask.values));
       for (const [label, text] of [["Answer", ask.values != null ? null : ask.answer], ["Note", ask.note]]) {
         if (!text) continue;
@@ -18801,7 +18887,7 @@ function renderStatus() {
   const mobilePrompt = archived || openingCold ? prompt : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message agent…";
   if (!archived && !openingCold && !dispatcher && !running && typeof document !== "undefined" && document.activeElement === $("message") && !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
   $("message").placeholder = prompt;
-  $("message").title = $("composer-hint").textContent;
+  $("composer-tooltip").textContent = $("composer-hint").textContent;
   state.mobileChat?.placeholder(prompt, mobilePrompt);
   state.attachments?.render();
   state.slashCommands?.render();
@@ -20845,7 +20931,7 @@ function renderEffortPicker() {
   const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort]);
   if (picker.dataset.signature !== signature) {
     picker.dataset.signature = signature;
-    picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" : effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Not configurable" : "Loading effort…", ""));
+    picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" : effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
     if (session?.effort && !efforts.some((item) => item.reasoningEffort === session.effort)) {
       picker.append(new Option(session.effort, session.effort));
@@ -20853,6 +20939,7 @@ function renderEffortPicker() {
   }
   picker.value = session?.effort || "";
   picker.disabled = $("model-picker").disabled || !efforts.length;
+  $("effort-trigger").hidden = !efforts.length;
   $("effort-trigger").title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
   globalThis.effortPicker?.sync();
 }
@@ -21131,11 +21218,12 @@ function setChatExpanded(expanded) {
   const button = $("expand-chat"), label = expanded ? "Collapse chat" : "Expand chat";
   button.setAttribute("aria-pressed", String(expanded));
   button.setAttribute("aria-label", label);
+  button.dataset.menuLabel = label;
   button.title = expanded ? label + " (Esc)" : label;
 }
 $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contains("chat-expanded"));
 function headerMenuItems() {
-  return [...document.querySelectorAll(".session-actions .thread-menu-action")].filter((button) => !button.hidden).map((button) => ({ label: button.dataset?.menuLabel || button.textContent, title: button.title, disabled: button.disabled, run: () => button.click() }));
+  return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter((button) => !button.hidden).map((button) => ({ label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent, title: button.title, disabled: button.disabled, run: () => button.click() }));
 }
 $("thread-actions").onclick = (event) => state.threadActions.showMenu(
   $("thread-actions"),
@@ -21143,6 +21231,44 @@ $("thread-actions").onclick = (event) => state.threadActions.showMenu(
   headerMenuItems(),
   event
 );
+$("composer-more").onclick = (event) => {
+  if (state.mobileChat?.matches && !state.mobileChat.docked) {
+    event.preventDefault();
+    state.mobileChat.open("actions");
+  }
+};
+$("composer-tools").addEventListener("toggle", (event) => {
+  const open = event.newState === "open";
+  $("composer-more").setAttribute("aria-expanded", String(open));
+  if (open) {
+    const panel = $("composer-tools"), rect = $("composer-more").getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
+    panel.style.left = Math.max(gap, Math.min(rect.right - panel.offsetWidth, innerWidth - panel.offsetWidth - gap)) + "px";
+    panel.style.top = Math.max(gap, rect.top - panel.offsetHeight - gap) + "px";
+  }
+});
+$("composer-tools").addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (button && button.id !== "composer-quiet" && !button.disabled) $("composer-tools").hidePopover();
+}, { capture: true });
+function showComposerTooltip() {
+  if (state.mobileChat?.matches || !$("message").matches(":focus")) return;
+  const tooltip = $("composer-tooltip");
+  tooltip.textContent = $("composer-hint").textContent;
+  tooltip.showPopover();
+  const rect = $("composer").getBoundingClientRect();
+  const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
+  tooltip.style.left = Math.max(gap, Math.min(rect.left, innerWidth - tooltip.offsetWidth - gap)) + "px";
+  tooltip.style.top = Math.max(gap, rect.top - tooltip.offsetHeight - gap) + "px";
+}
+$("message").addEventListener("focus", showComposerTooltip);
+$("message").addEventListener("blur", () => $("composer-tooltip").hidePopover());
+$("message").addEventListener("input", () => $("composer-tooltip").hidePopover());
+window.addEventListener("resize", () => $("composer-tooltip").hidePopover());
+document.addEventListener("scroll", () => $("composer-tooltip").hidePopover(), { capture: true, passive: true });
+$("message").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("composer-tooltip").hidePopover();
+});
 function goHome({ restoreDispatcher = true, rememberTab = true, preserveRollUp = false, render = true } = {}) {
   state.sidecars?.showThread(null, $("thread-sidecars-toggle"));
   state.projectScratchpad?.hideTab();

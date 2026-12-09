@@ -2056,7 +2056,7 @@ function renderStatus() {
       typeof document !== "undefined" && document.activeElement === $("message") &&
       !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
   $("message").placeholder = prompt;
-  $("message").title = $("composer-hint").textContent;
+  $("composer-tooltip").textContent = $("composer-hint").textContent;
   state.mobileChat?.placeholder(prompt, mobilePrompt);
   state.attachments?.render();
   state.slashCommands?.render();
@@ -4015,7 +4015,7 @@ function renderEffortPicker() {
   if (picker.dataset.signature !== signature) {
     picker.dataset.signature = signature;
     picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" :
-      effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Not configurable" : "Loading effort…", ""));
+      effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
     if (session?.effort && !efforts.some(item => item.reasoningEffort === session.effort)) {
       picker.append(new Option(session.effort, session.effort));
@@ -4023,6 +4023,7 @@ function renderEffortPicker() {
   }
   picker.value = session?.effort || "";
   picker.disabled = $("model-picker").disabled || !efforts.length;
+  $("effort-trigger").hidden = !efforts.length;
   $("effort-trigger").title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
   globalThis.effortPicker?.sync();
 }
@@ -4263,17 +4264,53 @@ function setChatExpanded(expanded) {
   const button = $("expand-chat"), label = expanded ? "Collapse chat" : "Expand chat";
   button.setAttribute("aria-pressed", String(expanded));
   button.setAttribute("aria-label", label);
+  button.dataset.menuLabel = label;
   button.title = expanded ? label + " (Esc)" : label;
 }
 $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contains("chat-expanded"));
 // Desktop lists the header's thread actions in one menu so they remain
 // available in compact and expanded layouts; the mobile sheet shows them inline.
 function headerMenuItems() {
-  return [...document.querySelectorAll(".session-actions .thread-menu-action")].filter(button => !button.hidden)
-    .map(button => ({label: button.dataset?.menuLabel || button.textContent, title: button.title, disabled: button.disabled, run: () => button.click()}));
+  return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter(button => !button.hidden)
+    .map(button => ({label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent, title: button.title, disabled: button.disabled, run: () => button.click()}));
 }
 $("thread-actions").onclick = event => state.threadActions.showMenu($("thread-actions"),
   state.detail?.work_thread?.title || "Thread", headerMenuItems(), event);
+$("composer-more").onclick = event => {
+  if (state.mobileChat?.matches && !state.mobileChat.docked) { event.preventDefault(); state.mobileChat.open("actions"); }
+};
+$("composer-tools").addEventListener("toggle", event => {
+  const open = event.newState === "open";
+  $("composer-more").setAttribute("aria-expanded", String(open));
+  if (open) {
+    const panel = $("composer-tools"), rect = $("composer-more").getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
+    panel.style.left = Math.max(gap, Math.min(rect.right - panel.offsetWidth, innerWidth - panel.offsetWidth - gap)) + "px";
+    panel.style.top = Math.max(gap, rect.top - panel.offsetHeight - gap) + "px";
+  }
+});
+$("composer-tools").addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (button && button.id !== "composer-quiet" && !button.disabled) $("composer-tools").hidePopover();
+}, {capture: true});
+// Help is in the top layer rather than inside either scrolling conversation region.
+function showComposerTooltip() {
+  if (state.mobileChat?.matches || !$("message").matches(":focus")) return;
+  const tooltip = $("composer-tooltip");
+  tooltip.textContent = $("composer-hint").textContent;
+  tooltip.showPopover();
+  const rect = $("composer").getBoundingClientRect();
+  const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
+  tooltip.style.left = Math.max(gap, Math.min(rect.left, innerWidth - tooltip.offsetWidth - gap)) + "px";
+  tooltip.style.top = Math.max(gap, rect.top - tooltip.offsetHeight - gap) + "px";
+}
+$("message").addEventListener("focus", showComposerTooltip);
+$("message").addEventListener("blur", () => $("composer-tooltip").hidePopover());
+$("message").addEventListener("input", () => $("composer-tooltip").hidePopover());
+window.addEventListener("resize", () => $("composer-tooltip").hidePopover());
+document.addEventListener("scroll", () => $("composer-tooltip").hidePopover(), {capture: true, passive: true});
+$("message").addEventListener("keydown", event => { if (event.key === "Escape") $("composer-tooltip").hidePopover(); });
+
 function goHome({restoreDispatcher = true, rememberTab = true, preserveRollUp = false, render = true} = {}) {
   state.sidecars?.showThread(null, $("thread-sidecars-toggle"));
   state.projectScratchpad?.hideTab();

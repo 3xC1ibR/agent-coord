@@ -43,7 +43,7 @@ class Element {
 function setup(mobile = true, pane = false) {
   const ids = ["mobile-thread-sheet", "mobile-chat-actions", "context-panel", "mobile-chat-back", "mobile-show-context",
     "mobile-sheet-back", "mobile-sheet-actions", "mobile-sheet-context", "mobile-sheet-info", "mobile-sheet-title",
-    "thread-context", "conversation", "mobile-chat-status", "composer-options", "send-work-mobile-chat", "fork-origin", "mobile-sheet-composer", "message", "jump-to-latest", "error", "timeline", "composer"];
+    "thread-context", "conversation", "mobile-chat-status", "composer-more", "composer-options", "send-work-mobile-chat", "fork-origin", "mobile-sheet-composer", "message", "jump-to-latest", "error", "timeline", "composer"];
   const elements = Object.fromEntries(ids.map(id => [id,new Element(id)]));
   const body = new Element("body"), header = new Element("header"), actions = new Element("actions"), info = new Element("info");
   body.append(header); header.append(actions); body.append(elements["context-panel"]); body.append(info);
@@ -100,6 +100,7 @@ test("thread context appears only on demand and closes without changing desktop 
   assert.equal(elements["mobile-thread-sheet"].open,true);
   assert.equal(elements["context-panel"].hidden,true);
   assert.equal(elements["mobile-chat-actions"].attributes["aria-expanded"],"true");
+  assert.equal(elements["composer-more"].attributes["aria-expanded"],"true");
   elements["mobile-show-context"].onclick();
   assert.equal(elements["context-panel"].hidden,false);
   assert.equal(elements["thread-context"].open,true);
@@ -111,6 +112,7 @@ test("thread context appears only on demand and closes without changing desktop 
   assert.equal(elements["mobile-sheet-actions"].hidden,false);
   chat.close();
   assert.equal(elements["mobile-chat-actions"].attributes["aria-expanded"],"false");
+  assert.equal(elements["composer-more"].attributes["aria-expanded"],"false");
   assert.equal(counts().desktopContext,0);
 });
 
@@ -136,6 +138,7 @@ test("speech toggles keep the context sheet open while context dialog actions cl
   assert.equal(elements["mobile-thread-sheet"].open,true);
   assert.equal(elements["context-panel"].hidden,false);
   assert.equal(elements["mobile-chat-actions"].attributes["aria-expanded"],"true");
+  assert.equal(elements["composer-more"].attributes["aria-expanded"],"true");
   elements["mobile-thread-sheet"].fire("click",{target:edit});
   assert.equal(elements["mobile-thread-sheet"].open,false);
 });

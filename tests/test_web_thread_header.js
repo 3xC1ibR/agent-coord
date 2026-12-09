@@ -479,14 +479,16 @@ test("the header menu lists visible thread actions and runs the original control
     {textContent: "Move to Later", hidden: true, disabled: false, click() {}},
     {textContent: "Close thread", title: "", hidden: false, disabled: false, clicks: 0, click() { this.clicks++; }},
   ];
-  const c = {document: {querySelectorAll: selector => selector === ".session-actions .thread-menu-action" ? buttons : []}};
+  buttons.unshift({textContent: "↗", hidden: false, disabled: false, getAttribute: () => "Open thread in new window", click() {}});
+  for (const button of buttons) button.getAttribute ||= () => null;
+  const c = {document: {querySelectorAll: selector => selector === ".session-actions .thread-menu-action, #desktop-new-window" ? buttons : []}};
   vm.createContext(c);
   vm.runInContext(source.slice(source.indexOf("function headerMenuItems("), source.indexOf('$("thread-actions").onclick')), c);
   const items = c.headerMenuItems();
-  assert.equal(JSON.stringify(items.map(item => [item.label, item.disabled])), JSON.stringify([["Fork", true], ["Close thread", false]]));
-  assert.equal(items[0].title, "Copy");
-  items[1].run();
-  assert.equal(buttons[2].clicks, 1);
+  assert.equal(JSON.stringify(items.map(item => [item.label, item.disabled])), JSON.stringify([["Open thread in new window", false], ["Fork", true], ["Close thread", false]]));
+  assert.equal(items[1].title, "Copy");
+  items[2].run();
+  assert.equal(buttons[3].clicks, 1);
 });
 
 test("provider retry and sleep gaps are never labelled continuous working time", () => {

@@ -25,7 +25,7 @@
     // A conversation's own asks: the open ones above its composer, its resolutions in the side panel.
     thread: {
       label: "Asks from this conversation",
-      waiting: count => count + (count === 1 ? " ask" : " asks") + " waiting for you",
+      waiting: count => count + (count === 1 ? " ask" : " asks"),
       snoozed: count => count + (count === 1 ? " snoozed ask" : " snoozed asks"),
       blocking: count => count + " blocking",
       history: "Resolved asks",
@@ -211,6 +211,7 @@
         group.setAttribute("role", "group"); group.setAttribute("aria-label", label.textContent);
         const options = kind === "boolean" ? [[true, "Yes"], [false, "No"]]
           : Array.from({length: max - min + 1}, (_, offset) => [min + offset, String(min + offset)]);
+        section.style?.setProperty("--ask-choice-count", String(options.length));
         for (const [value, text] of options) {
           const choice = button(text, () => change(values[key] === value && !field.required ? null : value));
           choice.setAttribute("aria-label", (field.label || field.name || key) + ": " + text);
@@ -382,24 +383,38 @@
       const snoozed = this.node("span", "", "ask-flag");
       meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
-      if (effort) meta.append(this.node("span", "takes about " + effort, "ask-effort"));
+      if (effort) meta.append(this.node("span", (thread ? "takes about " : "") + effort, "ask-effort"));
       meta.append(age, ...(thread ? [this.threadControl(ask)] : []), blocking, stale, due, snoozed);
       // The link is where the user starts, so it sits with the title's meta, not at the far edge.
       const link = this.linkControl(ask);
       if (link) meta.append(link);
-      element.append(head, meta, ...heading.detail);
+      element.append(head, meta);
+      const background = thread ? element : this.node("div", "", "ask-background");
+      background.append(...heading.detail);
       if (ask.unblocks) {
         const unblocks = this.node("p", "", "ask-unblocks");
         unblocks.append(this.node("span", "Unblocks", "ask-label"), this.node("span", ask.unblocks));
-        element.append(unblocks);
+        (thread ? background : element).append(unblocks);
       }
-      if (ask.context) element.append(...this.passage(ask.context, "ask-context"));
+      if (ask.context) background.append(...this.passage(ask.context, "ask-context"));
+      if (!thread && background.children.length) {
+        background.id = "ask-background-" + ask.id;
+        background.hidden = true;
+        const details = this.button("Context", () => {
+          background.hidden = !background.hidden;
+          details.setAttribute("aria-expanded", String(!background.hidden));
+        }, "ask-context-toggle ask-text-control");
+        details.setAttribute("aria-expanded", "false");
+        details.setAttribute("aria-controls", background.id);
+        meta.append(details);
+        element.append(background);
+      }
 
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
       const resolutions = ask.resolutions || ["answered", "dismissed"];
       const decision = kind === "decision";
-      const form = this.node("form", "", "ask-resolve");
+      const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
       const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, {prefix: "ask-" + ask.id}) : null;
       if (structured) { form.noValidate = true; form.append(structured.element); }
       // Every ask takes a reply in the user's own words. The same text is the note when a resolution is chosen.
@@ -468,12 +483,13 @@
       // One row of controls: the kind's resolutions at a fixed left edge, quiet text controls after them.
       const entry = this.node("div", "", "ask-entry");
       const later = this.node("div", "", "ask-later");
+      const choices = !thread && decision ? this.node("div", "", "ask-choices") : entry;
       if (decision) {
         // A decision closes on one of its options, or via Enter / Answer with typed text.
         for (const option of ask.options || []) {
           const choice = this.button(option, () => this.resolve(ask,
             legacy ? {option} : {resolution: "answered", option, ...note(), ...fieldValues()}, record), "ask-option");
-          controls.push(choice); entry.append(choice);
+          controls.push(choice); choices.append(choice);
         }
       } else {
         const [affirm, ...others] = resolutions.filter(resolution => resolution !== "dismissed");
@@ -487,10 +503,12 @@
         }
       }
       if (structured) { input.placeholder = "Optional note…"; input.setAttribute("aria-label", "Optional note"); }
+      if (!thread && decision && choices.children.length) form.append(choices);
       form.append(reply, hint);
       const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
-      const converse = this.button(thread ? copy.reply.converse : copy.reply.converseHere,
+      const converse = this.button(thread ? copy.reply.converse : "Discuss",
         discuss, "ask-text-control");
+      converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
       converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
       controls.push(converse); later.append(converse);
       if (legacy) {
@@ -498,6 +516,25 @@
       } else if (snoozedSection) {
         const show = this.button("Show now", () => this.snooze(ask, null, record), "ask-text-control");
         controls.push(show); later.append(show);
+      } else if (!thread) {
+        const choices = this.node("div", "", "ask-snooze-choices"); choices.hidden = true;
+        choices.setAttribute("role", "group"); choices.setAttribute("aria-label", "Snooze until");
+        choices.id = "ask-snooze-choices-" + ask.id;
+        const snooze = this.button("Snooze…", () => {
+          const open = choices.hidden;
+          for (const child of later.children) child.hidden = open && child !== snooze && child !== choices;
+          choices.hidden = !open;
+          snooze.setAttribute("aria-expanded", String(open));
+          record.positionOptions?.();
+        }, "ask-text-control ask-snooze-toggle");
+        snooze.setAttribute("aria-label", "Snooze: " + ask.question);
+        snooze.setAttribute("aria-expanded", "false");
+        snooze.setAttribute("aria-controls", choices.id);
+        for (const [value, label] of SNOOZE_CHOICES) {
+          const choice = this.button(label, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          controls.push(choice); choices.append(choice);
+        }
+        controls.push(snooze); later.append(snooze, choices);
       } else {
         const select = this.node("select", "", "ask-snooze");
         select.setAttribute("aria-label", "Snooze: " + ask.question);
@@ -517,13 +554,53 @@
         dismiss.title = "Close this ask without acting on it. The agent is told.";
         controls.push(dismiss); later.append(dismiss);
       }
+      if (!thread) {
+        // Keep resolutions beside the answer; defer ancillary actions in the same row.
+        later.id = "ask-options-" + ask.id;
+        later.setAttribute("popover", "auto");
+        later.setAttribute("role", "dialog");
+        later.setAttribute("aria-label", "Ask options");
+        const more = this.button("⋯", () => {}, "ask-options-toggle");
+        more.setAttribute("aria-label", "More options for this ask");
+        more.setAttribute("aria-expanded", "false");
+        more.setAttribute("popovertarget", later.id);
+        controls.push(more);
+        (structured ? entry : reply).append(more);
+        if (structured) {
+          // Structured fields already provide the visible answer; the extra note stays optional.
+          later.append(input);
+          reply.hidden = true;
+        }
+        record.positionOptions = () => {
+          if (!later.matches?.(":popover-open")) return;
+          const view = this.document.defaultView, rect = more.getBoundingClientRect();
+          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
+          later.style.left = Math.max(gap, Math.min(rect.right - later.offsetWidth, view.innerWidth - later.offsetWidth - gap)) + "px";
+          later.style.top = Math.max(gap, rect.top - later.offsetHeight - gap) + "px";
+        };
+        later.addEventListener("toggle", event => {
+          const open = event.newState === "open";
+          more.setAttribute("aria-expanded", String(open));
+          if (open) record.positionOptions();
+          else {
+            const choices = later.querySelector(".ask-snooze-choices");
+            if (choices) {
+              for (const child of later.children) child.hidden = child === choices;
+              later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
+            }
+          }
+        });
+        later.addEventListener("click", event => {
+          if (event.target.closest("button") && !event.target.closest(".ask-snooze-toggle") && !event.target.disabled) later.hidePopover();
+        }, {capture: true});
+      }
       entry.append(later);
       form.append(entry);
       element.append(replied, form, error);
 
       record.update = current => {
         const now = this.clock();
-        age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
+        age.textContent = (thread ? "asked " : "") + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed"
@@ -555,7 +632,9 @@
         this.node("span", "resolved " + formatMoment(ask.resolved_at, this.clock()), "ask-age"));
       if (thread) meta.append(this.threadControl(ask));
       if (thread && ask.project_label) meta.append(this.node("span", ask.project_label, "ask-project"));
-      element.append(head, meta, ...heading.detail);
+      element.append(head, meta);
+      const background = thread ? element : this.node("div", "", "ask-background");
+      background.append(...heading.detail);
       if (ask.values != null) element.append(structuredAskValues(this.document, ask.fields, ask.values));
       for (const [label, text] of [["Answer", ask.values != null ? null : ask.answer], ["Note", ask.note]]) {
         if (!text) continue;

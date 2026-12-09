@@ -88,7 +88,7 @@ the thread list; the dialog fills the screen on narrow layouts. Its dimensions
 are declared once in `web/asks.css`.
 A conversation's own asks sit in a strip between the conversation and its
 composer, with the request area's insets. One line states how many wait; it folds
-the strip. One ask is shown in full and the others as their title and meta line.
+the strip. One ask is shown in full and the others as their title.
 The strip takes at most 40% of the window height (55% of the conversation on a
 phone) and scrolls within that. It is absent when the conversation has no open
 asks: nothing about asks sits above the composer then. The conversation's
@@ -97,6 +97,20 @@ Scheduled prompt actions wrap on desktop and use two columns on narrow screens.
 Their `--schedule-gap` (8px) and `--schedule-action-height` (44px) tokens live in
 `web/styles.css`; the form's action row stays visible as its body scrolls.
 `--schedule-form-inset` (100px) reserves the existing dialog margin, padding and borders.
+
+Conversation controls use one reading measure for the header, transcript,
+asks and composer. Context remains a direct desktop action; scheduled prompts,
+sidecars, window controls and thread management share Thread actions. Phones show
+Back, conversation identity and Thread actions. Composer secondary actions share
+More; its original controls appear in a popover on desktop and the existing thread
+sheet on phones. An ask leads with its question, then preset answers and a visible
+custom-answer field. Context is disclosed on demand. Phone choices use a regular
+grid, with a long first choice spanning the row. The active ask scrolls beneath
+its stationary fold control; other ask titles stay
+visible below it. Structured fields wrap to their intrinsic control widths and
+scroll independently when needed, keeping resolution controls visible. Discuss,
+Snooze, Dismiss and an additional structured-answer note share More on each ask.
+Shortcut help uses the popover layer so nearby scroll regions cannot clip it.
 
 ## Elevation & Depth
 Content precedes controls, popovers, dialogs, and notices. Reuse native dialogs for
@@ -134,7 +148,7 @@ Auxiliary report sections use whitespace rather than card outlines.
 | Role designation | A user-named role beside a conversation's metadata, muted 11px semibold, placed like the Dispatcher designation |
 | Stopped conversations | Quiet status-bar count of the user's Stops; a native dialog lists each with its supervising agent, all checked, before Release |
 | Asks view | Sidebar entry with an open count, red when an ask is blocking (single entry point; duplicate footer `?` icon removed). Rows lead with the title; kind, effort, age, asking thread, state and the link follow as muted meta. Every row has an answer field in view with primary `Answer` beside it; pressing `Enter` or clicking `Answer` resolves the ask with the typed text, while `Shift+Enter` or quiet `Discuss in thread` posts a non-resolving comment or focuses the asking conversation. Preset option/affirm buttons resolve with the typed text as note, followed by `Discuss in thread`, `Snooze` and `Dismiss` as quiet text controls. Red marks only the Blocking group and the sidebar count; overdue and stale use the attention colour, and resolved outcomes stay muted. Groups use plain headings and one-pixel dividers, not cards. The view's name and wording live only in the copy block of `web/asks.js` |
-| Conversation asks | The asks view's rows above the composer, without the thread name: open asks only, with the Blocking flag in red on the row. Unfolded while an ask waits; the user's fold is kept per conversation. One ask shows in full, the first in order unless the user opens another by its title; the rest show title and meta. Folded, the summary line carries the blocking count and the first ask's title. No card, no heading: dividers and the summary line only |
+| Conversation asks | The asks view's rows above the composer, without the thread name: open asks only, with the Blocking flag in red on the row. Unfolded while an ask waits; the user's fold is kept per conversation. One ask shows in full, the first in order unless the user opens another by its title; the rest show their title. Folded, the summary line carries the blocking count and the first ask's title. No card, no heading: dividers and the summary line only |
 | Resolved asks in the side panel | A section of the thread context panel after the scratchpad: the panel's heading, then each resolution as its title, a muted outcome line (resolution, kind, time) and its answer or note. The ten most recent; a muted line says when earlier ones are in the asks view. Absent when the conversation has none |
 | Navigation toggle count | The sidebar entry's count pill on the corner of the navigation toggle, ringed in the paper colour, only while the navigation is closed (a phone, or a collapsed sidebar); red when an ask is blocking. The toggle's name and action do not change |
 | Agent Coord system row | A runtime-generated prompt (message delivery, subscription event, inbox wake, automatic continuation) in a conversation: one muted row in the tool-row grammar with an icon, "Agent Coord message from <sender>" or the prompt's title, its kind and time. Mouse hover or a tap opens a popover with the readable details; the exact prompt is a closed disclosure inside it. A prompt whose messages already have cards is not shown; each card keeps it as a closed Delivered prompt disclosure |
