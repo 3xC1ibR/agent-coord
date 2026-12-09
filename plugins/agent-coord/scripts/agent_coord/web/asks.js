@@ -25,7 +25,7 @@
     // A conversation's own asks: the open ones above its composer, its resolutions in the side panel.
     thread: {
       label: "Asks from this conversation",
-      waiting: count => count + (count === 1 ? " ask" : " asks"),
+      waiting: count => count + (count === 1 ? " ask" : " asks") + " waiting for you",
       snoozed: count => count + (count === 1 ? " snoozed ask" : " snoozed asks"),
       blocking: count => count + " blocking",
       history: "Resolved asks",
@@ -381,10 +381,12 @@
       const stale = this.node("span", "", "ask-flag ask-flag-attention");
       const due = this.node("span", "", "ask-flag");
       const snoozed = this.node("span", "", "ask-flag");
+      // In a conversation the meta line reads in priority order: Blocking leads, separated by dots.
+      if (!thread) meta.append(blocking);
       meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
-      if (effort) meta.append(this.node("span", (thread ? "takes about " : "") + effort, "ask-effort"));
-      meta.append(age, ...(thread ? [this.threadControl(ask)] : []), blocking, stale, due, snoozed);
+      if (effort) meta.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
+      meta.append(age, ...(thread ? [this.threadControl(ask), blocking] : []), stale, due, snoozed);
       // The link is where the user starts, so it sits with the title's meta, not at the far edge.
       const link = this.linkControl(ask);
       if (link) meta.append(link);
@@ -397,17 +399,21 @@
         (thread ? background : element).append(unblocks);
       }
       if (ask.context) background.append(...this.passage(ask.context, "ask-context"));
+      let details = null;
       if (!thread && background.children.length) {
+        // The rationale stays in view, clamped to two lines; More opens the rest in place.
         background.id = "ask-background-" + ask.id;
-        background.hidden = true;
-        const details = this.button("Context", () => {
-          background.hidden = !background.hidden;
-          details.setAttribute("aria-expanded", String(!background.hidden));
+        details = this.button("More", () => {
+          const open = !background.classList.contains("ask-background-open");
+          background.classList.toggle("ask-background-open", open);
+          details.textContent = open ? "Less" : "More";
+          details.setAttribute("aria-label", open ? "Show less context" : "Show more context");
+          details.setAttribute("aria-expanded", String(open));
         }, "ask-context-toggle ask-text-control");
+        details.setAttribute("aria-label", "Show more context");
         details.setAttribute("aria-expanded", "false");
         details.setAttribute("aria-controls", background.id);
-        meta.append(details);
-        element.append(background);
+        element.append(background, details);
       }
 
       const legacy = this.legacy;
@@ -439,6 +445,13 @@
         element.className = "ask-row" + (folded ? " ask-row-folded" : "");
         disclosure.setAttribute("aria-expanded", String(!folded));
         caret.textContent = folded ? "▸" : "▾";
+        caret.dataset.open = String(!folded);
+        if (!folded && details) this.document.defaultView?.requestAnimationFrame?.(() => record.measureContext());
+      };
+      // More appears only when the rationale runs past its two lines.
+      record.measureContext = () => {
+        if (!details || background.classList.contains("ask-background-open") || !background.isConnected) return;
+        details.hidden = background.scrollHeight <= background.clientHeight + 1;
       };
       const text = () => input.value.trim();
       const note = () => text() ? {note: text()} : {};
@@ -600,7 +613,7 @@
 
       record.update = current => {
         const now = this.clock();
-        age.textContent = (thread ? "asked " : "") + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
+        age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed"
@@ -1101,6 +1114,7 @@
       this.first.hidden = !this.first.textContent;
       this.toggle.setAttribute("aria-expanded", String(expanded));
       this.caret.textContent = expanded ? "▾" : "▸";
+      this.caret.dataset.open = String(expanded);
       // The ask in full stays in place while the conversation is open, even when a more urgent one arrives mid-answer.
       const full = this.full = this.unfolded(asks);
       const live = new Set();

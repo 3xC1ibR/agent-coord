@@ -88,7 +88,8 @@ the thread list; the dialog fills the screen on narrow layouts. Its dimensions
 are declared once in `web/asks.css`.
 A conversation's own asks sit in a strip between the conversation and its
 composer, with the request area's insets. One line states how many wait; it folds
-the strip. One ask is shown in full and the others as their title.
+the strip. One ask is shown in full and the others as their title and meta line
+(title alone on a phone, where the strip's height belongs to the open ask).
 The strip takes at most 40% of the window height (55% of the conversation on a
 phone) and scrolls within that. It is absent when the conversation has no open
 asks: nothing about asks sits above the composer then. The conversation's
@@ -99,15 +100,23 @@ Their `--schedule-gap` (8px) and `--schedule-action-height` (44px) tokens live i
 `--schedule-form-inset` (100px) reserves the existing dialog margin, padding and borders.
 
 Conversation controls use one reading measure for the header, transcript,
-asks and composer. Context remains a direct desktop action; scheduled prompts,
-sidecars, window controls and thread management share Thread actions. Phones show
+asks, the live elapsed row and composer; every strip element starts at that
+measure's edge and disclosure chevrons trail at its far edge. Context remains a
+direct desktop action; window controls and thread management share Thread
+actions. Scheduled prompts and attached sidecars also appear as quiet 32px header
+marks before Context while the thread has them. Phones show
 Back, conversation identity and Thread actions. Composer secondary actions share
 More; its original controls appear in a popover on desktop and the existing thread
 sheet on phones. An ask leads with its question, then preset answers and a visible
-custom-answer field. Context is disclosed on demand. Phone choices use a regular
+custom-answer field. The meta line reads Blocking · kind · about N min · asked
+N ago, with Blocking first. Unblocks and the rationale stay in view; the rationale
+is clamped to two lines and a quiet More opens the rest in place, shown only when
+it overflows. Answer is quiet until the field has text, then primary; a review's
+Accept is primary and its other outcomes quiet. On phones structured fields stack
+in one column. The composer's send is quiet until there is a draft. Phone choices use a regular
 grid, with a long first choice spanning the row. The active ask scrolls beneath
 its stationary fold control; other ask titles stay
-visible below it. Structured fields wrap to their intrinsic control widths and
+visible below it. On wider screens structured fields wrap to their intrinsic control widths and
 scroll independently when needed, keeping resolution controls visible. Discuss,
 Snooze, Dismiss and an additional structured-answer note share More on each ask.
 Shortcut help uses the popover layer so nearby scroll regions cannot clip it.
@@ -203,6 +212,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 ## Decision log
 | Date | Decision | Reason |
 | 2026-12-09 | An empty overview states what is empty and offers New session, Send work and closed history; a running turn shows one Working indicator | An empty Project showed a blank canvas, and the transcript, timer and phone status repeated "Working" up to three times. |
+| 2026-12-09 | Conversation chrome reduced to Context and Thread actions, composer secondary tools under More, asks on the reading measure with one primary action per state | A blind design-hill-climb (Round 0 Overall 5.70) found a crowded icon header, a composer with dead "Not configurable" text and an ask strip on three near-miss edges with a competing white Answer. |
 | 2026-12-08 | Top-level Project membership is independent of execution folders; reuse the thread menu and labelled native select | Keep each thread in one Project while agents work across folders and repositories. |
 | --- | --- | --- |
 | 2026-12-08 | Conversation family counts match Overview: open descendants only, with closed history hidden until requested | Historical agents and the supervisor inflated counts; explicit historical navigation retains the path back to the supervisor. |

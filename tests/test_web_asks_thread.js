@@ -73,14 +73,14 @@ test("a conversation lists its own open asks: blocking, overdue, oldest, then sn
   assert.equal(strip.getAttribute("aria-label"), AsksCopy.thread.label);
   assert.deepEqual(rows("open").map(row => row.dataset.id), ["1", "3", "2", "4"]);
   // Unfolded, the blocking row says so itself; the line repeats it only when folded.
-  assert.equal(toggle("open").text, "▾ 3 asks");
+  assert.equal(toggle("open").text, "▾ 3 asks waiting for you");
   assert.equal(toggle("open").getAttribute("aria-expanded"), "true");
   assert.equal(toggle("open").getAttribute("aria-controls"), "thread-asks-open");
   assert.equal(list("open").hidden, false);
   const [first, second, , last] = rows("open");
   // The conversation is the thread, so its rows do not name it; no heading says Blocking, so the row does.
   assert.equal(first.byClass("ask-thread").length, 0);
-  assert.match(first.text, /Decision 50m ago Blocking/);
+  assert.match(first.text, /Blocking Decision asked 50m ago/);
   assert.doesNotMatch(second.text, /Blocking/);
   assert.match(second.text, /Overdue · due/);
   assert.match(last.text, /Snoozed until/);
@@ -88,7 +88,7 @@ test("a conversation lists its own open asks: blocking, overdue, oldest, then sn
 
   await ui.showThread("thread-2");
   assert.deepEqual(rows("open").map(row => row.dataset.id), ["5"]);
-  assert.equal(toggle("open").text, "▾ 1 ask");
+  assert.equal(toggle("open").text, "▾ 1 ask waiting for you");
   await ui.showThread("thread-9");
   assert.equal(strip.hidden, true, "a conversation without asks has no strip");
   await ui.showThread(null);
@@ -288,7 +288,7 @@ test("folding is remembered for each conversation and a typed note survives a re
   await settle();
   assert.equal(list("open").hidden, true);
   // Folded, the line says what blocks and names the first ask.
-  assert.equal(toggle("open").text, "▸ 2 asks 1 blocking Which plan leads?");
+  assert.equal(toggle("open").text, "▸ 2 asks waiting for you 1 blocking Which plan leads?");
   assert.equal(toggle("open").getAttribute("aria-expanded"), "false");
   await ui.refresh();
   assert.equal(list("open").hidden, true, "a refresh does not unfold it");
@@ -366,7 +366,7 @@ test("snoozing in the conversation keeps the ask there, and a conversation with 
   rows("open")[0].byTag("button").find(button => button.textContent === "Show now").onclick();
   await settle();
   assert.deepEqual(posts()[1].body, {until: null});
-  assert.equal(toggle("open").text, "▾ 1 ask");
+  assert.equal(toggle("open").text, "▾ 1 ask waiting for you");
 
   state.open = [{...snoozed, session_id: "thread-3"}];
   await ui.refresh();
@@ -479,19 +479,21 @@ test("initial hydration counts saved snooze deadlines before the Queue opens", a
 });
 
 
-test("an ask keeps its consequence visible and preserves the draft while context opens and folds", async () => {
+test("an ask keeps its consequence and rationale in view, and More opens the rest in place without losing the draft", async () => {
   const {ui, rows, control} = setup([{...decision, context: "The existing dismissal resets after a reload.", unblocks: "The checklist storage change."}]);
   await ui.refresh(); await ui.showThread("thread-1");
   const row = rows("open")[0], background = row.byClass("ask-background")[0];
-  const input = row.byClass("ask-note")[0], details = control(row, "Context");
+  const input = row.byClass("ask-note")[0], details = control(row, "More");
   input.value = "Until all steps are complete";
-  assert.equal(background.hidden, true);
+  assert.equal(background.hidden, false);
+  assert.equal(background.classList.contains("ask-background-open"), false);
   assert.match(row.text, /The checklist storage change/);
-  assert.doesNotMatch(row.text, /existing dismissal resets/);
-  await details.onclick();
-  assert.equal(details.getAttribute("aria-expanded"), "true");
   assert.match(row.text, /existing dismissal resets/);
   await details.onclick();
-  assert.equal(background.hidden, true);
+  assert.equal(details.getAttribute("aria-expanded"), "true");
+  assert.equal(details.textContent, "Less");
+  assert.equal(background.classList.contains("ask-background-open"), true);
+  await details.onclick();
+  assert.equal(background.classList.contains("ask-background-open"), false);
   assert.equal(input.value, "Until all steps are complete");
 });

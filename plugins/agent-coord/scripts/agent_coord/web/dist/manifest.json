@@ -4,7 +4,7 @@
     "activity.css": "dc409cb877eca11e753b621fbec5f949ee4d91311b43a98377537648be9d668c",
     "agent-messages.css": "d9936181c0850915dc026f5b7761b701912d10c08ac401fb60e1bb13fe7ad03c",
     "agent-tree.css": "727092458fdfe01d1995eaabfb74cf267df29de69042eb11ace277068c48419d",
-    "asks.css": "2915eed59d9978c5b6e50b75a5d7b5e349b3640963a0c1fd11962c64109abee4",
+    "asks.css": "ad8e928f01997bfb17d65ab3a52acc9a0eacc69c3d3211bb5b977e0478713ea3",
     "atlas.css": "c7497dc5f121640b4e13a6a7282a68320507304b56863cbdf4fa3335f76c3d2f",
     "context-lifecycle.css": "c6b92bb26fd4f7758b14bf31865923f162f4a4e10e9c59c0ead3290ad02ff8cc",
     "conversation-search.css": "d05473335955546704f268c7cc47534dbe7d61afa694502acc23b1613a51293f",
@@ -22,7 +22,7 @@
     "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
-    "styles.css": "485d398b12d72ed1df549a10f3a76abaa084d2880e7e6a720cd574a1cb8b7caa",
+    "styles.css": "6e7c492bdc70600b0560efed4227cbddc7386d1f954e12d7c74e34077b225605",
     "theme.css": "3b6a12a9961a64e17ce62fbf1ee8d363e9a71f3e4eea05eb023ab909f91bb26d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
     "thread-mentions.css": "cbd7a5919a2b604cec9e634420431f42cc778fb9ae7f4b811969731d05da4c6b",
@@ -70,7 +70,7 @@
     "agent-messages.js": "e2d0e200034846ee00fa52c4f419d7a1d06c8424eeeabb956d1ccda2795056cd",
     "agent-tree.js": "b129070bdbf46473b36339d284dc3a54238924b12b06cc84181db1eaa427b67c",
     "app.js": "7aae8e39dee918dc96007973024f6ad7d256b8cfa750356ccf4da6046135fb24",
-    "asks.js": "6d7a4af100b35710197feff3cf89a43f26aea8f98379a4e975c7348b5a52117f",
+    "asks.js": "78f22a828963ef57b9ae4be198bb2937b0fe79d156820c4e67f8f84f70d4f660",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "3ca005902e37951c22c0dfe65378c199b47cb1a20b3d88eb3ab7c693516f7185",
     "context-lifecycle.js": "59e5f9be43eda301ce321d15b46b91332cb151fc8d138adae8be4f074de9dbed",
@@ -174,12 +174,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 343791,
-      "sha256": "efd50843d4dc8579c43ccf00e6411d0dbf524e5dc6e167f5ef45a083491ed0a5"
+      "bytes": 347375,
+      "sha256": "77af47188a8bfb8a9a95654a203eabe1c8e82ded435041f1395a44db639a1e34"
     },
     "dist/app.js": {
-      "bytes": 1146467,
-      "sha256": "482f5024e31d284e5a50dca47ad121cdb218c3cd9c9f1f88dfb4ceabde3370b3"
+      "bytes": 1147233,
+      "sha256": "60bdb09f17e03abc71e16f92e6e14989b65e2640a9d02dfdf94f0562cc40c63d"
     }
   },
   "version": 1

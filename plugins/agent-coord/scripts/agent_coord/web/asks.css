@@ -106,22 +106,31 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
 .thread-asks .ask-row { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; }
 .thread-asks .ask-row-folded { flex: none; overflow: visible; }
 .thread-asks .ask-head { justify-content: flex-start; gap: var(--space-2); }
-.thread-asks .ask-head > .thread-asks-caret { order: -1; align-self: center; }
+.thread-asks .ask-head > .thread-asks-caret { order: 1; align-self: center; width: var(--hit-target); }
 .thread-asks .ask-title { flex: 1; }
 .thread-asks .ask-row .ask-title-toggle { display: block; width: 100%; }
-.thread-asks .ask-row-folded .ask-meta { display: none; }
-.thread-asks .ask-meta { padding-left: calc(var(--space-2) + var(--space-2)); font-size: var(--text-sm); }
+.thread-asks .ask-row-folded .ask-meta { margin-top: 0; font-size: var(--text-sm); }
+.thread-asks .ask-meta { gap: var(--space-1) var(--space-2); padding-left: 0; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+/* One quiet line, in priority order, with dots between the visible facts. */
+.thread-asks .ask-meta > :not([hidden]):not(:empty) ~ :not([hidden]):not(:empty)::before { content: "·"; margin-inline-end: var(--space-2); color: var(--muted); font-weight: normal; }
+.thread-asks .ask-meta .ask-flag-urgent { font-weight: 600; }
+.thread-asks-toggle .ask-flag-urgent:not([hidden])::before { content: "· "; color: var(--muted); }
 .thread-asks .ask-kind { color: var(--muted); }
-.thread-asks .ask-flag-urgent { order: -1; }
-.thread-asks .ask-row .ask-context-toggle { min-height: var(--control-xs); margin-left: auto; padding: 0; font-size: var(--text-sm); color: var(--muted); }
-.thread-asks .ask-context-toggle::after { content: " +"; }
-.thread-asks .ask-context-toggle[aria-expanded="true"]::after { content: " −"; }
-.thread-asks .ask-background { margin: 0 0 var(--space-3) var(--space-4); }
+.thread-asks .ask-row .ask-context-toggle { min-height: var(--control-xs); margin: calc(var(--space-1) * -1) 0 var(--space-2); padding: 0; border: 0; background: transparent; font-size: var(--text-sm); color: var(--muted); }
+.thread-asks .ask-row .ask-context-toggle:hover { color: var(--ink); }
+/* The rationale reads inline, clamped to two lines until More opens it in place. */
+.thread-asks .ask-background { margin: var(--space-1) 0 var(--space-2); color: var(--muted); font-size: var(--text-md); line-height: var(--leading-normal); }
+.thread-asks .ask-background:not(.ask-background-open) { max-height: 2lh; overflow: hidden; }
+.thread-asks .ask-background:not(.ask-background-open) > * { margin-block: 0; }
 .thread-asks .ask-unblocks, .thread-asks .ask-context, .thread-asks .ask-detail { font-size: var(--text-md); }
-.thread-asks .ask-resolve { margin-top: var(--space-2); padding-left: var(--space-4); }
+.thread-asks .ask-resolve { margin-top: var(--space-2); padding-left: 0; }
 .thread-asks .ask-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-2); }
 .thread-asks .ask-row .ask-option { min-width: 0; min-height: var(--hit-target); padding: var(--space-2) var(--space-3); background: transparent; text-align: left; font-size: var(--text-md); line-height: var(--leading-normal); }
-.thread-asks .ask-row .ask-send { min-height: var(--hit-target); background: var(--ink); border-color: var(--ink); color: var(--paper); font-size: var(--text-md); }
+/* Answer stays quiet until there is something to send; a typed answer makes it the primary action. */
+.thread-asks .ask-row .ask-send { min-height: var(--hit-target); background: transparent; border-color: var(--line); color: var(--muted); font-size: var(--text-md); }
+.thread-asks .ask-reply:has(.ask-note:not(:placeholder-shown)) .ask-send { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.thread-asks .ask-row .ask-affirm { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.thread-asks .ask-row .ask-entry > .quiet { background: transparent; border-color: var(--line); color: var(--ink); }
 .thread-asks .ask-reply .ask-note { min-height: var(--hit-target); font-size: var(--text-md); }
 .thread-asks .ask-row .ask-later { margin-left: 0; gap: var(--space-4); }
 .thread-asks .ask-row .ask-later button, .thread-asks .ask-row .ask-snooze { min-height: var(--control-sm); font-size: var(--text-sm); }
@@ -135,14 +144,14 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
 .thread-asks .ask-resolve-structured .ask-entry { flex-shrink: 0; padding-top: var(--space-2); border-top: var(--rule-width) solid var(--line); }
 .thread-asks .ask-resolve-structured .ask-reply .ask-send { display: none; }
 .thread-asks .ask-fields { gap: var(--space-3); }
-.thread-asks .ask-unblocks { margin-left: var(--space-4); }
+.thread-asks .ask-unblocks { margin-left: 0; }
 body.mobile-chat .conversation .thread-asks { width: calc(100% - var(--space-4) * 2); margin-inline: auto; }
 body.mobile-chat .thread-asks .ask-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 body.mobile-chat .thread-asks .ask-choices > :first-child:nth-last-child(odd) { grid-column: 1 / -1; }
 body.mobile-chat .thread-asks .ask-row .ask-title-toggle { font-size: var(--text-base); }
 body.mobile-chat .thread-asks .ask-resolve { padding-left: 0; }
 body.mobile-chat .thread-asks .ask-meta { padding-left: 0; gap: var(--space-1) var(--space-2); }
-body.mobile-chat .thread-asks .ask-row .ask-context-toggle { margin-left: auto; min-height: var(--hit-target); }
+body.mobile-chat .thread-asks .ask-row .ask-context-toggle { margin: calc(var(--space-3) * -1) 0 0; min-height: var(--hit-target); }
 body.mobile-chat .thread-asks .ask-background { margin-left: 0; }
 body.mobile-chat .thread-asks .ask-unblocks { margin-left: 0; }
 body.mobile-chat .thread-asks .ask-row .ask-later button, body.mobile-chat .thread-asks .ask-row .ask-snooze { min-height: var(--hit-target); }
@@ -165,8 +174,8 @@ body.mobile-chat .thread-asks .ask-row .ask-later button, body.mobile-chat .thre
 .thread-asks .ask-field:has(.ask-field-choices) { flex-basis: calc(var(--hit-target) * min(var(--ask-choice-count), 5) + var(--space-1) * (min(var(--ask-choice-count), 5) - 1)); }
 .thread-asks .ask-field:not(:has(.ask-field-choices)) { flex-basis: 100%; }
 .thread-asks .ask-field-control textarea { min-height: var(--hit-target); }
-.thread-asks .ask-row:has(.ask-background:not([hidden])) { overflow-y: auto; }
-.thread-asks .ask-row:has(.ask-background:not([hidden])) .ask-resolve-structured, .thread-asks .ask-row:has(.ask-background:not([hidden])) .ask-fields { flex-shrink: 0; overflow: visible; }
+.thread-asks .ask-row:has(.ask-background-open) { overflow-y: auto; }
+.thread-asks .ask-row:has(.ask-background-open) .ask-resolve-structured, .thread-asks .ask-row:has(.ask-background-open) .ask-fields { flex-shrink: 0; overflow: visible; }
 
 /* Conversation's resolved asks in its side panel. */
 #context-info .thread-scratchpad[hidden] + .thread-asks-history { border-top: var(--context-divider-width) solid var(--line); }
@@ -195,3 +204,21 @@ body.mobile-chat .thread-asks .ask-row .ask-later button, body.mobile-chat .thre
 .ask-field-control:has(input[type="range"]) input[type="number"] { flex: 0 0 var(--ask-number-width); width: var(--ask-number-width); }
 
 @media (max-width: 640px) { .ask-field-choices:has(button:nth-child(6)) { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; } }
+
+/* Phones stack review fields in one column: label above its control, full-width groups. */
+body.mobile-chat .thread-asks .ask-field, body.mobile-chat .thread-asks .ask-field:has(.ask-field-choices) { flex-basis: 100%; }
+body.mobile-chat .thread-asks .ask-fields { gap: var(--space-4); }
+body.mobile-chat .thread-asks .ask-field > label { margin-bottom: var(--space-2); }
+body.mobile-chat .thread-asks .ask-field-choices { gap: var(--space-2); }
+/* Disclosure marks are stroke chevrons, turned down when open. */
+.thread-asks-caret[data-open] { display: inline-flex; align-items: center; justify-content: center; font-size: 0; }
+.thread-asks-toggle > .thread-asks-caret[data-open] { order: 1; width: var(--hit-target); margin-left: auto; }
+.thread-asks-caret[data-open]::before {
+  content: ""; width: calc(var(--icon-xs) / 2); height: calc(var(--icon-xs) / 2);
+  border-right: calc(var(--rule-width) * 1.5) solid currentColor; border-bottom: calc(var(--rule-width) * 1.5) solid currentColor;
+  transform: translateY(calc(var(--space-0-5) * -1)) rotate(45deg);
+}
+.thread-asks-caret[data-open="true"]::before { transform: translateY(var(--space-0-5)) rotate(-135deg); }
+@media (prefers-reduced-motion: no-preference) { .thread-asks-caret[data-open]::before { transition: transform var(--transition-fast); } }
+/* On a phone the strip's height belongs to the open ask; a folded ask is its title alone. */
+body.mobile-chat .thread-asks .ask-row-folded .ask-meta { display: none; }

@@ -35,8 +35,8 @@ test("running composer offers steering alongside Stop, then returns to Send", ()
   assert.equal(c.$("queue").hidden, false);
   assert.equal(c.$("queue").disabled, false);
   assert.equal(c.$("message").placeholder, "Add a follow-up…");
-  assert.match(c.$("message").title, /Tab to queue/);
-  assert.match(c.$("message").title, /steer/i);
+  assert.match(c.$("composer-tooltip").textContent, /Tab to queue/);
+  assert.match(c.$("composer-tooltip").textContent, /steer/i);
   assert.match(c.$("composer-hint").textContent, /Tab to queue/);
   c.state.detail.running = false;
   c.renderStatus();

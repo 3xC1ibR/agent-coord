@@ -1107,3 +1107,15 @@ body.mobile-chat .conversation-content > .error button { flex-shrink: 0; min-wid
 @media (max-width: 720px) {
   #workspace-project-choice { height: var(--hit-target); }
 }
+/* Send is the composer's primary action only when there is a draft to send. */
+.conversation #composer:has(#message:placeholder-shown):not(:has(.image-attachment)) #send { background: var(--surface); border-color: var(--line); color: var(--muted); }
+/* The live elapsed row starts at the reading column's edge, like the asks and composer below it. */
+.conversation #turn-elapsed { width: calc(100% - var(--chat-reading-inset) * 2); max-width: var(--chat-reading-width); margin-inline: auto; padding-inline: 0; }
+/* Scheduled prompts and attached watchers stay visible in the desktop header whenever the thread has them. */
+body:not(.mobile-chat) .conversation-head .session-actions :is(#thread-schedules, #thread-sidecars-toggle):not([hidden]) {
+  display: inline-flex; align-items: center; justify-content: center; width: var(--control-sm); min-width: var(--control-sm); height: var(--control-sm); padding: 0;
+  border-color: transparent; background: transparent; color: var(--muted);
+}
+body:not(.mobile-chat) .conversation-head .session-actions :is(#thread-schedules, #thread-sidecars-toggle):not([hidden]):hover { color: var(--ink); background: var(--tint); }
+body:not(.mobile-chat) .conversation-head .session-actions :is(#thread-schedules, #thread-sidecars-toggle) svg { width: var(--icon-sm); height: var(--icon-sm); }
+body:not(.mobile-chat) .conversation-head .session-actions :is(#thread-schedules, #thread-sidecars-toggle) .mobile-action-label { display: none; }
