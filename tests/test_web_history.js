@@ -3,6 +3,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const TURN_WORK_SOURCE = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/turn-work.js"), "utf8");
 const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
 
 function setup(thread) {
@@ -19,6 +20,7 @@ function setup(thread) {
   const disclosureEntry = {};
   context.conversationEntry = () => disclosureEntry;
   vm.createContext(context);
+  vm.runInContext(TURN_WORK_SOURCE, context);
   vm.runInContext(source.slice(source.indexOf("function itemText("), source.indexOf("function requestButton(")), context);
   return context;
 }

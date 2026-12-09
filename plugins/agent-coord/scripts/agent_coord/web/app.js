@@ -2155,18 +2155,7 @@ function threadMoveUnavailable(thread) {
   if (thread.turn_active || ["running", "needs input"].includes(thread.status)) return "Wait for this turn to finish before moving the thread.";
   return "";
 }
-function itemText(item) {
-  if (item.type === "userMessage") return (item.content || []).map(c => c.text ||
-    (c.type === "localImage" || (c.type === "image" && !ChatImageAttachments.isImageURL(c.url)
-      && !ChatImageAttachments.isImageReference(c.url)) ? "[Image]" : "")).filter(Boolean).join("\n");
-  if (item.type === "agentMessage") return item.text || "";
-  if (item.type === "reasoning") return (item.summary || item.content || []).map(x => typeof x === "string" ? x : x.text || "").join("\n");
-  if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
-  if (item.type === "fileChange") return (item.changes || []).map(c => c.path + "\n" + (c.diff || "")).join("\n\n");
-  if (item.type === "plan") return item.text || "";
-  if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
-  return JSON.stringify(item, null, 2);
-}
+function itemText(item) { return TurnWork.itemText(item); }
 function messageTimestamp(item, turn) {
   const date = value => {
     if (value == null || value === "" || typeof value === "boolean") return null;
@@ -2879,21 +2868,8 @@ function renderTimeline() {
     const turn = entry.turn;
     for (const item of entry.item ? [entry.item] : entry.end ? [] : turn.items || []) {
       if (item.type === "deferredTurnWork" && ["completed", "failed", "interrupted"].includes(turn.status)) {
-        const group = node("details", null, "turn-work");
-        group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
+        const group = TurnWork.workGroup(node, turn, turn.id || turns.indexOf(turn), TurnWork.counts(turn, item));
         group.open = open.has(group.dataset.id);
-        group.dataset.status = turn.status;
-        const count = Number.isInteger(item.toolCallCount) ? item.toolCallCount : 0;
-        const unknown = Number.isInteger(item.unknownToolCount) ? item.unknownToolCount : 0;
-        const summary = node("summary");
-        const icon = node("span", null, "tool-icon"); icon.setAttribute("aria-hidden", "true");
-        const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
-        const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown +
-          " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
-        const completion = node("span", turn.status === "completed" ? (unknown ? "?" : "✓") : turn.status === "failed" ? "!" : "■", "work-state");
-        completion.setAttribute("aria-label", outcome); completion.title = outcome;
-        summary.append(icon, node("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
-        group.append(summary);
         const threadId = state.selected;
         const loadError = conversation.deferredWorkErrors?.get(turn.id);
         const statusNotice = node("p", loadError || "Loading tool calls…", "empty");
@@ -3009,21 +2985,7 @@ function renderTimeline() {
         detail.dataset.id = item.id; detail.dataset.status = item.status || ""; detail.open = open.has(item.id);
         if (detail !== cached?.node) {
           const text = itemText(item);
-          const labels = {fileChange: "File changes", reasoning: "Thinking", mcpToolCall: "Tool", plan: "Plan", webSearch: "Web search", contextCompaction: "Conversation compaction"};
-          const terminal = item.type === "commandExecution" || item.type === "mcpToolCall" && ["Bash", "exec_command", "shell_command"].includes(item.tool);
-          const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");
-          const shell = command.match(/^((?:\/[^\s]+\/)?(?:bash|zsh|sh|fish|pwsh))(?:\s|$)/)?.[1];
-          const label = terminal ? "Terminal" + (shell ? " (cmd: " + shell + ")" : "") : item.tool || labels[item.type] || item.type;
-          const preview = (command || (item.type === "fileChange" ? (item.changes || []).map(c => c.path).join(", ") :
-            item.type === "mcpToolCall" ? JSON.stringify(item.arguments || {}) : text)).replace(/\s+/g, " ");
-          const summary = node("summary", null, "tool-summary");
-          const icon = node("span", null, "tool-icon" + (terminal ? " terminal" : ""));
-          icon.setAttribute("aria-hidden", "true");
-          summary.append(icon, node("span", label, "tool-label"), node("span", preview, "tool-preview"));
-          const statusLabel = item.status === "unknown" ? "Outcome unknown" : item.status;
-          if (item.status === "unknown") summary.append(node("span", statusLabel, "tool-label"));
-          summary.setAttribute("aria-label", [label, statusLabel, preview].filter(Boolean).join(" · "));
-          summary.title = [label, statusLabel, item.statusReason, preview].filter(Boolean).join(" · ");
+          const summary = TurnWork.toolSummary(node, item, text);
           detail.append(summary);
           if (item.statusReason) detail.append(node("p", item.statusReason));
           detail.append(node("pre", text));
@@ -3031,24 +2993,11 @@ function renderTimeline() {
           if (stored) detail.append(stored);
           if (item.abridged) detail.append(completeOutputControl(turn));
         }
-        if (item.type !== "contextCompaction" && ["completed", "failed", "interrupted"].includes(turn.status)) {
+        if (TurnWork.groupable(item, turn)) {
           let group = workGroups.get(turn);
           if (!group) {
-            group = node("details", null, "turn-work");
-            group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
+            group = TurnWork.workGroup(node, turn, turn.id || turns.indexOf(turn), TurnWork.counts(turn));
             group.open = open.has(group.dataset.id);
-            group.dataset.status = turn.status;
-            const count = (turn.items || []).filter(i => !["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"].includes(i.type)).length;
-            const summary = node("summary");
-            const icon = node("span", null, "tool-icon"); icon.setAttribute("aria-hidden", "true");
-            const unknown = (turn.items || []).filter(i => i.status === "unknown").length;
-            const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
-            const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown +
-              " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
-            const completion = node("span", turn.status === "completed" ? (unknown ? "?" : "✓") : turn.status === "failed" ? "!" : "■", "work-state");
-            completion.setAttribute("aria-label", outcome); completion.title = outcome;
-            summary.append(icon, node("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
-            group.append(summary);
             workGroups.set(turn, group);
             // Anchor at the first work item; prose and coordination cards retain their order.
             fragment.append(group);

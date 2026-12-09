@@ -4798,12 +4798,18 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     constructor({ document: document2, getThread, canAttach, onChange, onError, readFile }) {
       Object.assign(this, { document: document2, getThread, canAttach, onChange, onError });
       this.drafts = /* @__PURE__ */ new Map();
+      this.surfaces = /* @__PURE__ */ new Set();
+      this.renderedAreas = /* @__PURE__ */ new WeakMap();
       this.readFile = readFile || ((file) => new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = reader.onabort = () => reject(new Error("Could not read " + file.name + ". Try attaching it again."));
         reader.readAsDataURL(file);
       }));
+    }
+    changed() {
+      this.onChange?.();
+      for (const surface of this.surfaces) surface.onChange?.();
     }
     items(id = this.getThread()) {
       return this.drafts.get(id) || [];
@@ -4820,7 +4826,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       const remaining = this.items(id).filter((other) => other !== item);
       if (remaining.length) this.drafts.set(id, remaining);
       else this.drafts.delete(id);
-      this.onChange();
+      this.changed();
     }
     move(from, to) {
       if (this.drafts.has(from)) this.drafts.set(to, this.drafts.get(from));
@@ -4830,11 +4836,17 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       const remaining = this.items(id).filter((item) => !items.includes(item));
       if (remaining.length) this.drafts.set(id, remaining);
       else this.drafts.delete(id);
-      this.onChange();
+      this.changed();
     }
-    async add(files) {
-      const id = this.getThread();
-      if (!id || !this.canAttach()) return;
+    // A failed send returns its images ahead of any attached meanwhile.
+    restore(id, items) {
+      const restored = [...items, ...this.items(id).filter((item) => !items.includes(item))].slice(0, MAX_IMAGES);
+      if (restored.length) this.drafts.set(id, restored);
+      else this.drafts.delete(id);
+      this.changed();
+    }
+    async add(files, id = this.getThread(), canAttach = () => this.canAttach()) {
+      if (!id || !canAttach()) return;
       const reads = [], errors = [];
       for (const file of Array.from(files)) {
         const mime = file.type || EXTENSIONS[file.name.split(".").pop().toLowerCase()];
@@ -4862,20 +4874,23 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         }).catch((error) => {
           this.remove(id, item);
           this.onError(error);
-        }).finally(() => this.onChange()));
+        }).finally(() => this.changed()));
       }
-      this.onChange();
+      this.changed();
       if (errors.length) this.onError(new Error([...new Set(errors)].join("\n")));
       await Promise.all(reads);
     }
     render() {
-      const area = this.document.getElementById("image-attachments"), items = this.items();
-      const id = this.getThread(), enabled = this.canAttach();
+      const enabled = this.canAttach();
       this.document.getElementById("attach-image").disabled = !enabled;
       if (!enabled) this.highlight(false);
-      const previous = this.rendered;
-      if (previous?.id === id && previous.enabled === enabled && previous.items.length === items.length && previous.items.every(([item, url], index) => item === items[index] && url === item.url)) return;
-      this.rendered = { id, enabled, items: items.map((item) => [item, item.url]) };
+      this.renderArea(this.document.getElementById("image-attachments"), this.getThread(), enabled);
+    }
+    // Preview cards with per-image removal, rebuilt only when the draft changes.
+    renderArea(area, id, enabled) {
+      const items = this.items(id), previous = this.renderedAreas.get(area);
+      if (previous?.id === id && previous.enabled === enabled && previous.items.length === items.length && previous.items.every(([item, url], index) => item === items[index] && url === item.url)) return false;
+      this.renderedAreas.set(area, { id, enabled, items: items.map((item) => [item, item.url]) });
       area.hidden = !items.length;
       area.replaceChildren();
       for (const item of items) {
@@ -4903,46 +4918,97 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         card.append(caption, remove);
         area.append(card);
       }
+      return true;
     }
     highlight(active) {
       this.document.getElementById("conversation").classList.toggle("image-drag-over", active);
       this.document.getElementById("image-drop-hint").hidden = !active;
     }
     bind() {
-      const doc = this.document, zone = doc.getElementById("conversation");
-      const picker = doc.getElementById("image-picker"), button = doc.getElementById("attach-image");
+      const doc = this.document;
+      return this.bindSurface({
+        zone: doc.getElementById("conversation"),
+        picker: doc.getElementById("image-picker"),
+        button: doc.getElementById("attach-image"),
+        input: doc.getElementById("message"),
+        getThread: () => this.getThread(),
+        canAttach: () => this.canAttach(),
+        highlight: (active) => this.highlight(active)
+      });
+    }
+    // Connects one composer's attach button, file picker, clipboard and drop
+    // zone; returns a function that disconnects its drop zone.
+    bindSurface(surface) {
+      const { picker, button, input } = surface;
       let pickerThread = null;
-      button.onclick = () => {
-        if (!this.canAttach()) return;
-        pickerThread = this.getThread();
+      if (button && picker) button.onclick = () => {
+        if (!surface.canAttach()) return;
+        pickerThread = surface.getThread();
         picker.value = "";
         picker.click();
       };
-      picker.onchange = () => {
+      if (picker) picker.onchange = () => {
         const files = Array.from(picker.files || []);
         picker.value = "";
-        if (pickerThread === this.getThread() && this.canAttach()) this.add(files);
+        if (pickerThread === surface.getThread() && surface.canAttach()) this.add(files, pickerThread, surface.canAttach);
         pickerThread = null;
       };
+      input?.addEventListener?.("paste", (event) => {
+        const files = ChatImageAttachments2.clipboardFiles(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        if (surface.canAttach()) this.add(files, surface.getThread(), surface.canAttach);
+      });
+      this.surfaces.add(surface);
+      this.bindDocument();
+      return () => {
+        surface.highlight?.(false);
+        this.surfaces.delete(surface);
+      };
+    }
+    // Drag events are handled once at the document so a file dropped anywhere
+    // never replaces the app with a browser file view.
+    bindDocument() {
+      if (this.documentBound) return;
+      this.documentBound = true;
+      const doc = this.document;
       const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files") || Array.from(event.dataTransfer?.items || []).some((item) => item.kind === "file");
-      const accepts = (event) => !zone.hidden && zone.contains(event.target) && this.canAttach();
+      const accepting = (target) => {
+        if (!target) return null;
+        for (const surface of this.surfaces) {
+          if (!surface.zone.hidden && surface.zone.contains(target)) return surface.canAttach() ? surface : null;
+        }
+        return null;
+      };
+      const highlight = (active) => {
+        for (const surface of this.surfaces) surface.highlight?.(surface === active);
+      };
       for (const type of ["dragenter", "dragover"]) doc.addEventListener(type, (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
-        const accepted = accepts(event);
-        event.dataTransfer.dropEffect = accepted ? "copy" : "none";
-        this.highlight(accepted);
+        const surface = accepting(event.target);
+        event.dataTransfer.dropEffect = surface ? "copy" : "none";
+        highlight(surface);
       });
       doc.addEventListener("dragleave", (event) => {
-        if (!event.relatedTarget || !zone.contains(event.relatedTarget)) this.highlight(false);
+        if (!accepting(event.relatedTarget)) highlight(null);
       });
-      doc.addEventListener("dragend", () => this.highlight(false));
+      doc.addEventListener("dragend", () => highlight(null));
       doc.addEventListener("drop", (event) => {
-        this.highlight(false);
+        highlight(null);
         if (!hasFiles(event) && !event.dataTransfer?.files?.length) return;
         event.preventDefault();
-        if (accepts(event)) this.add(event.dataTransfer.files);
+        const surface = accepting(event.target);
+        if (surface) this.add(event.dataTransfer.files, surface.getThread(), surface.canAttach);
       });
+    }
+    // Pasted files attach and pasted text stays text: spreadsheets and rich
+    // editors also place a rendered image beside copied text.
+    static clipboardFiles(data) {
+      if (!data || data.getData?.("text/plain")) return [];
+      const files = Array.from(data.files || []);
+      if (files.length) return files;
+      return Array.from(data.items || []).filter((item) => item.kind === "file").map((item) => item.getAsFile?.()).filter(Boolean);
     }
     static appendPreviews(document2, parent, images) {
       const valid = images.filter((image) => isImageURL(image.url) || isImageReference(image.url));
@@ -4964,6 +5030,84 @@ else globalThis.PhoneNotifications = PhoneNotifications;
   ChatImageAttachments2.isImageReference = isImageReference;
   globalThis.ChatImageAttachments = ChatImageAttachments2;
   if (typeof module !== "undefined") module.exports = ChatImageAttachments2;
+})();
+(() => {
+  const FINISHED = /* @__PURE__ */ new Set(["completed", "failed", "interrupted"]);
+  const MESSAGES = /* @__PURE__ */ new Set(["userMessage", "agentMessage"]);
+  const NOT_TOOLS = /* @__PURE__ */ new Set(["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"]);
+  const LABELS = {
+    fileChange: "File changes",
+    reasoning: "Thinking",
+    mcpToolCall: "Tool",
+    plan: "Plan",
+    webSearch: "Web search",
+    contextCompaction: "Conversation compaction"
+  };
+  const SHELLS = ["Bash", "exec_command", "shell_command"];
+  const finished = (turn) => FINISHED.has(turn?.status);
+  const isMessage = (item) => MESSAGES.has(item?.type);
+  function itemText2(item) {
+    const images = globalThis.ChatImageAttachments;
+    if (item.type === "userMessage") return (item.content || []).map((c) => c.text || (c.type === "localImage" || c.type === "image" && !images?.isImageURL(c.url) && !images?.isImageReference(c.url) ? "[Image]" : "")).filter(Boolean).join("\n");
+    if (item.type === "agentMessage") return item.text || "";
+    if (item.type === "reasoning") return (item.summary || item.content || []).map((x) => typeof x === "string" ? x : x.text || "").join("\n");
+    if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
+    if (item.type === "fileChange") return (item.changes || []).map((c) => c.path + "\n" + (c.diff || "")).join("\n\n");
+    if (item.type === "plan") return item.text || "";
+    if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
+    return JSON.stringify(item, null, 2);
+  }
+  const groupable = (item, turn) => finished(turn) && !isMessage(item) && item.type !== "contextCompaction";
+  function counts(turn, deferred = null) {
+    if (deferred) return {
+      count: Number.isInteger(deferred.toolCallCount) ? deferred.toolCallCount : 0,
+      unknown: Number.isInteger(deferred.unknownToolCount) ? deferred.unknownToolCount : 0
+    };
+    const items = turn?.items || [];
+    return { count: items.filter((i) => !NOT_TOOLS.has(i.type)).length, unknown: items.filter((i) => i.status === "unknown").length };
+  }
+  function presentation(item, text = itemText2(item)) {
+    const terminal = item.type === "commandExecution" || item.type === "mcpToolCall" && SHELLS.includes(item.tool);
+    const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");
+    const shell = command.match(/^((?:\/[^\s]+\/)?(?:bash|zsh|sh|fish|pwsh))(?:\s|$)/)?.[1];
+    const label = terminal ? "Terminal" + (shell ? " (cmd: " + shell + ")" : "") : item.tool || LABELS[item.type] || item.type;
+    const preview = (command || (item.type === "fileChange" ? (item.changes || []).map((c) => c.path).join(", ") : item.type === "mcpToolCall" ? JSON.stringify(item.arguments || {}) : text)).replace(/\s+/g, " ");
+    return { label, preview, terminal };
+  }
+  function toolSummary(make, item, text = itemText2(item)) {
+    const { label, preview, terminal } = presentation(item, text);
+    const summary = make("summary", null, "tool-summary");
+    const icon = make("span", null, "tool-icon" + (terminal ? " terminal" : ""));
+    icon.setAttribute("aria-hidden", "true");
+    summary.append(icon, make("span", label, "tool-label"), make("span", preview, "tool-preview"));
+    const statusLabel = item.status === "unknown" ? "Outcome unknown" : item.status;
+    if (item.status === "unknown") summary.append(make("span", statusLabel, "tool-label"));
+    summary.setAttribute("aria-label", [label, statusLabel, preview].filter(Boolean).join(" · "));
+    summary.title = [label, statusLabel, item.statusReason, preview].filter(Boolean).join(" · ");
+    return summary;
+  }
+  function workSummary(make, turn, { count, unknown }) {
+    const summary = make("summary");
+    const icon = make("span", null, "tool-icon");
+    icon.setAttribute("aria-hidden", "true");
+    const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
+    const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown + " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
+    const completion = make("span", turn.status === "completed" ? unknown ? "?" : "✓" : turn.status === "failed" ? "!" : "■", "work-state");
+    completion.setAttribute("aria-label", outcome);
+    completion.title = outcome;
+    summary.append(icon, make("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
+    return summary;
+  }
+  function workGroup(make, turn, key, workCounts) {
+    const group = make("details", null, "turn-work");
+    group.dataset.id = "turn-work:" + key;
+    group.dataset.status = turn.status;
+    group.append(workSummary(make, turn, workCounts));
+    return group;
+  }
+  const TurnWork2 = { finished, isMessage, groupable, itemText: itemText2, counts, presentation, toolSummary, workSummary, workGroup };
+  globalThis.TurnWork = TurnWork2;
+  if (typeof module !== "undefined") module.exports = TurnWork2;
 })();
 (() => {
   const commands = [
@@ -7548,12 +7692,25 @@ function createPaneConversation({ id, thread, document: document2, state: state2
   requestsEl.setAttribute("aria-live", "polite");
   requestsEl.hidden = true;
   const composerEl = el("form", "pane-composer composer");
+  const attachmentsEl = el("section", "image-attachments pane-image-attachments");
+  attachmentsEl.setAttribute("aria-label", "Attached images");
+  attachmentsEl.setAttribute("aria-live", "polite");
+  attachmentsEl.hidden = true;
   const inputEl = el("textarea", "pane-message");
   inputEl.rows = 1;
   inputEl.maxLength = 1e5;
   inputEl.placeholder = "Message agent…";
   inputEl.setAttribute("aria-label", "Message");
-  const footerEl = el("div", "composer-footer");
+  const footerEl = el("div", "composer-footer pane-composer-footer");
+  const attachBtn = el("button", "quiet pane-attach", "+");
+  attachBtn.type = "button";
+  attachBtn.setAttribute("aria-label", "Attach images");
+  attachBtn.title = "Attach images";
+  const pickerEl = el("input", "pane-image-picker");
+  pickerEl.type = "file";
+  pickerEl.accept = "image/png,image/jpeg,image/webp,image/gif";
+  pickerEl.multiple = true;
+  pickerEl.hidden = true;
   const stopBtn = el("button", "quiet pane-stop", "Stop");
   stopBtn.type = "button";
   stopBtn.hidden = true;
@@ -7561,19 +7718,26 @@ function createPaneConversation({ id, thread, document: document2, state: state2
   sendBtn.type = "submit";
   sendBtn.setAttribute("aria-label", "Send message");
   sendBtn.title = "Send message";
-  footerEl.append(stopBtn, sendBtn);
-  composerEl.append(inputEl, footerEl);
-  root.append(header, timelineEl, requestsEl, composerEl);
+  footerEl.append(attachBtn, pickerEl, stopBtn, sendBtn);
+  composerEl.append(attachmentsEl, inputEl, footerEl);
+  const dropHint = el("div", "image-drop-hint pane-drop-hint");
+  dropHint.hidden = true;
+  dropHint.append(el("strong", null, "Drop images to attach"), el("span", null, "PNG, JPEG, WebP, or GIF · Up to 4 images, 5 MiB each"));
+  root.append(header, timelineEl, requestsEl, composerEl, dropHint);
   let active = false, transferLocked = false, sending = false, following = true, restoredScroll = null, seenSignature = "";
   let currentThread = { ...thread, thread_id: id };
   let detail = state2?.conversations?.get(id)?.detail || null;
   let refreshPending = null, refreshTimer = null, msgCounter = 0;
   const optimistic = [];
   const openDisclosures = /* @__PURE__ */ new Set();
+  const localHydrated = /* @__PURE__ */ new Map(), loadingTurns = /* @__PURE__ */ new Map(), deferredErrors = /* @__PURE__ */ new Map();
+  const hydratedTurns = () => state2?.conversations?.get(id) ? state2.conversations.get(id).hydratedTurns ||= /* @__PURE__ */ new Map() : localHydrated;
   const draftState = {
-    mentions: state2?.mentions?.snapshot?.(id, state2?.drafts?.get(id) || "") || [],
-    images: state2?.attachments?.items?.(id) || []
+    mentions: state2?.mentions?.snapshot?.(id, state2?.drafts?.get(id) || "") || []
   };
+  const Attachments = globalThis.ChatImageAttachments;
+  const attachments = state2?.attachments?.bindSurface ? state2.attachments : Attachments ? new Attachments({ document: document2, getThread: () => id, canAttach: () => canAttach(), onError: (error) => onError?.(error) }) : null;
+  const draftImages = () => attachments?.items(id) || [];
   inputEl.value = state2?.drafts?.get(id) || "";
   const extractText = (item) => {
     if (!item) return "";
@@ -7589,6 +7753,7 @@ function createPaneConversation({ id, thread, document: document2, state: state2
   const canWrite = () => Boolean(
     currentThread?.browser_session !== false && currentThread?.attention !== "archived" && !transferLocked
   );
+  const canAttach = () => Boolean(attachments) && canWrite() && !composerEl.hidden;
   function renderChrome() {
     const work = detail?.work_thread || currentThread;
     titleEl.textContent = work?.title || "Conversation";
@@ -7599,8 +7764,20 @@ function createPaneConversation({ id, thread, document: document2, state: state2
     const writable = canWrite();
     composerEl.hidden = work?.browser_session === false || work?.attention === "archived";
     inputEl.disabled = !writable;
-    sendBtn.disabled = !writable || sending || !inputEl.value.trim() && !draftState.images.length;
+    const pending = Boolean(attachments?.pending(id));
+    sendBtn.disabled = !writable || sending || pending || !inputEl.value.trim() && !draftImages().length;
     stopBtn.hidden = !runningNow || !writable;
+    attachBtn.hidden = !attachments;
+    attachBtn.disabled = !canAttach();
+    if (attachBtn.disabled) highlightDrop(false);
+    renderAttachments();
+  }
+  function renderAttachments() {
+    return attachments?.renderArea ? attachments.renderArea(attachmentsEl, id, canAttach()) : false;
+  }
+  function highlightDrop(active2) {
+    root.classList.toggle("image-drag-over", Boolean(active2));
+    dropHint.hidden = !active2;
   }
   function renderRequests2() {
     const reqs = detail?.requests || [];
@@ -7632,6 +7809,88 @@ function createPaneConversation({ id, thread, document: document2, state: state2
       requestsEl.append(card);
     }
   }
+  const make = (tag, text, className) => el(tag, className, text);
+  const workText = (item) => globalThis.TurnWork ? TurnWork.itemText(item) : extractText(item) || String(item.output || "");
+  function messageArticle(item, turn, turnIndex) {
+    const article = el("article", "message " + (item.type === "userMessage" ? "user" : "agent"));
+    article.tabIndex = -1;
+    article.dataset.turnId = String(turn.id ?? turnIndex);
+    if (item.id != null) {
+      article.dataset.itemId = String(item.id);
+      article.dataset.messageId = String(item.id);
+    }
+    const text = extractText(item);
+    const body = el("div", item.type === "agentMessage" ? "text markdown" : "text");
+    if (item.type === "agentMessage" && globalThis.messageMarkdown?.render) {
+      body.innerHTML = globalThis.messageMarkdown.render(text);
+    } else {
+      body.textContent = text;
+    }
+    const images = item.type === "userMessage" ? (item.content || []).filter((part) => part?.type === "image") : [];
+    if (images.length) Attachments?.appendPreviews(document2, body, images);
+    article.append(body);
+    return article;
+  }
+  function toolRow(item, turn, turnIndex) {
+    const key = String(item.id ?? (turn.id ?? turnIndex) + ":" + (turn.items || []).indexOf(item));
+    const row = el("details", "tool");
+    row.dataset.id = key;
+    row.dataset.status = item.status || "";
+    if (openDisclosures.has(key)) row.open = true;
+    const text = workText(item);
+    row.append(globalThis.TurnWork ? TurnWork.toolSummary(make, item, text) : el("summary", "tool-summary", item.tool || item.type || "Tool"));
+    if (item.statusReason) row.append(el("p", null, item.statusReason));
+    if (text) row.append(el("pre", "tool-output", text));
+    return row;
+  }
+  function deferredWorkGroup(item, turn, turnIndex) {
+    const group = TurnWork.workGroup(make, turn, turn.id ?? turnIndex, TurnWork.counts(turn, item));
+    const loadError = deferredErrors.get(turn.id);
+    const notice = el("p", "empty", loadError || "Loading tool calls…");
+    notice.setAttribute("role", "status");
+    group.append(notice);
+    if (loadError && turn.id != null) {
+      const retry = el("button", "quiet tool-complete", "Retry");
+      retry.type = "button";
+      retry.onclick = () => hydrateDeferredWork(turn.id);
+      group.append(retry);
+    }
+    if (turn.id != null) {
+      group.addEventListener?.("toggle", () => {
+        if (group.open) hydrateDeferredWork(turn.id);
+      });
+      if (openDisclosures.has(group.dataset.id)) {
+        group.open = true;
+        hydrateDeferredWork(turn.id);
+      }
+    }
+    return group;
+  }
+  function hydrateDeferredWork(turnId) {
+    if (turnId == null) return null;
+    if (loadingTurns.has(turnId)) return loadingTurns.get(turnId);
+    deferredErrors.delete(turnId);
+    const request = Promise.resolve().then(() => api2("sessions/" + encodeURIComponent(id) + "/turns/" + encodeURIComponent(turnId) + "/full")).then((response) => {
+      const fullTurn = response?.turn;
+      if (!fullTurn) return;
+      const hydrated = hydratedTurns();
+      hydrated.delete(turnId);
+      hydrated.set(turnId, fullTurn);
+      while (hydrated.size > 16) hydrated.delete(hydrated.keys().next().value);
+      openDisclosures.add("turn-work:" + turnId);
+      renderTimeline2();
+    }).catch((error) => {
+      deferredErrors.set(turnId, error?.message || "Could not load tool calls.");
+      renderTimeline2();
+    }).finally(() => loadingTurns.delete(turnId));
+    loadingTurns.set(turnId, request);
+    return request;
+  }
+  function turnItems(turn) {
+    const items = turn.items || [];
+    const hydrated = turn.id != null && items.some((item) => item?.type === "deferredTurnWork") ? hydratedTurns().get(turn.id) : null;
+    return hydrated?.items || items;
+  }
   function renderTimeline2() {
     const previousBottom = timelineEl.scrollHeight ? timelineEl.scrollHeight - timelineEl.scrollTop - (timelineEl.clientHeight || 0) < 80 : following;
     for (const disc of timelineEl.querySelectorAll?.("details") || []) {
@@ -7650,42 +7909,34 @@ function createPaneConversation({ id, thread, document: document2, state: state2
       row.append(el("div", "text", msg.body || msg.summary || msg.subject || "Coordination message"));
       nodes.push(row);
     }
+    const work = globalThis.TurnWork;
     turns.forEach((turn, turnIndex) => {
-      for (const item of turn.items || []) {
+      let group = null;
+      const items = turnItems(turn);
+      for (const item of items) {
         if (item.type === "userMessage" || item.type === "agentMessage") {
-          const article = el("article", "message " + (item.type === "userMessage" ? "user" : "agent"));
-          article.tabIndex = -1;
-          article.dataset.turnId = String(turn.id ?? turnIndex);
-          if (item.id != null) {
-            article.dataset.itemId = String(item.id);
-            article.dataset.messageId = String(item.id);
+          nodes.push(messageArticle(item, turn, turnIndex));
+        } else if (item.type === "deferredTurnWork") {
+          if (work?.finished(turn)) nodes.push(deferredWorkGroup(item, turn, turnIndex));
+        } else if (work?.groupable(item, turn)) {
+          if (!group) {
+            group = work.workGroup(make, turn, turn.id ?? turnIndex, work.counts({ ...turn, items }));
+            if (openDisclosures.has(group.dataset.id)) group.open = true;
+            nodes.push(group);
           }
-          const text = extractText(item);
-          const body = el("div", item.type === "agentMessage" ? "text markdown" : "text");
-          if (item.type === "agentMessage" && globalThis.messageMarkdown?.render) {
-            body.innerHTML = globalThis.messageMarkdown.render(text);
-          } else {
-            body.textContent = text;
-          }
-          article.append(body);
-          nodes.push(article);
+          group.append(toolRow(item, turn, turnIndex));
         } else {
-          const toolKey = String(item.id || (turn.id ?? turnIndex) + ":" + item.type);
-          const disc = el("details", "tool");
-          disc.dataset.id = toolKey;
-          if (openDisclosures.has(toolKey)) disc.open = true;
-          const summary = el("summary", "tool-summary", item.tool || item.command || item.type || "Tool");
-          disc.append(summary);
-          const output = extractText(item) || item.output || "";
-          if (output) disc.append(el("pre", "tool-output", String(output)));
-          nodes.push(disc);
+          nodes.push(toolRow(item, turn, turnIndex));
         }
       }
+      if (turn.error) nodes.push(el("p", "empty", turn.error.message || "This turn failed."));
     });
     for (const pendingItem of optimistic) {
       const article = el("article", "message user message-optimistic");
       article.dataset.clientMessageId = pendingItem.id;
-      article.append(el("div", "text", pendingItem.text));
+      const body = el("div", "text", pendingItem.text);
+      if (pendingItem.images?.length) Attachments?.appendPreviews(document2, body, pendingItem.images);
+      article.append(body);
       nodes.push(article);
     }
     if (!nodes.length) {
@@ -7708,7 +7959,7 @@ function createPaneConversation({ id, thread, document: document2, state: state2
     return {
       text: inputEl.value,
       mentions: draftState.mentions.slice(),
-      images: draftState.images.slice(),
+      images: draftImages().slice(),
       scroll: timelineEl.scrollTop,
       following
     };
@@ -7826,12 +8077,13 @@ function createPaneConversation({ id, thread, document: document2, state: state2
   }
   async function submitMessage() {
     const text = inputEl.value;
-    if (!canWrite() || sending || !text.trim() && !draftState.images.length) return;
+    const sentImages = attachments?.snapshot(id) || [];
+    if (!canWrite() || sending || attachments?.pending(id) || !text.trim() && !sentImages.length) return;
     const clientMessageId = globalThis.crypto?.randomUUID?.() || "pane-msg-" + ++msgCounter;
-    const entry = { id: clientMessageId, text };
+    const entry = { id: clientMessageId, text, images: sentImages };
     optimistic.push(entry);
     inputEl.value = "";
-    const sentImages = draftState.images.splice(0);
+    if (sentImages.length) attachments.sent(id, sentImages);
     const sentMentions = draftState.mentions.splice(0);
     following = true;
     syncDraftOut();
@@ -7852,7 +8104,7 @@ function createPaneConversation({ id, thread, document: document2, state: state2
       const idx = optimistic.indexOf(entry);
       if (idx >= 0) optimistic.splice(idx, 1);
       if (!inputEl.value.trim()) inputEl.value = text;
-      draftState.images.push(...sentImages);
+      if (sentImages.length) attachments.restore(id, sentImages);
       draftState.mentions.push(...sentMentions);
       syncDraftOut();
       renderAll();
@@ -7889,6 +8141,26 @@ function createPaneConversation({ id, thread, document: document2, state: state2
     event?.preventDefault?.();
     submitMessage();
   };
+  let lastImages = draftImages().slice();
+  const unbindAttachments = attachments?.bindSurface?.({
+    zone: root,
+    picker: pickerEl,
+    button: attachBtn,
+    input: inputEl,
+    getThread: () => id,
+    canAttach,
+    highlight: highlightDrop,
+    onChange() {
+      renderAttachments();
+      const images = draftImages();
+      if (images.length === lastImages.length && images.every((item, index) => item === lastImages[index])) {
+        renderChrome();
+        return;
+      }
+      lastImages = images.slice();
+      syncDraftOut();
+    }
+  });
   root.addEventListener?.("focusin", () => onFocus?.());
   root.addEventListener?.("pointerdown", () => onFocus?.());
   const paneApi = {
@@ -7896,9 +8168,13 @@ function createPaneConversation({ id, thread, document: document2, state: state2
     restoreDraft(draft) {
       inputEl.value = draft?.text || "";
       draftState.mentions = Array.isArray(draft?.mentions) ? draft.mentions.slice() : [];
-      draftState.images = Array.isArray(draft?.images) ? draft.images.slice() : [];
+      const images = Array.isArray(draft?.images) ? draft.images.slice() : [];
       if (state2?.drafts) state2.drafts.set(id, inputEl.value);
-      if (state2?.attachments?.drafts) state2.attachments.drafts.set(id, draftState.images);
+      if (attachments) {
+        if (images.length) attachments.drafts.set(id, images);
+        else attachments.drafts.delete(id);
+        lastImages = images.slice();
+      }
       if (state2?.mentions?.restore) state2.mentions.restore(id, inputEl.value, draftState.mentions);
       if (Number.isFinite(draft?.scroll)) {
         restoredScroll = draft.scroll;
@@ -7957,7 +8233,12 @@ function createPaneConversation({ id, thread, document: document2, state: state2
       if (batch.reset || hasApproval || hasCompletion) scheduleRefresh();
     },
     refresh: () => loadDetail().then(markSeen),
-    canTransfer: () => !transferLocked && !sending && !state2?.attachments?.pending?.(id) && !document2.querySelector?.("dialog[open]"),
+    destroy() {
+      unbindAttachments?.();
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    },
+    canTransfer: () => !transferLocked && !sending && !attachments?.pending(id) && !document2.querySelector?.("dialog[open]"),
     setTransferLock(locked) {
       transferLocked = Boolean(locked);
       renderChrome();
@@ -18539,14 +18820,7 @@ function threadMoveUnavailable(thread) {
   return "";
 }
 function itemText(item) {
-  if (item.type === "userMessage") return (item.content || []).map((c) => c.text || (c.type === "localImage" || c.type === "image" && !ChatImageAttachments.isImageURL(c.url) && !ChatImageAttachments.isImageReference(c.url) ? "[Image]" : "")).filter(Boolean).join("\n");
-  if (item.type === "agentMessage") return item.text || "";
-  if (item.type === "reasoning") return (item.summary || item.content || []).map((x) => typeof x === "string" ? x : x.text || "").join("\n");
-  if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
-  if (item.type === "fileChange") return (item.changes || []).map((c) => c.path + "\n" + (c.diff || "")).join("\n\n");
-  if (item.type === "plan") return item.text || "";
-  if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
-  return JSON.stringify(item, null, 2);
+  return TurnWork.itemText(item);
 }
 function messageTimestamp(item, turn) {
   const date = (value) => {
@@ -19266,22 +19540,8 @@ function renderTimeline() {
     const turn = entry.turn;
     for (const item of entry.item ? [entry.item] : entry.end ? [] : turn.items || []) {
       if (item.type === "deferredTurnWork" && ["completed", "failed", "interrupted"].includes(turn.status)) {
-        const group = node("details", null, "turn-work");
-        group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
+        const group = TurnWork.workGroup(node, turn, turn.id || turns.indexOf(turn), TurnWork.counts(turn, item));
         group.open = open.has(group.dataset.id);
-        group.dataset.status = turn.status;
-        const count = Number.isInteger(item.toolCallCount) ? item.toolCallCount : 0;
-        const unknown = Number.isInteger(item.unknownToolCount) ? item.unknownToolCount : 0;
-        const summary = node("summary");
-        const icon = node("span", null, "tool-icon");
-        icon.setAttribute("aria-hidden", "true");
-        const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
-        const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown + " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
-        const completion = node("span", turn.status === "completed" ? unknown ? "?" : "✓" : turn.status === "failed" ? "!" : "■", "work-state");
-        completion.setAttribute("aria-label", outcome);
-        completion.title = outcome;
-        summary.append(icon, node("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
-        group.append(summary);
         const threadId = state.selected;
         const loadError = conversation.deferredWorkErrors?.get(turn.id);
         const statusNotice = node("p", loadError || "Loading tool calls…", "empty");
@@ -19405,20 +19665,7 @@ function renderTimeline() {
         detail.open = open.has(item.id);
         if (detail !== cached?.node) {
           const text = itemText(item);
-          const labels = { fileChange: "File changes", reasoning: "Thinking", mcpToolCall: "Tool", plan: "Plan", webSearch: "Web search", contextCompaction: "Conversation compaction" };
-          const terminal = item.type === "commandExecution" || item.type === "mcpToolCall" && ["Bash", "exec_command", "shell_command"].includes(item.tool);
-          const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");
-          const shell = command.match(/^((?:\/[^\s]+\/)?(?:bash|zsh|sh|fish|pwsh))(?:\s|$)/)?.[1];
-          const label = terminal ? "Terminal" + (shell ? " (cmd: " + shell + ")" : "") : item.tool || labels[item.type] || item.type;
-          const preview = (command || (item.type === "fileChange" ? (item.changes || []).map((c) => c.path).join(", ") : item.type === "mcpToolCall" ? JSON.stringify(item.arguments || {}) : text)).replace(/\s+/g, " ");
-          const summary = node("summary", null, "tool-summary");
-          const icon = node("span", null, "tool-icon" + (terminal ? " terminal" : ""));
-          icon.setAttribute("aria-hidden", "true");
-          summary.append(icon, node("span", label, "tool-label"), node("span", preview, "tool-preview"));
-          const statusLabel = item.status === "unknown" ? "Outcome unknown" : item.status;
-          if (item.status === "unknown") summary.append(node("span", statusLabel, "tool-label"));
-          summary.setAttribute("aria-label", [label, statusLabel, preview].filter(Boolean).join(" · "));
-          summary.title = [label, statusLabel, item.statusReason, preview].filter(Boolean).join(" · ");
+          const summary = TurnWork.toolSummary(node, item, text);
           detail.append(summary);
           if (item.statusReason) detail.append(node("p", item.statusReason));
           detail.append(node("pre", text));
@@ -19426,25 +19673,11 @@ function renderTimeline() {
           if (stored) detail.append(stored);
           if (item.abridged) detail.append(completeOutputControl(turn));
         }
-        if (item.type !== "contextCompaction" && ["completed", "failed", "interrupted"].includes(turn.status)) {
+        if (TurnWork.groupable(item, turn)) {
           let group = workGroups.get(turn);
           if (!group) {
-            group = node("details", null, "turn-work");
-            group.dataset.id = "turn-work:" + (turn.id || turns.indexOf(turn));
+            group = TurnWork.workGroup(node, turn, turn.id || turns.indexOf(turn), TurnWork.counts(turn));
             group.open = open.has(group.dataset.id);
-            group.dataset.status = turn.status;
-            const count = (turn.items || []).filter((i) => !["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"].includes(i.type)).length;
-            const summary = node("summary");
-            const icon = node("span", null, "tool-icon");
-            icon.setAttribute("aria-hidden", "true");
-            const unknown = (turn.items || []).filter((i) => i.status === "unknown").length;
-            const turnOutcome = turn.status === "failed" ? "Failed" : turn.status === "interrupted" ? "Stopped" : "Completed";
-            const outcome = unknown ? "Turn " + turnOutcome.toLowerCase() + " · " + unknown + " tool outcome" + (unknown === 1 ? "" : "s") + " unknown" : turnOutcome;
-            const completion = node("span", turn.status === "completed" ? unknown ? "?" : "✓" : turn.status === "failed" ? "!" : "■", "work-state");
-            completion.setAttribute("aria-label", outcome);
-            completion.title = outcome;
-            summary.append(icon, node("span", count ? "Tool calls · " + count : "Work", "work-label"), completion);
-            group.append(summary);
             workGroups.set(turn, group);
             fragment.append(group);
           }

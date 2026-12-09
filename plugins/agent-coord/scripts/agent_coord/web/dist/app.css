@@ -7074,6 +7074,48 @@ html.native-titlebar-uncovered body > main {
   min-height: var(--control-md);
   padding: 0 var(--space-2);
 }
+.pane-conversation {
+  position: relative;
+}
+.pane-conversation .pane-attach {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--control-md);
+  height: var(--control-md);
+  margin-right: auto;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--text-xl);
+  line-height: var(--leading-none);
+}
+.pane-conversation .pane-attach[hidden] {
+  display: none;
+}
+.pane-conversation .pane-attach:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+.pane-conversation .pane-image-attachments {
+  padding-top: 0;
+}
+.pane-conversation.image-drag-over .pane-composer {
+  border-top-color: var(--hover-line);
+}
+.pane-conversation .turn-work {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  margin-bottom: var(--space-3);
+}
+.pane-conversation .turn-work > summary {
+  padding: var(--space-2) 0;
+}
+.pane-conversation .turn-work > .tool {
+  margin: 0 0 var(--space-1) var(--space-6);
+}
 .pane-deck {
   position: absolute;
   inset: 0;

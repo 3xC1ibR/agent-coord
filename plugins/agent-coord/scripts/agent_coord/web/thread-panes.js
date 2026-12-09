@@ -576,12 +576,25 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
   requestsEl.hidden = true;
 
   const composerEl = el("form", "pane-composer composer");
+  const attachmentsEl = el("section", "image-attachments pane-image-attachments");
+  attachmentsEl.setAttribute("aria-label", "Attached images");
+  attachmentsEl.setAttribute("aria-live", "polite");
+  attachmentsEl.hidden = true;
   const inputEl = el("textarea", "pane-message");
   inputEl.rows = 1;
   inputEl.maxLength = 100000;
   inputEl.placeholder = "Message agent…";
   inputEl.setAttribute("aria-label", "Message");
-  const footerEl = el("div", "composer-footer");
+  const footerEl = el("div", "composer-footer pane-composer-footer");
+  const attachBtn = el("button", "quiet pane-attach", "+");
+  attachBtn.type = "button";
+  attachBtn.setAttribute("aria-label", "Attach images");
+  attachBtn.title = "Attach images";
+  const pickerEl = el("input", "pane-image-picker");
+  pickerEl.type = "file";
+  pickerEl.accept = "image/png,image/jpeg,image/webp,image/gif";
+  pickerEl.multiple = true;
+  pickerEl.hidden = true;
   const stopBtn = el("button", "quiet pane-stop", "Stop");
   stopBtn.type = "button";
   stopBtn.hidden = true;
@@ -589,10 +602,14 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
   sendBtn.type = "submit";
   sendBtn.setAttribute("aria-label", "Send message");
   sendBtn.title = "Send message";
-  footerEl.append(stopBtn, sendBtn);
-  composerEl.append(inputEl, footerEl);
+  footerEl.append(attachBtn, pickerEl, stopBtn, sendBtn);
+  composerEl.append(attachmentsEl, inputEl, footerEl);
 
-  root.append(header, timelineEl, requestsEl, composerEl);
+  const dropHint = el("div", "image-drop-hint pane-drop-hint");
+  dropHint.hidden = true;
+  dropHint.append(el("strong", null, "Drop images to attach"), el("span", null, "PNG, JPEG, WebP, or GIF · Up to 4 images, 5 MiB each"));
+
+  root.append(header, timelineEl, requestsEl, composerEl, dropHint);
 
   let active = false, transferLocked = false, sending = false, following = true, restoredScroll = null, seenSignature = "";
   let currentThread = {...thread, thread_id: id};
@@ -600,10 +617,20 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
   let refreshPending = null, refreshTimer = null, msgCounter = 0;
   const optimistic = [];
   const openDisclosures = new Set();
+  // Deferred turn work loaded on demand; kept on the shared conversation entry
+  // when one exists so the primary timeline and this pane fetch it once.
+  const localHydrated = new Map(), loadingTurns = new Map(), deferredErrors = new Map();
+  const hydratedTurns = () => state?.conversations?.get(id) ? (state.conversations.get(id).hydratedTurns ||= new Map()) : localHydrated;
   const draftState = {
     mentions: state?.mentions?.snapshot?.(id, state?.drafts?.get(id) || "") || [],
-    images: state?.attachments?.items?.(id) || [],
   };
+  // Images live in the shared attachment drafts, keyed by thread, so a draft
+  // moves intact between this pane and the primary composer.
+  const Attachments = globalThis.ChatImageAttachments;
+  const attachments = state?.attachments?.bindSurface ? state.attachments
+    : Attachments ? new Attachments({document, getThread: () => id, canAttach: () => canAttach(), onError: error => onError?.(error)})
+    : null;
+  const draftImages = () => attachments?.items(id) || [];
   inputEl.value = state?.drafts?.get(id) || "";
 
   const extractText = item => {
@@ -626,6 +653,7 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     currentThread?.attention !== "archived" &&
     !transferLocked
   );
+  const canAttach = () => Boolean(attachments) && canWrite() && !composerEl.hidden;
 
   function renderChrome() {
     const work = detail?.work_thread || currentThread;
@@ -643,8 +671,22 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     const writable = canWrite();
     composerEl.hidden = work?.browser_session === false || work?.attention === "archived";
     inputEl.disabled = !writable;
-    sendBtn.disabled = !writable || sending || (!inputEl.value.trim() && !draftState.images.length);
+    const pending = Boolean(attachments?.pending(id));
+    sendBtn.disabled = !writable || sending || pending || (!inputEl.value.trim() && !draftImages().length);
     stopBtn.hidden = !runningNow || !writable;
+    attachBtn.hidden = !attachments;
+    attachBtn.disabled = !canAttach();
+    if (attachBtn.disabled) highlightDrop(false);
+    renderAttachments();
+  }
+
+  function renderAttachments() {
+    return attachments?.renderArea ? attachments.renderArea(attachmentsEl, id, canAttach()) : false;
+  }
+
+  function highlightDrop(active) {
+    root.classList.toggle("image-drag-over", Boolean(active));
+    dropHint.hidden = !active;
   }
 
   function renderRequests() {
@@ -678,6 +720,97 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     }
   }
 
+  const make = (tag, text, className) => el(tag, className, text);
+  const workText = item => globalThis.TurnWork ? TurnWork.itemText(item) : extractText(item) || String(item.output || "");
+
+  function messageArticle(item, turn, turnIndex) {
+    const article = el("article", "message " + (item.type === "userMessage" ? "user" : "agent"));
+    article.tabIndex = -1;
+    article.dataset.turnId = String(turn.id ?? turnIndex);
+    if (item.id != null) {
+      article.dataset.itemId = String(item.id);
+      article.dataset.messageId = String(item.id);
+    }
+    const text = extractText(item);
+    const body = el("div", item.type === "agentMessage" ? "text markdown" : "text");
+    if (item.type === "agentMessage" && globalThis.messageMarkdown?.render) {
+      body.innerHTML = globalThis.messageMarkdown.render(text);
+    } else {
+      body.textContent = text;
+    }
+    const images = item.type === "userMessage" ? (item.content || []).filter(part => part?.type === "image") : [];
+    if (images.length) Attachments?.appendPreviews(document, body, images);
+    article.append(body);
+    return article;
+  }
+
+  function toolRow(item, turn, turnIndex) {
+    const key = String(item.id ?? (turn.id ?? turnIndex) + ":" + (turn.items || []).indexOf(item));
+    const row = el("details", "tool");
+    row.dataset.id = key;
+    row.dataset.status = item.status || "";
+    if (openDisclosures.has(key)) row.open = true;
+    const text = workText(item);
+    row.append(globalThis.TurnWork ? TurnWork.toolSummary(make, item, text) : el("summary", "tool-summary", item.tool || item.type || "Tool"));
+    if (item.statusReason) row.append(el("p", null, item.statusReason));
+    if (text) row.append(el("pre", "tool-output", text));
+    return row;
+  }
+
+  function deferredWorkGroup(item, turn, turnIndex) {
+    const group = TurnWork.workGroup(make, turn, turn.id ?? turnIndex, TurnWork.counts(turn, item));
+    const loadError = deferredErrors.get(turn.id);
+    const notice = el("p", "empty", loadError || "Loading tool calls…");
+    notice.setAttribute("role", "status");
+    group.append(notice);
+    if (loadError && turn.id != null) {
+      const retry = el("button", "quiet tool-complete", "Retry");
+      retry.type = "button";
+      retry.onclick = () => hydrateDeferredWork(turn.id);
+      group.append(retry);
+    }
+    if (turn.id != null) {
+      group.addEventListener?.("toggle", () => { if (group.open) hydrateDeferredWork(turn.id); });
+      if (openDisclosures.has(group.dataset.id)) {
+        group.open = true;
+        hydrateDeferredWork(turn.id);
+      }
+    }
+    return group;
+  }
+
+  function hydrateDeferredWork(turnId) {
+    if (turnId == null) return null;
+    if (loadingTurns.has(turnId)) return loadingTurns.get(turnId);
+    deferredErrors.delete(turnId);
+    const request = Promise.resolve()
+      .then(() => api("sessions/" + encodeURIComponent(id) + "/turns/" + encodeURIComponent(turnId) + "/full"))
+      .then(response => {
+        const fullTurn = response?.turn;
+        if (!fullTurn) return;
+        const hydrated = hydratedTurns();
+        hydrated.delete(turnId);
+        hydrated.set(turnId, fullTurn);
+        while (hydrated.size > 16) hydrated.delete(hydrated.keys().next().value);
+        openDisclosures.add("turn-work:" + turnId);
+        renderTimeline();
+      })
+      .catch(error => {
+        deferredErrors.set(turnId, error?.message || "Could not load tool calls.");
+        renderTimeline();
+      })
+      .finally(() => loadingTurns.delete(turnId));
+    loadingTurns.set(turnId, request);
+    return request;
+  }
+
+  // A refreshed read returns the deferred placeholder again; reuse loaded work.
+  function turnItems(turn) {
+    const items = turn.items || [];
+    const hydrated = turn.id != null && items.some(item => item?.type === "deferredTurnWork") ? hydratedTurns().get(turn.id) : null;
+    return hydrated?.items || items;
+  }
+
   function renderTimeline() {
     const previousBottom = timelineEl.scrollHeight
       ? (timelineEl.scrollHeight - timelineEl.scrollTop - (timelineEl.clientHeight || 0) < 80)
@@ -698,42 +831,36 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
       row.append(el("div", "text", msg.body || msg.summary || msg.subject || "Coordination message"));
       nodes.push(row);
     }
+    const work = globalThis.TurnWork;
     turns.forEach((turn, turnIndex) => {
-      for (const item of turn.items || []) {
+      // A finished turn's reasoning, plans and tool calls collapse into one
+      // drawer at the first work item, as in the primary timeline.
+      let group = null;
+      const items = turnItems(turn);
+      for (const item of items) {
         if (item.type === "userMessage" || item.type === "agentMessage") {
-          const article = el("article", "message " + (item.type === "userMessage" ? "user" : "agent"));
-          article.tabIndex = -1;
-          article.dataset.turnId = String(turn.id ?? turnIndex);
-          if (item.id != null) {
-            article.dataset.itemId = String(item.id);
-            article.dataset.messageId = String(item.id);
+          nodes.push(messageArticle(item, turn, turnIndex));
+        } else if (item.type === "deferredTurnWork") {
+          if (work?.finished(turn)) nodes.push(deferredWorkGroup(item, turn, turnIndex));
+        } else if (work?.groupable(item, turn)) {
+          if (!group) {
+            group = work.workGroup(make, turn, turn.id ?? turnIndex, work.counts({...turn, items}));
+            if (openDisclosures.has(group.dataset.id)) group.open = true;
+            nodes.push(group);
           }
-          const text = extractText(item);
-          const body = el("div", item.type === "agentMessage" ? "text markdown" : "text");
-          if (item.type === "agentMessage" && globalThis.messageMarkdown?.render) {
-            body.innerHTML = globalThis.messageMarkdown.render(text);
-          } else {
-            body.textContent = text;
-          }
-          article.append(body);
-          nodes.push(article);
+          group.append(toolRow(item, turn, turnIndex));
         } else {
-          const toolKey = String(item.id || (turn.id ?? turnIndex) + ":" + item.type);
-          const disc = el("details", "tool");
-          disc.dataset.id = toolKey;
-          if (openDisclosures.has(toolKey)) disc.open = true;
-          const summary = el("summary", "tool-summary", item.tool || item.command || item.type || "Tool");
-          disc.append(summary);
-          const output = extractText(item) || item.output || "";
-          if (output) disc.append(el("pre", "tool-output", String(output)));
-          nodes.push(disc);
+          nodes.push(toolRow(item, turn, turnIndex));
         }
       }
+      if (turn.error) nodes.push(el("p", "empty", turn.error.message || "This turn failed."));
     });
     for (const pendingItem of optimistic) {
       const article = el("article", "message user message-optimistic");
       article.dataset.clientMessageId = pendingItem.id;
-      article.append(el("div", "text", pendingItem.text));
+      const body = el("div", "text", pendingItem.text);
+      if (pendingItem.images?.length) Attachments?.appendPreviews(document, body, pendingItem.images);
+      article.append(body);
       nodes.push(article);
     }
     if (!nodes.length) {
@@ -758,7 +885,7 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     return {
       text: inputEl.value,
       mentions: draftState.mentions.slice(),
-      images: draftState.images.slice(),
+      images: draftImages().slice(),
       scroll: timelineEl.scrollTop,
       following,
     };
@@ -885,12 +1012,13 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
 
   async function submitMessage() {
     const text = inputEl.value;
-    if (!canWrite() || sending || (!text.trim() && !draftState.images.length)) return;
+    const sentImages = attachments?.snapshot(id) || [];
+    if (!canWrite() || sending || attachments?.pending(id) || (!text.trim() && !sentImages.length)) return;
     const clientMessageId = (globalThis.crypto?.randomUUID?.() || ("pane-msg-" + (++msgCounter)));
-    const entry = {id: clientMessageId, text};
+    const entry = {id: clientMessageId, text, images: sentImages};
     optimistic.push(entry);
     inputEl.value = "";
-    const sentImages = draftState.images.splice(0);
+    if (sentImages.length) attachments.sent(id, sentImages);
     const sentMentions = draftState.mentions.splice(0);
     following = true;
     syncDraftOut();
@@ -911,7 +1039,7 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
       const idx = optimistic.indexOf(entry);
       if (idx >= 0) optimistic.splice(idx, 1);
       if (!inputEl.value.trim()) inputEl.value = text;
-      draftState.images.push(...sentImages);
+      if (sentImages.length) attachments.restore(id, sentImages);
       draftState.mentions.push(...sentMentions);
       syncDraftOut();
       renderAll();
@@ -950,6 +1078,21 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     event?.preventDefault?.();
     submitMessage();
   };
+  let lastImages = draftImages().slice();
+  const unbindAttachments = attachments?.bindSurface?.({
+    zone: root, picker: pickerEl, button: attachBtn, input: inputEl,
+    getThread: () => id, canAttach, highlight: highlightDrop,
+    onChange() {
+      renderAttachments();
+      const images = draftImages();
+      if (images.length === lastImages.length && images.every((item, index) => item === lastImages[index])) {
+        renderChrome();
+        return;
+      }
+      lastImages = images.slice();
+      syncDraftOut();
+    },
+  });
   root.addEventListener?.("focusin", () => onFocus?.());
   root.addEventListener?.("pointerdown", () => onFocus?.());
 
@@ -958,9 +1101,13 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     restoreDraft(draft) {
       inputEl.value = draft?.text || "";
       draftState.mentions = Array.isArray(draft?.mentions) ? draft.mentions.slice() : [];
-      draftState.images = Array.isArray(draft?.images) ? draft.images.slice() : [];
+      const images = Array.isArray(draft?.images) ? draft.images.slice() : [];
       if (state?.drafts) state.drafts.set(id, inputEl.value);
-      if (state?.attachments?.drafts) state.attachments.drafts.set(id, draftState.images);
+      if (attachments) {
+        if (images.length) attachments.drafts.set(id, images);
+        else attachments.drafts.delete(id);
+        lastImages = images.slice();
+      }
       if (state?.mentions?.restore) state.mentions.restore(id, inputEl.value, draftState.mentions);
       if (Number.isFinite(draft?.scroll)) {
         restoredScroll = draft.scroll;
@@ -1020,7 +1167,12 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
       if (batch.reset || hasApproval || hasCompletion) scheduleRefresh();
     },
     refresh: () => loadDetail().then(markSeen),
-    canTransfer: () => !transferLocked && !sending && !state?.attachments?.pending?.(id) && !document.querySelector?.("dialog[open]"),
+    destroy() {
+      unbindAttachments?.();
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    },
+    canTransfer: () => !transferLocked && !sending && !attachments?.pending(id) && !document.querySelector?.("dialog[open]"),
     setTransferLock(locked) {
       transferLocked = Boolean(locked);
       renderChrome();

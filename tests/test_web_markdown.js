@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {render} = require("../plugins/agent-coord/scripts/agent_coord/web/markdown.js");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const TURN_WORK_SOURCE = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/turn-work.js"), "utf8");
 
 test("agent prose formats headings, emphasis, paragraphs, and code", () => {
   const html = render("## Result\n\n**Done** with *care*, ~~old~~ and `a < b`.\nNext line.");
@@ -133,6 +134,7 @@ test("conversation renders and refreshes agent Markdown while user text stays li
   const disclosureEntry = {};
   context.conversationEntry = () => disclosureEntry;
   vm.createContext(context);
+  vm.runInContext(TURN_WORK_SOURCE, context);
   vm.runInContext(source.slice(source.indexOf("function itemText("), source.indexOf("function requestButton(")), context);
   vm.runInContext("renderTimeline()", context);
   assert.equal(timeline.childNodes[0].childNodes[0].textContent, "**literal**");

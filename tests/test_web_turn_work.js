@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const AgentMessages = require('../plugins/agent-coord/scripts/agent_coord/web/agent-messages.js');
+const TURN_WORK_SOURCE = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/turn-work.js"), "utf8");
 const source = fs.readFileSync(require.resolve('../plugins/agent-coord/scripts/agent_coord/web/app.js'), 'utf8');
 function element(tag, textContent = '', className = '') {
   return {tag, textContent, className, dataset: {}, children: [], listeners: {}, open:false,
@@ -23,6 +24,7 @@ function harness(turns, messages = [], storage = new Map()) {
     document:{createElement:element,createDocumentFragment:()=>element('fragment')},
     conversationEntry:id=>{if(!entries.has(id))entries.set(id,{});return entries.get(id);}, sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     messageMarkdown:{render:t=>t}, ChatImageAttachments:{appendPreviews(){}},openAgentMessage(){},focusAgentMessage(){}});
+  vm.runInContext(TURN_WORK_SOURCE, ctx);
   vm.runInContext(source.slice(source.indexOf('function itemText('),source.indexOf('function focusAgentMessage(')),ctx);
   return {timeline,state,render:()=>vm.runInContext('renderTimeline()',ctx),storage};
 }
@@ -171,6 +173,7 @@ function withLoader(h, load) {
     conversationEntry:id=>(h.entries[id] ||= {}),sessionStorage:{getItem:()=>null,setItem(){}},
     messageMarkdown:{render:t=>t},ChatImageAttachments:{appendPreviews(){}},openAgentMessage(){},focusAgentMessage(){},
     refreshDetail:async()=>{await load();vm.runInContext('renderTimeline()',ctx);},showError:error=>errors.push(error.message)});
+  vm.runInContext(TURN_WORK_SOURCE, ctx);
   vm.runInContext(source.slice(source.indexOf('function itemText('),source.indexOf('function focusAgentMessage(')),ctx);
   h.entries={};h.errors=errors;h.render=()=>vm.runInContext('renderTimeline()',ctx);
   return h;
@@ -268,6 +271,7 @@ test("deferredTurnWork renders summary immediately and hydrates full items on di
       return {turn: turn("completed", "deferred-1")};
     },
   });
+  vm.runInContext(TURN_WORK_SOURCE, ctx);
   vm.runInContext(source.slice(source.indexOf("function itemText("), source.indexOf("function focusAgentMessage(")), ctx);
   vm.runInContext("renderTimeline()", ctx);
   assert.equal(groups(h).length, 1);
