@@ -1517,7 +1517,9 @@ class AntigravityRPC:
         observed = self._observed_compaction(thread_id)
         if observe_command_catalog(connection, method, params):
             # Save a changed capability so a later backend handover retains it.
-            if self._observed_compaction(thread_id) != observed:
+            # A session still being established is saved when its request returns.
+            if (self._observed_compaction(thread_id) != observed
+                    and getattr(connection, "native_session_id", None) == self.native.get(thread_id)):
                 self._persist_session_state(thread_id)
             return
         if params.get("sessionId") != self.native.get(thread_id):
