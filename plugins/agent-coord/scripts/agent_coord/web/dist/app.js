@@ -21229,7 +21229,7 @@ function setChatExpanded(expanded) {
   const button = $("expand-chat"), label = expanded ? "Collapse chat" : "Expand chat";
   button.setAttribute("aria-pressed", String(expanded));
   button.setAttribute("aria-label", label);
-  button.dataset.menuLabel = label;
+  if (button.dataset) button.dataset.menuLabel = label;
   button.title = expanded ? label + " (Esc)" : label;
 }
 $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contains("chat-expanded"));
@@ -21273,8 +21273,7 @@ function showComposerTooltip() {
   tooltip.style.top = Math.max(gap, rect.top - tooltip.offsetHeight - gap) + "px";
 }
 $("message").addEventListener("focus", showComposerTooltip);
-$("message").addEventListener("blur", () => $("composer-tooltip").hidePopover());
-$("message").addEventListener("input", () => $("composer-tooltip").hidePopover());
+for (const type of ["blur", "input"]) $("message").addEventListener(type, () => $("composer-tooltip").hidePopover());
 window.addEventListener("resize", () => $("composer-tooltip").hidePopover());
 document.addEventListener("scroll", () => $("composer-tooltip").hidePopover(), { capture: true, passive: true });
 $("message").addEventListener("keydown", (event) => {
