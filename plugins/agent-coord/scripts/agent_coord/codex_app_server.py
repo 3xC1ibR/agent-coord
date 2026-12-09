@@ -328,6 +328,9 @@ CONVERSATION_ONLY_EVENTS = frozenset({"thread/usage/updated", "thread/tokenUsage
                                       "turn/plan/updated", "account/rateLimits/updated", "deprecationNotice",
                                       "mcpServer/startupStatus/updated", "warning", "turn/wait/updated", "turn/retry"})
 INVENTORY_REUSE_SECONDS = 1.0
+# Composer commands that change or report saved session settings only. They
+# take the same path as the session pickers, without loading the provider thread.
+SETTINGS_COMMANDS = frozenset({"/model", "/effort", "/permissions", "/yolo", "/fast", "/ultrafast", "/utrafast", "/help"})
 RESIDENCY_INTERVAL_SECONDS = 60.0
 
 
@@ -4577,6 +4580,13 @@ class BrowserSessions:
                     raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
             if not automatic and not recovery and has_active_review and self.reviews.cancel(thread_id, reason="New input superseded this review.", state="superseded"):
                 expected_turn = None
+            if (not compact and ordinary_input and not literal and not images and message.lstrip().startswith("/")
+                    and message.split()[0].lower() in SETTINGS_COMMANDS):
+                # A settings command changes saved session state only, like the
+                # model and permission pickers. It needs neither the provider's
+                # thread loaded nor its transcript; _change_settings recovers a
+                # missed completion itself when the thread still appears active.
+                return self._command(thread_id, message)
             loaded = thread_id in self.loaded
             was_archived = bool(record["archived"])
             self._resume_thread(thread_id, record)

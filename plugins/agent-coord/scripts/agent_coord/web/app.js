@@ -855,8 +855,14 @@ function renderList() {
   const workspaceThreads = threadsInProject(state.sessions).filter(t => !state.pendingCloses?.has(t.thread_id));
   const projectThreads = workspaceThreads.filter(t => threadOrganization.matches(t, "", $("project").value));
   const workingSet = state.overviewLayout?.mode === "working-set";
-  const matchesView = t => threadViews.matches(workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? {...t, attention: "now"} : t,
-    {show: $("view").value, phase: $("phase-filter").value, search: query});
+  // The List keeps its rows during a search; threads whose saved messages match also qualify.
+  const messageMatches = state.overviewLayout?.mode === "list" && query ? conversationSearch?.matches() : null;
+  const matchesView = t => {
+    const placed = workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? {...t, attention: "now"} : t;
+    const view = {show: $("view").value, phase: $("phase-filter").value};
+    return threadViews.matches(placed, {...view, search: query}) ||
+      Boolean(messageMatches?.has(t.thread_id) && threadViews.matches(placed, view));
+  };
   const threads = projectThreads.filter(matchesView);
   // The map keeps neighboring groups available while the tabs own selection.
   const groupPages = workingSet || state.overviewLayout?.mode === "list";
@@ -4180,7 +4186,9 @@ $("group-by-domain").onclick = () => {
 $("search").oninput = filtersChanged;
 conversationSearch = new ConversationSearch.Search({document, api, filters: () => ({
   show: $("view").value, phase: $("phase-filter").value, workspace_project_id: state.folders?.selected?.id || "",
-  repository: $("repository").value, project: $("project").value})});
+  repository: $("repository").value, project: $("project").value}),
+  presentation: () => state.overviewLayout?.mode === "list" ? "list" : "results",
+  onMatches: () => renderList()});
 function setChatExpanded(expanded) {
   expanded = Boolean(expanded && state.selected);
   if (expanded) setNavigation(false);
@@ -4791,6 +4799,8 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
     if (result.command) state.commandFeedback.set(id, result.command.message);
     else if (result.queuedReason === "compaction") state.commandFeedback.set(id, "Queued. It sends when compaction finishes.");
     else state.commandFeedback.delete(id);
+    // A settings command returns the saved session; show it at once, as the pickers do.
+    if (result.command && result.session?.thread_id === id && state.selected === id && state.detail?.session) state.detail.session = result.session;
     if (echo) { /* The composer was cleared on Enter; keep anything typed since. */ }
     else if (id === state.selected) {
       if ($("message").value === text) { $("message").value = ""; saveDraftValue(id, ""); }

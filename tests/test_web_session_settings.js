@@ -116,6 +116,25 @@ test("slash command feedback appears without fabricating conversation items", as
   assert.equal(c.$("command-feedback").hidden, true);
 });
 
+test("a /model command shows the saved model before the detail refresh, as the picker does", async () => {
+  const c = setup();
+  c.refreshDetail = () => new Promise(() => {});
+  c.$("message").value = "/model other-model";
+  c.api = async () => ({command: {name: "/model", message: "Next message: other-model · low reasoning."},
+    session: {thread_id: "one", client: "codex", model: "other-model", effort: "low", yolo: 1}});
+  await c.sendMessage();
+  assert.equal(c.state.detail.session.model, "other-model");
+  assert.equal(c.state.detail.session.effort, "low");
+});
+
+test("a command result for another thread leaves the selected session unchanged", async () => {
+  const c = setup();
+  c.$("message").value = "/model other-model";
+  c.api = async () => { c.state.selected = "two"; c.state.detail = {session: {model: "two-model"}}; return {command: {message: "ok"}, session: {thread_id: "one", model: "other-model"}}; };
+  await c.sendMessage();
+  assert.equal(c.state.detail.session.model, "two-model");
+});
+
 test("permissions feedback stays compact while retaining the full explanation", () => {
   const c = setup();
   for (const [mode, expected] of [["yolo", "YOLO · Full access, no approvals"], ["default", "Permissions · Approval prompts enabled"]]) {
