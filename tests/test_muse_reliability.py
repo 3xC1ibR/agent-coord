@@ -356,6 +356,11 @@ class TurnScopedItemTests(MuseReliabilityCase):
 class NativeJournalReconstructionTests(MuseReliabilityCase):
     """agent-coord-9s0y: journaled native Muse frames reconstruct their items."""
 
+    def journal_thread(self):
+        """A conversation no session owns: a session's background save retires an
+        earlier version's journal, which would race these appended frames."""
+        return f"journal-{self._testMethodName}"
+
     def frames(self, turn_id):
         return [
             {"method": "turn/started", "params": {"sessionId": "native", "turnId": turn_id}},
@@ -371,7 +376,7 @@ class NativeJournalReconstructionTests(MuseReliabilityCase):
         ]
 
     def test_live_journal_native_frames_reconstruct_items(self):
-        thread = self.create()
+        thread = self.journal_thread()
         transcripts = self.store.transcripts
         for frame in self.frames("turn-1"):
             transcripts.append_live(thread, frame)
@@ -385,7 +390,7 @@ class NativeJournalReconstructionTests(MuseReliabilityCase):
 
     def test_transport_stream_native_frames_reconstruct_items(self):
         import json
-        thread = self.create()
+        thread = self.journal_thread()
         transcripts = self.store.transcripts
         for frame in self.frames("turn-2"):
             transcripts.append_live(thread, {"stream": "stdout", "data": json.dumps(frame)})
@@ -395,7 +400,7 @@ class NativeJournalReconstructionTests(MuseReliabilityCase):
         self.assertEqual(items["tool"]["result"], "line\n" * 3)
 
     def test_a_completed_snapshot_is_authoritative_and_older_revisions_are_ignored(self):
-        thread = self.create()
+        thread = self.journal_thread()
         transcripts = self.store.transcripts
         frames = self.frames("turn-3") + [
             {"method": "item/completed", "params": {"sessionId": "native", "item": {
@@ -411,7 +416,7 @@ class NativeJournalReconstructionTests(MuseReliabilityCase):
         self.assertEqual((item["status"], item["result"]), ("completed", "final"))
 
     def test_native_user_messages_are_not_duplicated(self):
-        thread = self.create()
+        thread = self.journal_thread()
         transcripts = self.store.transcripts
         base = {"id": "turn-4", "status": "inProgress", "items": [
             {"id": "local-user", "type": "userMessage", "content": [{"type": "text", "text": "Hi"}]}]}
