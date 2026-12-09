@@ -507,6 +507,9 @@ class BrowserSessions:
         self.delivery_inflight = {}
         # thread_id -> provider turn id (None while starting) of an automatic compaction.
         self.auto_compactions = {}
+        # The last finished automatic compaction turn per thread. A busy database
+        # retries a whole persistence step, so finishing must answer the same way twice.
+        self.finished_auto_compactions = {}
         self.inbox_wake = BrowserInboxWake(self)
         from .event_subscriptions import EventSubscriptions
         self.event_subscriptions = EventSubscriptions(store, cwd=self.cwd)
@@ -1397,14 +1400,18 @@ class BrowserSessions:
 
     def _is_auto_compaction(self, thread_id, turn_id):
         with self.lock:
-            return thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}
+            return (thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}
+                    or turn_id is not None and self.finished_auto_compactions.get(thread_id) == turn_id)
 
     def _finish_auto_compaction(self, thread_id, turn_id):
+        """Whether ``turn_id`` was this thread's automatic compaction; repeatable for the same turn."""
         with self.lock:
             if thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}:
                 self.auto_compactions.pop(thread_id)
+                if turn_id is not None:
+                    self.finished_auto_compactions[thread_id] = turn_id
                 return True
-        return False
+            return turn_id is not None and self.finished_auto_compactions.get(thread_id) == turn_id
 
     def _after_completed_turn(self, thread_id, *, compacted=False):
         """Wake queued work, compacting a long Antigravity context first.
@@ -1441,6 +1448,7 @@ class BrowserSessions:
                         return
                     self.active[thread_id] = None
                     self.auto_compactions[thread_id] = None
+                    self.finished_auto_compactions.pop(thread_id, None)
                     self.starting_notification_context[thread_id] = {"origin": "compaction", "owner_thread_id": thread_id}
                 provider.begin_auto_compaction(thread_id)
                 try:

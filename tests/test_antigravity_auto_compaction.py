@@ -1,5 +1,6 @@
 """Antigravity compacts long contexts automatically between turns without losing queued work."""
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -203,6 +204,27 @@ class AutoCompactionTests(unittest.TestCase):
         self.finish_compaction(status="failed")
         self.wait_for(lambda: self.sessions.queue.list(self.thread) == [], "queued work after a failed compaction")
         self.assertTrue(any(any("After failure" in part.get("text", "") for part in prompt) for prompt in self.prompts()))
+        self.assertEqual(len(self.compactions()), 1)
+
+    def test_failed_compaction_survives_a_busy_retry_of_its_completion(self):
+        # A busy database retries the whole completion step; the retry must still
+        # recognize the failed automatic compaction and leave queued work running.
+        self.turn(used=THRESHOLD + 10)
+        self.sessions.submit(self.thread, {"message": "After a retry"}, queued=True)
+        original, calls = self.sessions._after_completed_turn, []
+
+        def busy_once(thread_id, **options):
+            calls.append(options)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return original(thread_id, **options)
+
+        with patch.object(self.sessions, "_after_completed_turn", side_effect=busy_once), \
+                self.assertLogs("agent_coord.browser_persistence", level="WARNING"):
+            self.finish_compaction(status="failed")
+            self.wait_for(lambda: self.sessions.queue.list(self.thread) == [], "queued work after a retried completion")
+        self.assertEqual(calls, [{"compacted": True}, {"compacted": True}])
+        self.assertTrue(any(any("After a retry" in part.get("text", "") for part in prompt) for prompt in self.prompts()))
         self.assertEqual(len(self.compactions()), 1)
 
     def test_pending_close_is_not_superseded(self):
