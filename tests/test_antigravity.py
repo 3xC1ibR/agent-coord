@@ -216,6 +216,63 @@ class AntigravityTests(unittest.TestCase):
         selections = [p for m, p in connection.calls if m == "session/set_config_option"]
         self.assertIn({"sessionId": native, "configId": "model", "value": "gemini-test"}, selections)
 
+    def test_prewarm_after_restart_moves_agy_start_off_the_send_path(self):
+        thread = self.create(model="gemini-test")
+        connection = self.start(thread)
+        self.complete(thread)
+        native = self.sessions.antigravity.native[thread]
+        self.sessions.close()
+        self.sessions = self.make_sessions()
+        self.assertNotIn(thread, self.sessions.antigravity.connections)
+        self.assertEqual(self.sessions.prewarm(thread), {"started": True})
+        for _ in range(500):
+            warm = self.sessions.antigravity.connections.get(thread)
+            if warm is not None and any(method == "session/set_config_option" for method, _ in warm.calls):
+                break
+            threading.Event().wait(0.01)
+        warm = self.sessions.antigravity.connections[thread]
+        self.assertIsNot(warm, connection)
+        resume = next(params for method, params in warm.calls if method == "session/resume")
+        self.assertEqual(resume["sessionId"], native)
+        self.assertFalse([method for method, _ in warm.calls if method == "session/prompt"], "prewarm sends nothing")
+        # A second prewarm of a healthy process is a no-op; the next send reuses it.
+        self.assertFalse(self.sessions.antigravity.prewarm(thread))
+        self.assertIs(self.start(thread), warm, "the send reuses the prewarmed agy process")
+        self.assertEqual([method for method, _ in warm.calls].count("session/resume"), 1)
+        self.assertIn("send.provider_start.antigravity", self.store._writer.snapshot()["requests"])
+
+    def test_turn_start_during_prewarm_waits_and_reuses_the_starting_process(self):
+        thread = self.create()
+        self.start(thread)
+        self.complete(thread)
+        self.sessions.close()
+        self.sessions = self.make_sessions()
+        provider = self.sessions.antigravity
+        entered, release, created = threading.Event(), threading.Event(), []
+
+        class SlowACP(FakeACP):
+            def initialize(inner):
+                created.append(inner)
+                entered.set()
+                release.wait(5)
+                return super().initialize()
+
+        provider.connection_factory = SlowACP
+        self.sessions._resume_thread(thread, self.sessions._record(thread))
+        with self.sessions.lock:
+            self.sessions.loaded.add(thread)
+        warming = threading.Thread(target=provider.prewarm, args=(thread,))
+        warming.start()
+        self.assertTrue(entered.wait(5))
+        sending = threading.Thread(target=self.sessions.send, args=(thread, {"message": "Hello"}))
+        sending.start()
+        threading.Event().wait(0.05)
+        self.assertNotIn(thread, provider.turns, "the send waits for the starting process")
+        release.set()
+        warming.join(5); sending.join(5)
+        self.assertEqual(len(created), 1, "one agy process serves both the prewarm and the send")
+        self.assertIn("session/prompt", [method for method, _ in created[0].calls])
+
     def test_renaming_an_initialized_session_adds_only_the_external_delta(self):
         thread = self.create()
         self.start(thread)

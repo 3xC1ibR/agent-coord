@@ -865,28 +865,33 @@ class BrowserSessions:
             lock.release()
 
     def prewarm(self, thread_id: str) -> dict:
-        """Start an idle Claude conversation's process while its user types.
+        """Start an idle conversation's provider process while its user composes.
 
-        Opening a conversation stays offline; typing signals the next message,
-        which then need not wait for Claude Code, its plugins and MCP servers.
+        Opening a conversation stays offline; entering the composer signals the
+        next message, which then need not wait for the provider to start (Claude
+        Code with its plugins and MCP servers, or agy acp resuming its session).
+        Providers with one shared process (Codex) have nothing to start.
         """
         record = self._record(thread_id)
+        provider = self._provider(record["client"])
         with self.lock:
-            started = record["client"] == "claude" and thread_id not in self.active and not record["archived"]
+            started = (callable(getattr(provider, "prewarm", None)) and thread_id not in self.active
+                       and not record["archived"])
             if started:
                 self.last_used[thread_id] = time.monotonic()
         if started:
-            threading.Thread(target=self._prewarm, args=(thread_id,), name="claude-prewarm", daemon=True).start()
+            threading.Thread(target=self._prewarm, args=(thread_id,), name=record["client"] + "-prewarm", daemon=True).start()
         return {"started": started}
 
     def _prewarm(self, thread_id: str) -> None:
         try:
+            record = self._record(thread_id)
             if thread_id not in self.loaded:
                 with self._thread_lock(thread_id):
-                    self._resume_thread(thread_id, self._record(thread_id))
-            self.claude.prewarm(thread_id)
+                    self._resume_thread(thread_id, record)
+            self._provider(record["client"]).prewarm(thread_id)
         except Exception:
-            logging.getLogger(__name__).warning("Claude Code prewarm failed for %s", thread_id, exc_info=True)
+            logging.getLogger(__name__).warning("Provider prewarm failed for %s", thread_id, exc_info=True)
 
     def start_residency(self) -> None:
         if self.residency_worker is None:
@@ -4655,7 +4660,9 @@ class BrowserSessions:
                         admission()
                     submission["started"] = True
                     try:
-                        with self.store._writer.measure_request("send.provider_start"):
+                        # Per provider, so a cold-start tail is attributable (bounded: five clients).
+                        with self.store._writer.measure_request("send.provider_start"), \
+                                self.store._writer.measure_request("send.provider_start." + record["client"]):
                             result = rpc.request("turn/start", params)
                     except ProviderCommandRejected:
                         submission["started"] = False

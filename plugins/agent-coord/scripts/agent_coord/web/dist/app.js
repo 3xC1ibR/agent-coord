@@ -17741,6 +17741,26 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({ preventScroll: true });
   } else $("session-name").focus({ preventScroll: true });
 }
+const READ_INACTIVITY_LIMIT = 15e3;
+const SUSPENDED_TIMER_LATENESS = 5e3;
+function suspendConversationReads() {
+  for (const entry of state.conversations?.values() || []) {
+    const controller = entry.readController;
+    if (controller && !controller.signal.aborted) {
+      controller.suspended = true;
+      controller.abort();
+    }
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+}
+function resetConversationRecovery() {
+  for (const entry of state.conversations?.values() || []) {
+    entry.refreshFailures = 0;
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+}
 async function refreshDetail({ markSeen = true, background = false } = {}) {
   if (!state.config?.compositeOpen) state.schedules?.refresh({ background: true }).catch(showError);
   const id = state.selected;
@@ -17755,12 +17775,19 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
     entry.streamedUsage = false;
     entry.streamedWait = null;
     const attentionRevision = state.attentionMutations?.get(id)?.revision || 0;
-    const controller = new AbortController();
-    let timeout = setTimeout(() => controller.abort(), 15e3);
-    const limit = setTimeout(() => controller.abort(), 12e4);
+    const controller = entry.readController = new AbortController();
+    const deadline = (delay) => {
+      const due = Date.now() + delay;
+      return setTimeout(() => {
+        if (Date.now() - due > SUSPENDED_TIMER_LATENESS) controller.suspended = true;
+        controller.abort();
+      }, delay);
+    };
+    let timeout = deadline(READ_INACTIVITY_LIMIT);
+    const limit = deadline(12e4);
     const progress = () => {
       clearTimeout(timeout);
-      timeout = setTimeout(() => controller.abort(), 15e3);
+      timeout = deadline(READ_INACTIVITY_LIMIT);
     };
     const options = { signal: controller.signal, priority: background ? "low" : "auto", progress };
     if (state.searchTarget?.thread === id || state.messageTarget?.thread === id) entry.completeHistory = entry.allTurns = true;
@@ -17826,9 +17853,14 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
         detail = { session: { cwd: work.cwd }, thread: { turns: [] }, requests: [], running: false, coordinationMessages };
       }
     } catch (error) {
+      if (controller.suspended) {
+        if (id === state.selected) state.backgroundDetailPending = true;
+        return false;
+      }
       if (controller.signal.aborted) error = new Error("Refreshing this conversation timed out.");
-      entry.refreshError = error.message || String(error);
       entry.refreshFailures = (entry.refreshFailures || 0) + 1;
+      const quiet = background && !!entry.detail && entry.refreshFailures === 1;
+      entry.refreshError = quiet ? null : error.message || String(error);
       const delay = [1e3, 2e3, 4e3][entry.refreshFailures - 1];
       if (delay && id === state.selected && state.conversations.get(id) === entry) {
         entry.retryTimer = setTimeout(() => {
@@ -17838,10 +17870,12 @@ async function refreshDetail({ markSeen = true, background = false } = {}) {
           });
         }, delay);
       }
+      if (quiet) return false;
       throw error;
     } finally {
       clearTimeout(timeout);
       clearTimeout(limit);
+      if (entry.readController === controller) entry.readController = null;
     }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
@@ -19842,6 +19876,7 @@ function reportBackgroundRefreshError(error, hasLoadedState) {
   if (!hasLoadedState) showError(error);
 }
 function refreshBackgroundView({ reconcile = false } = {}) {
+  if (document.hidden) return;
   if (!state.paneMode && (reconcile && state.backgroundListPending || backgroundRefreshAllowed("list", { ssePush: reconcile }))) {
     state.backgroundListPending = false;
     refreshList({ background: true }).catch((error) => reportBackgroundRefreshError(error, Boolean(state.inventoryOpen)));
@@ -19901,6 +19936,7 @@ function connect() {
   }
   events.onopen = () => {
     globalThis.agentCoordEventsConnected = true;
+    resetConversationRecovery();
     for (const entry of state.conversations?.values() || []) entry.revision++;
     $("connection").replaceChildren(node("span", "Connected locally", "sr-only"));
     $("connection").title = "Connected locally";
@@ -19965,6 +20001,12 @@ function connect() {
         renderStatus();
       } else applyEvent(event);
       if (changesThreadList(event)) scheduleList();
+    }
+    const failed = state.selected ? state.conversations?.get(state.selected) : null;
+    if (failed?.refreshError && !failed.pending && !failed.retryTimer && Date.now() - (failed.streamRecoveryAt || 0) > 1e4) {
+      failed.streamRecoveryAt = Date.now();
+      failed.refreshFailures = 0;
+      scheduleDetail();
     }
   };
   window.addEventListener("pagehide", (event) => {
@@ -21439,6 +21481,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     if (echo?.status === "sending" && (error.code === "submission_uncertain" || /unconfirmed outcome|receipt could not be saved|Could not confirm whether the message was accepted/.test(error.message || "") || error.status == null || error.status >= 500)) {
       echo.status = "uncertain";
       showOutgoing();
+      reconcileUncertainDelivery(id);
     } else if (echo?.status === "sending") {
       state.outgoing.rejected(echo, error.message || String(error));
       if (id === state.selected) {
@@ -21453,6 +21496,24 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     if (commandCompleted && hadComposerFocus && state.selected === id && state.navigationRevision === navigationRevision && !$("composer").hidden && !input.disabled && doc.hasFocus() && !doc.querySelector("dialog[open]") && [input, doc.body, doc.documentElement].includes(doc.activeElement)) input.focus({ preventScroll: true });
     if (state.paneMode) globalThis.agentCoordPane?.saveDraft();
   }
+}
+const UNCERTAIN_DELIVERY_READS = [2e3, 5e3, 1e4, 2e4, 4e4, 6e4];
+function reconcileUncertainDelivery(id, attempt = 0) {
+  const entry = state.conversations?.get(id);
+  if (!entry) return;
+  clearTimeout(entry.deliveryTimer);
+  entry.deliveryTimer = null;
+  const unresolved = () => state.outgoing?.list(id).some((echo) => echo.status === "uncertain");
+  if (attempt >= UNCERTAIN_DELIVERY_READS.length || !unresolved()) return;
+  entry.deliveryTimer = setTimeout(async () => {
+    entry.deliveryTimer = null;
+    if (!document.hidden && id === state.selected && state.conversations?.get(id) === entry) {
+      await refreshDetail({ background: true }).catch(() => {
+      });
+      if (id === state.selected && state.timelineThread === id) state.outgoing.update(document, $("timeline"), id, state.detail);
+    }
+    reconcileUncertainDelivery(id, attempt + 1);
+  }, UNCERTAIN_DELIVERY_READS[attempt]);
 }
 $("composer").onsubmit = (event) => {
   event.preventDefault();
@@ -21494,14 +21555,17 @@ function composerKeydown(event) {
 }
 $("message").onkeydown = composerKeydown;
 const PREWARM_INTERVAL = 3e5, prewarmedAt = /* @__PURE__ */ new Map();
-$("message").addEventListener("input", () => {
+function prewarmConversation({ typed = false } = {}) {
   const work = state.detail?.work_thread, id = state.selected;
-  if (!work?.browser_session || work.client !== "claude" || state.detail.running || isSessionDraft() || !$("message").value.trim()) return;
+  if (!work?.browser_session || state.detail.running || isSessionDraft() || work.attention === "archived") return;
+  if (typed && !$("message").value.trim()) return;
   if (Date.now() - (prewarmedAt.get(id) || 0) < PREWARM_INTERVAL) return;
   prewarmedAt.set(id, Date.now());
   api(sessionPath(id) + "/prewarm", {}).catch(() => {
   });
-});
+}
+$("message").addEventListener("input", () => prewarmConversation({ typed: true }));
+$("message").addEventListener("pointerdown", () => prewarmConversation());
 $("queue").onclick = () => action(() => sendMessage("queue"));
 $("stop").onclick = () => action(async () => {
   await api(sessionPath(state.selected) + "/interrupt", {});
@@ -22164,7 +22228,19 @@ async function boot() {
   }, 1e3);
   window.addEventListener("pagehide", () => clearInterval(turnTimer), { once: true });
   window.addEventListener("focus", () => refreshBackgroundView({ reconcile: true }));
-  document.addEventListener("visibilitychange", () => refreshBackgroundView({ reconcile: true }));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      suspendConversationReads();
+      return;
+    }
+    resetConversationRecovery();
+    refreshBackgroundView({ reconcile: true });
+  });
+  window.addEventListener("pagehide", suspendConversationReads);
+  window.addEventListener("online", () => {
+    resetConversationRecovery();
+    refreshBackgroundView({ reconcile: true });
+  });
   if (state.paneMode) {
     await setupPaneConversation({ state, document, api, select, refreshDetail, refreshThread, applyEvent, scheduleDetail, renderStatus, showError });
     return;

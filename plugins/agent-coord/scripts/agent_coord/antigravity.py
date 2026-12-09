@@ -940,6 +940,25 @@ class AntigravityRPC:
                 return self._connection(thread_id, options, _fallback=True)
             raise
 
+    def prewarm(self, thread_id):
+        """Start agy acp and resume the native session before the next message.
+
+        After a runtime restart the first turn otherwise waits for the process,
+        the ACP handshake and the session load. This holds the prompt lock, so a
+        turn that starts meanwhile waits for this start and reuses it.
+        """
+        with self._prompt_lock(thread_id):
+            with self.lock:
+                options = self.options.get(thread_id)
+                if self.closed or options is None or thread_id in self.turns:
+                    return False
+                options = dict(options)
+            current = self.connections.get(thread_id)
+            if current is not None and not current.closed and current.process.poll() is None and self._options_match(thread_id, options):
+                return False
+            self._connection(thread_id, options)
+            return True
+
     def _runtime_option(self):
         """Select the fallback runtime explicitly only while it is in effect."""
         if self.cli_signed_out_at is None:

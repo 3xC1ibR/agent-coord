@@ -1390,6 +1390,30 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({preventScroll: true});
   } else $("session-name").focus({preventScroll: true});
 }
+// A read that receives nothing for this long has stalled.
+const READ_INACTIVITY_LIMIT = 15000;
+// A main thread busy rendering delays timers by milliseconds; a deadline this
+// late was frozen with its page (iOS suspends hidden pages and their sockets).
+const SUSPENDED_TIMER_LATENESS = 5000;
+// iOS freezes a hidden page's sockets without completing their requests, so a
+// read in flight would otherwise report a timeout when the page returns. Stop
+// it quietly instead; returning to the page reads the conversation again.
+function suspendConversationReads() {
+  for (const entry of state.conversations?.values() || []) {
+    const controller = entry.readController;
+    if (controller && !controller.signal.aborted) { controller.suspended = true; controller.abort(); }
+    clearTimeout(entry.retryTimer); entry.retryTimer = null;
+  }
+}
+// Returning to the page, regaining the network or reconnecting the event stream
+// starts recovery afresh: earlier failures and their backoff described a page
+// or connection that no longer exists.
+function resetConversationRecovery() {
+  for (const entry of state.conversations?.values() || []) {
+    entry.refreshFailures = 0;
+    clearTimeout(entry.retryTimer); entry.retryTimer = null;
+  }
+}
 async function refreshDetail({markSeen = true, background = false} = {}) {
   if (!state.config?.compositeOpen) state.schedules?.refresh({background: true}).catch(showError);
   const id = state.selected;
@@ -1409,10 +1433,20 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
     // It measures inactivity: a slow link that keeps delivering bytes finishes,
     // whereas a fixed total deadline restarted every retry from zero bytes.
     // The absolute limit still releases Send from a transfer that never ends.
-    const controller = new AbortController();
-    let timeout = setTimeout(() => controller.abort(), 15000);
-    const limit = setTimeout(() => controller.abort(), 120000);
-    const progress = () => { clearTimeout(timeout); timeout = setTimeout(() => controller.abort(), 15000); };
+    // A hidden page is suspended: iOS freezes its sockets and timers. A
+    // deadline that fires well after it was due measured that suspension,
+    // not a slow server, and the read is retried on return without an error.
+    const controller = entry.readController = new AbortController();
+    const deadline = delay => {
+      const due = Date.now() + delay;
+      return setTimeout(() => {
+        if (Date.now() - due > SUSPENDED_TIMER_LATENESS) controller.suspended = true;
+        controller.abort();
+      }, delay);
+    };
+    let timeout = deadline(READ_INACTIVITY_LIMIT);
+    const limit = deadline(120000);
+    const progress = () => { clearTimeout(timeout); timeout = deadline(READ_INACTIVITY_LIMIT); };
     const options = {signal: controller.signal, priority: background ? "low" : "auto", progress};
     // Opening transfers the latest turns with shortened tool output. A search
     // result or message link, earlier turns, or full output need everything;
@@ -1475,9 +1509,18 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
         detail = {session: {cwd: work.cwd}, thread: {turns: []}, requests: [], running: false, coordinationMessages};
       }
     } catch (error) {
+      if (controller.suspended) {
+        // Not a failure: the page returning to view reads the conversation again.
+        if (id === state.selected) state.backgroundDetailPending = true;
+        return false;
+      }
       if (controller.signal.aborted) error = new Error("Refreshing this conversation timed out.");
-      entry.refreshError = error.message || String(error);
       entry.refreshFailures = (entry.refreshFailures || 0) + 1;
+      // A displayed conversation stays readable through one failed background
+      // read (a radio handoff or a proxy restart); its retry follows silently,
+      // and only a repeated failure is reported.
+      const quiet = background && !!entry.detail && entry.refreshFailures === 1;
+      entry.refreshError = quiet ? null : error.message || String(error);
       const delay = [1000, 2000, 4000][entry.refreshFailures - 1];
       if (delay && id === state.selected && state.conversations.get(id) === entry) {
         entry.retryTimer = setTimeout(() => {
@@ -1486,8 +1529,12 @@ async function refreshDetail({markSeen = true, background = false} = {}) {
           return refreshDetail({markSeen}).catch(() => {}); // Persistent inline recovery state.
         }, delay);
       }
+      if (quiet) return false;
       throw error;
-    } finally { clearTimeout(timeout); clearTimeout(limit); }
+    } finally {
+      clearTimeout(timeout); clearTimeout(limit);
+      if (entry.readController === controller) entry.readController = null;
+    }
     detail.work_thread ||= work;
     detail.close_when_done = work.close_when_done;
     const validatedThread = detail.work_thread;
@@ -3375,11 +3422,14 @@ function reportBackgroundRefreshError(error, hasLoadedState) {
   if (!hasLoadedState) showError(error);
 }
 function refreshBackgroundView({reconcile = false} = {}) {
-  if (!state.paneMode && (reconcile && state.backgroundListPending || backgroundRefreshAllowed("list", {ssePush: reconcile}))) {
+  // A pending reconciliation waits for the page to be visible: a hidden page's
+  // reads are suspended with it and would fail when it returns.
+  if (document.hidden) return;
+  if (!state.paneMode && ((reconcile && state.backgroundListPending) || backgroundRefreshAllowed("list", {ssePush: reconcile}))) {
     state.backgroundListPending = false;
     refreshList({background: true}).catch(error => reportBackgroundRefreshError(error, Boolean(state.inventoryOpen)));
   }
-  if (reconcile && state.backgroundDetailPending || backgroundRefreshAllowed("detail", {ssePush: reconcile})) {
+  if ((reconcile && state.backgroundDetailPending) || backgroundRefreshAllowed("detail", {ssePush: reconcile})) {
     const hasDetail = () => Boolean(state.detail || (state.selected && state.conversations?.get(state.selected)?.detail));
     if (reconcile || state.backgroundDetailPending) {
       state.backgroundDetailPending = false;
@@ -3431,6 +3481,7 @@ function connect() {
   }
   events.onopen = () => {
     globalThis.agentCoordEventsConnected = true;
+    resetConversationRecovery();
     for (const entry of state.conversations?.values() || []) entry.revision++;
     $("connection").replaceChildren(node("span", "Connected locally", "sr-only"));
     $("connection").title = "Connected locally";
@@ -3491,6 +3542,15 @@ function connect() {
       if (event.method === "bridge/disconnected") { for (const entry of state.conversations?.values() || []) entry.revision++; showError(new Error("Codex disconnected. Restart Ribbon Field to reopen saved sessions.")); if (state.detail?.work_thread?.client === "codex" && state.detail) { state.detail.running = false; state.detailRefreshing = true; renderRequests(); } renderStatus(); }
       else applyEvent(event);
       if (changesThreadList(event)) scheduleList();
+    }
+    // A delivered batch shows the connection works again. Recover a failed
+    // conversation read now, at most once in ten seconds, instead of leaving
+    // it for the manual Retry.
+    const failed = state.selected ? state.conversations?.get(state.selected) : null;
+    if (failed?.refreshError && !failed.pending && !failed.retryTimer && Date.now() - (failed.streamRecoveryAt || 0) > 10000) {
+      failed.streamRecoveryAt = Date.now();
+      failed.refreshFailures = 0;
+      scheduleDetail();
     }
   };
   window.addEventListener("pagehide", event => {
@@ -4800,6 +4860,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
         error.status == null || error.status >= 500)) {
       echo.status = "uncertain";
       showOutgoing();
+      reconcileUncertainDelivery(id);
     } else if (echo?.status === "sending") {
       // Not accepted: say so where the message appeared and return the text.
       state.outgoing.rejected(echo, error.message || String(error));
@@ -4818,6 +4879,28 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
         [input, doc.body, doc.documentElement].includes(doc.activeElement)) input.focus({preventScroll: true});
     if (state.paneMode) globalThis.agentCoordPane?.saveDraft();
   }
+}
+// A send whose response was lost (a suspended page, a dropped mobile link)
+// may still have been accepted. Read the conversation again on a bounded
+// schedule: its acceptance receipt or the provider's copy of the message then
+// settles the unconfirmed echo without the user sending it twice.
+const UNCERTAIN_DELIVERY_READS = [2000, 5000, 10000, 20000, 40000, 60000];
+function reconcileUncertainDelivery(id, attempt = 0) {
+  const entry = state.conversations?.get(id);
+  if (!entry) return;
+  clearTimeout(entry.deliveryTimer);
+  entry.deliveryTimer = null;
+  const unresolved = () => state.outgoing?.list(id).some(echo => echo.status === "uncertain");
+  if (attempt >= UNCERTAIN_DELIVERY_READS.length || !unresolved()) return;
+  entry.deliveryTimer = setTimeout(async () => {
+    entry.deliveryTimer = null;
+    // A hidden page reads again when it returns; another conversation settles on its next open.
+    if (!document.hidden && id === state.selected && state.conversations?.get(id) === entry) {
+      await refreshDetail({background: true}).catch(() => {});
+      if (id === state.selected && state.timelineThread === id) state.outgoing.update(document, $("timeline"), id, state.detail);
+    }
+    reconcileUncertainDelivery(id, attempt + 1);
+  }, UNCERTAIN_DELIVERY_READS[attempt]);
 }
 $("composer").onsubmit = event => { event.preventDefault(); action(sendMessage); };
 if ($("composer-quiet")) {
@@ -4855,17 +4938,22 @@ function composerKeydown(event) {
   }
 }
 $("message").onkeydown = composerKeydown;
-// An idle conversation's Claude Code process may have been released. Start it
-// while the user types, so sending need not wait for it; at most once in five
-// minutes per conversation.
+// An idle conversation's provider process may have been released, and
+// starting it again (Antigravity's agy acp, Claude Code) can take many seconds.
+// Opening a conversation keeps it offline, including its programmatic composer
+// focus; tapping into or typing in the composer starts it, so sending need not
+// wait. At most once in five minutes per conversation.
 const PREWARM_INTERVAL = 300000, prewarmedAt = new Map();
-$("message").addEventListener("input", () => {
+function prewarmConversation({typed = false} = {}) {
   const work = state.detail?.work_thread, id = state.selected;
-  if (!work?.browser_session || work.client !== "claude" || state.detail.running || isSessionDraft() || !$("message").value.trim()) return;
+  if (!work?.browser_session || state.detail.running || isSessionDraft() || work.attention === "archived") return;
+  if (typed && !$("message").value.trim()) return;
   if (Date.now() - (prewarmedAt.get(id) || 0) < PREWARM_INTERVAL) return;
   prewarmedAt.set(id, Date.now());
   api(sessionPath(id) + "/prewarm", {}).catch(() => {});
-});
+}
+$("message").addEventListener("input", () => prewarmConversation({typed: true}));
+$("message").addEventListener("pointerdown", () => prewarmConversation());
 $("queue").onclick = () => action(() => sendMessage("queue"));
 $("stop").onclick = () => action(async () => { await api(sessionPath(state.selected) + "/interrupt", {}); }, $("stop"));
 async function toggleCloseWhenDone() {
@@ -5422,7 +5510,13 @@ async function boot() {
   const turnTimer = setInterval(() => { if (!document.hidden) renderTurnElapsed(); }, 1000);
   window.addEventListener("pagehide", () => clearInterval(turnTimer), {once: true});
   window.addEventListener("focus", () => refreshBackgroundView({reconcile: true}));
-  document.addEventListener("visibilitychange", () => refreshBackgroundView({reconcile: true}));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { suspendConversationReads(); return; }
+    resetConversationRecovery();
+    refreshBackgroundView({reconcile: true});
+  });
+  window.addEventListener("pagehide", suspendConversationReads);
+  window.addEventListener("online", () => { resetConversationRecovery(); refreshBackgroundView({reconcile: true}); });
   if (state.paneMode) {
     await setupPaneConversation({state, document, api, select, refreshDetail, refreshThread, applyEvent, scheduleDetail, renderStatus, showError});
     return;
