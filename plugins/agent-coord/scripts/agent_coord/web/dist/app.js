@@ -16827,6 +16827,7 @@ async function api(path, body, requestOptions = {}) {
     return result;
   };
   const responseMetadata = (result) => Object.fromEntries(["transferReadSource", "acceptsUntargetedInput"].filter((key) => key in result).map((key) => [key, result[key]]));
+  let tokenRefreshed = false;
   for (let attempt = 0; ; ++attempt) {
     let response, unreadable = false;
     try {
@@ -16857,6 +16858,13 @@ async function api(path, body, requestOptions = {}) {
         throw new Error(sending ? "Could not confirm whether the message was accepted. Your draft is still here; check the conversation before sending again." : body !== void 0 ? "Could not confirm the change. Check the current state before trying again." : "Could not refresh the workspace: the server returned an unreadable response. Try again shortly.");
       }
       if (viewMutation) ++listRequest;
+      if (response.status === 403 && result.error === STALE_CHANGE_TOKEN && body !== void 0 && !tokenRefreshed && !options.keepalive && address === base + path) {
+        tokenRefreshed = true;
+        if (await refreshChangeToken(options.headers["X-Agent-Coord-Token"], options.signal)) {
+          options.headers["X-Agent-Coord-Token"] = state.config.token;
+          continue;
+        }
+      }
       if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"), { status: response.status, code: result.code });
       annotate(result, response);
       if (entity && "text" in entity) Object.assign(entity, {
@@ -16872,6 +16880,28 @@ async function api(path, body, requestOptions = {}) {
       if (!read || attempt || options.signal?.aborted || error.name === "AbortError" || response?.status === 401 || response && !unreadable && ![502, 503, 504].includes(response.status)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
+  }
+}
+const STALE_CHANGE_TOKEN = "Reload Ribbon Field before making changes.";
+let changeTokenRefresh = null;
+async function refreshChangeToken(refused, signal) {
+  if (state.config.token && state.config.token !== refused) return true;
+  const refresh = changeTokenRefresh ||= (async () => {
+    try {
+      const response = await fetch(base + "config", { cache: "no-store", signal });
+      if (!response.ok) return false;
+      const token = (await response.json()).token;
+      if (typeof token !== "string" || !token || token === refused) return false;
+      state.config.token = token;
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  try {
+    return await refresh;
+  } finally {
+    if (changeTokenRefresh === refresh) changeTokenRefresh = null;
   }
 }
 const RUNTIME_CLOCK_RESOLUTION_SECONDS = 2;

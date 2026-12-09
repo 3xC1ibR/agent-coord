@@ -2019,7 +2019,9 @@ def make_ui_server(
     remote_access: RemoteAccess | None = None,
     admission_paused: bool = False,
     retain_transport_on_close: bool = False,
+    csrf_token: str | None = None,
 ) -> ThreadingHTTPServer:
+    """``csrf_token`` continues the change token of the server this one replaces."""
     _validate_loopback(host)
     if not 0 <= port <= 65535:
         raise CoordinationError("Ribbon Field UI port must be between 0 and 65535.")
@@ -2040,7 +2042,7 @@ def make_ui_server(
     coordination_metrics = CoordinationMetrics(store.database_path, sessions.cwd)
     notification_broadcaster = _NotificationBroadcaster(store, sessions)
     try:
-        server = server_type((host, port), _handler(store, parent_session_id, cwd, sessions, secrets.token_urlsafe(32), remote, push, native, provider_limits, coordination_metrics, notification_broadcaster))
+        server = server_type((host, port), _handler(store, parent_session_id, cwd, sessions, csrf_token or secrets.token_urlsafe(32), remote, push, native, provider_limits, coordination_metrics, notification_broadcaster))
     except Exception:
         notification_broadcaster.close()
         coordination_metrics.close()

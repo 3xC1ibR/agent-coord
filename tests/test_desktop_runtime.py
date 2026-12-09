@@ -332,6 +332,21 @@ else:
         with urllib.request.urlopen(request, timeout=5) as response:
             cookie = response.headers['Set-Cookie'].split(';')[0]
             response.read()
+
+        def phone(path, body=None, token=None):
+            # The private route reaches the coordinator without the loopback edge.
+            headers = {'Host':'mac.test.ts.net','Cookie':cookie}
+            if body is not None:
+                headers.update({'Origin':'https://mac.test.ts.net','Content-Type':'application/json',
+                                'X-Agent-Coord-Token':token})
+            request = urllib.request.Request(target() + path, headers=headers,
+                                             data=json.dumps(body).encode() if body is not None else None)
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        loaded_token = phone('/api/browser/config')['token']
+        self.assertEqual(phone('/api/browser/views', {'name':'Before the update','filters':{}}, loaded_token)['name'],
+                         'Before the update')
         candidate = self.root / 'Candidate/Contents/Resources'
         shutil.copytree(self.resources, candidate)
         metadata = json.loads((candidate / 'backend.json').read_text())
@@ -348,9 +363,25 @@ else:
             headers={'Host':'mac.test.ts.net','Cookie':cookie})
         with urllib.request.urlopen(request, timeout=5) as response:
             self.assertTrue(json.load(response)['remote'])
+        # The page the phone loaded before the update makes its next change without reloading.
+        self.assertEqual(phone('/api/browser/config')['token'], loaded_token)
+        self.assertEqual(phone('/api/browser/views', {'name':'After the update','filters':{}}, loaded_token)['name'],
+                         'After the update')
         status = self.api(current['url'], 'api/remote/status')
         self.assertEqual(status['error'], '')
         self.assertEqual([device['name'] for device in status['devices']], ['Test phone'])
+
+    def test_cold_start_issues_a_new_coordinator_change_token(self):
+        def coordinator_token(status):
+            return self.api(status["upstream_url"], "api/browser/config")["token"]
+
+        first = self.launch()
+        original = coordinator_token(first)
+        self.assertEqual(runtime.read_json(runtime.runtime_directory(self.database) / "edge-route.json")["csrf_token"], original)
+        runtime.control(runtime.discover(self.database), "stop")
+        self.wait(lambda: runtime.owner_available(runtime.runtime_directory(self.database)))
+        restarted = self.launch()
+        self.assertNotEqual(coordinator_token(restarted), original)
 
     def test_detached_reconnect_preserves_provider_approval_output_and_queue_after_bundle_deletion(self):
         first = self.launch()
@@ -1202,6 +1233,51 @@ def uninterrupted_readiness(sessions):
         self.assertEqual(decision.returncode, 0, decision.stderr)
         self.assertEqual(json.loads(decision.stdout)["instance"], current["instance"])
         self.assertEqual(json.loads(decision.stdout)["status"], "serving")
+
+
+class ServingChangeTokenTests(unittest.TestCase):
+    """Only a standby continues the change token, and only one the serving route recorded for its database."""
+    TOKEN = "A" * 43
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.database = Path(temporary.name).resolve() / "state.sqlite3"
+
+    def owner(self, *, standby=True):
+        owner = runtime.Runtime(self.database, self.database.parent / "payload", -1, commit_fd=-1 if standby else None)
+        owner.directory.mkdir(parents=True, exist_ok=True)
+        return owner
+
+    def route(self, owner, **changes):
+        record = {"state": "serving", "csrf_token": self.TOKEN, "health": {"database": owner.database}, **changes}
+        (owner.directory / "edge-route.json").write_text(json.dumps(record))
+
+    def test_standby_continues_the_serving_coordinator_token(self):
+        owner = self.owner()
+        for state in ("serving", "cutover"):
+            self.route(owner, state=state)
+            self.assertEqual(owner.serving_csrf_token(), self.TOKEN)
+
+    def test_cold_start_never_continues_a_recorded_token(self):
+        owner = self.owner(standby=False)
+        self.route(owner)
+        self.assertIsNone(owner.serving_csrf_token())
+
+    def test_standby_refuses_an_absent_foreign_or_malformed_record(self):
+        owner = self.owner()
+        self.assertIsNone(owner.serving_csrf_token())
+        (owner.directory / "edge-route.json").write_text("{")
+        self.assertIsNone(owner.serving_csrf_token())
+        (owner.directory / "edge-route.json").write_text("[]")
+        self.assertIsNone(owner.serving_csrf_token())
+        for changes in ({"state": "stopped"}, {"health": {"database": "/another/state.sqlite3"}}, {"health": None},
+                        {"csrf_token": ""}, {"csrf_token": None}, {"csrf_token": "short"},
+                        {"csrf_token": "A" * 42 + "\n"}, {"csrf_token": "A" * 20 + " " + "A" * 22},
+                        {"csrf_token": "A" * 129}):
+            with self.subTest(changes=changes):
+                self.route(owner, **changes)
+                self.assertIsNone(owner.serving_csrf_token())
 
 
 class RuntimeStatusMetricsTests(unittest.TestCase):

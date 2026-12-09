@@ -803,6 +803,10 @@ def bootstrap(database, resources, *, start_paused=False, require_confirmation=F
         os.close(launcher)
 
 
+# The shape secrets.token_urlsafe(32) produces; anything else is not continued.
+CSRF_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+
+
 class Runtime:
     def __init__(self, database, payload, owner_fd, ready_fd=None, *, start_paused=False, commit_fd=None,
                  commit_ack_fd=None, supervisor_req_fd=None, supervisor_ack_fd=None):
@@ -944,6 +948,27 @@ class Runtime:
         if self.server is not None:
             return f"http://127.0.0.1:{self.server.server_port}/"
         return ""
+
+    def serving_csrf_token(self) -> str | None:
+        """The change token of the coordinator this standby replaces, or None.
+
+        Remote clients reach the coordinator without the loopback edge and keep
+        the token they loaded. A standby continues the serving coordinator's
+        token so a backend update does not refuse their next change. A cold
+        runtime start is not a standby and issues a new token.
+        """
+        if not self.trial:
+            return None
+        try:
+            route = read_json(self.directory / "edge-route.json")
+        except (OSError, ValueError):
+            return None
+        health = route.get("health") if isinstance(route, dict) else None
+        if (not isinstance(health, dict) or route.get("state") not in {"serving", "cutover"}
+                or health.get("database") != self.database):
+            return None
+        token = route.get("csrf_token")
+        return token if isinstance(token, str) and CSRF_TOKEN_PATTERN.fullmatch(token) else None
 
     def publish_edge_route(self, *, state: str = "serving") -> None:
         if self.server is None or not self.edge_url:
@@ -1552,7 +1577,7 @@ class Runtime:
         # Server construction can itself unwind and close already restored adapters.
         # Their provider processes belong to the retained transport even at that point.
         self.server = make_ui_server(store, host="127.0.0.1", port=0, admission_paused=True,
-                                     retain_transport_on_close=True)
+                                     retain_transport_on_close=True, csrf_token=self.serving_csrf_token())
         self._install_http_read_tracker()
         self.server.transfer_receiver = (self.instance, str(self.payload), self.token)
         sessions = self.server.browser_sessions

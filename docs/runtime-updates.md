@@ -244,6 +244,14 @@ procedure in [Explicit updates with coordinator-owned providers](#explicit-updat
 work that becomes unsupported during a drain reopens admission so it remains
 answerable. Passive updates continue to wait for a quiet request boundary.
 
+A standby coordinator continues the change token (`X-Agent-Coord-Token`) of the
+coordinator it replaces, read from the owner-only `edge-route.json`. Pages that
+reach the coordinator without the loopback edge, such as a paired phone on the
+private Tailscale route, therefore make their next change without reloading. A
+cold runtime start issues a new token. A page refused for a stale token reads the
+current one from its own origin and repeats the refused change once; the refusal
+precedes any work, and only a same-origin page can read the token.
+
 Coordinator startup migrates only incomplete work-thread metadata, including
 missing request text, directories and current Beads links. Restoring the adapter
 projection preserves loaded providers and active turns without reading every

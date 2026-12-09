@@ -168,6 +168,7 @@ async function api(path, body, requestOptions = {}) {
   };
   const responseMetadata = result => Object.fromEntries(["transferReadSource", "acceptsUntargetedInput"]
     .filter(key => key in result).map(key => [key, result[key]]));
+  let tokenRefreshed = false;
   for (let attempt = 0; ; ++attempt) {
     let response, unreadable = false;
     try {
@@ -204,6 +205,17 @@ async function api(path, body, requestOptions = {}) {
             : "Could not refresh the workspace: the server returned an unreadable response. Try again shortly.");
       }
       if (viewMutation) ++listRequest;
+      // A restarted backend issues a new change token. It refuses a stale one
+      // before reading the request, so the change was not applied and is
+      // repeated once with the token this origin now serves.
+      if (response.status === 403 && result.error === STALE_CHANGE_TOKEN && body !== undefined && !tokenRefreshed
+          && !options.keepalive && address === base + path) {
+        tokenRefreshed = true;
+        if (await refreshChangeToken(options.headers["X-Agent-Coord-Token"], options.signal)) {
+          options.headers["X-Agent-Coord-Token"] = state.config.token;
+          continue;
+        }
+      }
       if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"), {status: response.status, code: result.code});
       annotate(result, response);
       if (entity && "text" in entity) Object.assign(entity, {tag: response.headers?.get("ETag") || null, text, unmodified: false,
@@ -219,6 +231,28 @@ async function api(path, body, requestOptions = {}) {
       await new Promise(resolve => setTimeout(resolve, 250));
     }
   }
+}
+// The refusal ui.py and runtime_edge.py give a change whose token is not current.
+const STALE_CHANGE_TOKEN = "Reload Ribbon Field before making changes.";
+let changeTokenRefresh = null;
+// Replaces a refused change token with the one this origin now serves; true
+// when a different token is in place. Only a same-origin page can read the
+// configuration, so the token still proves the request came from this app.
+async function refreshChangeToken(refused, signal) {
+  // An earlier refusal may already have replaced it.
+  if (state.config.token && state.config.token !== refused) return true;
+  const refresh = changeTokenRefresh ||= (async () => {
+    try {
+      const response = await fetch(base + "config", {cache: "no-store", signal});
+      if (!response.ok) return false;
+      const token = (await response.json()).token;
+      if (typeof token !== "string" || !token || token === refused) return false;
+      state.config.token = token;
+      return true;
+    } catch { return false; }
+  })();
+  try { return await refresh; }
+  finally { if (changeTokenRefresh === refresh) changeTokenRefresh = null; }
 }
 // Turn timing compares runtime timestamps with this device's clock. Each
 // response's Date header (one-second resolution) estimates the difference;
