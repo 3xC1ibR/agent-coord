@@ -99,6 +99,8 @@
   --control-sm: 32px;
   --control-md: 36px;
   --control-lg: 40px;
+  --overview-empty-offset: 12vh; /* Empty overview statement sits in the upper third. */
+  --overview-empty-gap: var(--space-4);
   --hit-target: 44px;
   --bar-height: 48px;
   --header-tabs-height: 52px;

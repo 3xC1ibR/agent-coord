@@ -162,6 +162,22 @@ test("header back navigation and accessible live status remain available", () =>
   assert.equal(s.elements["mobile-chat-status"].dataset.status,"input");
 });
 
+test("a phone states a running turn once: the elapsed time replaces the plain Working status", () => {
+  const s = setup(), status = s.elements["mobile-chat-status"];
+  s.chat.status("Working", "running");
+  assert.equal(status.attributes["aria-label"], "Working");
+  s.chat.elapsed("Working · 1m 15s");
+  assert.equal(status.attributes["aria-label"], "Working · 1m 15s");
+  s.chat.status("Working", "running"); // A later status render keeps the timer.
+  assert.equal(status.attributes["aria-label"], "Working · 1m 15s");
+  s.chat.status("Needs input", "input"); // Waiting is not work; the timer never labels it.
+  assert.equal(status.attributes["aria-label"], "Needs input");
+  s.chat.elapsed("");
+  s.chat.status("Ready", "idle");
+  assert.equal(status.attributes["aria-label"], "Ready");
+  assert.equal(status.dataset.status, "idle");
+});
+
 test("mobile options preserve secondary controls and restore their desktop locations", () => {
   const s = setup();
   const ids = ["composer-options", "send-work-mobile-chat", "fork-origin"];

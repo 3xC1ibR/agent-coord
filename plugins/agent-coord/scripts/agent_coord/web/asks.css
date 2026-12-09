@@ -94,7 +94,8 @@
   .asks-view .thread-asks-toggle, .asks-view .ask-row-folded .ask-title-toggle { min-height: var(--hit-target); }
 }
 body.mobile-chat .thread-asks { max-height: var(--thread-asks-height-narrow); margin-inline: var(--thread-asks-inset-phone); }
-body.mobile-chat .thread-asks:focus-within { max-height: var(--thread-asks-height-editing); }
+/* Only typing grows the strip: a button press must not move its target between press and release. */
+body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea):focus) { max-height: var(--thread-asks-height-editing); }
 /* Conversation's resolved asks in its side panel. */
 #context-info .thread-scratchpad[hidden] + .thread-asks-history { border-top: var(--context-divider-width) solid var(--line); }
 #context-info .thread-asks-history h3 { margin: 0 0 var(--context-text-gap); font-size: var(--context-heading-size); font-weight: var(--context-heading-weight); }

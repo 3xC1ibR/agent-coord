@@ -864,7 +864,8 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
       nodes.push(article);
     }
     if (!nodes.length) {
-      nodes.push(el("p", "muted pane-empty", isRunning() ? "Working…" : "No messages yet."));
+      // The pane header already states "Working" while a turn runs.
+      if (!isRunning()) nodes.push(el("p", "muted pane-empty", "No messages yet."));
     }
     timelineEl.replaceChildren(...nodes);
     if (restoredScroll !== null) {

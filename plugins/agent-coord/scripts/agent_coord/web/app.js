@@ -995,7 +995,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
-      placement: $("view").value, revision: state.listSignature, agentTree: state.agentTreeController?.tree,
+      placement: $("view").value, revision: state.listSignature, agentTree: state.agentTreeController?.tree, emptyState: overviewEmptyState,
       agentRevision: state.agentTreeController?.revision});
   }
   host.hidden = !atlas;
@@ -1012,12 +1012,61 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.workingSet.render(workingThreads, workingHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
       groupName: savedViews?.current?.()?.name,
-      placement: $("view").value, revision: state.listSignature});
+      placement: $("view").value, revision: state.listSignature, emptyState: overviewEmptyState});
   }
   if (!atlas || $("welcome").hidden) return;
   state.atlas ||= LiveAtlas.create({document, window, storage: state.overviewPreferences,
-    onOpen: id => action(() => select(id))});
+    onOpen: id => action(() => select(id)), emptyState: overviewEmptyState});
   state.atlas.render(threads, host, {workspace: state.projectCwd || "all"});
+}
+// An overview with nothing open states that plainly, offers a new conversation
+// or Send work, and leads to closed history when this project has any.
+function overviewEmptyState() {
+  const query = ($("search")?.value || "").trim();
+  const filtered = Boolean(query || $("phase-filter")?.value || $("repository")?.value || $("project")?.value);
+  const view = savedViews?.current?.();
+  const scope = (view?.kind === "group" && view.name) || state.folders?.selected?.name ||
+    (state.projectCwd || "").split("/").filter(Boolean).pop() || "";
+  const root = node("section", null, "overview-empty");
+  const title = node("h2", filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : "Nothing open", "overview-empty-title");
+  title.id = "overview-empty-title-" + (++overviewEmptyState.sequence);
+  root.setAttribute("aria-labelledby", title.id);
+  const actions = node("div", null, "overview-empty-actions");
+  const start = node("button", "New session", "primary"); start.type = "button";
+  start.onclick = () => action(newSession);
+  actions.append(start);
+  const sendWork = $("send-work-mobile-open");
+  if (sendWork?.onclick) {
+    const send = node("button", "Send work", "quiet"); send.type = "button";
+    send.onclick = () => sendWork.onclick();
+    actions.append(send);
+  }
+  const closed = closedOverviewCount();
+  if (closed > 0) {
+    const show = node("button", "Show " + closed + " closed", "quiet"); show.type = "button";
+    show.setAttribute("aria-label", "Show " + closed + " closed " + (closed === 1 ? "conversation" : "conversations"));
+    show.onclick = () => $("show-closed").onclick();
+    actions.append(show);
+  }
+  root.append(title, actions);
+  return root;
+}
+overviewEmptyState.sequence = 0;
+const CLOSED_COUNT_REFRESH_MS = 60000;
+// Closed threads load only for the Closed placement; an empty overview reads
+// their count once a minute at most, then repaints the statement in place.
+function closedOverviewCount() {
+  const key = state.folders?.selected?.id || state.projectCwd || "all";
+  const counts = state.closedOverviewCounts ||= new Map(), cached = counts.get(key);
+  if (!cached || !cached.pending && Date.now() - cached.at >= CLOSED_COUNT_REFRESH_MS) {
+    counts.set(key, {count: cached?.count ?? 0, at: cached?.at ?? 0, pending: true});
+    api("threads?archived=true", undefined, {priority: "low"}).then(result => {
+      const count = threadsInProject(result?.data || []).length;
+      counts.set(key, {count, at: Date.now()});
+      if (count !== (cached?.count ?? 0)) for (const old of document.querySelectorAll(".overview-empty")) old.replaceWith(overviewEmptyState());
+    }).catch(() => counts.set(key, {count: cached?.count ?? 0, at: Date.now()}));
+  }
+  return counts.get(key).count;
 }
 function upcomingSchedules(query) {
   if ($("view").value !== "later") return [];
@@ -2083,8 +2132,10 @@ function elapsedDuration(seconds) {
 // Clock skew between this device and the runtime can make the first
 // computation after a wait closes regress by a moment; hold the shown value.
 const TURN_ELAPSED_SKEW_SECONDS = 5;
-function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset || 0)) {
-  const element = $("turn-elapsed"), detail = state.detail, work = detail?.work_thread;
+// The elapsed-time row is the conversation's single live working indicator.
+// The transcript's "Working…" placeholder appears only when this row cannot.
+function turnElapsedTiming(detail = state.detail) {
+  const work = detail?.work_thread;
   const running = work?.browser_session ? detail.running : ["running", "needs input"].includes(work?.status);
   const turns = detail?.thread?.turns || [];
   const turn = detail?.activeTurn ? turns.find(turn => turn.id === detail.activeTurn) : turns.at(-1);
@@ -2098,11 +2149,24 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
   // not accruing, so the timer yields the slot instead of counting the wait.
   const waiting = !!detail?.requests?.length || work?.status === "needs input";
   const visible = !!state.selected && running && !terminal && !waiting && Number.isFinite(started);
-  element.hidden = !visible;
-  if (!visible) { element.textContent = ""; return; }
+  return {visible, work, turn, currentId, started};
+}
+function turnElapsedVisible(detail = state.detail) { return turnElapsedTiming(detail).visible; }
+function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset || 0)) {
+  const element = $("turn-elapsed"), detail = state.detail;
+  const {visible, work, turn, currentId, started} = turnElapsedTiming(detail);
+  // A phone states work beneath the conversation title; the timer joins that
+  // status instead of repeating "Working" beneath the transcript.
+  const mobile = Boolean(state.mobileChat?.matches);
+  const show = text => {
+    element.hidden = !visible || mobile;
+    state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+  };
+  if (!visible) { element.textContent = ""; show(""); return; }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
     element.textContent = "Provider reconnecting…";
     element.title = "The provider is retrying this turn. Saved progress is retained.";
+    show(element.textContent);
     return;
   }
   // The runtime accounts union wait intervals per exact turn (all providers).
@@ -2117,6 +2181,7 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
   const health = work.turn_health;
   const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
   element.textContent = (background ? "Waiting for background command" : turn?.retryObserved ? "Elapsed" : "Working") + " · " + elapsedDuration(seconds);
+  show(element.textContent);
   const excluded = Math.floor(waited);
   element.title = turn?.retryObserved ? "Elapsed turn time includes provider retries and may include computer sleep; it is not continuous execution time."
     : !work.browser_session ? "Time since the current turn started, including time waiting for input"
@@ -3042,7 +3107,8 @@ function renderTimeline() {
   // state visible after the historical footer while the transcript catches up.
   const currentTurn = state.detail?.activeTurn ? turns.find(turn => turn.id === state.detail.activeTurn) : turns.at(-1);
   const retry = activeRetry(state.detail);
-  if (state.detail?.running && (retry || !(currentTurn?.items || []).some(item => item.type === "agentMessage"))) {
+  if (state.detail?.running && !globalThis.turnElapsedVisible?.(state.detail) &&
+      (retry || !(currentTurn?.items || []).some(item => item.type === "agentMessage"))) {
     const working = node("p", retry ? "Provider reconnecting… Saved progress is retained." : "Working…", "empty");
     working.setAttribute("role", "status");
     fragment.append(working);

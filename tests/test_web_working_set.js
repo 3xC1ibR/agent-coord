@@ -980,6 +980,20 @@ test("the inbox row Dismiss action and the row menu share one dismissible rule",
 });
 
 
+test("an empty active list shows the app's overview empty state; parked lists keep their messages", () => {
+  const c = listSetup();
+  const statement = {tagName: "section", className: "overview-empty", children: [], dataset: {}, textContent: "Nothing open in work",
+    contains: () => false, querySelectorAll: () => [], matches: () => false};
+  let calls = 0;
+  c.render([], {emptyState: () => { calls++; return statement; }});
+  assert.equal(calls, 1);
+  assert.equal(c.host.children.length, 1);
+  assert.equal(c.host.children[0], statement);
+  c.render([], {placement: "archived", emptyState: () => { calls++; return statement; }});
+  assert.equal(calls, 1, "Closed keeps its own message");
+  assert.equal(c.host.querySelectorAll(".tl-empty")[0].textContent, "No closed threads.");
+});
+
 test("a fully empty active list has one message and parked lists retain their messages", () => {
   const c = listSetup();
   c.render([]);

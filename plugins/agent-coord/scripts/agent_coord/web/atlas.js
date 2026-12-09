@@ -61,7 +61,7 @@ function drag(element, {onStart, onMove, onEnd, threshold = 4} = {}) {
   const finish = event => { if (!start) return; const dragged = moved; start = null; onEnd?.({dragged, event}); };
   element.addEventListener("pointerup", finish); element.addEventListener("pointercancel", event => { start = null; });
 }
-function create({document, window, storage, onOpen, onInspect, providerLogo}) {
+function create({document, window, storage, onOpen, onInspect, providerLogo, emptyState}) {
   const AtlasLayout = geometry, Mockup = {drag};
   const localStorage = storage;
   const requestAnimationFrame = callback => window.requestAnimationFrame(callback);
@@ -504,7 +504,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo}) {
     state.phasePreview = null;
     svg.replaceChildren(); nodeEls.clear(); drawnScale = layoutScale();
     empty.hidden = field.agents.length > 0;
-    empty.textContent = "No threads in this project.";
+    if (emptyState && !empty.hidden) empty.replaceChildren(emptyState());
+    else if (!emptyState) empty.textContent = "No threads in this project.";
+    empty.classList.toggle("canvas-empty-overview", !!emptyState);
     const gBlobs = svgEl("g", {class: "blobs"}, svg), gGuides = svgEl("g", {class: "guides work-detail"}, svg), gSectors = svgEl("g", {class: "sectors work-detail"}, svg), gTies = svgEl("g", {class: "ties work-detail"}, svg), gOverview = svgEl("g", {class: "overview-nodes"}, svg), gNodes = svgEl("g", {class: "nodes work-detail"}, svg);
     const k = px();
     for (const c of clusters.values()) {

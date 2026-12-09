@@ -153,10 +153,24 @@ class MobileChat {
   }
 
   status(label, key) {
+    this.statusLabel = label; this.statusKey = key;
+    this.paintStatus();
+  }
+
+  /* The running turn's elapsed time replaces the plain "Working" status. */
+  elapsed(text) {
+    if ((this.elapsedText || "") === (text || "")) return;
+    this.elapsedText = text || "";
+    this.paintStatus();
+  }
+
+  paintStatus() {
     const status = this.$("mobile-chat-status");
+    if (!status || this.statusKey === undefined) return;
+    const label = this.statusKey === "running" && this.elapsedText ? this.elapsedText : this.statusLabel;
     status.setAttribute("aria-label", label);
     status.title = label;
-    status.dataset.status = key;
+    status.dataset.status = this.statusKey;
   }
 }
 

@@ -94,6 +94,8 @@
   --control-sm: 32px;
   --control-md: 36px;
   --control-lg: 40px;
+  --overview-empty-offset: 12vh;
+  --overview-empty-gap: var(--space-4);
   --hit-target: 44px;
   --bar-height: 48px;
   --header-tabs-height: 52px;
@@ -9759,6 +9761,69 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
     display: none;
   }
 }
+.overview-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--overview-empty-gap);
+  padding: var(--overview-empty-offset) var(--tl-pad, var(--space-6)) var(--space-8);
+}
+.overview-empty .overview-empty-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+.overview-empty .overview-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.overview-empty .overview-empty-actions button {
+  min-height: var(--hit-target);
+  padding-inline: var(--space-4);
+  font-size: var(--text-base);
+}
+.overview-empty .overview-empty-actions .quiet {
+  color: var(--muted);
+}
+.overview-empty .overview-empty-actions .quiet:hover {
+  color: var(--ink);
+}
+.working-set.ws-nothing-open > :not(.ws-overview-empty) {
+  display: none;
+}
+.working-set .ws-overview-empty {
+  max-width: var(--overview-max-width);
+  margin: 0 auto;
+}
+.live-atlas .canvas-empty.canvas-empty-overview {
+  inset: 30% var(--space-5) auto;
+  display: flex;
+  justify-content: center;
+  pointer-events: auto;
+  color: var(--ink);
+}
+.live-atlas .canvas-empty-overview .overview-empty {
+  align-items: center;
+  padding: 0;
+  text-align: center;
+}
+@media (max-width: 720px) {
+  .overview-empty {
+    --overview-empty-offset: var(--space-12);
+    padding-inline: var(--space-4);
+  }
+  .overview-empty .overview-empty-actions {
+    width: 100%;
+  }
+  .overview-empty .overview-empty-actions .primary {
+    flex: 1 1 100%;
+  }
+}
 body.usage-page {
   display: block;
   height: auto;
@@ -11453,7 +11518,7 @@ body.mobile-chat .thread-asks {
   max-height: var(--thread-asks-height-narrow);
   margin-inline: var(--thread-asks-inset-phone);
 }
-body.mobile-chat .thread-asks:focus-within {
+body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea):focus) {
   max-height: var(--thread-asks-height-editing);
 }
 #context-info .thread-scratchpad[hidden] + .thread-asks-history {

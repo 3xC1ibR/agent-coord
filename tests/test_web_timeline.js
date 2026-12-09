@@ -57,6 +57,16 @@ test("compaction retains accepted messages exactly once and separates historical
   assert.ok(!all(timeline).some(n => n.textContent === "Working…"));
 });
 
+test("the transcript leaves Working to the elapsed-time row whenever that row is shown", () => {
+  const {context: c, state, timeline} = harness();
+  c.turnElapsedVisible = () => true;
+  c.renderTimeline();
+  assert.ok(!all(timeline).some(n => n.textContent === "Working…"));
+  c.turnElapsedVisible = () => false; // No start time yet: the placeholder is the only indicator.
+  c.renderTimeline();
+  assert.equal(timeline.childNodes.at(-1).textContent, "Working…");
+});
+
 test("a genuinely stopped latest turn keeps the stopped footer", () => {
   const {context: c, state, timeline, old} = harness();
   state.detail.thread.turns = [old]; state.detail.running = false; state.detail.activeTurn = null;

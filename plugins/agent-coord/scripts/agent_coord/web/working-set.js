@@ -78,6 +78,7 @@ const WorkingSet = (() => {
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
     let host, viewport, vtrack, minimap, tracks = [], panes = [], groups = [], source = [], byId = new Map();
     let workspace = "all", context = "", positionKey = "", dimension = "group", level = 0, pageKey = ALL, pageIdx = 0, order = [], signature = "";
+    let emptyState = null, placement = "active", emptyHost = null;
     let selectedGroup;
     const positions = new Map(), scroll = new Map(), expanded = new Set();
     let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
@@ -235,6 +236,14 @@ const WorkingSet = (() => {
     }
     function paint(remember = true) {
       if (remember) rememberScroll();
+      // Nothing open in this scope: one empty-state statement replaces the lanes and the mini-map.
+      const nothingOpen = !!emptyState && !["later", "archived"].includes(placement) && groups.every(g => g.levels.every(items => !items.length));
+      host.classList.toggle("ws-nothing-open", nothingOpen);
+      if (nothingOpen) {
+        emptyHost ||= el("div", "ws-overview-empty");
+        emptyHost.replaceChildren(emptyState());
+        if (emptyHost.parentNode !== host) host.append(emptyHost);
+      } else emptyHost?.remove();
       const focused = host.contains(document.activeElement) ? document.activeElement : null;
       const focusThread = focused?.dataset.thread, focusAction = focused?.dataset.action;
       const focusMap = !!focused?.closest?.(".ws-minimap");
@@ -332,7 +341,7 @@ const WorkingSet = (() => {
           if (options.selectedGroup != null) dimension = "group";
           if (dimension === "group") pageKey = options.selectedGroup == null ? ALL : "group:" + options.selectedGroup;
         }
-        selectedGroup = options.selectedGroup;
+        selectedGroup = options.selectedGroup; emptyState = options.emptyState; placement = options.placement || "active";
         workspace = options.workspace || "all"; source = threads; byId = new Map(threads.map(t => [t.thread_id, t]));
         groups = derive(threads, {dimension, workspace, order}); order = groups.slice(1).map(g => g.key);
         if (controlled && selectedGroup != null && !groups.some(g => g.key === pageKey)) {
@@ -673,7 +682,7 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
-      if (!parts.length) parts.push(el("p", "tl-empty", "No threads in this view."));
+      if (!parts.length) parts.push(options.emptyState?.() || el("p", "tl-empty", "No threads in this view."));
       // WebKit resets a scrolled ancestor to the top when this content is replaced
       // by new nodes, so background updates would undo the reader's scrolling.
       const scrolled = [];

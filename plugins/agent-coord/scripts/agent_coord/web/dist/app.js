@@ -1638,7 +1638,7 @@ const LiveAtlas = (() => {
       start = null;
     });
   }
-  function create({ document: document2, window: window2, storage, onOpen, onInspect, providerLogo }) {
+  function create({ document: document2, window: window2, storage, onOpen, onInspect, providerLogo, emptyState }) {
     const AtlasLayout2 = geometry, Mockup = { drag };
     const localStorage2 = storage;
     const requestAnimationFrame2 = (callback) => window2.requestAnimationFrame(callback);
@@ -2380,7 +2380,9 @@ const LiveAtlas = (() => {
       nodeEls.clear();
       drawnScale = layoutScale();
       empty.hidden = field.agents.length > 0;
-      empty.textContent = "No threads in this project.";
+      if (emptyState && !empty.hidden) empty.replaceChildren(emptyState());
+      else if (!emptyState) empty.textContent = "No threads in this project.";
+      empty.classList.toggle("canvas-empty-overview", !!emptyState);
       const gBlobs = svgEl("g", { class: "blobs" }, svg), gGuides = svgEl("g", { class: "guides work-detail" }, svg), gSectors = svgEl("g", { class: "sectors work-detail" }, svg), gTies = svgEl("g", { class: "ties work-detail" }, svg), gOverview = svgEl("g", { class: "overview-nodes" }, svg), gNodes = svgEl("g", { class: "nodes work-detail" }, svg);
       const k = px();
       for (const c of clusters.values()) {
@@ -3022,6 +3024,7 @@ const WorkingSet = (() => {
     };
     let host, viewport, vtrack, minimap, tracks = [], panes = [], groups = [], source = [], byId = /* @__PURE__ */ new Map();
     let workspace = "all", context = "", positionKey = "", dimension = "group", level = 0, pageKey = ALL, pageIdx = 0, order = [], signature = "";
+    let emptyState = null, placement = "active", emptyHost = null;
     let selectedGroup;
     const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set();
     let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
@@ -3041,7 +3044,7 @@ const WorkingSet = (() => {
       } catch {
       }
     }
-    function restore(key, placement) {
+    function restore(key, placement2) {
       if (positionKey === key) return;
       positionKey = key;
       let value = positions.get(key);
@@ -3055,7 +3058,7 @@ const WorkingSet = (() => {
       } catch {
       }
       dimension = GROUPINGS.includes(value?.dimension) ? value.dimension : "group";
-      level = Number.isInteger(value?.level) && value.level >= 0 && value.level < LEVELS.length ? value.level : ["later", "archived"].includes(placement) ? 2 : 0;
+      level = Number.isInteger(value?.level) && value.level >= 0 && value.level < LEVELS.length ? value.level : ["later", "archived"].includes(placement2) ? 2 : 0;
       pageKey = typeof value?.pageKey === "string" ? value.pageKey : ALL;
       order = [];
       scroll.clear();
@@ -3238,6 +3241,13 @@ const WorkingSet = (() => {
     }
     function paint(remember = true) {
       if (remember) rememberScroll();
+      const nothingOpen = !!emptyState && !["later", "archived"].includes(placement) && groups.every((g) => g.levels.every((items) => !items.length));
+      host.classList.toggle("ws-nothing-open", nothingOpen);
+      if (nothingOpen) {
+        emptyHost ||= el("div", "ws-overview-empty");
+        emptyHost.replaceChildren(emptyState());
+        if (emptyHost.parentNode !== host) host.append(emptyHost);
+      } else emptyHost?.remove();
       const focused = host.contains(document2.activeElement) ? document2.activeElement : null;
       const focusThread = focused?.dataset.thread, focusAction = focused?.dataset.action;
       const focusMap = !!focused?.closest?.(".ws-minimap");
@@ -3395,6 +3405,8 @@ const WorkingSet = (() => {
           if (dimension === "group") pageKey = options.selectedGroup == null ? ALL : "group:" + options.selectedGroup;
         }
         selectedGroup = options.selectedGroup;
+        emptyState = options.emptyState;
+        placement = options.placement || "active";
         workspace = options.workspace || "all";
         source = threads;
         byId = new Map(threads.map((t) => [t.thread_id, t]));
@@ -3775,7 +3787,7 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
-      if (!parts.length) parts.push(el("p", "tl-empty", "No threads in this view."));
+      if (!parts.length) parts.push(options.emptyState?.() || el("p", "tl-empty", "No threads in this view."));
       const scrolled = [];
       for (let el2 = host; el2; el2 = el2.parentElement) if (el2.scrollTop || el2.scrollLeft) scrolled.push([el2, el2.scrollTop, el2.scrollLeft]);
       host.replaceChildren(...parts);
@@ -7940,7 +7952,7 @@ function createPaneConversation({ id, thread, document: document2, state: state2
       nodes.push(article);
     }
     if (!nodes.length) {
-      nodes.push(el("p", "muted pane-empty", isRunning() ? "Working…" : "No messages yet."));
+      if (!isRunning()) nodes.push(el("p", "muted pane-empty", "No messages yet."));
     }
     timelineEl.replaceChildren(...nodes);
     if (restoredScroll !== null) {
@@ -9730,10 +9742,23 @@ class MobileChat {
     this.$("conversation").classList.add("context-collapsed");
   }
   status(label, key) {
+    this.statusLabel = label;
+    this.statusKey = key;
+    this.paintStatus();
+  }
+  /* The running turn's elapsed time replaces the plain "Working" status. */
+  elapsed(text) {
+    if ((this.elapsedText || "") === (text || "")) return;
+    this.elapsedText = text || "";
+    this.paintStatus();
+  }
+  paintStatus() {
     const status = this.$("mobile-chat-status");
+    if (!status || this.statusKey === void 0) return;
+    const label = this.statusKey === "running" && this.elapsedText ? this.elapsedText : this.statusLabel;
     status.setAttribute("aria-label", label);
     status.title = label;
-    status.dataset.status = key;
+    status.dataset.status = this.statusKey;
   }
 }
 if (typeof module !== "undefined" && module.exports) module.exports = { MobileChat };
@@ -17647,6 +17672,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       placement: $("view").value,
       revision: state.listSignature,
       agentTree: state.agentTreeController?.tree,
+      emptyState: overviewEmptyState,
       agentRevision: state.agentTreeController?.revision
     });
   }
@@ -17671,7 +17697,8 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : void 0,
       groupName: savedViews?.current?.()?.name,
       placement: $("view").value,
-      revision: state.listSignature
+      revision: state.listSignature,
+      emptyState: overviewEmptyState
     });
   }
   if (!atlas || $("welcome").hidden) return;
@@ -17679,9 +17706,57 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     document,
     window,
     storage: state.overviewPreferences,
-    onOpen: (id) => action(() => select(id))
+    onOpen: (id) => action(() => select(id)),
+    emptyState: overviewEmptyState
   });
   state.atlas.render(threads, host, { workspace: state.projectCwd || "all" });
+}
+function overviewEmptyState() {
+  const query = ($("search")?.value || "").trim();
+  const filtered = Boolean(query || $("phase-filter")?.value || $("repository")?.value || $("project")?.value);
+  const view = savedViews?.current?.();
+  const scope = view?.kind === "group" && view.name || state.folders?.selected?.name || (state.projectCwd || "").split("/").filter(Boolean).pop() || "";
+  const root = node("section", null, "overview-empty");
+  const title = node("h2", filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : "Nothing open", "overview-empty-title");
+  title.id = "overview-empty-title-" + ++overviewEmptyState.sequence;
+  root.setAttribute("aria-labelledby", title.id);
+  const actions = node("div", null, "overview-empty-actions");
+  const start = node("button", "New session", "primary");
+  start.type = "button";
+  start.onclick = () => action(newSession);
+  actions.append(start);
+  const sendWork = $("send-work-mobile-open");
+  if (sendWork?.onclick) {
+    const send = node("button", "Send work", "quiet");
+    send.type = "button";
+    send.onclick = () => sendWork.onclick();
+    actions.append(send);
+  }
+  const closed = closedOverviewCount();
+  if (closed > 0) {
+    const show = node("button", "Show " + closed + " closed", "quiet");
+    show.type = "button";
+    show.setAttribute("aria-label", "Show " + closed + " closed " + (closed === 1 ? "conversation" : "conversations"));
+    show.onclick = () => $("show-closed").onclick();
+    actions.append(show);
+  }
+  root.append(title, actions);
+  return root;
+}
+overviewEmptyState.sequence = 0;
+const CLOSED_COUNT_REFRESH_MS = 6e4;
+function closedOverviewCount() {
+  const key = state.folders?.selected?.id || state.projectCwd || "all";
+  const counts = state.closedOverviewCounts ||= /* @__PURE__ */ new Map(), cached = counts.get(key);
+  if (!cached || !cached.pending && Date.now() - cached.at >= CLOSED_COUNT_REFRESH_MS) {
+    counts.set(key, { count: cached?.count ?? 0, at: cached?.at ?? 0, pending: true });
+    api("threads?archived=true", void 0, { priority: "low" }).then((result) => {
+      const count = threadsInProject(result?.data || []).length;
+      counts.set(key, { count, at: Date.now() });
+      if (count !== (cached?.count ?? 0)) for (const old of document.querySelectorAll(".overview-empty")) old.replaceWith(overviewEmptyState());
+    }).catch(() => counts.set(key, { count: cached?.count ?? 0, at: Date.now() }));
+  }
+  return counts.get(key).count;
 }
 function upcomingSchedules(query) {
   if ($("view").value !== "later") return [];
@@ -18792,8 +18867,8 @@ function elapsedDuration(seconds) {
   return seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
 }
 const TURN_ELAPSED_SKEW_SECONDS = 5;
-function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset || 0)) {
-  const element = $("turn-elapsed"), detail = state.detail, work = detail?.work_thread;
+function turnElapsedTiming(detail = state.detail) {
+  const work = detail?.work_thread;
   const running = work?.browser_session ? detail.running : ["running", "needs input"].includes(work?.status);
   const turns = detail?.thread?.turns || [];
   const turn = detail?.activeTurn ? turns.find((turn2) => turn2.id === detail.activeTurn) : turns.at(-1);
@@ -18803,14 +18878,28 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   const started = timestampSeconds(value);
   const waiting = !!detail?.requests?.length || work?.status === "needs input";
   const visible = !!state.selected && running && !terminal && !waiting && Number.isFinite(started);
-  element.hidden = !visible;
+  return { visible, work, turn, currentId, started };
+}
+function turnElapsedVisible(detail = state.detail) {
+  return turnElapsedTiming(detail).visible;
+}
+function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset || 0)) {
+  const element = $("turn-elapsed"), detail = state.detail;
+  const { visible, work, turn, currentId, started } = turnElapsedTiming(detail);
+  const mobile = Boolean(state.mobileChat?.matches);
+  const show = (text) => {
+    element.hidden = !visible || mobile;
+    state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+  };
   if (!visible) {
     element.textContent = "";
+    show("");
     return;
   }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
     element.textContent = "Provider reconnecting…";
     element.title = "The provider is retrying this turn. Saved progress is retained.";
+    show(element.textContent);
     return;
   }
   const wait = work.browser_session && currentId && work.execution?.turn_wait_turn_id === currentId ? work.execution : null;
@@ -18824,6 +18913,7 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   const health = work.turn_health;
   const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
   element.textContent = (background ? "Waiting for background command" : turn?.retryObserved ? "Elapsed" : "Working") + " · " + elapsedDuration(seconds);
+  show(element.textContent);
   const excluded = Math.floor(waited);
   element.title = turn?.retryObserved ? "Elapsed turn time includes provider retries and may include computer sleep; it is not continuous execution time." : !work.browser_session ? "Time since the current turn started, including time waiting for input" : "Active working time in the current turn, excluding time waiting for your input" + (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
 }
@@ -19765,7 +19855,7 @@ function renderTimeline() {
   }
   const currentTurn = state.detail?.activeTurn ? turns.find((turn) => turn.id === state.detail.activeTurn) : turns.at(-1);
   const retry = activeRetry(state.detail);
-  if (state.detail?.running && (retry || !(currentTurn?.items || []).some((item) => item.type === "agentMessage"))) {
+  if (state.detail?.running && !globalThis.turnElapsedVisible?.(state.detail) && (retry || !(currentTurn?.items || []).some((item) => item.type === "agentMessage"))) {
     const working = node("p", retry ? "Provider reconnecting… Saved progress is retained." : "Working…", "empty");
     working.setAttribute("role", "status");
     fragment.append(working);
