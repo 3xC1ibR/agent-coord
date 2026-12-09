@@ -13,8 +13,8 @@ import tempfile
 from .context import cli_path
 from .store import CoordinationError
 
-TESTED_VERSION = "1.4.8"
-SCHEMA_FINGERPRINT = "sha256:4e3200c3c9dc0cd7919d11022630d43f9bc1c5cdda375381e90b0183b5665069"
+TESTED_VERSION = "1.4.28"
+SCHEMA_FINGERPRINT = "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
 INSTALL = "Install Muse Code from https://dev.meta.ai/docs/muse-code, then run muse login on this machine."
 
 
@@ -59,7 +59,7 @@ def hook_config(store, session_id):
 
 
 def host_config(store, session_id):
-    """A private settings overlay: 1.4.8 ignores `-c hooks` in its hook loader.
+    """A private settings overlay: Muse 1.4.8 ignored `-c hooks` in its hook loader.
 
     Keep native credentials, trust, plugins and other XDG configuration reachable
     through symlinks. Only the settings file is copied; the originals stay intact.

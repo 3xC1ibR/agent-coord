@@ -54,6 +54,21 @@ from .permission_modes import acp_modes, acp_current_mode, legacy_mode, validate
 AUTH_PREFIX = "Open the following link to authenticate the ACP server: "
 BROWSER_MARKER = "RIBBON_FIELD_AUTH_URL="
 SIGN_IN = "Sign in to Antigravity with agent-coord antigravity login on this machine, then try again."
+# agy has no automatic compaction setting. Long sessions otherwise grow toward
+# the model's 1M-2M window, and every turn re-reads that context from quota.
+DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS = 400_000
+AUTO_COMPACT_ENVIRONMENT = "AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS"
+
+
+def auto_compact_threshold():
+    """Context tokens that trigger automatic compaction after a turn; 0 disables it."""
+    raw = os.environ.get(AUTO_COMPACT_ENVIRONMENT, "").strip().replace("_", "")
+    if not raw:
+        return DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS
 EXECUTION_ERROR_PREFIX = "Agent execution error: "
 EXECUTION_ERROR_GUIDANCE = (
     "\n\nRibbon Field reset the Antigravity connection. Send a message to continue in the same "
@@ -373,6 +388,12 @@ class AntigravityRPC:
         self.prompt_locks = {}
         self.skill_contexts = {}
         self.active_request_ids = {}
+        # Latest context occupancy per thread, and automatic compaction state:
+        # attempted (until the next ordinary turn starts), before (occupancy
+        # when it started), measure (read the next occupancy as the result),
+        # floor (an ineffective or failed attempt; wait for growth past it).
+        self.context_used = {}
+        self.auto_compaction = {}
         self.prompt_futures = {}
         self.turn_events = {}
         self._replay_collectors = {}
@@ -629,6 +650,15 @@ class AntigravityRPC:
     def _context_usage(self, thread_id, update):
         if any(type(update.get(key)) is not int or update[key] < 0 for key in ("used", "size")):
             return
+        with self.lock:
+            self.context_used[thread_id] = update["used"]
+            state = self.auto_compaction.get(thread_id)
+            compacting = self.turns.get(thread_id, {}).get("trigger", {}).get("kind") == "contextCompaction"
+            if state and state.get("measure") and not compacting:
+                # The first occupancy after compaction measures its result.
+                state["measure"] = False
+                threshold = auto_compact_threshold()
+                state["floor"] = update["used"] if threshold and update["used"] >= threshold else None
         native_id = self.native.get(thread_id)
         if not native_id:
             return
@@ -970,6 +1000,41 @@ class AntigravityRPC:
         with self.lock:
             return self.prompt_locks.setdefault(thread_id, threading.RLock())
 
+    def compacting(self, thread_id):
+        with self.lock:
+            return self.turns.get(thread_id, {}).get("trigger", {}).get("kind") == "contextCompaction"
+
+    def auto_compaction_due(self, thread_id):
+        """Whether the idle thread's observed context warrants automatic compaction.
+
+        One attempt per ordinary turn. An attempt that failed, or left the
+        context above the threshold, waits until the context grows by another
+        quarter of the threshold, so compaction never repeats back to back.
+        """
+        threshold = auto_compact_threshold()
+        with self.lock:
+            used = self.context_used.get(thread_id)
+            state = self.auto_compaction.get(thread_id, {})
+            if (not threshold or self.closed or used is None or used < threshold or state.get("attempted")
+                    or thread_id in self.turns or thread_id not in self.options or thread_id in self.update_stopping):
+                return False
+            floor = state.get("floor")
+            if floor is not None and used < floor + max(1, threshold // 4):
+                return False
+        return self.supports_compaction(thread_id) is True
+
+    def begin_auto_compaction(self, thread_id):
+        with self.lock:
+            previous = self.auto_compaction.get(thread_id, {})
+            self.auto_compaction[thread_id] = {"attempted": True, "before": self.context_used.get(thread_id),
+                                               "floor": previous.get("floor"), "measure": False}
+
+    def auto_compaction_failed(self, thread_id):
+        """A rejected start: retry only after the context grows further."""
+        with self.lock:
+            state = self.auto_compaction.setdefault(thread_id, {"attempted": True})
+            state["floor"] = state.get("before") or self.context_used.get(thread_id) or 0
+
     def supports_compaction(self, thread_id):
         connection = self.connections.get(thread_id)
         supported = advertised_compaction(connection, self.native.get(thread_id))
@@ -1030,6 +1095,10 @@ class AntigravityRPC:
             connection = self._connection(thread_id, options)
             if compact and not self.supports_compaction(thread_id):
                 raise ProviderCommandRejected("This Antigravity runtime did not advertise /compact.")
+            if not compact:
+                with self.lock:
+                    if thread_id in self.auto_compaction:
+                        self.auto_compaction[thread_id]["attempted"] = False
             prompt = []
             initial = not compact and thread_id in self.initial_prompt.pending
             changes = None if compact else self.store.threads.observe_context(thread_id, initial=initial)
@@ -1380,6 +1449,13 @@ class AntigravityRPC:
             for key in [key for key in self.superseded_outcomes if key[0] == thread_id]:
                 self.superseded_outcomes.pop(key, None)
             state = self.delivery_turns.pop(thread_id, None)
+            automatic = self.auto_compaction.get(thread_id)
+            if (automatic and automatic.get("attempted") and automatic.get("before") is not None
+                    and turn.get("trigger", {}).get("kind") == "contextCompaction"):
+                if status == "completed":
+                    automatic["measure"] = True
+                else:
+                    automatic["floor"] = automatic["before"]
             turn["status"] = status
             turn.pop("backgroundCommandCount", None)
             turn["termination"] = termination or {"origin": "runtime", "reason": "unknown", "execution": "unknown"}

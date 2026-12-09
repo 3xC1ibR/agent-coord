@@ -18981,6 +18981,11 @@ class OutgoingMessages {
   accepted(entry) {
     if (!entry.transfer) entry.status = "sent";
   }
+  // The runtime queued the message instead of sending it (for example during
+  // compaction); its queued row represents it until it is sent.
+  withdraw(id, entry) {
+    this.threads.set(id, this.list(id).filter((item) => item !== entry));
+  }
   // A completed composer receipt is an acknowledgement, not a provider item.
   // Keep it separate from history until the canonical item follows its anchor.
   confirm(id, records) {
@@ -21673,6 +21678,9 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
         throw new Error("Message receipt could not be confirmed.");
       state.outgoing.transfers(id, [receipt], conversationEntry(id).detail || detail);
       showOutgoing();
+    } else if (echo && result.queued) {
+      state.outgoing.withdraw(id, echo);
+      showOutgoing();
     } else if (echo) {
       if (result.acceptedMessage) state.outgoing.confirm(id, [result.acceptedMessage]);
       state.outgoing.accepted(echo);
@@ -21691,6 +21699,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     state.attachments?.sent(id, images);
     state.mentions?.sent(id, text, mentions);
     if (result.command) state.commandFeedback.set(id, result.command.message);
+    else if (result.queuedReason === "compaction") state.commandFeedback.set(id, "Queued. It sends when compaction finishes.");
     else state.commandFeedback.delete(id);
     if (echo) {
     } else if (id === state.selected) {

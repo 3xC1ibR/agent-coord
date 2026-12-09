@@ -69,9 +69,48 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(rows[1]["used_percent"], 100)
         self.assertIn("Claude and GPT", rows[1]["label"])
         self.assertIsNone(rows[2]["used_percent"])
-        self.assertIsNone(rows[3]["used_percent"])
+        # proto3 omits a zero remaining fraction: a listed bucket without one is fully used.
+        self.assertEqual(rows[3]["used_percent"], 100)
         with self.assertRaises(limits.QuotaError):
             limits.antigravity_windows({"unexpected": []})
+
+    def test_antigravity_cli_output_reports_gemini_and_third_party_pools(self):
+        payload = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.42, "reset_time": "2026-12-12T21:52:21Z"},
+                {"id": "gemini-5h", "window": "5h", "reset_time": "2026-12-09T10:00:25Z"}]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1}]},
+            {"name": "Future models", "buckets": [{"id": "future-5h", "window": "5h", "remaining_fraction": 0.75}]}]}}}
+        rows = {row["id"]: row for row in limits.antigravity_windows(payload)}
+        self.assertEqual(list(rows), ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h", "future-5h"])
+        self.assertEqual(rows["gemini-weekly"]["label"], "Gemini · Weekly")
+        self.assertAlmostEqual(rows["gemini-weekly"]["used_percent"], 58)
+        self.assertEqual(rows["gemini-5h"]["used_percent"], 100)
+        self.assertEqual(rows["gemini-5h"]["label"], "Gemini · 5-hour")
+        self.assertIsInstance(rows["gemini-5h"]["resets_at"], float)
+        self.assertEqual(rows["3p-5h"]["used_percent"], 0)
+        self.assertEqual(rows["future-5h"]["label"], "Future models · 5-hour")
+
+    def test_muse_allowance_shapes(self):
+        rows = limits.muse_windows({"tier": "power", "observedAtMs": 1, "window": {
+            "usedPercent": 130, "windowDurationMins": 300, "resetsAtMs": 1800000000000},
+            "weekly": {"usedPercent": 12, "resetsAtMs": 1800500000000}})
+        self.assertEqual([(r["id"], r["label"], r["used_percent"], r["resets_at"]) for r in rows],
+                         [("current", "Current · 5-hour", 130, 1800000000.0), ("weekly", "Weekly", 12, 1800500000.0)])
+        # Recorded from Muse Code 1.4.28 `muse usage --json` after one turn.
+        live = {"asOfMs": 1796793594981, "source": "mint", "tier": "Muse Code Power Usage",
+                "weekly": {"resetsAtMs": 1797206400000, "usedPercent": 10},
+                "window": {"resetsAtMs": 1796811572000, "usedPercent": 0}}
+        self.assertEqual([(r["id"], r["label"], r["used_percent"], r["resets_at"]) for r in limits.muse_windows(live)],
+                         [("current", "Current", 0, 1796811572.0), ("weekly", "Weekly", 10, 1797206400.0)])
+        snake = limits.muse_windows({"window": {"used_percent": 5, "window_duration_mins": 300,
+                                                "resets_at": "2026-12-09T10:00:00Z"}})
+        self.assertEqual(snake[0]["used_percent"], 5)
+        self.assertIsInstance(snake[0]["resets_at"], float)
+        with self.assertRaises(limits.QuotaError):
+            limits.muse_windows({"tier": "power"})
 
 
 class CacheTests(unittest.TestCase):
@@ -185,6 +224,71 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(path.read_text(), original)
             self.assertEqual(first["windows"][0]["used_percent"], 50)
             self.assertNotIn("private", json.dumps(first))
+
+    def test_antigravity_reads_agy_cli_when_sessions_use_it(self):
+        runtime = SimpleNamespace(kind="cli", binary=Path("/bin/agy"))
+        payload = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
+            {"id": "gemini-5h", "remaining_fraction": 0.5}]}]}}}
+        service = limits.ProviderLimits(SimpleNamespace(store=object()))
+        with patch.object(limits, "antigravity_runtime", return_value=runtime), \
+             patch.object(limits, "_run_json", return_value=(0, payload, "")) as run, \
+             patch.object(limits, "_http_json") as http:
+            result = service._antigravity()
+        http.assert_not_called()
+        self.assertEqual(run.call_args.args[0], ["/bin/agy", "usage", "--json"])
+        self.assertEqual(result["windows"][0]["label"], "Gemini · 5-hour")
+        with patch.object(limits, "antigravity_runtime", return_value=runtime), \
+             patch.object(limits, "_run_json", return_value=(1, None, "error: not signed in")):
+            with self.assertRaises(limits.QuotaError) as error:
+                service._antigravity()
+        self.assertEqual(error.exception.state, "sign_in_required")
+
+    def test_run_json_blocks_browser_openers_and_ignores_banner_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "provider"
+            script.write_text("#!/bin/sh\nopen https://example.invalid >/dev/null 2>&1 && echo opened\n"
+                              "echo 'banner'; echo '{\"status\": \"SUCCESS\"}'\n")
+            script.chmod(0o700)
+            code, payload, text = limits._run_json([str(script)], env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(code, 0)
+        self.assertEqual(payload, {"status": "SUCCESS"})
+        self.assertNotIn("opened", text)
+
+    def test_muse_collector_states(self):
+        clock = SimpleNamespace(now=1000)
+        service = limits.ProviderLimits(SimpleNamespace(store=object()), clock=lambda: clock.now)
+        populated = {"allowance": {"tier": "power", "window": {"usedPercent": 20, "windowDurationMins": 300,
+                     "resetsAtMs": 1_000_000}, "weekly": {"usedPercent": 40, "resetsAtMs": 900_000_000}}}
+        empty = {"allowance": None, "reason": "server_sent_no_usage", "schemaVersion": 1}
+
+        def refresh(payload, text="", code=0):
+            clock.now += limits.REFRESH_SECONDS
+            with patch.object(limits, "muse_runtime", return_value="/bin/muse"), \
+                 patch.object(limits, "_run_json", return_value=(code, payload, text)) as run:
+                row = service.refresh("muse")["providers"][4]
+            self.assertEqual(run.call_args.args[0], ["/bin/muse", "usage", "--json"])
+            self.assertEqual(run.call_args.kwargs["env"]["MUSE_NO_AUTO_UPDATE"], "1")
+            return row
+
+        row = refresh(empty)
+        self.assertEqual((row["state"], row["message"], row["windows"]), ("unavailable", limits.MUSE_NO_USAGE, []))
+        row = refresh(populated)
+        self.assertEqual(row["state"], "ready")
+        self.assertEqual(row["plan"], "power")
+        self.assertEqual([w["used_percent"] for w in row["windows"]], [20, 40])
+        # After the 5-hour window resets, Muse sends no usage; the unexpired weekly block remains true.
+        row = refresh(empty)
+        self.assertEqual(row["state"], "ready")
+        self.assertEqual(row["message"], limits.MUSE_NO_USAGE)
+        self.assertEqual([w["id"] for w in row["windows"]], ["weekly"])
+        row = refresh(None, "error: not logged in: run `muse login` first", 1)
+        self.assertEqual(row["state"], "sign_in_required")
+        row = refresh({"allowance": None, "reason": "api_key"})
+        self.assertEqual(row["state"], "unsupported")
+        with patch.object(limits, "muse_runtime", side_effect=CoordinationError("missing")):
+            clock.now += limits.REFRESH_SECONDS
+            row = service.refresh("muse")["providers"][4]
+        self.assertEqual(row["state"], "unavailable")
 
     def test_claude_expired_credentials_do_not_make_network_requests(self):
         service = limits.ProviderLimits(None, clock=lambda: 100)

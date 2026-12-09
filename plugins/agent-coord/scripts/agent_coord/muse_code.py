@@ -1,4 +1,4 @@
-"""Native Muse Session Protocol adapter, tested against Muse Code 1.4.8.
+"""Native Muse Session Protocol adapter, tested against Muse Code 1.4.28.
 
 Muse owns execution, sandboxing and native history. One host per conversation
 isolates cancellation and the host-wide sandbox. No model API or SDK dependency.
@@ -460,6 +460,11 @@ class MuseRPC:
         self.update_stopping = set()
         self.lock, self.catalog_lock = threading.RLock(), threading.Lock()
         self.permission_catalogs = {}
+        # Serializes host start and session resume per conversation (prewarm,
+        # turn/start, compaction), so a turn reuses a host a prewarm started.
+        self.connection_locks = {}
+        # Options of the last browser resume; prewarm starts the host with them.
+        self.resume_options = {}
         self.closed = False
         with store._connection() as db:
             self.initial_prompt = NativePromptState(store, "muse", db)
@@ -844,9 +849,52 @@ class MuseRPC:
                 inputs.append({"type": "image", "mediaType": header[5:].split(";")[0], "base64Data": data})
         return inputs
 
+    def _connection_lock(self, thread_id):
+        with self.lock:
+            return self.connection_locks.setdefault(thread_id, threading.RLock())
+
+    def _options_match(self, thread_id, options):
+        """A request without a model keeps the host's resolved default model."""
+        current = self.options.get(thread_id)
+        if current is None:
+            return False
+        if options.get("model") is None:
+            current = {**current, "model": None}
+        return current == options
+
+    def prewarm(self, thread_id):
+        """Start the MSP host and resume the native session before the next message.
+
+        Entering the composer signals a message; the turn then need not wait for
+        the host, its handshake and session/resume. The connection lock makes a
+        turn that starts meanwhile wait for this start and reuse it. Sessions
+        without a first turn are not started: Muse reclaims them.
+        """
+        with self._connection_lock(thread_id):
+            with self.lock:
+                options = self.resume_options.get(thread_id) or self.options.get(thread_id)
+                if self.closed or options is None or thread_id in self.turns or thread_id in self.update_stopping:
+                    return False
+                options = dict(options)
+            current = self.connections.get(thread_id)
+            if current is not None and current.process.poll() is None and self._options_match(thread_id, options):
+                return False
+            with self.store.reading(), self.store._connection() as db:
+                saved = db.execute("SELECT 1 FROM muse_sessions WHERE thread_id = ?", (thread_id,)).fetchone()
+            if saved is None:
+                return False
+            self._connection(thread_id, options)
+            return True
+
     def _connection(self, thread_id, options):
+        with self._connection_lock(thread_id):
+            with self.lock:
+                self.resume_options[thread_id] = dict(options)
+            return self._open_connection(thread_id, options)
+
+    def _open_connection(self, thread_id, options):
         current = self.connections.get(thread_id)
-        if current and (current.process.poll() is not None or self.options.get(thread_id) != options):
+        if current and (current.process.poll() is not None or not self._options_match(thread_id, options)):
             self._shutdown(thread_id)
             current = None
         if current:
@@ -1003,6 +1051,9 @@ class MuseRPC:
             options = self._options(params)
             return {"thread": self._history(thread_id), "model": options["model"],
                     "reasoningEffort": options["effort"]}
+        if method == "thread/resume" and params.get("cwd"):
+            with self.lock:
+                self.resume_options[thread_id] = self._options(params)
         if method in {"thread/resume", "thread/read"}:
             include_turns = not params.get("excludeTurns", False) if method == "thread/resume" else params.get("includeTurns", True)
             return {"thread": self._history(thread_id, include_turns=include_turns)}
@@ -1036,8 +1087,15 @@ class MuseRPC:
                 raise ProviderCommandRejected("Wait for the active turn to finish, or stop it before compacting.")
             connection = self._connection(thread_id, self._options(params))
             identity = command_id()
+            compact = {"commandId": identity, "sessionId": self.native[thread_id]}
+            text = next((part.get("text", "") for part in params.get("input") or [] if part.get("type") == "text"), "")
+            if text.strip().lower().startswith("/compact"):
+                # Muse 1.4.28 (experimental surface): guidance for the summary.
+                instructions = text.strip()[len("/compact"):].strip()
+                if instructions:
+                    compact["instructions"] = instructions
             try:
-                result = connection.request("session/compact", {"commandId": identity, "sessionId": self.native[thread_id]})
+                result = connection.request("session/compact", compact)
             except ACPError as error:
                 if error.code == -32601 or "compaction_unavailable" in str(error):
                     connection.supports_compaction = False
@@ -1423,6 +1481,9 @@ class MuseRPC:
                                                 i.get("type") == "mcpToolCall" for i in turn["items"]):
                 status, error = "failed", "Muse completed without a response. Check workspace trust, login, and hook configuration."
             self._finish(thread_id, status, error)
+        elif method == "turn/unqueued":
+            # A reclaimed queued submission never runs; no turn/completed follows.
+            self._finish(thread_id, "interrupted", "Muse withdrew this queued message before it ran. Send it again to continue.")
         elif method in {"approval/requested", "approval/updated", "userInput/requested"}:
             self._permission(thread_id, method, params)
         elif method in {"approval/resolved", "userInput/settled"}:

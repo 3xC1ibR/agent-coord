@@ -6,7 +6,7 @@ import json
 from .organization import app_agent_creators
 
 
-AUTOMATIC_ORIGINS = {"schedule", "coordination", "dispatch"}
+AUTOMATIC_ORIGINS = {"schedule", "coordination", "dispatch", "compaction"}
 
 
 def initialize(db):

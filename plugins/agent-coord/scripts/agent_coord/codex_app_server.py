@@ -502,6 +502,8 @@ class BrowserSessions:
         self.schedules = ScheduledPrompts(self)
         self.message_delivery = MessageDelivery(self.store)
         self.delivery_inflight = {}
+        # thread_id -> provider turn id (None while starting) of an automatic compaction.
+        self.auto_compactions = {}
         self.inbox_wake = BrowserInboxWake(self)
         from .event_subscriptions import EventSubscriptions
         self.event_subscriptions = EventSubscriptions(store, cwd=self.cwd)
@@ -1357,14 +1359,17 @@ class BrowserSessions:
                                            occurred_at=params.get("turn_observed_at"))
             if not self._touch_turn(thread_id, turn.get("id"), active=False):
                 return
-            if unsuccessful and not deliberate:
+            if unsuccessful and not deliberate and not self._is_auto_compaction(thread_id, turn.get("id")):
                 notify_agent_failure(self.store, thread_id, event_key=["turn", turn.get("id")],
                                      stage="turn", error=turn.get("error") or
                                      "The provider interrupted this turn. Inspect native execution and tool outcomes before recovery.",
                                      turn_id=turn.get("id"))
+            automatic_compaction = self._finish_auto_compaction(thread_id, turn.get("id"))
             if turn.get("status") == "completed":
-                self.queue.wake()
-                self.classifier.wake()
+                self._after_completed_turn(thread_id, compacted=automatic_compaction)
+            elif automatic_compaction and not user_stop:
+                # A failed automatic compaction must not hold the user's queued work.
+                self._after_completed_turn(thread_id, compacted=True)
             elif not (getattr(self, "runtime_handover", False) or update_recovery) or user_stop:
                 self.queue.pause(thread_id, "The turn stopped or failed. Resume queued messages when ready.")
                 self.inbox_wake.pause(thread_id, "The turn stopped or failed. Send a message to continue.",
@@ -1386,6 +1391,95 @@ class BrowserSessions:
                     notify_agent_failure(self.store, identity, event_key=["turn", turn_id],
                                          stage="disconnect", error=reason, turn_id=turn_id)
             self.store.end_session(identity)
+
+    def _is_auto_compaction(self, thread_id, turn_id):
+        with self.lock:
+            return thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}
+
+    def _finish_auto_compaction(self, thread_id, turn_id):
+        with self.lock:
+            if thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}:
+                self.auto_compactions.pop(thread_id)
+                return True
+        return False
+
+    def _after_completed_turn(self, thread_id, *, compacted=False):
+        """Wake queued work, compacting a long Antigravity context first.
+
+        This runs on the persistence worker. The provider request runs on its
+        own thread. It holds the conversation lock the message queue also takes
+        and marks the turn active, so queued input and inbox wakes wait for the
+        compaction's completion, then run on the compacted context.
+        """
+        provider = getattr(self, "antigravity", None)
+        if (compacted or self.closed or provider is None or not hasattr(provider, "auto_compaction_due")
+                or self.loaded_clients.get(thread_id, "antigravity") != "antigravity"
+                or not provider.auto_compaction_due(thread_id)):
+            self.queue.wake()
+            self.classifier.wake()
+            return
+        threading.Thread(target=self._auto_compact, args=(thread_id, provider),
+                         name="antigravity-auto-compaction", daemon=True).start()
+
+    def _auto_compact(self, thread_id, provider):
+        try:
+            with self._thread_lock(thread_id):
+                record = self._record(thread_id)
+                reviews = getattr(self, "reviews", None)
+                if (self.closed or record.get("client") != "antigravity" or record.get("archived")
+                        or (reviews is not None and reviews.active(thread_id))
+                        or self._close_pending(thread_id) or not provider.auto_compaction_due(thread_id)):
+                    return
+                params = {"threadId": thread_id, "cwd": record["cwd"], "model": record["model"],
+                          "effort": record["effort"], "input": [{"type": "text", "text": "/compact"}],
+                          **self._permission_options(record, turn=True)}
+                with self.lock:
+                    if thread_id in self.active:
+                        return
+                    self.active[thread_id] = None
+                    self.auto_compactions[thread_id] = None
+                    self.starting_notification_context[thread_id] = {"origin": "compaction", "owner_thread_id": thread_id}
+                provider.begin_auto_compaction(thread_id)
+                try:
+                    result = provider.request("thread/compact/start", params)
+                except Exception:
+                    provider.auto_compaction_failed(thread_id)
+                    with self.lock:
+                        if self.active.get(thread_id) is None:
+                            self.active.pop(thread_id, None)
+                        self.auto_compactions.pop(thread_id, None)
+                    logging.getLogger(__name__).warning("Automatic Antigravity compaction did not start", exc_info=True)
+                else:
+                    turn_id = (result.get("turn") or {}).get("id") if isinstance(result, dict) else None
+                    with self.lock:
+                        if self.auto_compactions.get(thread_id, False) is None and turn_id:
+                            self.auto_compactions[thread_id] = turn_id
+                finally:
+                    with self.lock:
+                        self.starting_notification_context.pop(thread_id, None)
+        except Exception:
+            logging.getLogger(__name__).warning("Automatic Antigravity compaction check failed", exc_info=True)
+        finally:
+            self.queue.wake()
+            self.classifier.wake()
+
+    def _close_pending(self, thread_id):
+        """A new turn would cancel a queued close; a closing thread is never compacted."""
+        try:
+            with self.store.reading(), self.store._connection() as db:
+                return db.execute("""SELECT 1 FROM thread_close_requests WHERE thread_id = ?
+                                     AND status IN ('queued', 'closing')""", (thread_id,)).fetchone() is not None
+        except sqlite3.OperationalError:
+            return False
+
+    def _provider_compacting(self, thread_id):
+        provider = getattr(self, "antigravity", None)
+        with self.lock:
+            if thread_id not in self.active or self.loaded_clients.get(thread_id) != "antigravity":
+                return False
+            if thread_id in self.auto_compactions:
+                return True
+        return bool(provider is not None and hasattr(provider, "compacting") and provider.compacting(thread_id))
 
     def _touch_turn(self, thread_id, turn_id, *, active):
         """A retried notification must never clear or revive another turn."""
@@ -3356,8 +3450,8 @@ class BrowserSessions:
 
     def _compact(self, thread_id, command, record, source_window):
         client = record["client"]
-        if client in {"codex", "muse"} and command != "/compact":
-            raise BrowserNotSubmittedError(f"{client.capitalize()} accepts /compact without instructions.")
+        if client == "codex" and command != "/compact":
+            raise BrowserNotSubmittedError("Codex accepts /compact without instructions.")
         # Native compaction is a command. Keep dispatch context, mentions and
         # pending peer messages for the next ordinary input.
         with self.lock:
@@ -3413,7 +3507,7 @@ class BrowserSessions:
                      "In the UI, /fork opens a new thread from an idle Codex or Claude conversation; "
                      "/close stops and closes the current thread, keeping its history.")
             if (reconciled_session or self._record(thread_id)).get("supports_compaction") is not False:
-                usage = "/compact" if client in {"codex", "muse"} else "/compact [instructions]"
+                usage = "/compact" if client == "codex" else "/compact [instructions]"
                 reply += f" Use {usage} to summarize earlier conversation context."
             if client == "codex":
                 reply += " Speed: /fast [on|off|status], /ultrafast [on|off|status] (alias /utrafast). Without arguments, toggle the mode."
@@ -4305,9 +4399,16 @@ class BrowserSessions:
             return self.reviews.submit(thread_id, body)
         if self.dispatch.settings(thread_id)["enabled"] and not (isinstance(message, str) and message.strip().startswith("/")):
             return self.dispatch.submit(thread_id, body)
-        return self.submissions.run(thread_id, body,
+        held = (not queued and not compact_command(message) and not body.get("continueAfterTurnId")
+                and self._provider_compacting(thread_id))
+        if held:
+            # Compaction cannot be steered. Hold the message until it finishes,
+            # then run it on the compacted context.
+            queued = True
+        result = self.submissions.run(thread_id, body,
             lambda: self.queue.enqueue(thread_id, body) if queued else self._send_composer(thread_id, body),
             queued=queued, on_complete_db=on_complete_db)
+        return {**result, "queuedReason": "compaction"} if held and isinstance(result, dict) else result
 
     def _send_composer(self, thread_id: str, body: dict) -> dict:
         # Enter means deliver this user message. The visible turn can finish

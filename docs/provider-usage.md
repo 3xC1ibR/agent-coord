@@ -82,8 +82,8 @@ token-reduction change.
 
 ## Account limit sources
 
-Account limits are read from Codex, Claude, and Antigravity. Kimi and Muse explicitly
-show unavailable account limits. A provider can omit a window or its percentage;
+Account limits are read from Codex, Claude, Antigravity, and Muse. Kimi explicitly
+shows unavailable account limits. A provider can omit a window or its percentage;
 missing values never become zero or an unlimited allowance. A passed reset time
 does not imply the account has reset until the provider reports a new reading.
 
@@ -109,15 +109,47 @@ receipts can be checked with `thread request-status`.
   Like RF conversations, the collector ignores an inherited `ANTHROPIC_API_KEY`
   in favor of the Claude Code sign-in. Custom API-base and cloud provider
   configurations show unavailable subscription quotas.
-- **Antigravity:** RF's existing ACP profile `acp_token.json`, an in-memory Google
-  access token, and `retrieveUserQuotaSummary` with the profile's project ID.
-  `loadCodeAssist` supplies the project when missing. Gemini and Claude/GPT pools
-  stay separate. The collector never changes the runtime's credential file.
+- **Antigravity:** when conversations run on the agy CLI (`agy acp`, the default),
+  `agy usage --json`, which reads the same agy CLI sign-in. For consumer Google
+  AI plans, `retrieveUserQuotaSummary` returns only the Claude and GPT pool; agy
+  assembles the Gemini pools itself, so the endpoint alone misses `gemini-5h` and
+  `gemini-weekly`. With the standalone ACP server, RF's profile `acp_token.json`,
+  an in-memory Google access token, and `retrieveUserQuotaSummary` with the
+  profile's project ID (`loadCodeAssist` supplies a missing project). Gemini and
+  Claude/GPT pools stay separate. Both sources omit a zero remaining fraction
+  (proto3), so a listed bucket without one is reported as 100% used. The
+  collector never changes the runtime's credential file.
+- **Muse:** `muse usage --json` (Muse Code 1.4.28 or later; no model turn). Its
+  `allowance` is MSP's `SubscriptionUsage`: `window` (shown as Current) and
+  `weekly` blocks with `usedPercent`, which may exceed 100, and `resetsAtMs`, plus
+  the plan `tier`. Between a window reset and the first turn of the new window
+  Muse reports `server_sent_no_usage`; RF then keeps an unexpired weekly reading
+  from this runtime, or reports that no usage is recorded yet. `api_key`
+  connections have no subscription quota; a signed-out CLI requires `muse login`.
 
-Claude and Antigravity reads use private provider endpoints and can change.
+CLI collectors run without a browser opener, so a signed-out provider reports
+sign-in instead of opening a login page. Claude and Antigravity reads use
+private provider endpoints and can change.
 Responses are bounded, requests time out, redirects are refused, and raw errors
 and credentials never appear in usage responses or logs. This feature does not
 buy credits, redeem resets, change provider accounts, or start model turns.
+
+## Antigravity automatic compaction
+
+agy has no automatic compaction setting, and each turn re-reads the whole
+context from the 5-hour Gemini quota. After an ordinary Antigravity turn
+completes with the last reported context at or above 400,000 tokens, RF runs the
+native `/compact` before any queued work. Set
+`AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS` in the runtime environment to
+change the threshold; `0` disables it. Compaction is skipped when the runtime
+does not advertise `/compact`, the thread is archived, a review is active, or a
+close is queued.
+
+While it runs, composer messages are queued instead of steering, and queued
+messages and inbox wakes wait; they then run on the compacted context. A failed
+compaction does not pause the queue. One attempt is made per ordinary turn. If an
+attempt fails or leaves the context above the threshold, the next attempt waits
+until the context grows by another quarter of the threshold.
 
 ## Refresh and cache
 

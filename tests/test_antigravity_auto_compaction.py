@@ -1,0 +1,229 @@
+"""Antigravity compacts long contexts automatically between turns without losing queued work."""
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_antigravity import FakeACP
+from test_codex_app_server import FakeCodex
+from agent_coord.antigravity import (AUTO_COMPACT_ENVIRONMENT, DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS,
+                                     AntigravityRPC, auto_compact_threshold)
+from agent_coord.codex_app_server import BrowserBusyError, BrowserSessions
+from agent_coord.store import CoordinationStore, CoordinationError
+
+THRESHOLD = DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS
+
+
+class AutoCompactionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(AUTO_COMPACT_ENVIRONMENT, None)
+        self.store = CoordinationStore(self.root / "coordination.sqlite3")
+        self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex,
+            antigravity_factory=lambda store, callback: AntigravityRPC(store, callback, connection_factory=FakeACP))
+        self.addCleanup(self.sessions.close)
+        self.provider = self.sessions.antigravity
+        self.thread = self.sessions.create({"client": "antigravity"})["session"]["thread_id"]
+        self.seen = []  # A failed turn retires its process; keep every connection's prompts.
+
+    # Helpers -----------------------------------------------------------------
+
+    @property
+    def connection(self):
+        connection = self.provider.connections[self.thread]
+        if connection not in self.seen:
+            self.seen.append(connection)
+        return connection
+
+    def notify(self, **update):
+        self.connection.callback({"method": "session/update", "params": {
+            "sessionId": self.provider.native[self.thread], "update": update}})
+
+    def prompts(self):
+        if self.thread in self.provider.connections:
+            self.connection
+        return [params["prompt"] for connection in self.seen for method, params in connection.calls
+                if method == "session/prompt"]
+
+    def compactions(self):
+        return [prompt for prompt in self.prompts() if prompt == [{"type": "text", "text": "/compact"}]]
+
+    def wait_for(self, condition, message="condition"):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            time.sleep(0.01)
+        self.fail(f"Timed out waiting for {message}")
+
+    def settle(self):
+        """Wait for persistence and any automatic compaction thread to finish starting."""
+        self.sessions._await_persistence(self.thread)
+        self.wait_for(lambda: not any(t.name == "antigravity-auto-compaction" for t in __import__("threading").enumerate()),
+                      "the automatic compaction thread")
+        self.sessions._await_persistence(self.thread)
+
+    def turn(self, message="Work", *, used, advertise=True):
+        self.sessions.submit(self.thread, {"message": message})
+        if advertise:
+            self.notify(sessionUpdate="available_commands_update", availableCommands=[{"name": "compact"}])
+        self.notify(sessionUpdate="usage_update", used=used, size=2_000_000)
+        self.notify(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Done"})
+        self.connection.future.set_result({"stopReason": "end_turn"})
+        self.settle()
+
+    def finish_compaction(self, *, used=None, status="end_turn"):
+        self.assertTrue(self.provider.compacting(self.thread))
+        if used is not None:
+            self.notify(sessionUpdate="usage_update", used=used, size=2_000_000)
+        if status == "failed":
+            self.connection.future.set_exception(CoordinationError("compaction failed"))
+        else:
+            self.connection.future.set_result({"stopReason": status})
+        self.settle()
+
+    # Tests -------------------------------------------------------------------
+
+    def test_threshold_configuration(self):
+        self.assertEqual(auto_compact_threshold(), 400_000)
+        for raw, expected in (("0", 0), ("250_000", 250_000), ("-5", 0), ("nonsense", 400_000), (" ", 400_000)):
+            with patch.dict(os.environ, {AUTO_COMPACT_ENVIRONMENT: raw}):
+                self.assertEqual(auto_compact_threshold(), expected, raw)
+
+    def test_compacts_only_at_or_above_threshold(self):
+        self.turn(used=THRESHOLD - 1)
+        self.assertEqual(self.compactions(), [])
+        self.assertNotIn(self.thread, self.sessions.active)
+        self.turn(used=THRESHOLD)
+        self.assertEqual(len(self.compactions()), 1)
+        self.assertIn(self.thread, self.sessions.active)
+        self.finish_compaction(used=60_000)
+        self.assertNotIn(self.thread, self.sessions.active)
+        # Exactly one compaction for one long turn.
+        self.assertEqual(len(self.compactions()), 1)
+        saved = self.store.transcripts.read_window(self.thread)["turns"][-1]
+        self.assertTrue(any(item["type"] == "contextCompaction" for item in saved["items"]))
+
+    def test_disabled_with_zero(self):
+        with patch.dict(os.environ, {AUTO_COMPACT_ENVIRONMENT: "0"}):
+            self.turn(used=1_500_000)
+        self.assertEqual(self.compactions(), [])
+
+    def test_unsupported_runtime_never_compacts(self):
+        self.turn(used=THRESHOLD * 2, advertise=False)
+        self.assertEqual(self.compactions(), [])
+        self.assertNotIn(self.thread, self.sessions.active)
+
+    def test_composer_message_during_compaction_is_queued_and_runs_afterwards(self):
+        self.turn(used=THRESHOLD + 10)
+        self.assertTrue(self.provider.compacting(self.thread))
+        result = self.sessions.submit(self.thread, {"message": "Next step"})
+        self.assertTrue(result.get("queued"))
+        self.assertEqual(result.get("queuedReason"), "compaction")
+        self.assertEqual(self.sessions.queue.list(self.thread)[0]["state"], "queued")
+        steering = [p for p in self.prompts() if any("Next step" in part.get("text", "") for part in p)]
+        self.assertEqual(steering, [])
+        self.finish_compaction(used=50_000)
+        self.wait_for(lambda: any(any("Next step" in part.get("text", "") for part in prompt) for prompt in self.prompts()),
+                      "the queued message to start")
+        self.assertEqual(self.sessions.queue.list(self.thread), [])
+        self.assertEqual(len(self.compactions()), 1)
+
+    def test_queued_message_waits_for_compaction(self):
+        self.turn(used=THRESHOLD + 10)
+        self.sessions.submit(self.thread, {"message": "Queued work"}, queued=True)
+        self.sessions.queue.wake()
+        time.sleep(0.1)
+        self.assertEqual(self.sessions.queue.list(self.thread)[0]["state"], "queued")
+        self.finish_compaction(used=50_000)
+        self.wait_for(lambda: self.sessions.queue.list(self.thread) == [], "queued work dispatch")
+        self.assertTrue(any(any("Queued work" in part.get("text", "") for part in prompt) for prompt in self.prompts()))
+
+    def test_automatic_starts_are_deferred_until_compaction_finishes(self):
+        # Inbox wakes and queue dispatch start with start_only and require an idle conversation.
+        self.turn(used=THRESHOLD + 10)
+        self.assertTrue(self.sessions.read(self.thread)["running"])
+        with self.assertRaisesRegex(BrowserBusyError, "already running"):
+            self.sessions.send(self.thread, {"message": "Peer message"}, start_only=True)
+        self.finish_compaction(used=50_000)
+        self.assertFalse(self.sessions.read(self.thread)["running"])
+        self.sessions.send(self.thread, {"message": "Peer message"}, start_only=True)
+        self.assertIn("Peer message", self.prompts()[-1][-1]["text"])
+
+    def test_ineffective_compaction_does_not_loop(self):
+        self.turn(used=THRESHOLD + 10)
+        self.finish_compaction()
+        # The next turn observes the context still above the threshold.
+        self.turn(used=THRESHOLD + 20_000)
+        self.assertEqual(len(self.compactions()), 1)
+        self.turn(used=THRESHOLD + 50_000)
+        self.assertEqual(len(self.compactions()), 1)
+        # Substantial further growth earns one more attempt.
+        self.turn(used=THRESHOLD + 20_000 + THRESHOLD // 4)
+        self.assertEqual(len(self.compactions()), 2)
+        self.finish_compaction(used=40_000)
+
+    def test_effective_compaction_rearms_for_later_growth(self):
+        self.turn(used=THRESHOLD + 10)
+        self.finish_compaction()
+        self.turn(used=60_000)
+        self.turn(used=THRESHOLD + 5)
+        self.assertEqual(len(self.compactions()), 2)
+        self.finish_compaction()
+
+    def test_rejected_start_backs_off(self):
+        original = self.provider.request
+
+        def reject(method, params=None):
+            if method == "thread/compact/start":
+                raise CoordinationError("rejected")
+            return original(method, params)
+
+        with patch.object(self.provider, "request", side_effect=reject) as request, \
+                self.assertLogs("agent_coord.codex_app_server", level="WARNING"):
+            self.turn(used=THRESHOLD + 10)
+            attempts = lambda: sum(call.args[0] == "thread/compact/start" for call in request.call_args_list)
+            self.assertEqual(attempts(), 1)
+            self.assertNotIn(self.thread, self.sessions.active)
+            self.turn(used=THRESHOLD + 30_000)
+            self.assertEqual(attempts(), 1)
+        self.sessions.submit(self.thread, {"message": "Still works"})
+        self.assertIn(self.thread, self.sessions.active)
+
+    def test_failed_compaction_does_not_pause_queue_or_retry(self):
+        self.turn(used=THRESHOLD + 10)
+        self.sessions.submit(self.thread, {"message": "After failure"}, queued=True)
+        self.finish_compaction(status="failed")
+        self.wait_for(lambda: self.sessions.queue.list(self.thread) == [], "queued work after a failed compaction")
+        self.assertTrue(any(any("After failure" in part.get("text", "") for part in prompt) for prompt in self.prompts()))
+        self.assertEqual(len(self.compactions()), 1)
+
+    def test_pending_close_is_not_superseded(self):
+        self.sessions.submit(self.thread, {"message": "Work"})
+        self.notify(sessionUpdate="available_commands_update", availableCommands=[{"name": "compact"}])
+        self.notify(sessionUpdate="usage_update", used=THRESHOLD * 2, size=2_000_000)
+        self.notify(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Done"})
+        with patch.object(self.sessions, "_close_pending", return_value=True) as pending:
+            self.connection.future.set_result({"stopReason": "end_turn"})
+            self.settle()
+        pending.assert_called_with(self.thread)
+        self.assertEqual(self.compactions(), [])
+        self.assertNotIn(self.thread, self.sessions.active)
+
+    def test_close_pending_reads_close_requests(self):
+        self.assertFalse(self.sessions._close_pending(self.thread))
+        self.sessions.submit(self.thread, {"message": "Work"})
+        from agent_coord.thread_control import ThreadControl
+        ThreadControl(self.store).request_close(self.thread, after_turn=True)
+        self.assertTrue(self.sessions._close_pending(self.thread))
+
+
+if __name__ == "__main__":
+    unittest.main()

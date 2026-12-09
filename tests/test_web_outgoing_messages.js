@@ -438,3 +438,13 @@ test("compaction guards preserve the draft and send no request", async () => {
     assert.equal(c.$("message").value, "/compact");
   }
 });
+
+test("a message the runtime queued is withdrawn from the outgoing echoes", () => {
+  const messages = outgoing();
+  const kept = messages.add("thread", {text: "Earlier"});
+  const queued = messages.add("thread", {text: "Wait for compaction"});
+  messages.withdraw("thread", queued);
+  assert.deepEqual(messages.list("thread"), [kept]);
+  messages.withdraw("thread", queued);
+  assert.deepEqual(messages.list("thread"), [kept]);
+});

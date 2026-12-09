@@ -13,14 +13,17 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
-from .antigravity_setup import provider_directory
+from .antigravity_setup import provider_directory, resolve_runtime as antigravity_runtime
+from .muse_setup import resolve_runtime as muse_runtime
 from .store import CoordinationError
 
 PROVIDERS = {"codex": "Codex", "claude": "Claude", "antigravity": "Antigravity",
@@ -125,31 +128,125 @@ def claude_windows(payload):
     return windows
 
 
+ANTIGRAVITY_LABELS = {"gemini-5h": "Gemini · 5-hour", "gemini-weekly": "Gemini · Weekly",
+                      "3p-5h": "Claude and GPT · 5-hour", "3p-weekly": "Claude and GPT · Weekly"}
+
+
+def _first(mapping, *keys):
+    return next((mapping[key] for key in keys if key in mapping), None)
+
+
 def antigravity_windows(payload):
+    """Normalize quota groups from `agy usage --json` or retrieveUserQuotaSummary.
+
+    `agy usage --json` nests groups in command.data and uses snake_case keys;
+    the REST response uses camelCase. Both omit a zero remaining fraction
+    (proto3/omitempty), so a listed bucket without one is fully used.
+    """
     if not isinstance(payload, dict):
         raise QuotaError("Antigravity returned an unrecognized quota response.")
+    command = payload.get("command")
+    data = command.get("data") if isinstance(command, dict) else None
     response = payload.get("response")
-    groups = payload.get("groups", response.get("groups") if isinstance(response, dict) else None)
+    groups = next((value.get("groups") for value in (data, payload, response)
+                   if isinstance(value, dict) and isinstance(value.get("groups"), list)), None)
     if not isinstance(groups, list):
         raise QuotaError("Antigravity returned an unrecognized quota response.")
-    labels = {"gemini-5h": "Gemini · 5-hour", "gemini-weekly": "Gemini · Weekly",
-              "3p-5h": "Claude and GPT · 5-hour", "3p-weekly": "Claude and GPT · Weekly"}
     windows, seen = [], set()
     for group in groups[:30]:
         if not isinstance(group, dict) or not isinstance(group.get("buckets"), list):
             continue
+        pool = _text(_first(group, "displayName", "name"))
         for bucket in group["buckets"][:30]:
             if not isinstance(bucket, dict):
                 continue
-            key = _text(bucket.get("bucketId"))
+            key = _text(_first(bucket, "bucketId", "id"))
             if not key or key in seen:
                 continue
             seen.add(key)
-            remaining = _number(bucket.get("remainingFraction"), 1)
-            label = labels.get(key, _text(bucket.get("displayName"), key))
+            fraction = _first(bucket, "remainingFraction", "remaining_fraction")
+            remaining = 0 if fraction is None else _number(fraction, 1)
+            label = ANTIGRAVITY_LABELS.get(key)
+            if label is None:
+                window = {"5h": "5-hour", "weekly": "Weekly"}.get(_text(bucket.get("window")), "")
+                label = f"{pool} · {window}" if pool and window else _text(_first(bucket, "displayName", "name"), key)
             windows.append(_window(key, label, None if remaining is None else round((1 - remaining) * 100, 4),
-                                   bucket.get("resetTime")))
+                                   _first(bucket, "resetTime", "reset_time")))
     return windows
+
+
+MUSE_NO_USAGE = "No usage recorded in the current window yet; limits appear after the first Muse turn."
+
+
+def _milliseconds(value):
+    number = _number(value)
+    return None if number is None else number / 1000
+
+
+def muse_windows(allowance):
+    """Normalize a Muse SubscriptionUsage (MSP usage/read or `muse usage --json`).
+
+    MSP uses camelCase with epoch-millisecond resets. Snake-case fields from the
+    CLI's internal snapshot are accepted too; usedPercent may exceed 100.
+    """
+    if not isinstance(allowance, dict):
+        raise QuotaError("Muse returned an unrecognized usage response.")
+    windows = []
+    for key, fallback in (("window", "Current"), ("weekly", "Weekly")):
+        block = allowance.get(key)
+        if not isinstance(block, dict):
+            continue
+        used = _first(block, "usedPercent", "used_percent")
+        if "resetsAtMs" in block:
+            resets = _milliseconds(block["resetsAtMs"])
+        else:
+            resets = _first(block, "resetsAt", "resets_at")
+            if type(resets) in (int, float) and resets > 253402300799:
+                resets = resets / 1000
+        minutes = _first(block, "windowDurationMins", "window_duration_mins")
+        # `muse usage --json` omits the duration; Muse calls this block "Current".
+        label = (f"Current · {_duration(minutes, '')}" if _number(minutes) else fallback) if key == "window" else "Weekly"
+        windows.append(_window("current" if key == "window" else "weekly", label, used, resets))
+    if not windows:
+        raise QuotaError("Muse returned an unrecognized usage response.")
+    return windows
+
+
+def _run_json(command, *, env, timeout=25):
+    """Run a provider CLI that prints one JSON object. Output never leaves this module."""
+    with tempfile.TemporaryDirectory(prefix="ribbon-quota-") as scratch:
+        # A signed-out CLI must never open a browser for a background refresh.
+        for opener in ("open", "xdg-open"):
+            stub = Path(scratch) / opener
+            stub.write_text("#!/bin/sh\nexit 1\n")
+            stub.chmod(0o700)
+        env = {**env, "PATH": scratch + os.pathsep + env.get("PATH", os.defpath),
+               "BROWSER": "/usr/bin/false", "NO_COLOR": "1"}
+        try:
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False,
+                                       stdin=subprocess.DEVNULL, cwd=scratch, env=env)
+        except subprocess.TimeoutExpired:
+            raise QuotaError("The provider took too long to report usage. Try again shortly.") from None
+        except OSError:
+            raise QuotaError("The provider command could not be started.", state="unavailable") from None
+    output = (completed.stdout or "")[:MAX_BYTES]
+    start = output.find("{")
+    try:
+        value = json.loads(output[start:]) if start >= 0 else None
+    except ValueError:
+        value = None
+    return completed.returncode, value, ((completed.stderr or "") + output)[-4000:].lower()
+
+
+def _signed_out(text):
+    return any(marker in text for marker in ("not logged in", "not signed in", "muse login", "agy login",
+                                             "please sign in", "please log in", "unauthenticated", "sign in to"))
+
+
+def _cli_environment():
+    removed = {"GEMINI_HOME", "BROWSER", "AGENT_COORD_SESSION_ID", "CODEX_THREAD_ID", "CLAUDECODE",
+               "CLAUDE_CODE_ENTRYPOINT", "AGENT_COORD_DELEGATION_ID"}
+    return {k: v for k, v in os.environ.items() if k.upper() not in removed and not k.startswith("ZELLIJ")}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -279,7 +376,10 @@ class ProviderLimits:
                            "next_refresh_at": 0, "message": "Refresh to load account limits."}
                       for key, name in PROVIDERS.items()}
         self.collectors = collectors if collectors is not None else {
-            "codex": self._codex, "claude": self._claude, "antigravity": self._antigravity}
+            "codex": self._codex, "claude": self._claude, "antigravity": self._antigravity, "muse": self._muse}
+        # Last observed Muse windows. Muse reports nothing between a window
+        # reset and its first turn; an unexpired weekly block is still true.
+        self.muse_observed = []
         for key in PROVIDERS.keys() - self.collectors.keys():
             self.cache[key].update(state="unsupported", message="Account limits are not available from this integration yet.")
 
@@ -315,8 +415,9 @@ class ProviderLimits:
                     raise QuotaError("This account did not report any quota windows.", state="unavailable")
                 now = self.clock()
                 with self.lock:
-                    current.update(result, state="ready", message="", observed_at=now,
+                    current.update(state="ready", message="", observed_at=now,
                                    checked_at=now, next_refresh_at=now + REFRESH_SECONDS)
+                    current.update(result)
             except Exception as exc:
                 # Native transports and credential helpers may include secrets
                 # in errors. Only our fixed messages may reach the UI or logs.
@@ -352,6 +453,68 @@ class ProviderLimits:
                 "account": "Claude Code sign-in", "source": "Claude"}
 
     def _antigravity(self):
+        """Read the account quotas from the agy CLI that runs Ribbon Field's sessions.
+
+        For consumer (Google AI) accounts, retrieveUserQuotaSummary returns only
+        the Claude and GPT pool; agy assembles the Gemini pools itself. agy acp
+        uses the agy CLI login, so `agy usage --json` reports the same account.
+        The standalone server has its own profile token and uses the endpoint.
+        """
+        store = getattr(self.sessions, "store", None)
+        try:
+            runtime = antigravity_runtime(store) if store is not None else None
+        except Exception:
+            runtime = None
+        if runtime is not None and runtime.kind == "cli":
+            return self._antigravity_cli(runtime.binary)
+        return self._antigravity_endpoint()
+
+    def _antigravity_cli(self, binary):
+        code, payload, text = _run_json([str(binary), "usage", "--json"], env=_cli_environment())
+        if isinstance(payload, dict) and payload.get("status") == "SUCCESS":
+            return {"windows": antigravity_windows(payload), "account": "agy sign-in", "source": "Antigravity"}
+        if _signed_out(text) or "authenticat" in text or "credential" in text:
+            raise QuotaError("Sign in to agy on this Mac to see Antigravity limits.", state="sign_in_required")
+        raise QuotaError("Antigravity could not report usage. Try again shortly.")
+
+    def _muse(self):
+        store = getattr(self.sessions, "store", None)
+        try:
+            binary = muse_runtime(store) if store is not None else muse_runtime(SimpleNamespace(
+                database_path=Path.home() / ".local/state/agent-coord/.state.sqlite3"))
+        except CoordinationError:
+            raise QuotaError("Install Muse Code to see its limits.", state="unavailable") from None
+        code, payload, text = _run_json([binary, "usage", "--json"],
+                                        env={**_cli_environment(), "MUSE_NO_AUTO_UPDATE": "1"})
+        if not isinstance(payload, dict):
+            if _signed_out(text):
+                raise QuotaError("Sign in to Muse Code on this Mac to see its limits.", state="sign_in_required")
+            raise QuotaError("Muse could not report usage. Try again shortly.")
+        allowance, reason = payload.get("allowance"), payload.get("reason")
+        if isinstance(allowance, dict):
+            windows = muse_windows(allowance)
+            with self.lock:
+                self.muse_observed = copy.deepcopy(windows)
+            return {"windows": windows, "plan": _text(allowance.get("tier")) or None,
+                    "account": "Muse Code sign-in", "source": "Muse"}
+        if reason == "server_sent_no_usage":
+            now = self.clock()
+            with self.lock:
+                retained = [copy.deepcopy(w) for w in self.muse_observed
+                            if isinstance(w.get("resets_at"), (int, float)) and w["resets_at"] > now]
+            if retained:
+                return {"windows": retained, "account": "Muse Code sign-in", "source": "Muse",
+                        "message": MUSE_NO_USAGE}
+            raise QuotaError(MUSE_NO_USAGE, state="unavailable", retry_after=REFRESH_SECONDS)
+        if reason == "api_key":
+            raise QuotaError("Subscription quotas are unavailable for an API-key connection.", state="unsupported")
+        if reason == "no_allowance":
+            raise QuotaError("This Muse Code sign-in has no subscription allowance.", state="unavailable")
+        if _signed_out(text):
+            raise QuotaError("Sign in to Muse Code on this Mac to see its limits.", state="sign_in_required")
+        raise QuotaError("Muse could not report usage. Try again shortly.")
+
+    def _antigravity_endpoint(self):
         path = provider_directory(self.sessions.store) / "profile/antigravity-acp/acp_token.json"
         if not path.is_file():
             raise QuotaError("Sign in to Antigravity in Ribbon Field to see its limits.", state="sign_in_required")
