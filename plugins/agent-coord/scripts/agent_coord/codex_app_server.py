@@ -4163,7 +4163,10 @@ class BrowserSessions:
                     limit=limit,
                 )
                 if saved is None:
-                    thread_payload = {"id": thread_id, "turns": [], "historyUnavailable": True}
+                    # This open shows only the transcript the app saved. A session the
+                    # app does not run (a terminal agent, a registered command-line
+                    # process) has none unless one was saved; nothing failed to load.
+                    thread_payload = {"id": thread_id, "turns": [], "historyUnavailable": False}
                     if windowed:
                         thread_payload = recent_view(thread_payload, before_seq=before_seq, limit=limit)
                 else:

@@ -62,6 +62,42 @@ test("terminal threads retain their continuation guidance", () => {
   assert.match(c.timeline.childNodes[0].textContent, /terminal session/);
 });
 
+// A process registered from the command line (the "Stoic Personal Inbox" listener)
+// exchanges coordination messages and has no transcript. Its open reports no
+// failed read; the page showed "history couldn't be fully loaded" above its cards.
+function coordinationOnly(thread) {
+  const c = setup(thread);
+  c.state.detail.work_thread = {browser_session: false, can_read_history: true, client: "codex"};
+  c.state.detail.coordinationMessages = [
+    {id: 1, body: "New inbox entry.", thread_id: "message:1"},
+    {id: 2, body: "Entry handled.", thread_id: "message:2"}];
+  c.AgentMessages = {
+    entries: (turns, messages) => [...turns.map(turn => ({turn})), ...messages.map(message => ({message}))],
+    deliveredPrompts: () => new Map(),
+    card: (document, message) => c.node("article", message.body, "agent-message")};
+  return c;
+}
+
+test("a coordination-only session shows its message cards without a history failure notice", () => {
+  const c = coordinationOnly({turns: [], historyUnavailable: false});
+  c.renderTimeline();
+  const rows = c.timeline.childNodes.map(child => [child.className, child.textContent]);
+  assert.deepEqual(rows.slice(0, 2), [["agent-message", "New inbox entry."], ["agent-message", "Entry handled."]]);
+  assert.equal(rows.length, 3);
+  assert.match(rows[2][1], /^Read-only conversation\./);
+  assert.equal(c.timeline.childNodes.some(child => /couldn’t be fully loaded/.test(child.textContent)), false);
+  assert.equal(c.timeline.childNodes.some(child => child.role === "status"), false);
+});
+
+test("a failed transcript read is still reported above a session's message cards", () => {
+  const c = coordinationOnly({turns: [], historyUnavailable: true, historyError: "Saved conversation history could not be read: Codex is unavailable."});
+  c.renderTimeline();
+  assert.match(c.timeline.childNodes[0].textContent, /history couldn’t be fully loaded/);
+  assert.equal(c.timeline.childNodes[0].role, "status");
+  assert.deepEqual(c.timeline.childNodes.slice(1, 3).map(child => child.className), ["agent-message", "agent-message"]);
+  assert.match(c.timeline.childNodes.at(-1).textContent, /Codex is unavailable/);
+});
+
 // iOS cancels a touch scroll whenever the page assigns scrollTop. A transcript
 // re-sliced on every scroll frame, with anchor corrections after each render,
 // pinned long conversations to the bottom on iPhone (Nov 26, 2026).

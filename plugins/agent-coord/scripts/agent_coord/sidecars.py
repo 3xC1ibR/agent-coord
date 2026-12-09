@@ -18,6 +18,16 @@ CONTEXT_MODES = ("delta", "stateless")
 INITIAL_HISTORY_TURNS = 6
 EVIDENCE_CHARACTER_BUDGET = 18000
 ITEM_CHARACTER_BUDGET = 4000
+# Provider-supplied messages, tool calls and tool results; never hidden reasoning.
+EVIDENCE_ITEM_TYPES = frozenset({"agentMessage", "userMessage", "commandExecution", "fileChange", "mcpToolCall", "toolCall"})
+# What was called and with what precedes what it returned. Providers name a call
+# with "tool" or "name" and carry its input in "command", "arguments" or "input".
+EVIDENCE_ITEM_FIELDS = (
+    "id", "type", "name", "tool", "server", "providerToolName", "status", "exitCode",
+    "command", "arguments", "input",
+    "text", "content", "changes", "result", "output", "aggregatedOutput", "error",
+)
+OMISSION_NOTE_CHARACTERS = 32
 
 
 def exists(db, table):
@@ -26,6 +36,46 @@ def exists(db, table):
 
 def _local_calendar_date(timestamp: float) -> str:
     return datetime.fromtimestamp(float(timestamp)).strftime("%Y-%m-%d")
+
+
+def bounded_record(item: dict, budget: int) -> tuple[str, bool]:
+    """Encode an item's reviewable fields in at most ``budget`` characters.
+
+    A record that fits is the JSON encoding of those fields. A longer one keeps
+    every field and shortens the largest first, so a long input cannot displace
+    the call's name, status or result, nor a long result the input.
+    """
+    fields = [(key, json.dumps(item[key], ensure_ascii=False)) for key in EVIDENCE_ITEM_FIELDS if key in item]
+
+    def encode(values):
+        return "{" + ", ".join(json.dumps(key) + ": " + value for (key, _), value in zip(fields, values)) + "}"
+
+    record = encode([value for _, value in fields])
+    if len(record) <= budget:
+        return record, False
+    remaining = max(0, budget - len(encode([""] * len(fields))))
+    allowance = [0] * len(fields)
+    ascending = sorted(range(len(fields)), key=lambda index: len(fields[index][1]))
+    for position, index in enumerate(ascending):
+        allowance[index] = min(len(fields[index][1]), remaining // (len(ascending) - position))
+        remaining -= allowance[index]
+    values = []
+    for (_, value), allowed in zip(fields, allowance):
+        if len(value) > allowed:
+            kept = max(0, allowed - OMISSION_NOTE_CHARACTERS)
+            value = value[:kept] + f"…[{len(value) - kept} characters omitted]"
+        values.append(value)
+    return encode(values)[:budget], True
+
+
+def latest_user_request(turns) -> str:
+    """The newest request a person typed; automatic deliveries and wakes are not requests."""
+    from .history_window import turn_messages
+    for index in range(len(turns) - 1, -1, -1):
+        requests = [record[4] for record in turn_messages(turns[index], index) if record[2] == "user"]
+        if requests:
+            return requests[-1]
+    return ""
 
 
 def guard_message(db, sender, recipient):
@@ -259,10 +309,8 @@ class Sidecars:
             "request": target_thread.get("original_request", "")[:8000],
             "checkpoint": (target_thread.get("checkpoint") or {}).get("summary", "")[:4000],
         }
-        from .history_window import messages
         history = sessions.history_snapshot(payload["target_id"]) if hasattr(sessions, "history_snapshot") else sessions._history(payload["target_id"])
-        requests = [m[4] for m in messages(history) if m[2] == "user"]
-        assignment["latest_user_request"] = requests[-1][:8000] if requests else ""
+        assignment["latest_user_request"] = latest_user_request(list(history.get("turns") or []))[:8000]
         now = self.store.clock()
         rotation_date = _local_calendar_date(now)
         with self.store._connection() as db:
@@ -408,6 +456,12 @@ class SidecarRuntime:
         return dict(row) if row is not None else {"turn_key": None, "cursor": 0, "reviewable_cursor": 0}
 
     def snapshot(self, watch):
+        """Bounded evidence for the turns this watch has not reviewed.
+
+        ``reviewed_through`` names the newest ended turn among them. The next
+        review starts after it, so a turn captured while still running is
+        reviewed again once it ends.
+        """
         # Read the saved display mirror only. Never resume a provider to inspect it.
         history = (
             self.sessions.history_snapshot(watch["target_id"])
@@ -415,8 +469,7 @@ class SidecarRuntime:
             else json.loads(json.dumps(self.sessions._history(watch["target_id"])))
         )
         all_turns = list(history.get("turns", []))
-        context_mode = watch.get("context_mode") or "delta"
-        last_turn_id = watch.get("last_turn_id") if context_mode == "delta" else None
+        last_turn_id = watch.get("last_turn_id")
         matched_index = None
         if last_turn_id:
             for index in range(len(all_turns) - 1, -1, -1):
@@ -430,7 +483,9 @@ class SidecarRuntime:
             candidate_turns = all_turns[-INITIAL_HISTORY_TURNS:]
             window_omitted = max(0, len(all_turns) - len(candidate_turns))
 
-        turns, remaining, truncated = [], EVIDENCE_CHARACTER_BUDGET, window_omitted > 0
+        # Truncation reports evidence the budgets removed from the selected turns.
+        # Earlier turns outside the selection are counted in skipped_turns only.
+        turns, remaining, truncated = [], EVIDENCE_CHARACTER_BUDGET, False
         budget_skipped = 0
         for index, turn in enumerate(reversed(candidate_turns)):
             if remaining <= 0:
@@ -439,26 +494,33 @@ class SidecarRuntime:
                 break
             items = []
             for item in reversed(turn.get("items", [])):
+                if item.get("type") not in EVIDENCE_ITEM_TYPES:
+                    continue
                 if remaining <= 0:
                     truncated = True
                     break
-                # Provider-supplied summaries, text and tool results; no hidden reasoning.
-                if item.get("type") not in {"agentMessage", "userMessage", "commandExecution", "fileChange", "mcpToolCall", "toolCall"}:
-                    continue
-                value = {key: item[key] for key in ("id", "type", "text", "content", "command", "aggregatedOutput", "exitCode", "status", "changes", "result", "output", "name") if key in item}
-                encoded = json.dumps(value, ensure_ascii=False)
                 take = min(remaining, ITEM_CHARACTER_BUDGET)
-                items.append({"item_id": item.get("id"), "type": item.get("type"), "record": encoded[:take], "truncated": len(encoded) > take})
-                truncated |= len(encoded) > take
-                remaining -= min(take, len(encoded))
+                record, clipped = bounded_record(item, take)
+                items.append({"item_id": item.get("id"), "type": item.get("type"), "record": record, "truncated": clipped})
+                truncated |= clipped
+                # A shortened record spends its whole allowance, so no unusable remainder is offered to the next item.
+                remaining -= take if clipped else len(record)
             turns.append({"turn_id": turn.get("id"), "status": turn.get("status"), "items": list(reversed(items))})
+        # Only the newest turn can still be running.
+        running = bool(candidate_turns) and candidate_turns[-1].get("status") == "inProgress"
+        ended_turns = candidate_turns[:-1] if running else candidate_turns
+        reviewed_through = next((turn["id"] for turn in reversed(ended_turns) if turn.get("id")), None)
         checkpoint = self.store.threads.get(watch["target_id"]).get("checkpoint") or {}
         return {
-            "turns": list(reversed(turns)),
-            "checkpoint": {k: checkpoint.get(k) for k in ("phase", "summary", "turn_id")},
-            "coverage": "Saved display history only; provider traces and external artifacts may be absent.",
-            "truncated": truncated,
-            "skipped_turns": window_omitted + budget_skipped,
+            "evidence": {
+                "turns": list(reversed(turns)),
+                "checkpoint": {k: checkpoint.get(k) for k in ("phase", "summary", "turn_id")},
+                "coverage": "Saved display history only; provider traces and external artifacts may be absent.",
+                "truncated": truncated,
+                "skipped_turns": window_omitted + budget_skipped,
+            },
+            "reviewed_through": reviewed_through,
+            "latest_user_request": latest_user_request(all_turns)[:8000],
         }
 
     def _rotation_settings(self, db, watch: dict, sidecar_record: dict) -> dict:
@@ -572,14 +634,13 @@ class SidecarRuntime:
                     else:
                         want_rotation = False
 
+            # A stateless critic is replaced at every review and still receives only
+            # the turns not yet reviewed; previous_finding carries the earlier verdict.
+            # A delta sidecar replaced for a new day starts from recent history again.
+            restart_history = want_rotation and context_mode == "delta"
             snapshot = None
             if not pending_review and not budget_exhausted:
-                snapshot_watch = (
-                    dict(watch, last_turn_id=None)
-                    if (want_rotation or context_mode == "stateless")
-                    else watch
-                )
-                snapshot = self.snapshot(snapshot_watch)
+                snapshot = self.snapshot(dict(watch, last_turn_id=None) if restart_history else watch)
 
             rotated_sidecar_id = None
             if want_rotation and rotation_settings is not None:
@@ -629,14 +690,12 @@ class SidecarRuntime:
                                             if rotated_sidecar_id is not None and old_dedicated and old_sidecar_id != active_sidecar_id:
                                                 close_after_commit = old_sidecar_id
                                             context_mode = watch.get("context_mode") or "delta"
-                                            if context_mode == "stateless":
-                                                new_last_turn_id = None
-                                            elif snapshot.get("turns"):
-                                                new_last_turn_id = snapshot["turns"][-1]["turn_id"]
-                                            elif rotated_sidecar_id is not None:
-                                                new_last_turn_id = None
-                                            else:
-                                                new_last_turn_id = watch.get("last_turn_id")
+                                            new_last_turn_id = snapshot["reviewed_through"] or (
+                                                None if restart_history else watch.get("last_turn_id")
+                                            )
+                                            assignment = json.loads(watch["assignment_json"])
+                                            if snapshot["latest_user_request"]:
+                                                assignment["latest_user_request"] = snapshot["latest_user_request"]
                                             new_rotation_date = (
                                                 _local_calendar_date(now)
                                                 if (rotated_sidecar_id is not None or not watch.get("rotation_date"))
@@ -644,10 +703,10 @@ class SidecarRuntime:
                                             )
                                             new_dedicated = 1 if rotated_sidecar_id is not None else int(bool(watch.get("dedicated", 1)))
                                             evidence = dict(
-                                                snapshot,
+                                                snapshot["evidence"],
                                                 target_id=watch["target_id"],
                                                 target_turn_id=target["turn_key"],
-                                                assignment=json.loads(watch["assignment_json"]),
+                                                assignment=assignment,
                                                 purpose=watch["purpose"],
                                                 completion_cursor=cursor,
                                                 context_mode=context_mode,
@@ -678,6 +737,7 @@ class SidecarRuntime:
                                                 "Report missing evidence honestly; do not claim information-leak prevention. "
                                                 + (
                                                     "This review runs in a fresh stateless critic session; inspect previous_finding, reviews, and interventions in the evidence JSON for prior watch state. "
+                                                    "After the first review, the evidence holds only the turns not yet reviewed. "
                                                     if context_mode == "stateless"
                                                     else ""
                                                 )

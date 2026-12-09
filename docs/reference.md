@@ -1954,9 +1954,11 @@ An uncertain creation is never replayed automatically; inspect its returned
 agent identity before creating another. Older backends leave sidecar requests
 queued. No Beads issue is needed.
 
-Each watch captures the original request, current checkpoint, and latest saved
-user request. Its first review reads a bounded recent history; subsequent
-reviews follow new completed turns, coalescing events while the sidecar is busy.
+Each watch captures the original request and current checkpoint; every review
+reads the latest saved user request again. The first review reads a bounded
+recent history. Later reviews, in both `delta` and `stateless` context modes,
+contain only the turns not yet reviewed, coalescing events while the sidecar is
+busy. A turn captured while still running is reviewed again when it ends.
 Waiting consumes no model turns, but requires the app backend to be running.
 Watches, evidence snapshots, budgets, and delivery receipts survive restarts.
 The sidecar receives a review ID and uses:
@@ -1984,8 +1986,11 @@ Defaults are 20 reviews and 2 corrective messages, with a ten-second minimum
 between reviews. Missing reports and exhausted review budgets require attention;
 they do not start an automatic retry loop. A new watch grants a new budget.
 
-Evidence is a bounded saved display history of messages and available tool
-results, not a complete native trace. It includes coverage/truncation indicators.
+Evidence is a bounded saved display history of messages, tool calls with their
+names and inputs, and available tool results, not a complete native trace. A
+record over its limit keeps every field and shortens the largest first.
+`truncated` is true only when a limit removed evidence from the selected turns;
+`skipped_turns` counts earlier turns left out of the review.
 No external files or hidden reasoning are imported. The selected sidecar model
 receives this evidence, so choose its provider accordingly. This feature is
 asynchronous supervision: coordination permissions are enforced, but it is not

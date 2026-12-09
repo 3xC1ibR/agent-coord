@@ -250,12 +250,50 @@ class ConversationOpenTests(unittest.TestCase):
         self.assertEqual(status, 200, opened)
         self.assertEqual(opened["session"]["cwd"], str(self.root))
         self.assertEqual(opened["thread"]["turns"], [])
+        self.assertIs(opened["thread"]["historyUnavailable"], False)
         self.assertEqual(opened["requests"], [])
         self.assertFalse(opened["running"])
         self.assertEqual(len(opened["coordinationMessages"]), 1)
         self.assertEqual(opened["sidecars"], {"watches": [], "requests": []})
         self.assertIsNone(opened["models"])
         self.assertIsNone(self.sessions.history_rpc)
+
+    def test_registered_process_without_a_transcript_opens_with_its_messages_and_no_history_failure(self) -> None:
+        # A headless process registered from the command line exchanges coordination
+        # messages and never has a provider transcript; nothing failed to load.
+        listener = "stoic-personal-inbox-listener"
+        self.store.register(session_id=listener, client="codex", cwd=str(self.root), name="Stoic Personal Inbox")
+        self.store.register(session_id="peer-ext", client="claude", cwd=str(self.root), name="Peer")
+        self.store.send_message(sender_session_id=listener, recipient_session_id="peer-ext", body="New inbox entry.")
+        self.store.send_message(sender_session_id="peer-ext", recipient_session_id=listener, body="Entry handled.")
+        with patch.object(
+            self.sessions, "_stored_thread", side_effect=AssertionError("Open requested a provider transcript")
+        ):
+            for query in ("", "?view=recent", "?view=complete"):
+                with self.subTest(query=query):
+                    status, opened = self.request(f"/api/browser/conversations/{listener}/open{query}")
+                    self.assertEqual(status, 200, opened)
+                    self.assertIs(opened["work_thread"]["browser_session"], False)
+                    self.assertEqual(opened["thread"]["turns"], [])
+                    self.assertIs(opened["thread"]["historyUnavailable"], False)
+                    self.assertNotIn("historyError", opened["thread"])
+                    self.assertEqual(
+                        sorted(message["body"] for message in opened["coordinationMessages"]),
+                        ["Entry handled.", "New inbox entry."],
+                    )
+
+    def test_app_conversation_whose_saved_transcript_cannot_be_read_still_reports_the_failure(self) -> None:
+        thread_id = self.sessions.create({"name": "App conversation"})["session"]["thread_id"]
+        status, opened = self.request(f"/api/browser/conversations/{thread_id}/open?view=recent")
+        self.assertEqual(status, 200, opened)
+        self.assertFalse(opened["thread"].get("historyUnavailable", False))
+        with self.sessions.lock:
+            self.sessions.histories.pop(thread_id, None)
+        with patch("agent_coord.codex_app_server.read_history", return_value=None):
+            status, opened = self.request(f"/api/browser/conversations/{thread_id}/open?view=recent")
+        self.assertEqual(status, 200, opened)
+        self.assertIs(opened["work_thread"]["browser_session"], True)
+        self.assertIs(opened["thread"]["historyUnavailable"], True)
 
     def test_benchmark_100_turn_conversation_open_under_5ms_with_zero_write_scopes(self) -> None:
         thread_id = self.sessions.create({"name": "Hundred-turn benchmark"})["session"]["thread_id"]

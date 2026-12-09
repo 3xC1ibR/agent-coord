@@ -50,7 +50,8 @@ class SidecarTests(unittest.TestCase):
         return self.watches.get(watch["id"])["review_id"]
 
     def report(self, watch, review, **values):
-        return self.watches.report(watch["id"], review, watch["sidecar_id"],
+        # A stateless watch replaces its sidecar at each review; the current one reports.
+        return self.watches.report(watch["id"], review, self.watches.get(watch["id"])["sidecar_id"],
                                    finding=values.pop("finding", "Tests are missing."), **values)
 
     def finish_target(self, text="Implementation finished"):
@@ -425,7 +426,7 @@ class SidecarTests(unittest.TestCase):
         ev1 = self.watches.evidence(watch["id"], r1, watch["sidecar_id"])
         self.assertEqual([t["turn_id"] for t in ev1["turns"]], initial_ids[-6:])
         self.assertEqual(ev1["skipped_turns"], 1)
-        self.assertTrue(ev1["truncated"])
+        self.assertFalse(ev1["truncated"], "an earlier turn outside the window is skipped, not truncated")
         self.report(watch, r1, verdict="watching", finding="Initial catch-up reviewed.")
 
         # Second review slices ONLY the single newly completed turn (no 6x duplication).
@@ -460,6 +461,184 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(len(ev4["turns"]), 6)
         self.assertEqual(ev4["turns"][-1]["turn_id"], t_after_compaction)
         self.assertEqual(ev4["skipped_turns"], 3)
+
+    def append_turn(self, items, status="completed"):
+        self.store.threads.start_turn(self.target, turn_id="target-" + str(self.now))
+        turn_id = self.store.threads.get(self.target)["turn_key"]
+        with self.sessions.lock:
+            self.sessions._history(self.target)["turns"].append(
+                {"id": turn_id, "status": status, "items": copy.deepcopy(items)})
+        if status != "inProgress":
+            self.end_turn(turn_id)
+        return turn_id
+
+    def end_turn(self, turn_id):
+        with self.sessions.lock:
+            next(turn for turn in self.sessions._history(self.target)["turns"] if turn["id"] == turn_id)["status"] = "completed"
+        self.store.threads.finish_turn(self.target, turn_id=turn_id, status="completed")
+        self.store.touch(self.target, turn_active=False)
+        self.now += 11
+
+    def evidence_records(self, evidence):
+        return {item["item_id"]: item for turn in evidence["turns"] for item in turn["items"]}
+
+    def test_evidence_preserves_tool_call_names_and_inputs_of_every_provider(self):
+        watch = self.attach()
+        self.append_turn([
+            {"id": "codex-command", "type": "commandExecution", "command": "pytest tests/test_payment.py",
+             "aggregatedOutput": "3 passed", "exitCode": 0, "status": "completed"},
+            {"id": "codex-mcp", "type": "mcpToolCall", "server": "ledger", "tool": "post_entry",
+             "arguments": {"account": "4010", "amount": 125}, "result": {"entry": 77}, "status": "completed"},
+            {"id": "claude-tool", "type": "mcpToolCall", "tool": "Bash",
+             "arguments": {"command": "git push origin main"}, "result": "Everything up-to-date", "status": "completed"},
+            {"id": "antigravity-tool", "type": "mcpToolCall", "tool": "Run command", "providerToolName": "run_command",
+             "arguments": {"CommandLine": "npm test"}, "result": "12 passing", "status": "completed"},
+            {"id": "muse-tool", "type": "toolCall", "name": "read_file",
+             "input": {"path": "checkout/payment.py"}, "output": "def charge(): ...", "status": "completed"},
+            {"id": "hidden", "type": "reasoning", "text": "Private deliberation."},
+        ])
+        evidence = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        records = {identity: json.loads(item["record"]) for identity, item in self.evidence_records(evidence).items()}
+        self.assertNotIn("hidden", records)
+        self.assertEqual(records["codex-command"]["command"], "pytest tests/test_payment.py")
+        self.assertEqual((records["codex-mcp"]["server"], records["codex-mcp"]["tool"]), ("ledger", "post_entry"))
+        self.assertEqual(records["codex-mcp"]["arguments"], {"account": "4010", "amount": 125})
+        self.assertEqual(records["claude-tool"]["tool"], "Bash")
+        self.assertEqual(records["claude-tool"]["arguments"], {"command": "git push origin main"})
+        self.assertEqual(records["antigravity-tool"]["providerToolName"], "run_command")
+        self.assertEqual(records["antigravity-tool"]["arguments"], {"CommandLine": "npm test"})
+        self.assertEqual((records["muse-tool"]["name"], records["muse-tool"]["input"]),
+                         ("read_file", {"path": "checkout/payment.py"}))
+        self.assertEqual(records["muse-tool"]["output"], "def charge(): ...")
+        self.assertFalse(evidence["truncated"])
+        self.assertFalse(any(item["truncated"] for item in self.evidence_records(evidence).values()))
+
+    def test_oversized_tool_input_is_bounded_without_displacing_its_name_status_or_result(self):
+        watch = self.attach()
+        self.append_turn([
+            {"id": "write", "type": "mcpToolCall", "tool": "Write",
+             "arguments": {"file_path": "checkout/payment.py", "content": "A" * 200000},
+             "result": "File created successfully", "status": "completed"},
+            {"id": "command", "type": "commandExecution", "command": "python - <<'EOF'\n" + "B" * 200000,
+             "aggregatedOutput": "C" * 200000, "exitCode": 1, "status": "failed"},
+        ])
+        evidence = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        items = self.evidence_records(evidence)
+        self.assertTrue(evidence["truncated"])
+        for item in items.values():
+            self.assertTrue(item["truncated"])
+            self.assertLessEqual(len(item["record"]), 4000)
+        self.assertIn('"tool": "Write"', items["write"]["record"])
+        self.assertIn("checkout/payment.py", items["write"]["record"])
+        self.assertIn('"result": "File created successfully"', items["write"]["record"])
+        self.assertIn('"status": "completed"', items["write"]["record"])
+        self.assertIn("characters omitted]", items["write"]["record"])
+        # A long command and a long output share the budget; neither hides the other.
+        self.assertIn('"exitCode": 1', items["command"]["record"])
+        self.assertGreater(items["command"]["record"].count("B"), 1000)
+        self.assertGreater(items["command"]["record"].count("C"), 1000)
+        self.assertLess(len(json.dumps(evidence)), 32000)
+
+    def test_truncation_reports_only_evidence_removed_by_a_budget(self):
+        for index in range(9):
+            self.finish_target(f"Earlier turn {index}")
+        watch = self.attach()
+        first = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual((len(first["turns"]), first["skipped_turns"]), (6, 3))
+        self.assertFalse(first["truncated"], "every selected turn fits; nothing was clipped")
+        self.report(watch, first_review := self.watches.get(watch["id"])["review_id"], verdict="watching")
+        self.assertIsNotNone(first_review)
+
+        self.append_turn([
+            {"id": "reasoning", "type": "reasoning", "text": "R" * 50000},
+            {"id": "answer", "type": "agentMessage", "text": "D" * 3000},
+        ])
+        fitting = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual((len(fitting["turns"]), fitting["skipped_turns"], fitting["truncated"]), (1, 0, False))
+        self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+
+        self.finish_target("E" * 5000)
+        clipped = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual((clipped["skipped_turns"], clipped["truncated"]), (0, True))
+        self.assertTrue(clipped["turns"][0]["items"][0]["truncated"])
+
+    def test_stateless_review_dedicates_the_budget_to_turns_not_yet_reviewed(self):
+        for index in range(8):
+            self.finish_target(f"Reviewed long ago {index}: " + "P" * 3500)
+        watch = self.attach(context_mode="stateless", max_reviews=0)
+        first = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual((len(first["turns"]), first["skipped_turns"]), (6, 2))
+        self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+
+        newest = self.append_turn([
+            {"id": f"step-{index}", "type": "commandExecution", "command": f"make step-{index}",
+             "aggregatedOutput": "Q" * 2500, "exitCode": 0, "status": "completed"}
+            for index in range(6)
+        ])
+        current = self.watches.get(watch["id"])
+        second = self.watches.evidence(watch["id"], self.review(watch), self.watches.get(watch["id"])["sidecar_id"])
+        self.assertNotEqual(self.watches.get(watch["id"])["sidecar_id"], current["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in second["turns"]], [newest])
+        self.assertEqual(len(second["turns"][0]["items"]), 6, "the whole new turn fits once reviewed turns are excluded")
+        prompt = self.store.inbox(self.watches.get(watch["id"])["sidecar_id"], mark_delivered=False)[0]["body"]
+        self.assertIn("only the turns not yet reviewed", prompt)
+        self.assertEqual((second["skipped_turns"], second["truncated"]), (0, False))
+        self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+
+        # A reviewed turn that left saved history returns the review to the initial window.
+        with self.sessions.lock:
+            self.sessions._history(self.target)["turns"] = [
+                {"id": f"compacted-{index}", "status": "completed",
+                 "items": [{"id": f"m-{index}", "type": "agentMessage", "text": f"Compacted {index}"}]}
+                for index in range(8)
+            ]
+        after_compaction = self.finish_target("Post-compaction turn")
+        third = self.watches.evidence(watch["id"], self.review(watch), self.watches.get(watch["id"])["sidecar_id"])
+        self.assertEqual((len(third["turns"]), third["skipped_turns"]), (6, 3))
+        self.assertEqual(third["turns"][-1]["turn_id"], after_compaction)
+
+    def test_turn_captured_while_running_is_reviewed_again_when_it_ends(self):
+        for context_mode in ("delta", "stateless"):
+            with self.subTest(context_mode=context_mode):
+                finished = self.finish_target("Finished before attachment")
+                watch = self.attach(context_mode=context_mode, max_reviews=0)
+                running = self.append_turn(
+                    [{"id": "partial", "type": "agentMessage", "text": "Starting the payment tests."}], status="inProgress")
+                first = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+                self.assertEqual([turn["turn_id"] for turn in first["turns"]][-2:], [finished, running])
+                self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+                with self.sessions.lock:
+                    self.sessions._history(self.target)["turns"][-1]["items"].append(
+                        {"id": "result", "type": "agentMessage", "text": "Payment tests pass."})
+                self.end_turn(running)
+                sidecar = lambda: self.watches.get(watch["id"])["sidecar_id"]
+                second = self.watches.evidence(watch["id"], self.review(watch), sidecar())
+                self.assertEqual([turn["turn_id"] for turn in second["turns"]], [running])
+                self.assertEqual([item["item_id"] for item in second["turns"][0]["items"]], ["partial", "result"])
+                self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+                self.watches.change(watch["id"], "detach", caller="owner")
+
+    def test_latest_user_request_follows_the_conversation_on_every_review(self):
+        def ask(text):
+            return {"id": "request-" + str(self.now), "type": "userMessage", "content": [{"type": "text", "text": text}]}
+        self.append_turn([ask("Implement checkout."), {"id": "a1", "type": "agentMessage", "text": "Done."}])
+        watch = self.attach(continuous=True, max_reviews=0)
+        first = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual(first["assignment"]["latest_user_request"], "Implement checkout.")
+        self.assertIn("payment tests", first["assignment"]["request"])
+        self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+
+        self.append_turn([ask("Now add refunds and keep the ledger balanced."),
+                          {"id": "a2", "type": "agentMessage", "text": "Refunds added."}])
+        second = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual(second["assignment"]["latest_user_request"], "Now add refunds and keep the ledger balanced.")
+        self.report(watch, self.watches.get(watch["id"])["review_id"], verdict="watching")
+
+        # An automatic delivery is not a request from a person and leaves the latest one in place.
+        self.append_turn([ask("[Automatic Agent Coord message delivery — not a human message]\nHandle the inbox."),
+                          {"id": "a3", "type": "agentMessage", "text": "Handled."}])
+        third = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual(third["assignment"]["latest_user_request"], "Now add refunds and keep the ledger balanced.")
 
     def test_daily_rotation_in_continuous_delta_mode_and_yolo_quiet_preservation(self):
         watch = self.attach(continuous=True, context_mode="delta", mode="message", yolo=True)
@@ -508,7 +687,7 @@ class SidecarTests(unittest.TestCase):
         self.report(watch, r1, verdict="watching", finding="Missing validation test.", message="Add negative-input test.")
         self.store.inbox(self.target)
 
-        self.finish_target("Draft 2")
+        draft_2 = self.finish_target("Draft 2")
         r2 = self.review(watch)
         after = self.watches.get(watch["id"])
         s2 = after["sidecar_id"]
@@ -519,7 +698,7 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(ev2["previous_finding"], "Missing validation test.")
         self.assertEqual(ev2["reviews"], 1)
         self.assertEqual(ev2["interventions"], 1)
-        self.assertEqual(len(ev2["turns"]), 2)
+        self.assertEqual([turn["turn_id"] for turn in ev2["turns"]], [draft_2])
         self.watches.change(watch["id"], "detach", caller="owner")
 
         # Attaching an --existing session with yolo=True in stateless mode preserves settings on rotation without closing the user's peer thread.
