@@ -510,6 +510,11 @@ class BrowserSessions:
         # The last finished automatic compaction turn per thread. A busy database
         # retries a whole persistence step, so finishing must answer the same way twice.
         self.finished_auto_compactions = {}
+        # Threads held active (with no turn) by a native compaction that ends with a
+        # compaction item instead of a turn (Muse). The provider reports its end.
+        self.provider_compactions = set()
+        if hasattr(self.muse, "compaction_settled"):
+            self.muse.compaction_settled = self._provider_compaction_settled
         self.inbox_wake = BrowserInboxWake(self)
         from .event_subscriptions import EventSubscriptions
         self.event_subscriptions = EventSubscriptions(store, cwd=self.cwd)
@@ -1144,8 +1149,12 @@ class BrowserSessions:
                 external.observe(method, params, pending_requests=self.requests.values())
             if method == "turn/completed" and thread_id:
                 self.active.pop(thread_id, None)
-                self.requests = {k: v for k, v in self.requests.items() if v["params"].get("threadId") != thread_id}
                 turn = params.get("turn", {})
+                # A Muse request names its native turn; a background workflow's or a
+                # continuation's request stays answerable after another turn ends.
+                keeps_other_turns = self.loaded_clients.get(thread_id) == "muse"
+                self.requests = {k: v for k, v in self.requests.items() if v["params"].get("threadId") != thread_id
+                                 or keeps_other_turns and v["params"].get("turnId") not in {None, turn.get("id")}}
                 stopped = (turn.get("termination") or {}).get("origin") == "user"
                 state = ("idle" if turn.get("status") == "completed" else "stopped" if stopped
                          else "failed" if turn.get("status") == "failed" else "interrupted")
@@ -1400,12 +1409,16 @@ class BrowserSessions:
 
     def _is_auto_compaction(self, thread_id, turn_id):
         with self.lock:
+            if thread_id in self.provider_compactions:
+                return False  # A turnless compaction; any turn now finishing is another one.
             return (thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}
                     or turn_id is not None and self.finished_auto_compactions.get(thread_id) == turn_id)
 
     def _finish_auto_compaction(self, thread_id, turn_id):
         """Whether ``turn_id`` was this thread's automatic compaction; repeatable for the same turn."""
         with self.lock:
+            if thread_id in self.provider_compactions:
+                return False  # A turnless compaction; any turn now finishing is another one.
             if thread_id in self.auto_compactions and self.auto_compactions[thread_id] in {None, turn_id}:
                 self.auto_compactions.pop(thread_id)
                 if turn_id is not None:
@@ -1413,66 +1426,106 @@ class BrowserSessions:
                 return True
             return turn_id is not None and self.finished_auto_compactions.get(thread_id) == turn_id
 
+    # Providers whose long contexts Ribbon Field compacts between turns.
+    AUTO_COMPACTION_CLIENTS = ("antigravity", "muse")
+
     def _after_completed_turn(self, thread_id, *, compacted=False):
-        """Wake queued work, compacting a long Antigravity context first.
+        """Wake queued work, compacting a long Antigravity or Muse context first.
 
         This runs on the persistence worker. The provider request runs on its
-        own thread. It holds the conversation lock the message queue also takes
-        and marks the turn active, so queued input and inbox wakes wait for the
-        compaction's completion, then run on the compacted context.
+        own thread. It marks the conversation active, so queued input and inbox
+        wakes wait for the compaction's completion, then run on the compacted
+        context.
         """
-        provider = getattr(self, "antigravity", None)
+        client = self.loaded_clients.get(thread_id, "antigravity")
+        provider = getattr(self, client, None) if client in self.AUTO_COMPACTION_CLIENTS else None
         if (compacted or self.closed or provider is None or not hasattr(provider, "auto_compaction_due")
-                or self.loaded_clients.get(thread_id, "antigravity") != "antigravity"
                 or not provider.auto_compaction_due(thread_id)):
             self.queue.wake()
             self.classifier.wake()
             return
-        threading.Thread(target=self._auto_compact, args=(thread_id, provider),
-                         name="antigravity-auto-compaction", daemon=True).start()
+        threading.Thread(target=self._auto_compact, args=(thread_id, provider, client),
+                         name=f"{client}-auto-compaction", daemon=True).start()
 
-    def _auto_compact(self, thread_id, provider):
+    def _auto_compact(self, thread_id, provider, client="antigravity"):
+        # Antigravity compaction is a native turn: its turn/completed ends the hold.
+        # Muse compaction is a command ending with a compaction item; the provider
+        # reports that end through _provider_compaction_settled.
+        item_settled = client == "muse"
         try:
             with self._thread_lock(thread_id):
                 record = self._record(thread_id)
                 reviews = getattr(self, "reviews", None)
-                if (self.closed or record.get("client") != "antigravity" or record.get("archived")
+                if (self.closed or record.get("client") != client or record.get("archived")
                         or (reviews is not None and reviews.active(thread_id))
                         or self._close_pending(thread_id) or not provider.auto_compaction_due(thread_id)):
                     return
                 params = {"threadId": thread_id, "cwd": record["cwd"], "model": record["model"],
                           "effort": record["effort"], "input": [{"type": "text", "text": "/compact"}],
                           **self._permission_options(record, turn=True)}
+                if item_settled:
+                    params["automatic"] = True
                 with self.lock:
                     if thread_id in self.active:
                         return
                     self.active[thread_id] = None
                     self.auto_compactions[thread_id] = None
                     self.finished_auto_compactions.pop(thread_id, None)
+                    if item_settled:
+                        self.provider_compactions.add(thread_id)
                     self.starting_notification_context[thread_id] = {"origin": "compaction", "owner_thread_id": thread_id}
                 provider.begin_auto_compaction(thread_id)
                 try:
                     result = provider.request("thread/compact/start", params)
                 except Exception:
                     provider.auto_compaction_failed(thread_id)
-                    with self.lock:
-                        if self.active.get(thread_id) is None:
-                            self.active.pop(thread_id, None)
-                        self.auto_compactions.pop(thread_id, None)
-                    logging.getLogger(__name__).warning("Automatic Antigravity compaction did not start", exc_info=True)
+                    self._release_compaction_hold(thread_id)
+                    logging.getLogger(__name__).warning("Automatic %s compaction did not start", client, exc_info=True)
                 else:
-                    turn_id = (result.get("turn") or {}).get("id") if isinstance(result, dict) else None
-                    with self.lock:
-                        if self.auto_compactions.get(thread_id, False) is None and turn_id:
-                            self.auto_compactions[thread_id] = turn_id
+                    if item_settled:
+                        if not (isinstance(result, dict) and result.get("pending")):
+                            self._release_compaction_hold(thread_id)  # A no-op, or already settled.
+                    else:
+                        turn_id = (result.get("turn") or {}).get("id") if isinstance(result, dict) else None
+                        with self.lock:
+                            if self.auto_compactions.get(thread_id, False) is None and turn_id:
+                                self.auto_compactions[thread_id] = turn_id
                 finally:
                     with self.lock:
                         self.starting_notification_context.pop(thread_id, None)
         except Exception:
-            logging.getLogger(__name__).warning("Automatic Antigravity compaction check failed", exc_info=True)
+            logging.getLogger(__name__).warning("Automatic %s compaction check failed", client, exc_info=True)
         finally:
             self.queue.wake()
             self.classifier.wake()
+
+    def _release_compaction_hold(self, thread_id):
+        """End a turnless compaction hold. Returns whether this call ended it."""
+        with self.lock:
+            held = thread_id in self.active and self.active[thread_id] is None
+            if held and (thread_id in self.provider_compactions or thread_id in self.auto_compactions):
+                self.active.pop(thread_id, None)
+            else:
+                held = False
+            self.provider_compactions.discard(thread_id)
+            if self.auto_compactions.get(thread_id, False) is None:
+                self.auto_compactions.pop(thread_id, None)
+            if held:
+                self.execution.capture(thread_id)
+        return held
+
+    def _provider_compaction_settled(self, thread_id, outcome):
+        """A turnless native compaction ended (any outcome): run held and queued work.
+
+        A failed compaction neither pauses the queue nor notifies; the provider
+        backs off before compacting automatically again.
+        """
+        if thread_id not in self.provider_compactions:
+            return
+        if self._release_compaction_hold(thread_id):
+            self._publish("browser/changed", {"threadId": thread_id})
+        self.queue.wake()
+        self.classifier.wake()
 
     def _close_pending(self, thread_id):
         """A new turn would cancel a queued close; a closing thread is never compacted."""
@@ -1484,12 +1537,13 @@ class BrowserSessions:
             return False
 
     def _provider_compacting(self, thread_id):
-        provider = getattr(self, "antigravity", None)
         with self.lock:
-            if thread_id not in self.active or self.loaded_clients.get(thread_id) != "antigravity":
+            client = self.loaded_clients.get(thread_id)
+            if thread_id not in self.active or client not in self.AUTO_COMPACTION_CLIENTS:
                 return False
-            if thread_id in self.auto_compactions:
+            if thread_id in self.auto_compactions or thread_id in self.provider_compactions:
                 return True
+        provider = getattr(self, client, None)
         return bool(provider is not None and hasattr(provider, "compacting") and provider.compacting(thread_id))
 
     def _touch_turn(self, thread_id, turn_id, *, active):
@@ -3475,22 +3529,34 @@ class BrowserSessions:
         if client != "codex":
             params.update(cwd=record["cwd"], model=record["model"], effort=record["effort"],
                           input=[{"type": "text", "text": command}], **self._permission_options(record, turn=True))
+        # Muse compaction ends with a compaction item, not a turn; the provider
+        # reports its end. Until then input is held, as for Codex's native turn.
+        item_settled = client == "muse" and hasattr(self._rpc(thread_id), "compaction_settled")
         with self.lock:
             if thread_id in self.active:
                 raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
-            if client == "codex":
+            if client == "codex" or item_settled:
                 self.active[thread_id] = None
+            if item_settled:
+                self.provider_compactions.add(thread_id)
             self.starting_notification_context[thread_id] = {"origin": "user", "owner_thread_id": thread_id}
         try:
             with self.navigation.sending(thread_id, source_window):
-                self._rpc(thread_id).request("thread/compact/start", params)
+                result = self._rpc(thread_id).request("thread/compact/start", params)
         except Exception as error:
             with self.lock:
                 if self.active.get(thread_id) is None:
                     self.active.pop(thread_id, None)
+                self.provider_compactions.discard(thread_id)
             if isinstance(error, ProviderCommandRejected):
                 raise BrowserNotSubmittedError(str(error)) from error
             raise
+        else:
+            if item_settled and not (isinstance(result, dict) and result.get("pending")):
+                if self._release_compaction_hold(thread_id):
+                    self.queue.wake()
+            elif item_settled:
+                self._publish("browser/changed", {"threadId": thread_id})
         finally:
             with self.lock:
                 self.starting_notification_context.pop(thread_id, None)

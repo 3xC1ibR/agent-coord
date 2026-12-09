@@ -322,7 +322,9 @@ def _encode_line(value: dict) -> bytes:
 def _frame_turn_id(frame: dict) -> str | None:
     params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
     turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
-    turn_id = params.get("turnId") or turn.get("id")
+    # A native Muse item names its turn inside the item.
+    item = params.get("item") if isinstance(params.get("item"), dict) else {}
+    turn_id = params.get("turnId") or turn.get("id") or (item.get("turnId") if is_native_item(item) else None)
     return str(turn_id) if turn_id else None
 
 
@@ -377,6 +379,7 @@ class _LiveJournal:
 
 # Journal recovery flushes all of its writers once this many characters are buffered.
 JOURNAL_RECOVERY_BUFFER_CHARACTERS = 4 << 20
+from .muse_items import apply_native_delta, is_native_item, native_item_view
 from .timeline_clock import seconds
 
 _SAFE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,119}")
@@ -889,6 +892,47 @@ class _TurnReplay:
         self.outputs: dict[str, OutputAccumulator] = {}
         self.claude = _ClaudeJournalReplay(turn, self.items)
         self.activity = False  # Whether any frame was turn activity (for a single replayed turn).
+        # Native Muse items (keyed by itemId, not id) at their latest revision, and their
+        # streamed visibleOutput; shown as the live adapter shows them (agent-coord-9s0y).
+        self.native: dict[str, dict] = {}
+        self.native_outputs: dict[str, OutputAccumulator] = {}
+
+    def _show_native(self, native: dict) -> None:
+        self._add(retain_item(native_item_view(native)))
+
+    def _apply_native_item(self, item: dict) -> None:
+        """A native Muse item snapshot: replace-iff-newer revision, as the live adapter applies it."""
+        if item.get("kind") == "userMessage":
+            return  # The turn's own user message is recorded by Ribbon Field, not this frame.
+        item_id = item["itemId"]
+        previous = self.native.get(item_id)
+        if previous is not None and item.get("revision", 0) < previous.get("revision", 0):
+            return
+        native = copy.deepcopy(item)
+        finished = native.get("status") not in {None, "inProgress"}
+        streamed = self.native_outputs.get(item_id)
+        if isinstance(native.get("visibleOutput"), str) and native["visibleOutput"] and not native.get("truncated"):
+            self.native_outputs.pop(item_id, None)  # An authoritative snapshot restarts the stream.
+        elif streamed is not None:
+            apply_display(native, "visibleOutput", *streamed.render())
+            if finished:
+                self.native_outputs.pop(item_id, None)
+        self.native[item_id] = native
+        self._show_native(native)
+
+    def _apply_native_delta(self, item_id: str, field: str, delta: str) -> None:
+        native = self.native.get(item_id)
+        if native is None:
+            return
+        if field in {"output", "visibleOutput"}:
+            accumulator = self.native_outputs.get(item_id)
+            if accumulator is None:
+                accumulator = self.native_outputs[item_id] = OutputAccumulator.resume(
+                    native.get("visibleOutput"), native.get(RETENTION_FIELD))
+            accumulator.append(delta)  # Displayed by the next snapshot or finish(), not per delta.
+            return
+        if apply_native_delta(native, field, delta):
+            self._show_native(native)
 
     def _restart_output(self, item: dict) -> None:
         """A snapshot naming an item's output restarts it (as when live), unless it displays
@@ -941,6 +985,10 @@ class _TurnReplay:
                         self._restart_output(item)
                     self._add(retain_item(item, None, self.outputs.pop(item["id"], None)
                                           if method == "turn/completed" else None))
+        elif method in {"item/started", "item/completed", "item/updated"} and is_native_item(params.get("item")):
+            if single and not turn.get("id") and (params.get("turnId") or params["item"].get("turnId")):
+                turn["id"] = params.get("turnId") or params["item"]["turnId"]
+            self._apply_native_item(params["item"])
         elif method in {"item/started", "item/completed", "item/updated"}:
             if single and params.get("turnId") and not turn.get("id"):
                 turn["id"] = params["turnId"]
@@ -962,6 +1010,9 @@ class _TurnReplay:
                 turn["id"] = params["turnId"]
             item_id = params.get("itemId")
             delta = params.get("delta")
+            if method == "item/delta" and item_id in self.native and isinstance(delta, str):
+                self._apply_native_delta(item_id, str(params.get("field") or "text"), delta)
+                return
             target = self.items.get(item_id) if isinstance(item_id, str) else None
             if target is not None and isinstance(delta, str):
                 field = ("aggregatedOutput" if method == "item/commandExecution/outputDelta"
@@ -1034,6 +1085,12 @@ class _TurnReplay:
             if target is not None:
                 apply_display(target, "aggregatedOutput", *accumulator.render())
         self.outputs.clear()
+        for item_id, accumulator in self.native_outputs.items():
+            native = self.native.get(item_id)
+            if native is not None:
+                apply_display(native, "visibleOutput", *accumulator.render())
+                self._show_native(native)
+        self.native_outputs.clear()
         # Tool results assigned whole (ACP rawOutput, Claude tool results) are bounded too.
         # Items are updated in place: replay state may refer to them.
         if oversized(self.turn):
@@ -2502,6 +2559,8 @@ class TranscriptStore:
             return None
         journal.seek(0)
         replays: dict[str, _TurnReplay] = {}
+        # A native Muse item/delta names only its item: the turn whose item it extends.
+        native_owners: dict[str, str] = {}
         for entry in _journal_frames(journal, evidence=False):
             if entry.get("journalCheckpoint"):
                 for turn in entry.get("turns") or []:
@@ -2509,6 +2568,11 @@ class TranscriptStore:
                         replays[str(turn["id"])] = _TurnReplay(turn)
                 continue
             turn_id = _frame_turn_id(entry)
+            params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
+            if turn_id is not None and is_native_item(params.get("item")):
+                native_owners[params["item"]["itemId"]] = turn_id
+            elif turn_id is None and entry.get("method") == "item/delta":
+                turn_id = native_owners.get(params.get("itemId"))
             if turn_id is None:
                 continue
             replay = replays.get(turn_id)

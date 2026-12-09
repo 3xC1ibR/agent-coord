@@ -1160,6 +1160,22 @@ conversation. Foreground completion does not mark an active workflow complete.
 Background workflows also prevent idle conversation release and runtime
 handover until they settle. Replayed terminal turns and notifications from a
 stopped host cannot reopen a conversation or replace a newer active turn.
+Approvals and questions that a background workflow or continuation asks after
+its foreground turn finished appear in the conversation, are answered over the
+native protocol, and stay pending when another turn ends. Cancelling one
+declines it without stopping other work. A conversation with an unanswered
+request keeps its host.
+
+Turns run in the same native session outside Ribbon Field, with `muse resume`
+or another Muse client, appear in the conversation when its host next resumes
+the session (for example on entering the composer). Muse 1.4.28 serves that
+history as inline items or a view snapshot without per-turn terminals: a turn
+the host does not report as running or queued is shown as completed, or with
+the terminal Muse restates for the last turn. Turns already in the conversation
+are matched by their native identity and are never duplicated, and a turn
+recorded as stopped keeps that status. Native item identities are scoped to
+their turn, so overlapping turns never merge their items or streamed output.
+Muse compaction is described in [provider usage](provider-usage.md#muse-compaction).
 
 The protocol contract and upstream test transcripts are published in
 [Meta's Muse Code SDK](https://github.com/meta-models/muse-code-sdk).

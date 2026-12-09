@@ -13,7 +13,7 @@ import uuid
 from unittest.mock import patch
 
 from test_codex_app_server import FakeCodex, BrowserSessions, CoordinationStore, CoordinationError
-from agent_coord.muse_code import MuseConnection, MuseRPC, command_id
+from agent_coord.muse_code import MuseConnection, MuseRPC, command_id, item_key
 from agent_coord.muse_setup import SCHEMA_FINGERPRINT, hook_config, host_config, resolve_runtime
 from agent_coord.hook import handle
 
@@ -460,7 +460,7 @@ class MuseTests(unittest.TestCase):
         for _ in range(200):
             self.event(thread, "item/delta", itemId="tool", field="output", delta="A" * 1000)
         self.tool(thread, turn, revision=2, visibleOutput="Q" * 500_000, truncated=True)
-        self.assertLess(len(self.sessions.muse.items[thread]["tool"]["visibleOutput"]), 70_000)
+        self.assertLess(len(self.sessions.muse.items[thread][item_key(turn, "tool")]["visibleOutput"]), 70_000)
         self.tool(thread, turn, revision=3, status="completed", visibleOutput="P" * 80_000, truncated=True)
         item = self.tool_item(thread)
         self.assertLess(len(item["result"]), 70_000)
@@ -484,7 +484,7 @@ class MuseTests(unittest.TestCase):
         item = self.tool_item(thread)
         self.assertLess(len(item["result"]), 70_000)
         self.assertLess(len(json.dumps(self.sessions.read(thread))), 400_000)
-        native = self.sessions.muse.items[thread]["tool"]
+        native = self.sessions.muse.items[thread][item_key(turn, "tool")]
         self.assertLess(len(native["fallbackText"]) + len(native["failureReason"]), 140_000)
 
     def test_replayed_history_keeps_complete_tool_output(self):
@@ -523,7 +523,7 @@ class MuseTests(unittest.TestCase):
         self.assertEqual(list(outputs.glob("*.partial")), [])
         self.assertEqual(self.sessions.muse.output_accumulators, {})
         # The streamed output is published as a checkpoint the next runtime continues.
-        record = self.sessions.muse.items[thread]["tool"]["outputRetention"]
+        record = self.sessions.muse.items[thread][item_key(turn, "tool")]["outputRetention"]
         self.assertEqual(record["checkpointCharacters"], 1_200_000)
         self.assertNotIn("storedBytes", record)
         path = self.store.transcripts.stored_output_path(thread, turn, "tool", record["checkpointSha256"])

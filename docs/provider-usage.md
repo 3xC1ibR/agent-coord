@@ -151,6 +151,35 @@ compaction does not pause the queue. One attempt is made per ordinary turn. If a
 attempt fails or leaves the context above the threshold, the next attempt waits
 until the context grows by another quarter of the threshold.
 
+## Muse compaction
+
+Muse Code 1.4.28 serves native `session/compact` (`/compact [instructions]`).
+RF records the capability with each established Muse session, from the host's
+`serverInfo.version` or a refused `session/compact`. A cold thread, or one whose
+host survived a backend update, therefore offers `/compact` before a host
+starts; a session saved by an earlier RF version uses the installed
+`muse --version`. `/compact` starts the host and resumes the session when none
+is running.
+
+Muse's own automatic compaction waits until its 1,007,997-token window is
+nearly full. After an ordinary Muse turn completes with the last reported context
+(`session/contextUsage`) at or above 400,000 tokens, RF runs native compaction
+before any queued work. Set `AGENT_COORD_MUSE_AUTO_COMPACT_TOKENS` in the runtime
+environment to change the threshold; `0` disables it. Compaction is skipped
+when the session does not support it, the thread is archived, a review is active,
+a close is queued, a native background workflow is still running, or a Muse
+request awaits an answer. After a restart, the last saved context reading is used.
+
+Muse compaction is a command, not a turn: it ends with a `compaction` item whose
+`outcome` is `compacted`, `noop`, `failed`, or `cancelled`. A manual or automatic
+compaction marks the thread busy until that item arrives, a `noop` reply, a host
+disconnect, or 15 minutes pass. Meanwhile, composer messages are queued instead of steering,
+and queued messages and inbox wakes wait; they then run on the compacted context.
+A failed compaction neither pauses the queue nor notifies. One automatic attempt is
+made per ordinary turn. If an attempt fails, is rejected, or leaves the context
+(`tokensAfter`) above the threshold, the next attempt waits until the context
+grows by another quarter of the threshold.
+
 ## Refresh and cache
 
 `GET /api/browser/provider-usage` reads the in-memory snapshot without network

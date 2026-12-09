@@ -5,10 +5,13 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 
 from .context import cli_path
 from .store import CoordinationError
@@ -16,6 +19,50 @@ from .store import CoordinationError
 TESTED_VERSION = "1.4.28"
 SCHEMA_FINGERPRINT = "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
 INSTALL = "Install Muse Code from https://dev.meta.ai/docs/muse-code, then run muse login on this machine."
+# MSP session/compact (with summary instructions) from this release onward.
+COMPACTION_MINIMUM_VERSION = (1, 4, 28)
+_VERSION_LOCK = threading.Lock()
+# (executable, size, modification time) -> parsed `muse --version`, or None.
+_VERSIONS: dict = {}
+
+
+def parse_version(text):
+    """Return the first dotted numeric version in ``text`` as a tuple."""
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""))
+    if not match:
+        return None
+    return tuple(int(part or 0) for part in match.groups())
+
+
+def supports_native_compaction(version):
+    parsed = parse_version(version) if not isinstance(version, tuple) else version
+    return parsed is not None and parsed >= COMPACTION_MINIMUM_VERSION
+
+
+def installed_version(store):
+    """The installed Muse Code version as a tuple, or None when unknown.
+
+    Read once per executable revision: `muse --version` starts no host and no
+    session, so a cold conversation's capabilities are known without opening one.
+    """
+    try:
+        executable = resolve_runtime(store)
+        status = os.stat(executable)
+    except (CoordinationError, OSError):
+        return None
+    key = (executable, status.st_size, status.st_mtime_ns)
+    with _VERSION_LOCK:
+        if key in _VERSIONS:
+            return _VERSIONS[key]
+    try:
+        completed = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10,
+                                   stdin=subprocess.DEVNULL, env={**os.environ, "MUSE_NO_AUTO_UPDATE": "1"})
+        version = parse_version(completed.stdout) if completed.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    with _VERSION_LOCK:
+        _VERSIONS[key] = version
+    return version
 
 
 def resolve_runtime(store):
