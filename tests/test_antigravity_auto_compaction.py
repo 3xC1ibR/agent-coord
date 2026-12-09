@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_antigravity import FakeACP
+from test_antigravity import FakeACP, RetainedACP, successor_backend
 from test_codex_app_server import FakeCodex
 from agent_coord.antigravity import (AUTO_COMPACT_ENVIRONMENT, DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS,
                                      AntigravityRPC, auto_compact_threshold)
@@ -17,7 +17,9 @@ from agent_coord.store import CoordinationStore, CoordinationError
 THRESHOLD = DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS
 
 
-class AutoCompactionTests(unittest.TestCase):
+class AutoCompactionCase(unittest.TestCase):
+    connection_factory = FakeACP
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -28,7 +30,8 @@ class AutoCompactionTests(unittest.TestCase):
         os.environ.pop(AUTO_COMPACT_ENVIRONMENT, None)
         self.store = CoordinationStore(self.root / "coordination.sqlite3")
         self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex,
-            antigravity_factory=lambda store, callback: AntigravityRPC(store, callback, connection_factory=FakeACP))
+            antigravity_factory=lambda store, callback: AntigravityRPC(
+                store, callback, connection_factory=self.connection_factory))
         self.addCleanup(self.sessions.close)
         self.provider = self.sessions.antigravity
         self.thread = self.sessions.create({"client": "antigravity"})["session"]["thread_id"]
@@ -90,8 +93,8 @@ class AutoCompactionTests(unittest.TestCase):
             self.connection.future.set_result({"stopReason": status})
         self.settle()
 
-    # Tests -------------------------------------------------------------------
 
+class AutoCompactionTests(AutoCompactionCase):
     def test_threshold_configuration(self):
         self.assertEqual(auto_compact_threshold(), 400_000)
         for raw, expected in (("0", 0), ("250_000", 250_000), ("-5", 0), ("nonsense", 400_000), (" ", 400_000)):
@@ -249,3 +252,41 @@ class AutoCompactionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetainedProcessAutoCompactionTests(AutoCompactionCase):
+    """A process kept across an uninterrupted backend update still compacts automatically."""
+    connection_factory = RetainedACP
+
+    def hand_over(self):
+        self.sessions, attached = successor_backend(self.store, self.root, self.thread)
+        self.addCleanup(self.sessions.close)
+        self.provider = self.sessions.antigravity
+        self.assertIs(self.connection, attached)
+        return attached
+
+    def test_uncatalogued_cli_process_compacts_above_threshold_without_restart(self):
+        self.turn(used=THRESHOLD - 1, advertise=False)
+        attached = self.hand_over()
+        self.assertEqual(attached.agent_version, "1.5.27")
+        self.assertFalse(hasattr(attached, "command_catalog"))
+        self.assertIsNone(attached.retained_compaction)
+        self.assertFalse(self.provider.auto_compaction_due(self.thread))
+        self.notify(sessionUpdate="usage_update", used=THRESHOLD, size=2_000_000)
+        self.assertTrue(self.provider.auto_compaction_due(self.thread))
+        self.turn(used=THRESHOLD, advertise=False)
+        self.assertEqual(len(self.compactions()), 1)
+        self.finish_compaction(used=60_000)
+        self.assertIs(self.provider.connections[self.thread], attached)
+        self.assertFalse(any(method != "session/prompt" for method, _ in attached.calls))
+
+    def test_saved_advertisement_governs_the_retained_process(self):
+        self.turn(used=THRESHOLD - 1, advertise=False)
+        self.notify(sessionUpdate="available_commands_update", availableCommands=[{"name": "help"}])
+        attached = self.hand_over()
+        self.assertIs(attached.retained_compaction, False)
+        self.turn(used=THRESHOLD * 2, advertise=False)
+        self.assertFalse(self.provider.auto_compaction_due(self.thread))
+        self.assertEqual(self.compactions(), [])
+        self.assertIs(self.provider.connections[self.thread], attached)
+

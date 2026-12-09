@@ -62,6 +62,34 @@ class FakeACP:
             self.future.set_exception(CoordinationError("Closed"))
 
 
+class RetainedACP(FakeACP):
+    """agy acp whose recorded runtime lets a successor backend rebind the surviving process."""
+    agent_name, agent_version = "Antigravity ACP Server", "1.5.27"
+
+    def runtime_state(self):
+        # A recorded identity of None is never replaced by the installed runtime.
+        return {"identity": None, "agent_name": self.agent_name, "agent_version": self.agent_version,
+                "skips_permissions": False}
+
+    @classmethod
+    def attach(cls, store, callback, thread_id, channel, pid, *, provider, returncode=None, **kwargs):
+        connection = cls(store, callback, kwargs.get("options") or {})
+        connection.channel = channel
+        AntigravityConnection._init_attached(connection, **kwargs)
+        return connection
+
+
+def successor_backend(store, root, thread, connection_factory=RetainedACP):
+    """A second backend over the same store that rebinds the thread's surviving process.
+
+    An uninterrupted backend update does this; the process sends no command catalog again.
+    """
+    sessions = BrowserSessions(store, str(root), rpc_factory=FakeCodex,
+        antigravity_factory=lambda s, event: AntigravityRPC(s, event, connection_factory=connection_factory))
+    connection = sessions.antigravity.attach_channel(thread, "antigravity:" + thread, 4242)
+    return sessions, connection
+
+
 class AntigravityTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

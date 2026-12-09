@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_antigravity import FakeACP
+import json
+
+from test_antigravity import FakeACP, RetainedACP, successor_backend
 from test_browser_providers import claude_factory
 from test_codex_app_server import FakeCodex
 from test_kimi import FakeKimi
@@ -92,6 +94,94 @@ class ProviderCompactionTests(unittest.TestCase):
                 self.assertIs(provider.connections[thread], connection)
                 notify(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Continuing"})
                 connection.future.set_result({"stopReason": "end_turn"})
+
+    def retained_antigravity(self, version):
+        """An idle Antigravity thread on agy acp ``version`` and a notifier for its process."""
+        factory = type("RetainedVersionACP", (RetainedACP,), {"agent_version": version})
+        sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex,
+            antigravity_factory=lambda store, callback: AntigravityRPC(store, callback, connection_factory=factory))
+        self.addCleanup(sessions.close)
+        thread = sessions.create({"client": "antigravity"})["session"]["thread_id"]
+        self.complete_antigravity_turn(sessions, thread)
+        return sessions, thread, factory
+
+    def complete_antigravity_turn(self, sessions, thread):
+        sessions.submit(thread, {"message": "Remember the decision"})
+        self.antigravity_update(sessions, thread, sessionUpdate="agent_message_chunk",
+                                content={"type": "text", "text": "Remembered"})
+        sessions.antigravity.connections[thread].future.set_result({"stopReason": "end_turn"})
+        sessions._await_persistence(thread)
+
+    @staticmethod
+    def antigravity_update(sessions, thread, **update):
+        provider = sessions.antigravity
+        provider.connections[thread].callback({"method": "session/update", "params": {
+            "sessionId": provider.native[thread], "update": update}})
+
+    def saved_compaction(self, thread):
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT options_json FROM antigravity_sessions WHERE thread_id = ?", (thread,)).fetchone()
+        return json.loads(row["options_json"]).get("_supports_compaction", "absent")
+
+    def hand_over(self, thread, factory):
+        sessions, attached = successor_backend(self.store, self.root, thread, factory)
+        self.addCleanup(sessions.close)
+        self.assertIs(sessions.antigravity.connections[thread], attached)
+        self.assertFalse(hasattr(attached, "command_catalog"))
+        return sessions, attached
+
+    def test_retained_uncatalogued_antigravity_cli_admits_compact_without_restart(self):
+        sessions, thread, factory = self.retained_antigravity("1.5.27")
+        self.assertEqual(self.saved_compaction(thread), "absent")
+        sessions, attached = self.hand_over(thread, factory)
+        self.assertEqual((attached.agent_name, attached.agent_version), ("Antigravity ACP Server", "1.5.27"))
+        self.assertIsNone(attached.retained_compaction)
+        self.assertIs(sessions.antigravity.supports_compaction(thread), True)
+        sessions.submit(thread, {"message": "/compact"})
+        self.assertEqual(attached.calls, [("session/prompt", {
+            "sessionId": sessions.antigravity.native[thread], "prompt": [{"type": "text", "text": "/compact"}]})])
+        self.assertIs(sessions.antigravity.connections[thread], attached)
+        # The version fallback is recomputed after each handover, never saved as an observation.
+        self.assertEqual(self.saved_compaction(thread), "absent")
+
+    def test_retained_antigravity_cli_below_compaction_minimum_is_not_admitted(self):
+        sessions, thread, factory = self.retained_antigravity("1.5.21")
+        sessions, attached = self.hand_over(thread, factory)
+        self.assertIsNone(sessions.antigravity.supports_compaction(thread))
+        with self.assertRaisesRegex(BrowserNotSubmittedError, "did not advertise"):
+            sessions.submit(thread, {"message": "/compact"})
+        self.assertEqual(attached.calls, [])
+
+    def test_antigravity_advertisement_persists_across_handover_and_precedes_version_fallback(self):
+        # Each version's fallback alone would give the opposite answer.
+        for version, commands, expected in (("1.5.27", ["help"], False), ("1.5.21", ["help", "compact"], True)):
+            with self.subTest(version=version, expected=expected):
+                sessions, thread, factory = self.retained_antigravity(version)
+                self.antigravity_update(sessions, thread, sessionUpdate="available_commands_update",
+                                        availableCommands=[{"name": name} for name in commands])
+                self.assertIs(self.saved_compaction(thread), expected)
+                for _ in range(2):  # The saved observation survives consecutive handovers.
+                    sessions, attached = self.hand_over(thread, factory)
+                    self.assertIs(attached.retained_compaction, expected)
+                    self.assertIs(sessions.antigravity.supports_compaction(thread), expected)
+                    self.complete_antigravity_turn(sessions, thread)
+                    self.assertIs(sessions.antigravity.connections[thread], attached)
+                    self.assertIs(self.saved_compaction(thread), expected)
+                calls = len(attached.calls)
+                if expected:
+                    sessions.submit(thread, {"message": "/compact"})
+                    self.assertEqual(attached.calls[-1][1]["prompt"], [{"type": "text", "text": "/compact"}])
+                    attached.future.set_result({"stopReason": "end_turn"})
+                    sessions._await_persistence(thread)
+                else:
+                    with self.assertRaisesRegex(BrowserNotSubmittedError, "did not advertise"):
+                        sessions.submit(thread, {"message": "/compact"})
+                    self.assertEqual(calls, len(attached.calls))
+                # A catalog the retained process sends later replaces the saved observation.
+                self.antigravity_update(sessions, thread, sessionUpdate="available_commands_update",
+                                        availableCommands=[] if expected else [{"name": "compact"}])
+                self.assertIs(sessions.antigravity.supports_compaction(thread), not expected)
+                self.assertIs(self.saved_compaction(thread), not expected)
 
     def test_claude_boundary_only_result_completes(self):
         thread = self.sessions.create({"client": "claude"})["session"]["thread_id"]

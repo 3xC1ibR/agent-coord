@@ -40,6 +40,7 @@ from .antigravity_setup import (
     provider_directory,
     resolve_runtime,
     server_signed_in,
+    supports_native_compaction,
     supports_steering,
 )
 from .antigravity_skills import prepare_skills
@@ -448,6 +449,10 @@ class AntigravityRPC:
                 "_scratch_dir": scratch_dir,
                 "_runtime": connection.runtime_state() if hasattr(connection, "runtime_state") else None,
             }
+            observed_compaction = self._observed_compaction(thread_id)
+            if observed_compaction is not None:
+                # Only an advertised capability is saved; the version fallback is recomputed.
+                options_data["_supports_compaction"] = observed_compaction
             approvals_data = {
                 key: {"request_id": req_id, "request": req}
                 for key, (tid, req_id, req) in self.requests.items()
@@ -543,6 +548,7 @@ class AntigravityRPC:
         effective_permission = saved_options.pop("_effective_permission", None)
         scratch_dir = saved_options.pop("_scratch_dir", None)
         runtime_state = saved_options.pop("_runtime", None)
+        saved_compaction = saved_options.pop("_supports_compaction", None)
         if not saved_options and browser_row is not None:
             mode = browser_row["permission_mode"] or legacy_mode("antigravity", bool(browser_row["yolo"]))
             saved_options = {
@@ -575,6 +581,8 @@ class AntigravityRPC:
             scratch_dir=scratch_dir,
             runtime=runtime_state,
         )
+        # The retained process does not repeat its command catalog after a handover.
+        connection.retained_compaction = saved_compaction if isinstance(saved_compaction, bool) else None
 
         with self.lock:
             connection.native_session_id = native_id
@@ -1035,14 +1043,24 @@ class AntigravityRPC:
             state = self.auto_compaction.setdefault(thread_id, {"attempted": True})
             state["floor"] = state.get("before") or self.context_used.get(thread_id) or 0
 
-    def supports_compaction(self, thread_id):
+    def _observed_compaction(self, thread_id):
+        """The capability this native session advertised, live or saved before a handover."""
         connection = self.connections.get(thread_id)
         supported = advertised_compaction(connection, self.native.get(thread_id))
-        if supported is None and getattr(connection, "agent_name", None):
+        if supported is None:
+            retained = getattr(connection, "retained_compaction", None)
+            supported = retained if isinstance(retained, bool) else None
+        return supported
+
+    def supports_compaction(self, thread_id):
+        supported = self._observed_compaction(thread_id)
+        connection = self.connections.get(thread_id)
+        name = str(getattr(connection, "agent_name", None) or "").strip().lower()
+        if supported is None and name:
             # A process retained across an upgrade may predate catalog capture.
-            if connection.agent_name.lower() == SERVER_AGENT:
+            if name == SERVER_AGENT:
                 return False
-            if connection.agent_name.lower() == CLI_AGENT and connection.agent_version == "1.5.22":
+            if name == CLI_AGENT and supports_native_compaction(connection.agent_version):
                 return True
         return supported
 
@@ -1496,7 +1514,11 @@ class AntigravityRPC:
         connection = self.connections.get(thread_id)
         if not connection:
             return
+        observed = self._observed_compaction(thread_id)
         if observe_command_catalog(connection, method, params):
+            # Save a changed capability so a later backend handover retains it.
+            if self._observed_compaction(thread_id) != observed:
+                self._persist_session_state(thread_id)
             return
         if params.get("sessionId") != self.native.get(thread_id):
             if "id" in message:

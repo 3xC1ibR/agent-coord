@@ -47,6 +47,8 @@ RELEASES = {
 # ``agy acp`` first shipped in 1.5.0, together with mid-turn steering.
 CLI_MINIMUM_VERSION = (1, 5, 0)
 STEERING_MINIMUM_VERSION = (1, 5, 0)
+# agy acp dispatches /compact from this release onward.
+COMPACTION_MINIMUM_VERSION = (1, 5, 22)
 APP_DATA_DIRECTORY = "antigravity-acp"
 
 
@@ -69,6 +71,11 @@ def parse_version(text):
 def supports_steering(version):
     parsed = parse_version(version) if not isinstance(version, tuple) else version
     return parsed is not None and parsed >= STEERING_MINIMUM_VERSION
+
+
+def supports_native_compaction(version):
+    parsed = parse_version(version) if not isinstance(version, tuple) else version
+    return parsed is not None and parsed >= COMPACTION_MINIMUM_VERSION
 
 
 @dataclass(frozen=True)

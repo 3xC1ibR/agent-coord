@@ -22,6 +22,7 @@ from agent_coord.antigravity_setup import (
     model_catalog,
     provider_directory,
     resolve_runtime,
+    supports_native_compaction,
     supports_steering,
 )
 from agent_coord.antigravity_skills import prepare_skills
@@ -219,6 +220,12 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(supports_steering("1.5.0"))
         self.assertFalse(supports_steering("1.3.0"))
         self.assertFalse(supports_steering(None))
+        self.assertTrue(supports_native_compaction("1.5.22"))
+        self.assertTrue(supports_native_compaction("1.5.27"))
+        self.assertTrue(supports_native_compaction("1.6.0"))
+        self.assertFalse(supports_native_compaction("1.5.21"))
+        self.assertFalse(supports_native_compaction("1.5.2"))
+        self.assertFalse(supports_native_compaction(None))
 
 
 class SteeringACP(FakeACP):
