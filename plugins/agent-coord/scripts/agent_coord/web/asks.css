@@ -222,3 +222,7 @@ body.mobile-chat .thread-asks .ask-field-choices { gap: var(--space-2); }
 @media (prefers-reduced-motion: no-preference) { .thread-asks-caret[data-open]::before { transition: transform var(--transition-fast); } }
 /* On a phone the strip's height belongs to the open ask; a folded ask is its title alone. */
 body.mobile-chat .thread-asks .ask-row-folded .ask-meta { display: none; }
+/* The open ask's custom-answer row stays in view at the bottom of the strip while its question and choices scroll above it. */
+.thread-asks .ask-row:not(.ask-row-folded) .ask-resolve:not(.ask-resolve-structured) > .ask-reply {
+  position: sticky; bottom: 0; z-index: 1; margin-bottom: 0; padding-block: var(--space-2); background: var(--paper);
+}

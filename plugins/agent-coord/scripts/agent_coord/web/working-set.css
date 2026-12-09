@@ -353,3 +353,5 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   .overview-empty .overview-empty-actions { width: 100%; }
   .overview-empty .overview-empty-actions .primary { flex: 1 1 100%; }
 }
+/* While the empty overview offers New session, the header's copy steps back so one primary action remains. */
+body:has(.overview-empty) #welcome-new:not(:disabled) { background: transparent; border-color: var(--line); color: var(--ink); }

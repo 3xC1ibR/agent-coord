@@ -113,7 +113,10 @@ N ago, with Blocking first. Unblocks and the rationale stay in view; the rationa
 is clamped to two lines and a quiet More opens the rest in place, shown only when
 it overflows. Answer is quiet until the field has text, then primary; a review's
 Accept is primary and its other outcomes quiet. On phones structured fields stack
-in one column. The composer's send is quiet until there is a draft. Phone choices use a regular
+in one column. The open ask's custom-answer row stays pinned at the bottom of the
+strip while its question and choices scroll above it. The composer's send is quiet
+until there is a draft. While the empty overview shows New session, the header's
+New session is quiet so one primary action remains. Phone choices use a regular
 grid, with a long first choice spanning the row. The active ask scrolls beneath
 its stationary fold control; other ask titles stay
 visible below it. On wider screens structured fields wrap to their intrinsic control widths and

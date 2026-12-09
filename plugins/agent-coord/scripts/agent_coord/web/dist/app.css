@@ -9965,6 +9965,11 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
     flex: 1 1 100%;
   }
 }
+body:has(.overview-empty) #welcome-new:not(:disabled) {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--ink);
+}
 body.usage-page {
   display: block;
   height: auto;
@@ -12142,6 +12147,14 @@ body.mobile-chat .thread-asks .ask-field-choices {
 }
 body.mobile-chat .thread-asks .ask-row-folded .ask-meta {
   display: none;
+}
+.thread-asks .ask-row:not(.ask-row-folded) .ask-resolve:not(.ask-resolve-structured) > .ask-reply {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-bottom: 0;
+  padding-block: var(--space-2);
+  background: var(--paper);
 }
 dialog.send-work-dialog {
   width: min(var(--dialog-lg), calc(100vw - var(--space-12)));
