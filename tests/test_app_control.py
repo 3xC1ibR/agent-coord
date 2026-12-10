@@ -410,9 +410,7 @@ class AppControlTests(unittest.TestCase):
                     "context_lifecycle": {
                         "assignment_message_id": receipt["message_id"], "recommendation": "reuse",
                         "reason": "The debugging constraints remain useful.", "reuse_for": ["Fixes"],
-                        "fresh_for": ["Independent review"], "handover": {
-                            "confirmed_facts": ["Tests passed."], "constraints": [],
-                            "tried_and_failed": [], "open_questions": []}}})
+                        "fresh_for": ["Independent review"]}})
                 self.finish(child)
                 # Late bookkeeping in the same turn must not replace the frozen report.
                 self.store.threads.checkpoint(child, {"summary": "Late bookkeeping.", "context_lifecycle": None})

@@ -162,7 +162,6 @@ class RoutingTests(unittest.TestCase):
             "reason": "Retained debugging constraints help with related fixes.",
             "reuse_for": ["Canary rollout healthchecks"],
             "fresh_for": ["Independent security audit"],
-            "handover": {"confirmed_facts": ["Secret"], "constraints": [], "tried_and_failed": [], "open_questions": []},
         }
         state = self.state(message="Adjust canary rollout healthchecks")
         self.assertEqual(state["candidates"][0]["thread_id"], "helm")
@@ -332,7 +331,6 @@ class SnapshotTests(unittest.TestCase):
                 "reason": "Implementation complete; independent review should start clean.",
                 "reuse_for": ["Small follow-up tweaks"],
                 "fresh_for": ["Independent code review"],
-                "handover": {"confirmed_facts": ["Done"], "constraints": [], "tried_and_failed": [], "open_questions": []},
             }
             with closing(sqlite3.connect(path)) as db:
                 db.executescript("""CREATE TABLE browser_sessions(thread_id TEXT);

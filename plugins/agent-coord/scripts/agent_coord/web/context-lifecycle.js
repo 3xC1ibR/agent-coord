@@ -5,12 +5,8 @@
   const lists = [
     ["reuse_for", "Useful context for"], ["fresh_for", "Prefer fresh context for"],
   ];
-  const handoverLists = [
-    ["confirmed_facts", "Confirmed facts"], ["constraints", "Constraints"],
-    ["tried_and_failed", "Tried and ruled out"], ["open_questions", "Open questions"],
-  ];
 
-  function render(host, work, {sameThread = false, opened = new Set()} = {}) {
+  function render(host, work) {
     if (!host || !work) return;
     const document = host.ownerDocument;
     const make = (tag, text, className) => {
@@ -41,13 +37,6 @@
       return true;
     };
     for (const entry of lists) appendList(section, entry, report);
-    const handover = make("details");
-    handover.dataset.section = "context-handover";
-    handover.open = sameThread && opened.has("context-handover");
-    handover.append(make("summary", "Handover"));
-    let hasHandover = false;
-    for (const entry of handoverLists) hasHandover = appendList(handover, entry, report.handover) || hasHandover;
-    if (hasHandover) section.append(handover);
     host.append(section);
   }
 

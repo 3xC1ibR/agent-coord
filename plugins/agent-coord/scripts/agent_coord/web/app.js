@@ -1802,7 +1802,7 @@ function renderThread() {
   original.append(node("summary", "Original request"), node("p", work.original_request || "No original request saved.", "original-request"));
   $("checkpoint").append(original);
   $("context-reuse").replaceChildren();
-  if (checkpoint?.context_lifecycle) globalThis.agentCoordContextLifecycle?.render($("context-reuse"), work, {sameThread, opened});
+  if (checkpoint?.context_lifecycle) globalThis.agentCoordContextLifecycle?.render($("context-reuse"), work);
   $("checkpoint-extras").replaceChildren();
   const links = node("div", null, "thread-links");
   for (const link of work.links) {

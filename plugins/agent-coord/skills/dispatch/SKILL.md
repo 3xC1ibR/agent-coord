@@ -29,8 +29,8 @@ subagents and managed terminal delegates are separate mechanisms.
 - Consult saved `context_lifecycle` advice in the normal thread shortlist and
   inspection. Match its recommendation, `reuse_for`, and `fresh_for` to the next
   task. Treat earlier-turn advice as historical and recheck current artifacts;
-  do not wake an agent solely to ask whether to reuse it. Full handover state is
-  available in `thread show` when a replacement is useful.
+  do not wake an agent solely to ask whether to reuse it. The checkpoint history
+  and original request are available in `thread show` when a replacement is useful.
 - Closing a thread does not disqualify it from reuse. Ordinary
   actionable messages automatically reopen closed app conversations.
 - Answer questions about this dispatch workflow here when

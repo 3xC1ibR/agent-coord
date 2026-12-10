@@ -140,7 +140,7 @@ matching `context_lifecycle` report from the worker's result when available:
 - Prefer reuse for the same implementation's write/test/fix loop, dialogue-based
   refinements, and questions about earlier evidence, constraints, or failed approaches.
 - Prefer fresh context for synthesis from completed verified research and for
-  independent review when the handover and artifacts contain the needed state.
+  independent review when the checkpoint and artifacts contain the needed state.
 - Use separate workers for independent items in a map/reduce workload when useful.
 - Treat a domain, toolset, or phase change as a reason to assess relevance, not
   an automatic reset. Repeated failures can make retained negative memory valuable.
@@ -150,13 +150,14 @@ actual next task; the report is advice, not a permanent worker classification.
 `reuse`, `fresh`, and `either` express the worker's recommendation. Missing,
 assignment-mismatched, or outdated advice means unknown. Do not wake a worker
 solely to ask whether to reuse it, or invent token/noise thresholds from its
-self-assessment. A fresh conversation receives the verified handover, relevant
-artifacts, constraints, failed approaches, and open questions. Copying the full
-conversation does not provide fresh context. Creating a replacement does not
+self-assessment. A fresh conversation receives a brief you write from the
+worker's checkpoint, result reply and `thread show` history: verified facts,
+relevant artifacts, constraints, failed approaches, and open questions. Copying
+the full conversation does not provide fresh context. Creating a replacement does not
 close the previous conversation or prevent useful peer coordination.
 
 Every assignment handoff should be a **compact contract** (not a transcript dump):
-1. **Objective & context:** What to achieve and why, plus verified `handover` facts (`confirmed_facts`, `constraints`, `tried_and_failed`).
+1. **Objective & context:** What to achieve and why, plus the verified facts, constraints and failed approaches the worker needs.
 2. **Explicit boundaries:** Owned write scope (`--scope` paths) and what must not be changed.
 3. **Verification gate:** Exact commands, tests, or acceptance criteria the worker must run before reporting completion.
 4. **Peer & reporting contract:** Collaborating agent IDs, who owns the next handoff (including `agent-coord handoff --to-session <peer> --mode validation` when transferring a lease), and where to report.

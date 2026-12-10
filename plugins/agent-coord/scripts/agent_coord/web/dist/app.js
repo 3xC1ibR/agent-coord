@@ -15664,13 +15664,7 @@ if (typeof module !== "undefined") module.exports = { ProjectScratchpad };
     ["reuse_for", "Useful context for"],
     ["fresh_for", "Prefer fresh context for"]
   ];
-  const handoverLists = [
-    ["confirmed_facts", "Confirmed facts"],
-    ["constraints", "Constraints"],
-    ["tried_and_failed", "Tried and ruled out"],
-    ["open_questions", "Open questions"]
-  ];
-  function render(host, work, { sameThread = false, opened = /* @__PURE__ */ new Set() } = {}) {
+  function render(host, work) {
     if (!host || !work) return;
     const document2 = host.ownerDocument;
     const make = (tag, text, className) => {
@@ -15701,13 +15695,6 @@ if (typeof module !== "undefined") module.exports = { ProjectScratchpad };
       return true;
     };
     for (const entry of lists) appendList(section, entry, report);
-    const handover = make("details");
-    handover.dataset.section = "context-handover";
-    handover.open = sameThread && opened.has("context-handover");
-    handover.append(make("summary", "Handover"));
-    let hasHandover = false;
-    for (const entry of handoverLists) hasHandover = appendList(handover, entry, report.handover) || hasHandover;
-    if (hasHandover) section.append(handover);
     host.append(section);
   }
   globalThis.agentCoordContextLifecycle = { render };
@@ -18592,7 +18579,7 @@ function renderThread() {
   original.append(node("summary", "Original request"), node("p", work.original_request || "No original request saved.", "original-request"));
   $("checkpoint").append(original);
   $("context-reuse").replaceChildren();
-  if (checkpoint?.context_lifecycle) globalThis.agentCoordContextLifecycle?.render($("context-reuse"), work, { sameThread, opened });
+  if (checkpoint?.context_lifecycle) globalThis.agentCoordContextLifecycle?.render($("context-reuse"), work);
   $("checkpoint-extras").replaceChildren();
   const links = node("div", null, "thread-links");
   for (const link of work.links) {

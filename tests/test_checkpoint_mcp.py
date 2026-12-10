@@ -102,7 +102,6 @@ class CheckpointMCPTests(unittest.TestCase):
                 "reason": "Dispatcher tracks active specialists.",
                 "reuse_for": ["Routing follow-ups"],
                 "fresh_for": ["Unrelated work"],
-                "handover": {"confirmed_facts": [], "constraints": [], "tried_and_failed": [], "open_questions": []},
             },
         }, store=self.store)
         self.assertEqual(receipt["status"], "ok")

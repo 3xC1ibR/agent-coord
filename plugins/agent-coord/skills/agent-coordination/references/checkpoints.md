@@ -169,17 +169,17 @@ App agents report context lifecycle advice at substantial milestones or actual
 handoffs when another agent or replacement needs recovery information, including
 substantive blocked or failed work. Routine discussion, clarification, simple
 answers, and ordinary turn completion need no report. A checkpoint does not
-itself require a handover. This policy also applies to user-created and
+itself require a lifecycle report. This policy also applies to user-created and
 ordinary dispatch conversations.
 Terminal delegates keep their existing behavior. Reporting is passive metadata;
 it does not change creation mode, ownership, notifications, or conversation lifecycle.
 Independent peer coordination and direct user follow-ups remain available.
 
-When a milestone or handoff warrants recovery information, add
-`context_lifecycle` to that checkpoint before transferring the work or sending
-a requested substantive result reply. Keep only useful recovery facts and
-failed approaches. The runtime binds the report to the current turn. Include
-`assignment_message_id` for an agent assignment; omit it for direct user work:
+When a milestone or handoff warrants context advice, add `context_lifecycle`
+to that checkpoint before transferring the work or sending a requested
+substantive result reply. The runtime binds the report to the current turn.
+Include `assignment_message_id` for an agent assignment; omit it for direct
+user work:
 
 ```json
 {
@@ -188,24 +188,21 @@ failed approaches. The runtime binds the report to the current turn. Include
     "recommendation": "reuse",
     "reason": "Retained debugging constraints help with related fixes.",
     "reuse_for": ["Fixing this implementation"],
-    "fresh_for": ["Independent review"],
-    "handover": {
-      "confirmed_facts": ["The parser rejects empty input."],
-      "constraints": ["Keep the CLI dependency-free."],
-      "tried_and_failed": ["Trimming after parsing preserves invalid whitespace."],
-      "open_questions": []
-    }
+    "fresh_for": ["Independent review"]
   }
 }
 ```
 
 Use `reuse`, `fresh`, or `either`; explain the recommendation with observed
 conditions and identify the kinds of follow-up work each context would serve.
-Preserve concrete findings, constraints, and failed approaches needed by a
-replacement. Do not invent token counts or noise ratios. Use existing checkpoint
-links for artifacts. Each array accepts at most eight non-empty strings of
-400 characters; `reason` accepts 500 characters. The complete serialized report
-must fit within 6000 characters. Arrays may be empty when there is nothing to report.
+Concrete findings, constraints, and failed approaches belong in the checkpoint
+`summary`, in linked artifacts, and in the conversation itself; a replacement
+reads them with `thread show`. Do not invent token counts or noise ratios. Each
+array accepts at most eight non-empty strings of 400 characters; `reason`
+accepts 500 characters. The complete serialized report must fit within 6000
+characters. Arrays may be empty when there is nothing to report. The former
+`handover` object (confirmed facts, constraints, tried and failed, open
+questions) was retired on 2026-12-09; if sent, it is discarded without error.
 
 Omission preserves a saved report within the current turn; a new turn does not
 inherit it. `"context_lifecycle": null` clears it. Changes save checkpoint history
@@ -214,8 +211,8 @@ completion events and explicit result replies attach a snapshot matched to the
 assignment and exact turn, with its source `checkpoint_id`. Missing reports
 remain unknown and do not block ordinary result delivery. This requires an
 updated app runtime for automatic completion delivery as well as refreshed plugins.
-The chat view's right-hand panel displays the saved recommendation, task-specific
-reuse advice, and expandable handover. Advice from an earlier turn is marked as such.
+The chat view's right-hand panel displays the saved recommendation and
+task-specific reuse advice. Advice from an earlier turn is marked as such.
 
 Do not send a separate lifecycle assessment message. Only send a conversational
 reply where one was requested. A recommendation for fresh context does not close,

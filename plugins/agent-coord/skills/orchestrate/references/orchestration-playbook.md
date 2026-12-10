@@ -36,7 +36,7 @@ When deciding whether to reuse an existing app agent (`send`) or create a fresh 
 | **Follow-up bug or refinement on a recently delivered feature** | **Trajectory State** | **Reuse (`send`)** | Even if the thread was closed, an actionable `send` reopens it in Now with full design rationale intact. |
 | **Recurring operational role (Release / Deployment / Migrations)** | **Trajectory State** | **Reuse (`send`)** | Long-lived domain specialists accumulate environment invariants across releases. |
 | **Code review, security audit, or acceptance verification** | **Artifact State** | **Fresh (`thread create`) or Sidecar** | An agent reviewing code in the context that wrote it rationalizes its own bugs. A fresh agent (ideally a different `--client` provider) sees only the spec, diff, and test suite. |
-| **Implementing a clean spec after a noisy 50-turn research/debug hunt** | **Artifact State** | **Fresh (`thread create`)** | Discard the 80% dead-end exploration noise; seed the fresh agent with the compact `context_lifecycle.handover` and exact target files. |
+| **Implementing a clean spec after a noisy 50-turn research/debug hunt** | **Artifact State** | **Fresh (`thread create`)** | Discard the 80% dead-end exploration noise; seed the fresh agent with a compact brief drawn from the checkpoint and `thread show`, plus exact target files. |
 | **Map/Reduce across $N$ independent packages or migrations** | **Artifact State** | **Fresh parallel workers** | Prevents cross-package context bleed and runs concurrently on disjoint `--scope` paths. |
 
 ---
@@ -65,7 +65,7 @@ When a root cause is elusive or an architectural tradeoff is high-stakes:
 1. Spawn two independent app agents from different providers (`--client codex` and `--client claude` or `antigravity`) with `--mode orchestration`.
 2. Give both the exact same symptom, reproduction script, and read-only investigation goal. **Do not give them each other's session IDs during discovery** so they cannot anchor on each other's first guess.
 3. Wait on both with one subscription (`subscribe --session <a> --session <b> --mode all`).
-4. Compare their independent root-cause proofs and `context_lifecycle` handovers, then assign implementation to the agent with the verified diagnosis.
+4. Compare their independent root-cause proofs and result replies, then assign implementation to the agent with the verified diagnosis.
 
 ### Pattern C: Implementation + Continuous Sidecar Acceptance Watcher
 When a long-horizon implementation agent tends to stop early or miss subtle prompt constraints:

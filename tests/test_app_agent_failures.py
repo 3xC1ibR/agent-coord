@@ -440,9 +440,7 @@ class AppAgentFailureTests(unittest.TestCase):
             "phase": "implementation", "summary": "Provider failed during the requested work.",
             "context_lifecycle": {
                 "assignment_message_id": message["id"], "recommendation": "fresh", "reason": "Useful facts are saved.",
-                "reuse_for": [], "fresh_for": ["Retry the task"], "handover": {
-                    "confirmed_facts": [], "constraints": [], "tried_and_failed": ["The provider has no credits."],
-                    "open_questions": []}}})
+                "reuse_for": [], "fresh_for": ["Retry the task"]}})
         self.finish(child, error="No credits")
         self.sessions.event_subscriptions.process_once()
         body = json.loads(self.reports()[0]["body"])

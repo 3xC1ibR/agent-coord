@@ -191,7 +191,7 @@ def question_for(state, policy):
                         "past decisions. Consult candidate context_lifecycle (recommendation, reason, reuse_for, fresh_for, stale) "
                         "when present: choose the candidate when the request matches reuse_for or benefits from its retained trajectory; "
                         "when a candidate owns the prior work/artifacts for this request but its context_lifecycle recommends fresh or "
-                        "matches fresh_for, choose dispatcher so the LLM dispatcher can start a replacement with the saved handover "
+                        "matches fresh_for, choose dispatcher so the LLM dispatcher can start a replacement from the saved checkpoint "
                         "(unless the request is completely unrelated, which is new). Recently routed assignments count immediately "
                         "even without a checkpoint. Running and closed conversations remain valid destinations; delivery is separate. "
                         "Age alone never disqualifies a conversation; rereading changed files does not erase decision history. "

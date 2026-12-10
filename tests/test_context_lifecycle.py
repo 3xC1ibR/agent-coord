@@ -58,10 +58,6 @@ class ContextLifecycleTests(unittest.TestCase):
             "reason": "Retained debugging constraints help with related fixes.",
             "reuse_for": ["Fixing this implementation"],
             "fresh_for": ["Independent review"],
-            "handover": {"confirmed_facts": ["The parser rejects empty input."],
-                         "constraints": ["Keep the CLI dependency-free."],
-                         "tried_and_failed": ["Trimming after parsing preserves invalid whitespace."],
-                         "open_questions": []},
         }
 
     def save(self, report=None, **values):
@@ -249,11 +245,8 @@ class ContextLifecycleTests(unittest.TestCase):
                    {**self.report(), "reason": "x" * 501},
                    {**self.report(), "reuse_for": "fixes"},
                    {**self.report(), "reuse_for": ["x"] * 9},
-                   {**self.report(), "fresh_for": ["x" * 401]},
-                   {**self.report(), "handover": {"confirmed_facts": []}}]
-        oversized = self.report()
-        for field in oversized["handover"]:
-            oversized["handover"][field] = ["x" * 400] * 8
+                   {**self.report(), "fresh_for": ["x" * 401]}]
+        oversized = {**self.report(), "reason": "x" * 500, "reuse_for": ["x" * 400] * 8, "fresh_for": ["x" * 400] * 8}
         self.assertGreater(len(json.dumps(oversized)), MAX_REPORT_CHARS)
         invalid.append(oversized)
         checkpoint = self.save()["checkpoint"]
@@ -264,6 +257,17 @@ class ContextLifecycleTests(unittest.TestCase):
         normalized = copy.deepcopy(self.report())
         normalized["reason"] = "  Retained context helps.  "
         self.assertEqual(validate_report(normalized)["reason"], "Retained context helps.")
+
+    def test_retired_handover_field_is_discarded_not_rejected(self):
+        # Agents whose context predates 2026-12-09 still send the structured handover.
+        legacy = {**self.report(), "handover": {"confirmed_facts": ["Old contract."], "constraints": [],
+                                                 "tried_and_failed": [], "open_questions": []}}
+        self.assertNotIn("handover", validate_report(legacy))
+        saved = self.save(legacy)["checkpoint"]["context_lifecycle"]
+        self.assertNotIn("handover", saved)
+        self.assertEqual(saved["recommendation"], "reuse")
+        with self.assertRaises(CoordinationError):
+            validate_report({**self.report(), "handover": "not even a dict", "unknown": 1})
 
     def test_upgrade_from_checkpoint_schema_without_lifecycle_fields(self):
         legacy = self.root / "legacy.sqlite3"

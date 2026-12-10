@@ -39,7 +39,7 @@ when at least one of these holds:
    coupling (not coupled layers of the same process).
 4. **Long-lived domain ownership:** Work touches a recurring domain (such as
    release/deployment or long-lived migrations) where reusing a persistent
-   specialist preserves negative memory (`tried_and_failed`) and direct user
+   specialist preserves negative memory (failed approaches) and direct user
    follow-up.
 5. **Cross-provider sidecar monitoring:** Running a `sidecar attach` acceptance
    monitor on a different provider alongside implementation.

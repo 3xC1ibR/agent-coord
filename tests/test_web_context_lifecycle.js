@@ -20,9 +20,7 @@ function setup() {
 
 function report(recommendation = "reuse") {
   return {recommendation, reason: "Useful debugging constraints remain here.",
-    reuse_for: ["Related fixes"], fresh_for: ["Independent review"],
-    handover: {confirmed_facts: ["Empty input is rejected."], constraints: ["Keep existing paths."],
-      tried_and_failed: ["Parsing before trimming failed."], open_questions: ["Check Unicode whitespace."]}};
+    reuse_for: ["Related fixes"], fresh_for: ["Independent review"]};
 }
 
 function nodes(element) { return [element, ...element.children.flatMap(nodes)]; }
@@ -49,14 +47,19 @@ test("each recommendation has a human-readable label, reason, and task-specific 
   }
 });
 
-test("the handover contains all four kinds of useful state without exposing runtime identifiers", () => {
+test("the panel shows the reuse advice without exposing runtime identifiers", () => {
   const {render, host} = setup();
   render(host, {checkpoint: {id: 123, context_lifecycle: {...report(), assignment_message_id: 456}}});
   const content = texts(host);
-  for (const text of ["Empty input is rejected.", "Keep existing paths.", "Parsing before trimming failed.",
-    "Check Unicode whitespace."]) assert.ok(content.includes(text));
+  for (const text of ["Related fixes", "Independent review"]) assert.ok(content.includes(text));
   assert.ok(!content.some(text => text.includes("123") || text.includes("456")));
-  assert.equal(nodes(host).find(node => node.tag === "details").open, false);
+});
+
+test("a retired handover in a stored report is ignored", () => {
+  const {render, host} = setup();
+  render(host, {checkpoint: {context_lifecycle: {...report(), handover: {confirmed_facts: ["Old contract."]}}}});
+  assert.ok(!texts(host).includes("Old contract."));
+  assert.equal(nodes(host).filter(node => node.tag === "details").length, 0);
 });
 
 test("earlier-turn advice is explicitly distinguished from advice for the current turn", () => {
@@ -67,29 +70,17 @@ test("earlier-turn advice is explicitly distinguished from advice for the curren
   }
 });
 
-test("the handover stays open during refresh and resets when switching conversations", () => {
-  const {render, host} = setup();
-  const options = {sameThread: true, opened: new Set(["context-handover"])};
-  render(host, {checkpoint: {context_lifecycle: report()}}, options);
-  assert.equal(nodes(host).find(node => node.tag === "details").open, true);
-  host.children = [];
-  render(host, {checkpoint: {context_lifecycle: report("fresh")}}, {...options, sameThread: false});
-  assert.equal(nodes(host).find(node => node.tag === "details").open, false);
-});
-
 test("report strings are displayed as inert text, including malicious markup", () => {
   const {render, host} = setup();
   const text = '<img src=x onerror="alert(1)">';
-  render(host, {checkpoint: {context_lifecycle: {...report(), reason: text,
-    reuse_for: [text], handover: {confirmed_facts: [text]}}}});
-  assert.equal(texts(host).filter(value => value === text).length, 3);
+  render(host, {checkpoint: {context_lifecycle: {...report(), reason: text, reuse_for: [text]}}});
+  assert.equal(texts(host).filter(value => value === text).length, 2);
   assert.ok(!nodes(host).some(node => node.tag === "img" || node.tag === "script"));
 });
 
-test("empty or absent handover lists do not produce empty disclosures", () => {
+test("empty advice lists do not produce empty sections", () => {
   const {render, host} = setup();
-  render(host, {checkpoint: {context_lifecycle: {...report(), reuse_for: [], fresh_for: [],
-    handover: {confirmed_facts: [], constraints: [], tried_and_failed: [], open_questions: []}}}});
+  render(host, {checkpoint: {context_lifecycle: {...report(), reuse_for: [], fresh_for: []}}});
   assert.equal(nodes(host).filter(node => node.tag === "details" || node.tag === "ul").length, 0);
   assert.deepEqual(texts(host), ["Context reuse", "Reuse this conversation", "Useful debugging constraints remain here."]);
 });

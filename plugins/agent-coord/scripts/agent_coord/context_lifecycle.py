@@ -11,13 +11,16 @@ MAX_ITEMS = 8
 MAX_ITEM_CHARS = 400
 MAX_REASON_CHARS = 500
 MAX_REPORT_CHARS = 6000
-HANDOVER_FIELDS = ("confirmed_facts", "constraints", "tried_and_failed", "open_questions")
+# The structured handover (confirmed_facts, constraints, tried_and_failed, open_questions)
+# was retired on 2026-12-09. Agents whose context still carries the old contract may send
+# it; the value is discarded, never stored, and never rejected.
+RETIRED_FIELDS = ("handover",)
 
 _LIST_SCHEMA = {"type": "array", "maxItems": MAX_ITEMS,
                 "items": {"type": "string", "minLength": 1, "maxLength": MAX_ITEM_CHARS}}
 REPORT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["recommendation", "reason", "reuse_for", "fresh_for", "handover"],
+    "required": ["recommendation", "reason", "reuse_for", "fresh_for"],
     "properties": {
         "assignment_message_id": {"type": "integer", "minimum": 1,
                                   "description": "Include for an agent assignment; omit for direct user work."},
@@ -25,9 +28,6 @@ REPORT_SCHEMA = {
         "reason": {"type": "string", "minLength": 1, "maxLength": MAX_REASON_CHARS},
         "reuse_for": _LIST_SCHEMA,
         "fresh_for": _LIST_SCHEMA,
-        "handover": {"type": "object", "additionalProperties": False,
-                     "required": list(HANDOVER_FIELDS),
-                     "properties": {field: _LIST_SCHEMA for field in HANDOVER_FIELDS}},
     },
 }
 CHECKPOINT_SCHEMA = {
@@ -59,26 +59,23 @@ def _items(value, label):
 def validate_report(value):
     if value is None:
         return None
+    if isinstance(value, dict):
+        value = {key: item for key, item in value.items() if key not in RETIRED_FIELDS}
     if (not isinstance(value, dict) or not set(REPORT_SCHEMA["required"]) <= set(value)
             or set(value) - set(REPORT_SCHEMA["properties"])):
-        raise CoordinationError("context_lifecycle requires recommendation, reason, reuse_for, fresh_for, "
-                                "and handover, with an optional assignment_message_id.")
+        raise CoordinationError("context_lifecycle requires recommendation, reason, reuse_for, and fresh_for, "
+                                "with an optional assignment_message_id.")
     message_id = value.get("assignment_message_id")
     if "assignment_message_id" in value and (type(message_id) is not int or message_id <= 0):
         raise CoordinationError("context_lifecycle assignment_message_id must be a positive integer.")
     recommendation = value["recommendation"]
     if not isinstance(recommendation, str) or recommendation not in RECOMMENDATIONS:
         raise CoordinationError("context_lifecycle recommendation must be reuse, fresh, or either.")
-    handover = value["handover"]
-    if not isinstance(handover, dict) or set(handover) != set(HANDOVER_FIELDS):
-        raise CoordinationError("context_lifecycle handover requires confirmed_facts, constraints, "
-                                "tried_and_failed, and open_questions.")
     result = {
         "recommendation": recommendation,
         "reason": _text(value["reason"], "context_lifecycle reason", MAX_REASON_CHARS),
         "reuse_for": _items(value["reuse_for"], "context_lifecycle reuse_for"),
         "fresh_for": _items(value["fresh_for"], "context_lifecycle fresh_for"),
-        "handover": {field: _items(handover[field], "context_lifecycle " + field) for field in HANDOVER_FIELDS},
     }
     if message_id is not None:
         result["assignment_message_id"] = message_id

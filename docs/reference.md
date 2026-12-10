@@ -455,18 +455,20 @@ Normal task tracking, checkpoints, and result reporting remain in use.
 
 App agents, including user-created and ordinary dispatch conversations, save
 a `context_lifecycle` envelope at substantial milestones or actual handoffs when
-a replacement needs recovery information, including substantive blocked or failed
+a replacement needs context advice, including substantive blocked or failed
 work. Routine discussion and ordinary turn completion need no report; a checkpoint
-does not itself require a handover.
-It recommends `reuse`, `fresh`, or `either`, explains what follow-up work would
-benefit from retained context, and provides confirmed facts, constraints,
-tried-and-failed approaches, and open questions for a replacement. Creation's
+does not itself require a lifecycle report.
+It recommends `reuse`, `fresh`, or `either` and explains what follow-up work would
+benefit from retained context. The structured `handover` object was retired on
+2026-12-09 after eight weeks of measurement showed agents wrote it on 41% of
+checkpoints while nothing consumed it programmatically; a value sent by an agent
+still carrying the old contract is discarded without error. Creation's
 automatic completion event and explicit requested replies carry an immutable
 snapshot matched to that assignment and turn. Direct user work omits the
 optional assignment message ID; its report is bound to the current turn.
 The recommendation guides the orchestrator; it does not close or reset a
-conversation. The chat's right-hand panel shows the recommendation, reuse advice,
-and expandable handover. See the [reporting contract](../plugins/agent-coord/skills/agent-coordination/SKILL.md#context-lifecycle-for-app-agents)
+conversation. The chat's right-hand panel shows the recommendation and reuse
+advice. See the [reporting contract](../plugins/agent-coord/skills/agent-coordination/SKILL.md#context-lifecycle-for-app-agents)
 and [reuse guidance](../plugins/agent-coord/skills/orchestrate/SKILL.md).
 Automatic creation subscriptions can be disabled with `--no-subscribe`; the
 completed creation receipt reports `result.subscribe` and
