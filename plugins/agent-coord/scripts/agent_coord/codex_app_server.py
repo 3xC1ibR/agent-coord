@@ -334,6 +334,25 @@ SETTINGS_COMMANDS = frozenset({"/model", "/effort", "/permissions", "/yolo", "/f
 RESIDENCY_INTERVAL_SECONDS = 60.0
 
 
+def turn_bound_command(message) -> bool:
+    """Whether ``message`` is a runtime command that changes the conversation.
+
+    Such a command cannot run inside a turn: native compaction, and settings or
+    directory changes, which apply from the next turn. Submitted during a turn,
+    it waits in the queue rather than reaching the model as steering text.
+    Reports (/help, /model, /cd and /fast status without a change) run at once.
+    """
+    if compact_command(message):
+        return True
+    parts = message.split() if isinstance(message, str) else []
+    command = parts[0].lower() if parts else ""
+    if command == "/yolo":
+        return True
+    if command in {"/fast", "/ultrafast", "/utrafast"}:
+        return len(parts) == 1 or parts[1].lower() != "status"
+    return command in {"/cd", "/model", "/effort", "/permissions"} and len(parts) > 1
+
+
 # Streamed deltas are usually a few kilobytes; one large event triggers a
 # recount, and the oldest events leave the ring until it fits the budget.
 LARGE_EVENT_CHARACTERS = 16 * 1024
@@ -1439,8 +1458,9 @@ class BrowserSessions:
         """
         client = self.loaded_clients.get(thread_id, "antigravity")
         provider = getattr(self, client, None) if client in self.AUTO_COMPACTION_CLIENTS else None
+        # A /compact the user queued during the turn runs next instead.
         if (compacted or self.closed or provider is None or not hasattr(provider, "auto_compaction_due")
-                or not provider.auto_compaction_due(thread_id)):
+                or not provider.auto_compaction_due(thread_id) or self.queue.compaction_next(thread_id)):
             self.queue.wake()
             self.classifier.wake()
             return
@@ -3438,11 +3458,14 @@ class BrowserSessions:
         if effort is not None and effort not in supported:
             raise CoordinationError("Reasoning effort is not supported by this model. Available: " + ", ".join(supported))
 
-    def _change_settings(self, thread_id: str, body: dict, *, reconciled_session: dict | None = None) -> dict:
+    def _change_settings(self, thread_id: str, body: dict, *, reconciled_session: dict | None = None,
+                         validate_only: bool = False) -> dict:
+        """Change saved session settings; ``validate_only`` checks the change without saving it."""
         # send() already reconciles provider turn state under this thread's lock.
-        self._await_persistence(thread_id)
+        if not validate_only:
+            self._await_persistence(thread_id)
         record = reconciled_session if reconciled_session is not None else self._record(thread_id)
-        if reconciled_session is None:
+        if reconciled_session is None and not validate_only:
             with self.lock:
                 active = thread_id in self.active
             if active:
@@ -3451,9 +3474,10 @@ class BrowserSessions:
                 record = self.read(thread_id)["session"]
         if self.store.threads.is_archived(thread_id):
             raise CoordinationError("Restore this session before changing its settings.")
-        with self.lock:
-            if thread_id in self.active:
-                raise BrowserBusyError("Wait for the running turn to finish before changing settings.")
+        if not validate_only:
+            with self.lock:
+                if thread_id in self.active:
+                    raise BrowserBusyError("Wait for the running turn to finish before changing settings.")
         mode = requested_mode(record["client"], body, record)
         if "permission_mode" in body:
             validate_mode(mode, self.permission_modes(record["client"], record["cwd"]))
@@ -3477,17 +3501,21 @@ class BrowserSessions:
         if "service_tier" in body or ("model" in body and tier in {"fast", "ultrafast"}):
             self._validate_service_tier(body["service_tier"] if "service_tier" in body else tier,
                                         record["client"], model)
+        if validate_only:
+            return record
         with self.store._connection() as db:
             db.execute("UPDATE browser_sessions SET model = ?, effort = ?, yolo = ?, service_tier = ?, permission_mode = ?, updated_at = ? WHERE thread_id = ?",
                        (model, effort, int(yolo), tier, mode, time.time(), thread_id))
         self._publish("browser/changed", {"threadId": thread_id})
         return self._record(thread_id)
 
-    def _change_directory(self, thread_id: str, argument: str) -> dict:
+    def _change_directory(self, thread_id: str, argument: str, *, validate_only: bool = False) -> dict:
+        """Change the working directory; ``validate_only`` checks the change without saving it."""
         record = self._record(thread_id)
-        with self.lock:
-            if thread_id in self.active:
-                raise BrowserBusyError("Wait for the running turn to finish before changing directories.")
+        if not validate_only:
+            with self.lock:
+                if thread_id in self.active:
+                    raise BrowserBusyError("Wait for the running turn to finish before changing directories.")
         try:
             # Accept a pasted path with spaces as well as a quoted shell path.
             if argument.startswith(("'", '"')):
@@ -3506,6 +3534,8 @@ class BrowserSessions:
             raise CoordinationError("Choose an existing directory within this UI's workspace.")
         if record["client"] in {"kimi", "muse"} and directory != record["cwd"]:
             raise CoordinationError(record["client"].capitalize() + " sessions keep their original workspace. Start a new session in the new directory.")
+        if validate_only:
+            return record
         with self.store._connection() as db:
             db.execute("UPDATE browser_sessions SET cwd = ?, updated_at = ? WHERE thread_id = ?",
                        (directory, time.time(), thread_id))
@@ -3564,7 +3594,9 @@ class BrowserSessions:
         # turn/completed notifications own the native identity and timeline.
         return {"command": {"name": "/compact", "message": "Compaction requested."}, "session": record}
 
-    def _command(self, thread_id: str, message: str, *, reconciled_session: dict | None = None) -> dict | None:
+    def _command(self, thread_id: str, message: str, *, reconciled_session: dict | None = None,
+                 validate_only: bool = False) -> dict | None:
+        """Run a runtime command; ``validate_only`` rejects an invalid change without making it."""
         parts = message.split()
         command = parts[0].lower()
         if command not in {"/cd", "/permissions", "/yolo", "/model", "/effort", "/help", "/fast", "/ultrafast", "/utrafast"}:
@@ -3598,11 +3630,13 @@ class BrowserSessions:
             action = parts[1].lower() if len(parts) == 2 else "toggle"
             if action != "status":
                 tier = "default" if action == "off" or (action == "toggle" and record["service_tier"] == target) else target
-                record = self._change_settings(thread_id, {"service_tier": tier}, reconciled_session=reconciled_session)
+                record = self._change_settings(thread_id, {"service_tier": tier}, reconciled_session=reconciled_session,
+                                               validate_only=validate_only)
             reply = "Codex speed: " + (record["service_tier"] or "configured default") + ". Changes apply to your next message."
         elif command == "/cd":
             argument = message[len(parts[0]):].strip()
-            record = self._change_directory(thread_id, argument) if argument else self._record(thread_id)
+            record = (self._change_directory(thread_id, argument, validate_only=validate_only) if argument
+                      else self._record(thread_id))
             reply = "Working directory: " + record["cwd"] + ". Use /cd <directory> to change it."
         elif command in {"/permissions", "/yolo"}:
             if command == "/yolo":
@@ -3616,7 +3650,8 @@ class BrowserSessions:
                 value = parts[1]
                 body = ({"yolo": value.lower() == "yolo"} if value.lower() in {"default", "yolo"}
                         else {"permission_mode": value})
-                record = self._change_settings(thread_id, body, reconciled_session=reconciled_session)
+                record = self._change_settings(thread_id, body, reconciled_session=reconciled_session,
+                                               validate_only=validate_only)
             mode = record["permission_mode"]
             reply = "Permissions: " + mode + ". Changes apply to your next message; native confirmations and rules still apply."
             if len(parts) == 1:
@@ -3635,7 +3670,8 @@ class BrowserSessions:
             values = {"model" if command == "/model" else "effort": parts[1]}
             if command == "/model" and len(parts) == 3:
                 values["effort"] = parts[2]
-            record = self._change_settings(thread_id, values, reconciled_session=reconciled_session)
+            record = self._change_settings(thread_id, values, reconciled_session=reconciled_session,
+                                           validate_only=validate_only)
             reply = f"Next message: {record['model']} · {record['effort'] or 'Model default'} reasoning."
         return {"command": {"name": command, "message": reply}, "session": self._record(thread_id)}
 
@@ -4469,8 +4505,6 @@ class BrowserSessions:
         if compact_command(message):
             if body.get("images"):
                 raise BrowserNotSubmittedError("Remove attached images before using /compact.")
-            if queued or body.get("expectedTurnId"):
-                raise BrowserBusyError("Wait for the active turn to finish, or stop it before compacting.")
             if body.get("review") is not None:
                 raise BrowserNotSubmittedError("Send /compact directly without a review.")
         if body.get("review") is not None:
@@ -4479,16 +4513,59 @@ class BrowserSessions:
             return self.reviews.submit(thread_id, body)
         if self.dispatch.settings(thread_id)["enabled"] and not (isinstance(message, str) and message.strip().startswith("/")):
             return self.dispatch.submit(thread_id, body)
+        # The receipt identifies the request as the composer sent it. A retry
+        # after the turn ends must find the receipt of a deferred command.
+        requested_queued = queued
+        deferred = turn_bound_command(message) and not body.get("images") and (
+            queued or self._turn_in_progress(thread_id))
+        if deferred:
+            # A runtime command cannot run inside a turn and must never reach
+            # the model as steering text. Reject what can never run, then hold
+            # the command in the queue until the active turn ends.
+            self._admit_deferred_command(thread_id, message)
+            body = {key: value for key, value in body.items()
+                    if key not in {"expectedTurnId", "continueAfterTurnId"}}
+            queued = True
+        elif compact_command(message) and body.get("expectedTurnId"):
+            # The targeted turn already ended: compact now.
+            body = {key: value for key, value in body.items() if key != "expectedTurnId"}
         held = (not queued and not compact_command(message) and not body.get("continueAfterTurnId")
                 and self._provider_compacting(thread_id))
         if held:
             # Compaction cannot be steered. Hold the message until it finishes,
             # then run it on the compacted context.
             queued = True
-        result = self.submissions.run(thread_id, body,
-            lambda: self.queue.enqueue(thread_id, body) if queued else self._send_composer(thread_id, body),
-            queued=queued, on_complete_db=on_complete_db)
+        def deliver():
+            if not queued:
+                return self._send_composer(thread_id, body)
+            entry = self.queue.enqueue(thread_id, body)
+            # Saved with the receipt, so a retried request reports it too.
+            return {**entry, "queuedReason": "turn"} if deferred else entry
+
+        result = self.submissions.run(thread_id, body, deliver,
+            queued=requested_queued if deferred else queued, on_complete_db=on_complete_db)
         return {**result, "queuedReason": "compaction"} if held and isinstance(result, dict) else result
+
+    def _turn_in_progress(self, thread_id):
+        """Whether a turn or native compaction is running, so a runtime command must wait."""
+        with self.lock:
+            if thread_id in self.active:
+                return True
+        return self._provider_compacting(thread_id)
+
+    def _admit_deferred_command(self, thread_id, message):
+        """Reject, before queueing, a runtime command that cannot run when the turn ends."""
+        compact = compact_command(message)
+        if compact is None:
+            # Settings and directory commands validate against the saved
+            # session without changing it; the queue applies them later.
+            self._command(thread_id, message, validate_only=True)
+            return
+        record = self._record(thread_id)
+        if record["client"] == "codex" and compact != "/compact":
+            raise BrowserNotSubmittedError("Codex accepts /compact without instructions.")
+        if record.get("supports_compaction") is False:
+            raise BrowserNotSubmittedError(f"This {record['client'].capitalize()} runtime does not offer /compact.")
 
     def _send_composer(self, thread_id: str, body: dict) -> dict:
         # Enter means deliver this user message. The visible turn can finish
@@ -4569,7 +4646,9 @@ class BrowserSessions:
         if literal or preserve_text or body.get("mentions"):
             message = body["message"]  # Selected ranges refer to the untrimmed composer text.
         compact = compact_command(message)
-        if compact and (start_only or literal or automatic or recovery or coordination_delivery):
+        # The queue starts a deferred /compact after its turn (start_only).
+        # Deliveries, wakes, recoveries and literal text never run it.
+        if compact and (literal or automatic or recovery or coordination_delivery or completed_turn_id is not None):
             raise BrowserNotSubmittedError("Send /compact directly when the conversation is idle.")
         mentions = [] if compact else thread_mentions(message, body, self)
         source_window = window_id(body.get("windowId"))

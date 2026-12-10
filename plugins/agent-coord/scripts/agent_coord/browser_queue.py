@@ -1,4 +1,8 @@
-"""Durable follow-ups dispatched after a browser turn, never as steering."""
+"""Durable follow-ups dispatched after a browser turn, never as steering.
+
+A runtime command submitted during a turn, such as /compact, waits here too
+and runs natively when the turn ends.
+"""
 from __future__ import annotations
 
 import json
@@ -69,11 +73,11 @@ class BrowserMessageQueue:
 
     def enqueue(self, thread_id, body, *, dispatch_id=None):
         message, images = message_images(body)
-        if compact_command(message):
-            raise CoordinationError("Send /compact directly when the conversation is idle.")
-        if body.get("mentions"):
+        compact = compact_command(message)
+        if body.get("mentions") and not compact:
             message = body["message"]  # Selected ranges refer to the untrimmed composer text.
-        mentions = thread_mentions(message, body, self.sessions)
+        # Native compaction takes no input beyond its own instructions.
+        mentions = [] if compact else thread_mentions(message, body, self.sessions)
         source_window = window_id(body.get("windowId"))
         if hasattr(self.sessions, "reviews") and self.sessions.reviews.active(thread_id):
             raise CoordinationError("Send an update or stop the current review before queueing another request.")
@@ -135,6 +139,13 @@ class BrowserMessageQueue:
             self.wake()
             return {"queuedMessages": self.list(thread_id)}
 
+    def compaction_next(self, thread_id):
+        """Whether this thread's next queued input is a native /compact."""
+        with self.sessions.store.reading(), self.sessions.store._connection() as db:
+            row = db.execute("""SELECT message, state, owner FROM browser_message_queue WHERE thread_id = ?
+                ORDER BY created_at, rowid LIMIT 1""", (thread_id,)).fetchone()
+        return bool(row and row["state"] == "queued" and row["owner"] == self.owner and compact_command(row["message"]))
+
     def pause(self, thread_id, reason):
         with self.sessions.store._connection() as db:
             db.execute("UPDATE browser_message_queue SET state = 'paused', error = ? WHERE thread_id = ? AND state = 'queued'",
@@ -173,8 +184,6 @@ class BrowserMessageQueue:
                 return
             item = items[0]
             try:
-                if compact_command(item["message"]):
-                    raise CoordinationError("Send /compact directly when the conversation is idle.")
                 sessions._await_persistence(thread_id)
                 self._open(thread_id)
                 # Re-read before delivery: another browser may have started work.

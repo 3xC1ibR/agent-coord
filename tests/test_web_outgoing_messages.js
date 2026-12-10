@@ -428,7 +428,8 @@ test("queued and command input keep their own displays", async () => {
 });
 
 test("compaction guards preserve the draft and send no request", async () => {
-  for (const [running, images, error] of [[true, [], /active turn/], [false, [], /Send a message/],
+  // A running turn is not a guard: the server queues compaction until it ends.
+  for (const [running, images, error] of [[true, [{name: "image"}], /Remove attached images/], [false, [], /Send a message/],
     [false, [{name: "image"}], /Remove attached images/]]) {
     const c = composer({running});
     c.$("message").value = "/compact";

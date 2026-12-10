@@ -134,6 +134,22 @@ Responses are bounded, requests time out, redirects are refused, and raw errors
 and credentials never appear in usage responses or logs. This feature does not
 buy credits, redeem resets, change provider accounts, or start model turns.
 
+## Runtime commands during a turn
+
+A runtime command that changes the conversation cannot run inside a turn:
+`/compact [instructions]`, and `/model`, `/effort`, `/permissions`, `/yolo`,
+`/cd`, `/fast` and `/ultrafast` with a change. Submitted while a turn or a
+compaction runs, by Enter or Tab and for every provider, it joins the queued
+messages ("Queued for after this turn"), where Remove cancels it. It never
+reaches the model as steering text. When the turn ends, the queue runs it before
+later queued messages and inbox wakes: `/compact` starts native compaction, and
+those messages wait until it finishes. A command that could never run is
+rejected before it is queued: images with `/compact`, Codex focus instructions,
+a runtime known not to offer `/compact`, or an unavailable model, effort or
+directory. Reports (`/help`, and `/model`, `/cd` or `/fast status` without a
+change) answer at once. Automatic compaction is skipped when the next queued
+input is the user's own `/compact`.
+
 ## Antigravity automatic compaction
 
 agy has no automatic compaction setting, and each turn re-reads the whole

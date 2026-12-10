@@ -1,5 +1,6 @@
 """Native compaction must preserve provider identity and pending user context."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from test_codex_app_server import FakeCodex
 from test_kimi import FakeKimi
 from test_muse import FakeMuse
 from agent_coord.antigravity import AntigravityRPC
-from agent_coord.codex_app_server import BrowserBusyError, BrowserNotSubmittedError, BrowserSessions
+from agent_coord.codex_app_server import BrowserNotSubmittedError, BrowserSessions
 from agent_coord.kimi import KimiRPC
 from agent_coord.muse_code import MuseRPC
 from agent_coord.store import CoordinationStore
@@ -38,9 +39,11 @@ class ProviderCompactionTests(unittest.TestCase):
         with self.assertRaisesRegex(BrowserNotSubmittedError, "Remove attached images"):
             submit(images=[{}])
         self.sessions.submit(thread, {"message": "Work"})
+        # During a turn, a compaction that could never run is rejected before it is queued.
         for queued in (True, False):
-            with self.assertRaisesRegex(BrowserBusyError, "Wait for the active turn"):
-                self.sessions.submit(thread, {"message": "/compact"}, queued=queued)
+            with self.assertRaisesRegex(BrowserNotSubmittedError, "without instructions"):
+                self.sessions.submit(thread, {"message": "/compact keep decisions"}, queued=queued)
+        self.assertEqual(self.sessions.queue.list(thread), [])
         self.sessions.rpc.request("turn/interrupt", {"threadId": thread, "turnId": self.sessions.active[thread]})
         with self.assertRaisesRegex(BrowserNotSubmittedError, "without instructions"):
             submit(message="/compact keep decisions")
@@ -49,6 +52,92 @@ class ProviderCompactionTests(unittest.TestCase):
         self.assertEqual([params for method, params in self.sessions.rpc.calls if method == "thread/compact/start"],
                          [{"threadId": thread}])
         self.assertFalse(any(method == "turn/steer" for method, _ in self.sessions.rpc.calls))
+
+    def wait_until(self, predicate, description):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.fail("Timed out waiting for " + description)
+
+    def test_compact_during_a_turn_is_queued_and_runs_natively_after_it_for_each_provider(self):
+        command = [{"type": "text", "text": "/compact keep decisions"}]
+        with self.subTest(client="claude"):
+            thread = self.sessions.create({"client": "claude"})["session"]["thread_id"]
+            self.sessions.submit(thread, {"message": "Remember the decision"})
+            connection = self.sessions.claude.connections[thread]
+            compactions = lambda: [write for write in connection.writes
+                                   if (write.get("message") or {}).get("content") == command]
+            result = self.sessions.submit(thread, {"message": "/compact keep decisions"})
+            self.assertEqual((result["queued"], result["queuedReason"]), (True, "turn"))
+            self.assertEqual(compactions(), [])
+            connection.callback({"type": "result", "subtype": "success"})
+            self.wait_until(compactions, "Claude to receive the queued compaction")
+            self.wait_until(lambda: self.sessions.queue.list(thread) == [], "the Claude queue to drain")
+            connection.callback({"type": "system", "subtype": "compact_boundary", "uuid": "boundary",
+                                 "compact_metadata": {"pre_tokens": 4100, "post_tokens": 800}})
+            connection.callback({"type": "result", "subtype": "success", "user_message_uuid": compactions()[-1]["uuid"]})
+            self.sessions._await_persistence(thread)
+            self.assertEqual(len(compactions()), 1)
+            turns = self.store.transcripts.read_window(thread)["turns"]
+            self.assertEqual(len(turns), 2)  # Compaction is its own turn, never steering in the first.
+        for client in ("antigravity", "kimi"):
+            with self.subTest(client=client):
+                thread = self.sessions.create({"client": client})["session"]["thread_id"]
+                provider = self.sessions._provider(client)
+                self.sessions.submit(thread, {"message": "Remember the decision"})
+                connection = provider.connections[thread]
+                def notify(**update):
+                    connection.callback({"method": "session/update", "params": {
+                        "sessionId": provider.native[thread], "update": update}})
+                notify(sessionUpdate="available_commands_update", availableCommands=[{"name": "help"}])
+                calls = len(connection.calls)
+                with self.assertRaisesRegex(BrowserNotSubmittedError, "does not offer /compact"):
+                    self.sessions.submit(thread, {"message": "/compact"})
+                notify(sessionUpdate="available_commands_update", availableCommands=[{"name": "compact"}])
+                result = self.sessions.submit(thread, {"message": "/compact keep decisions"})
+                self.assertEqual((result["queued"], result["queuedReason"]), (True, "turn"))
+                self.assertEqual(len(connection.calls), calls)
+                notify(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Remembered"})
+                connection.future.set_result({"stopReason": "end_turn"})
+                self.wait_until(lambda: connection.calls[-1][1].get("prompt") == command,
+                                client + " to receive the queued compaction")
+                self.assertEqual([params["prompt"] for method, params in connection.calls[calls:]
+                                  if method == "session/prompt"], [command])
+                connection.future.set_result({"stopReason": "end_turn"})
+                self.sessions._await_persistence(thread)
+                self.wait_until(lambda: thread not in self.sessions.active, client + " compaction to end")
+        with self.subTest(client="muse"):
+            thread = self.sessions.create({"client": "muse"})["session"]["thread_id"]
+            self.sessions.submit(thread, {"message": "Remember the decision"})
+            connection = self.sessions.muse.connections[thread]
+            def event(method, **params):
+                connection.callback({"method": method, "params": {"sessionId": connection.native_id, **params}})
+            compactions = lambda: [params for method, params in connection.calls if method == "session/compact"]
+            native_request = connection.request
+            def request(method, params, **options):
+                # Muse confirms a compaction command by its identity.
+                reply = native_request(method, params, **options)
+                return {"commandId": params["commandId"], "status": "accepted"} if method == "session/compact" else reply
+            connection.request = request
+            result = self.sessions.submit(thread, {"message": "/compact keep decisions"})
+            self.assertEqual((result["queued"], result["queuedReason"]), (True, "turn"))
+            self.assertEqual(compactions(), [])
+            event("item/completed", item={"itemId": "answer", "turnId": connection.turn, "kind": "agentMessage",
+                                          "revision": 1, "status": "completed", "text": "Remembered"})
+            event("turn/completed", turnId=connection.turn, terminal="completed")
+            self.wait_until(compactions, "Muse to receive the queued compaction")
+            self.assertEqual(compactions()[0]["instructions"], "keep decisions")
+            self.assertFalse(any(method in {"turn/steer", "turn/start"} and "/compact" in json.dumps(params)
+                                 for method, params in connection.calls))
+            item = {"kind": "compaction", "itemId": "compact-item", "turnId": connection.turn, "trigger": "manual"}
+            event("item/started", item={**item, "status": "inProgress", "revision": 1})
+            event("item/completed", item={**item, "status": "completed", "revision": 2, "outcome": "noop",
+                                          "reason": "no_compactable_history"})
+            self.sessions._await_persistence(thread)
+            self.wait_until(lambda: thread not in self.sessions.active, "Muse compaction to end")
+            self.assertEqual(self.sessions.queue.list(thread), [])
 
     def test_acp_advertisement_controls_admission_and_command_is_first_and_only_input(self):
         for client in ("antigravity", "kimi"):

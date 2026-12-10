@@ -249,3 +249,44 @@ test("a continuation keeps its receipt fingerprint through a lost acknowledgment
   await c.sendMessage();
   assert.equal(c.state.failureContinuation, null);
 });
+
+test("Enter on /compact during a turn queues native compaction instead of steering text", async () => {
+  const c = setup();
+  const calls = [];
+  c.api = async (path, body) => {
+    calls.push([path, {...body}]);
+    return {queued: true, id: "queued-compaction", queuedReason: "turn"};
+  };
+  for (const text of ["/compact", "/compact keep decisions"]) {
+    c.$("message").value = text;
+    await c.sendMessage();
+    assert.equal(c.$("message").value, "", text);
+    assert.equal(c.state.commandFeedback.get("one"), "Queued. /compact runs when this turn finishes.");
+  }
+  assert.deepEqual(calls.map(([path]) => path), ["sessions/one/messages", "sessions/one/messages"]);
+  for (const [, body] of calls) assert.equal("expectedTurnId" in body, false);
+  assert.deepEqual(calls.map(([, body]) => body.message), ["/compact", "/compact keep decisions"]);
+});
+
+test("settings changes during a turn carry no steering target, while reports and ordinary text still target the turn", async () => {
+  const bodies = [];
+  for (const text of ["/model other-model", "/cd ..", "/fast", "/yolo", "/help", "/fast status", "Focus on the UI first"]) {
+    const c = setup();
+    c.api = async (path, body) => { bodies.push([text, body]); return text.startsWith("/") ? {command: {message: "Done"}} : {}; };
+    c.$("message").value = text;
+    await c.sendMessage();
+  }
+  assert.deepEqual(bodies.map(([text, body]) => [text, body.expectedTurnId ?? null]), [
+    ["/model other-model", null], ["/cd ..", null], ["/fast", null], ["/yolo", null],
+    ["/help", "turn-one"], ["/fast status", "turn-one"], ["Focus on the UI first", "turn-one"],
+  ]);
+});
+
+test("a provider without /compact is still rejected before anything is sent", async () => {
+  const c = setup();
+  c.state.detail.session = {supports_compaction: false};
+  c.api = async () => assert.fail("Unsupported compaction was submitted");
+  c.$("message").value = "/compact";
+  await assert.rejects(c.sendMessage(), /does not offer \/compact/);
+  assert.equal(c.$("message").value, "/compact");
+});

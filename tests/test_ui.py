@@ -726,7 +726,14 @@ class BrowserHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(path + "/messages", {"message": "/effort unsupported"})[0], 400)
         self.assertEqual(self.request(path, {"model": "available-model", "effort": "high"})[0], 200)
         self.assertEqual(self.request(path + "/messages", {"message": "Begin"})[0], 200)
-        self.assertEqual(self.request(path + "/messages", {"message": "/effort medium"})[0], 409)
+        # During a turn the command waits in the queue; the pickers' endpoint still refuses.
+        status, queued = self.request(path + "/messages", {"message": "/effort medium"})
+        self.assertEqual((status, queued["queued"], queued["queuedReason"]), (200, True, "turn"))
+        self.assertEqual(self.request(path, {"effort": "medium"})[0], 409)
+        detail = self.request(path)[1]
+        self.assertEqual(detail["session"]["effort"], "high")
+        self.assertEqual([item["message"] for item in detail["queuedMessages"]], ["/effort medium"])
+        self.assertEqual(self.request(path + "/messages", {"message": "/effort unsupported"})[0], 400)
         self.assertEqual(self.request("/api/browser/sessions", {"yolo": "true"})[0], 400)
 
     def test_routed_closed_thread_appears_in_now_and_can_receive_direct_input(self):

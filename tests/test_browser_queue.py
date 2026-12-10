@@ -40,22 +40,21 @@ class BrowserQueueTests(unittest.TestCase):
     def pending(self):
         return self.sessions.queue.list(self.thread_id)
 
-    def test_native_compaction_cannot_enter_queue_or_escape_as_literal_text(self):
-        message = "  /COMPACT keep decisions"
-        for flags in ({"literal": True}, {"automatic": True}, {"start_only": True}):
+    def test_queued_compaction_runs_natively_and_never_escapes_as_literal_text(self):
+        message = "  /COMPACT"
+        for flags in ({"literal": True}, {"automatic": True}):
             with self.assertRaisesRegex(CoordinationError, "Send /compact directly"):
                 self.sessions.send(self.thread_id, {"message": message}, **flags)
-        with self.assertRaisesRegex(CoordinationError, "Send /compact directly"):
-            self.sessions.queue.enqueue(self.thread_id, {"message": message})
-        self.assertEqual(self.pending(), [])
+        # The queue starts compaction only once the turn has ended.
+        with self.assertRaisesRegex(CoordinationError, "Wait for the active turn"):
+            self.sessions.send(self.thread_id, {"message": message}, start_only=True)
         entry = self.sessions.queue.enqueue(self.thread_id, {"message": "Pending message"})
         with self.store._connection() as db:
             db.execute("UPDATE browser_message_queue SET message=? WHERE id=?", (message, entry["id"]))
         self.finish()
-        self.wait_for(lambda: self.pending() and self.pending()[0]["state"] == "paused")
-        self.assertIn("Send /compact directly", self.pending()[0]["error"])
+        self.wait_for(lambda: not self.pending())
         self.assertEqual([m for m, _ in self.sessions.rpc.calls if m in {"turn/start", "turn/steer", "thread/compact/start"}],
-                         ["turn/start"])
+                         ["turn/start", "thread/compact/start"])
 
     def test_enter_steers_but_queued_message_waits_past_tool_completion(self):
         turn_id = self.sessions.active[self.thread_id]

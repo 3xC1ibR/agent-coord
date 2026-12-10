@@ -4807,9 +4807,15 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
   const draftId = draft?.draftId || id;
   const ticket = state.rollUp?.ticket(id);
   const images = state.attachments?.snapshot(draftId) || [];
+  // A runtime command that changes the conversation never steers a turn:
+  // during one, the server queues it to run when the turn ends. This mirrors
+  // turn_bound_command in codex_app_server.py; reports run at once.
+  const commandParts = text.trim().split(/\s+/), commandName = commandParts[0].toLowerCase();
+  const turnBoundCommand = ["/compact", "/yolo"].includes(commandName) ||
+    (["/fast", "/ultrafast", "/utrafast"].includes(commandName) && (commandParts.length === 1 || commandParts[1].toLowerCase() !== "status")) ||
+    (["/cd", "/model", "/effort", "/permissions"].includes(commandName) && commandParts.length > 1);
   if (/^\s*\/compact(?:\s|$)/i.test(text)) {
     if (images.length) throw new Error("Remove attached images before using /compact.");
-    if (detail?.running) throw new Error("Wait for the active turn to finish, or stop it before compacting.");
     if (draft || (detail?.thread?.turns?.length === 0 && !knownThread?.turn_id))
       throw new Error("Send a message before compacting this conversation.");
     if (detail?.session?.supports_compaction === false) throw new Error("This provider does not offer /compact.");
@@ -4828,7 +4834,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
     else state.drafts.delete(targetId);
   };
   if (isBusy || !browserSession || archived || state.closing?.has(state.selected) ||
-      (!dispatcher && !reviewing && detail?.running && !detail.activeTurn && !ordinaryStartingInput) || state.attachments?.pending(draftId) || (!text.trim() && !images.length)) return;
+      (!dispatcher && !reviewing && detail?.running && !detail.activeTurn && !ordinaryStartingInput && !turnBoundCommand) || state.attachments?.pending(draftId) || (!text.trim() && !images.length)) return;
   const sendQuietly = Boolean(quiet || state.quietNext);
   if (state.quietNext) { state.quietNext = false; $("composer-quiet")?.setAttribute?.("aria-pressed", "false"); }
   const mentions = state.mentions?.snapshot(draftId, text) || [];
@@ -4838,7 +4844,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
   if (mentions.length) body.mentions = mentions;
   if (state.sourceWindowId) body.windowId = state.sourceWindowId;
   if (images.length) body.images = images.map(({name, url}) => ({name, url}));
-  if (!dispatcher && !reviewing && !orderedInput && detail?.running && detail.activeTurn && mode !== "queue") body.expectedTurnId = detail.activeTurn;
+  if (!dispatcher && !reviewing && !orderedInput && !turnBoundCommand && detail?.running && detail.activeTurn && mode !== "queue") body.expectedTurnId = detail.activeTurn;
   (state.sending ||= new Set()).add(sendKey); renderStatus();
   let echo = null;
   const showOutgoing = () => {
@@ -4894,7 +4900,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
     if (!detail && conversationEntry(id).pending) {
       await conversationEntry(id).pending.catch(() => {});
       const hydrated = conversationEntry(id).detail;
-      if (!dispatcher && !reviewing && !orderedInput && hydrated?.running && hydrated.activeTurn && mode !== "queue" && !body.expectedTurnId) {
+      if (!dispatcher && !reviewing && !orderedInput && !turnBoundCommand && hydrated?.running && hydrated.activeTurn && mode !== "queue" && !body.expectedTurnId) {
         body.expectedTurnId = hydrated.activeTurn;
       }
     }
@@ -4934,6 +4940,7 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
     state.mentions?.sent(id, text, mentions);
     if (result.command) state.commandFeedback.set(id, result.command.message);
     else if (result.queuedReason === "compaction") state.commandFeedback.set(id, "Queued. It sends when compaction finishes.");
+    else if (result.queuedReason === "turn") state.commandFeedback.set(id, "Queued. " + command + " runs when this turn finishes.");
     else state.commandFeedback.delete(id);
     // A settings command returns the saved session; show it at once, as the pickers do.
     if (result.command && result.session?.thread_id === id && state.selected === id && state.detail?.session) state.detail.session = result.session;
