@@ -100,6 +100,13 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-heading::after { content: ""; position: absolute; left: var(--tl-pad); right: var(--tl-pad); bottom: 0; height: 1px; background: var(--line); }
 .thread-list .tl-heading .tl-count { color: var(--muted); font-size: var(--text-base); font-weight: 400; font-variant-numeric: tabular-nums; }
 .thread-list [data-section="attention"]:has(.tl-row) > .tl-heading .tl-count { color: var(--warm); }
+/* A folded section's heading is its disclosure: title and count keep the heading's type, the chevron
+   trails the count so the title stays on the rows' leading edge, and the whole band is the target. */
+.thread-list .tl-heading-toggle { display: inline-flex; align-items: baseline; gap: inherit; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; }
+.thread-list .tl-heading-toggle::before { content: ""; position: absolute; inset: 0; }
+.thread-list .tl-heading-toggle .tl-glyph-disclosure { align-self: center; color: var(--muted); }
+.thread-list .tl-heading-toggle:hover:not(:disabled) { background: none; }
+.thread-list .tl-heading-toggle:hover :is(.tl-count, .tl-glyph-disclosure) { color: var(--ink); }
 .thread-list .tl-empty { margin: 0; padding: 9px var(--tl-pad); color: var(--muted); font-size: var(--text-md); }
 .thread-list .tl-rows { list-style: none; margin: 0; padding: 0; }
 
@@ -244,6 +251,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-options:hover:not(:disabled) { background: none; }
   .thread-list .tl-empty { padding: var(--space-3) var(--tl-pad); font-size: var(--text-base); }
   .thread-list .tl-more { min-height: 44px; margin-top: 6px; font-size: var(--text-base); } /* drift-ok: preserve the existing mobile touch target. */
+  /* The 42px heading band reaches the 44px touch target. */
+  .thread-list .tl-heading-toggle::before { inset: calc((100% - var(--tl-target)) / 2) 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-list .tl-working .tl-mark { animation: none; }

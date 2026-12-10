@@ -361,6 +361,8 @@ const WorkingSet = (() => {
   const DAY = 86400, IDLE_CAP = 50;
   // Pinned leads the inbox and is shown only when it holds threads; Attention keeps meaning "needs you now".
   const SECTIONS = [["pinned", "Pinned"], ["attention", "Attention"], ["working", "Working"], ["idle", "Idle"], ["quiet", "Quiet"]];
+  // Quiet starts folded behind its heading: background threads stay a count until the user opens them.
+  const FOLDED = new Set(["quiet"]);
   const REQUEST_LABELS = {approval: "Approval needed", question: "Question", reminder: "Reminder", failed: "Failed", "needs-you": "Needs you"};
   const PROVIDERS = {codex: "OpenAI · Codex", claude: "Anthropic · Claude Code", muse: "Meta · Muse Code", kimi: "Moonshot · Kimi Code", antigravity: "Google · Antigravity"};
   // Until the payload carries the user's last message, the latest turn start stands in for it.
@@ -641,7 +643,15 @@ const WorkingSet = (() => {
     }
     function section(data, name, label, items, empty) {
       const node = el("section", "tl-section"); node.dataset.section = name; node.setAttribute("aria-label", label);
-      const heading = el("h3", "tl-heading", label); heading.append(el("span", "tl-count", String(items.length))); node.append(heading);
+      const count = el("span", "tl-count", String(items.length)), folds = FOLDED.has(name) && items.length > 0;
+      const heading = el("h3", "tl-heading", folds ? null : label);
+      if (folds) {
+        // The heading is the disclosure; its name reads as the title and count.
+        const open = shown.has(name), toggle = button("", "tl-heading-toggle", () => { open ? shown.delete(name) : shown.add(name); paint(); });
+        toggle.dataset.fold = name; toggle.setAttribute("aria-expanded", String(open));
+        toggle.append(label, count, icon("disclosure")); heading.append(toggle); node.append(heading);
+        if (!open) return node;
+      } else { heading.append(count); node.append(heading); }
       if (!items.length) { node.append(el("p", "tl-empty", empty)); return node; }
       const list = el("ul", "tl-rows"), all = name !== "idle" || shown.has(name);
       // Attention is the job of this screen: its rows give the reason a line of its own.
@@ -655,14 +665,17 @@ const WorkingSet = (() => {
       };
       for (const t of all ? items : items.slice(0, IDLE_CAP)) append(t);
       node.append(list);
-      if (items.length > IDLE_CAP && name === "idle")
-        node.append(button(all ? "Show recent" : "Show all " + items.length, "quiet tl-more", () => { all ? shown.delete(name) : shown.add(name); paint(); }));
+      if (items.length > IDLE_CAP && name === "idle") {
+        const more = button(all ? "Show recent" : "Show all " + items.length, "quiet tl-more", () => { all ? shown.delete(name) : shown.add(name); paint(); });
+        more.dataset.fold = name; node.append(more);
+      }
       return node;
     }
     function paint() {
       if (!host) return;
       const focused = host.contains(document.activeElement) ? document.activeElement : null;
-      const focusThread = focused?.dataset?.thread, focusAction = focused?.dataset?.action;
+      // A row control is found again by thread and action; a fold control by its fold.
+      const focusThread = focused?.dataset?.thread, focusAction = focused?.dataset?.action, focusFold = focused?.dataset?.fold;
       const parked = ["later", "archived"].includes(options.placement);
       const data = listSections(source, {workspace: options.workspace || "all", pageKey, view: options.placement, agentTree: options.agentTree, now: now()});
       if (data.selected !== pageKey) pageKey = data.selected;
@@ -678,7 +691,7 @@ const WorkingSet = (() => {
           if (shown.has("empty")) parts.push(section(data, "empty", "Empty", blank, ""));
           const fold = button(shown.has("empty") ? "Hide empty threads" : blank.length + (blank.length === 1 ? " empty thread" : " empty threads"), "quiet tl-more tl-fold",
             () => { shown.has("empty") ? shown.delete("empty") : shown.add("empty"); paint(); });
-          fold.setAttribute("aria-expanded", String(shown.has("empty"))); fold.append(icon("disclosure"));
+          fold.dataset.fold = "empty"; fold.setAttribute("aria-expanded", String(shown.has("empty"))); fold.append(icon("disclosure"));
           parts.push(fold);
         }
       }
@@ -690,6 +703,7 @@ const WorkingSet = (() => {
       host.replaceChildren(...parts);
       for (const [el, top, left] of scrolled) { el.scrollTop = top; el.scrollLeft = left; }
       if (focusThread) [...host.querySelectorAll("[data-thread]")].find(n => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({preventScroll: true});
+      else if (focusFold) [...host.querySelectorAll("[data-fold]")].find(n => n.dataset.fold === focusFold)?.focus({preventScroll: true});
     }
     return {
       render(threads, target, next = {}) {

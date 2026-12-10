@@ -602,7 +602,7 @@ function listSetup({data = new Map()} = {}) {
     onMenu: (t, anchor) => calls.push(["menu", t.thread_id, anchor.dataset.action]), onGroupChange: id => calls.push(["group", id])});
   const rows = name => host.querySelectorAll(".tl-section").find(s => s.dataset.section === name)?.querySelectorAll(".tl-row").map(r => r.dataset.thread) || [];
   const control = (id, action) => host.querySelectorAll("[data-thread]").find(n => n.dataset.thread === id && n.dataset.action === action);
-  return {ui, host, calls, rows, control, data, render: (threads, options = {}) => ui.render(threads, host, {workspace: "/work", revision: Math.random(), ...options})};
+  return {ui, doc, host, calls, rows, control, data, render: (threads, options = {}) => ui.render(threads, host, {workspace: "/work", revision: Math.random(), ...options})};
 }
 test("Project rows count the complete open family while retaining exclusive inline membership", () => {
   const c = listSetup();
@@ -822,9 +822,108 @@ test("the Quiet section follows Idle and empty active sections are absent", () =
   assert.deepEqual(headings(), ["idle"]);
   c.render([listThread("plain", {checkpoint: {id: 1}}), listThread("writer", {quiet: true, unread_result: true, checkpoint: {id: 2}})]);
   assert.deepEqual(headings(), ["idle", "quiet"]);
-  assert.deepEqual(c.rows("quiet"), ["writer"]); assert.deepEqual(c.rows("attention"), []);
+  assert.deepEqual(c.rows("attention"), []);
   const heading = c.host.querySelectorAll(".tl-section").find(node => node.dataset.section === "quiet").querySelectorAll(".tl-heading")[0];
-  assert.equal(heading.textContent, "Quiet"); assert.equal(heading.text, "1");
+  assert.equal(heading.text, "Quiet1");
+  c.host.querySelectorAll("[data-fold]").find(node => node.dataset.fold === "quiet").onclick();
+  assert.deepEqual(c.rows("quiet"), ["writer"]);
+});
+const quietSection = c => c.host.querySelectorAll(".tl-section").find(node => node.dataset.section === "quiet");
+const quietToggle = c => c.host.querySelectorAll("[data-fold]").find(node => node.dataset.fold === "quiet");
+test("the Quiet section starts folded behind a disclosure that names it and counts its threads", () => {
+  const c = listSetup();
+  c.render([listThread("plain", {checkpoint: {id: 1}}),
+    listThread("writer", {quiet: true, unread_result: true, checkpoint: {id: 2}}), listThread("digest", {quiet: true, checkpoint: {id: 3}})]);
+  const section = quietSection(c), toggle = quietToggle(c);
+  assert.equal(toggle.tagName, "button");
+  assert.equal(toggle.parent.className, "tl-heading");
+  assert.equal(toggle.attrs["aria-expanded"], "false");
+  assert.equal(toggle.text, "Quiet2");
+  assert.equal(toggle.querySelectorAll(".tl-count")[0].text, "2");
+  assert.equal(toggle.querySelectorAll(".tl-glyph-disclosure")[0].attrs["aria-hidden"], "true");
+  assert.equal(section.attrs["aria-label"], "Quiet");
+  assert.deepEqual([section.querySelectorAll(".tl-rows").length, section.querySelectorAll(".tl-row").length], [0, 0]);
+  assert.deepEqual(c.rows("idle"), ["plain"]);
+  // Other sections keep a plain heading.
+  const idle = c.host.querySelectorAll(".tl-section").find(node => node.dataset.section === "idle");
+  assert.equal(idle.querySelectorAll("[data-fold]").length, 0);
+  assert.equal(idle.querySelectorAll(".tl-heading")[0].textContent, "Idle");
+});
+test("opening Quiet shows every quiet row and its agent families, and closing it folds them again", () => {
+  const c = listSetup();
+  const many = Array.from({length: 60}, (_, i) => listThread("writer-" + String(i).padStart(2, "0"), {quiet: true, checkpoint: {id: i + 1},
+    last_user_message_at: NOW - 100 - i}));
+  const lead = listThread("lead", {quiet: true, checkpoint: {id: 99}, last_user_message_at: NOW - 10});
+  const helper = listThread("helper", {supervisor_thread_id: "lead", checkpoint: {id: 100}});
+  c.render([lead, helper, ...many]);
+  quietToggle(c).onclick();
+  assert.equal(quietToggle(c).attrs["aria-expanded"], "true");
+  // Quiet has no Idle cap: all 61 roots are listed, led by the most recently engaged.
+  assert.equal(c.rows("quiet").length, 61); assert.equal(c.rows("quiet")[0], "lead");
+  assert.equal(quietSection(c).querySelectorAll(".tl-more").length, 0);
+  assert.equal(c.control("lead", "agents").attrs["aria-expanded"], "false");
+  c.control("lead", "agents").onclick();
+  assert.deepEqual(c.rows("quiet").slice(0, 2), ["lead", "helper"]);
+  quietToggle(c).onclick();
+  assert.equal(quietToggle(c).attrs["aria-expanded"], "false");
+  assert.deepEqual(c.rows("quiet"), []); assert.equal(quietToggle(c).text, "Quiet61");
+  // Reopening keeps the family the user opened.
+  quietToggle(c).onclick();
+  assert.deepEqual(c.rows("quiet").slice(0, 2), ["lead", "helper"]);
+});
+test("an open Quiet section and keyboard focus survive background refreshes, and a new view folds it again", () => {
+  const c = listSetup();
+  const threads = [listThread("writer", {quiet: true, checkpoint: {id: 1}}), listThread("plain", {checkpoint: {id: 2}})];
+  c.render(threads);
+  quietToggle(c).focus(); quietToggle(c).onclick();
+  // Toggling repaints, and focus returns to the new disclosure.
+  assert.equal(c.doc.activeElement, quietToggle(c)); assert.equal(c.doc.activeElement.attrs["aria-expanded"], "true");
+  for (let refresh = 0; refresh < 3; refresh++) {
+    c.render([...threads, listThread("digest-" + refresh, {quiet: true, checkpoint: {id: 10 + refresh}})]);
+    assert.equal(quietToggle(c).attrs["aria-expanded"], "true");
+    assert.equal(c.doc.activeElement, quietToggle(c));
+    assert.ok(c.rows("quiet").includes("digest-" + refresh));
+  }
+  // Focus on a quiet row's control is restored as well.
+  c.control("writer", "more").focus(); c.render(threads);
+  assert.equal(c.doc.activeElement, c.control("writer", "more"));
+  // Collapsing from the keyboard keeps focus on the disclosure.
+  quietToggle(c).focus(); quietToggle(c).onclick();
+  assert.equal(c.doc.activeElement, quietToggle(c)); assert.equal(c.doc.activeElement.attrs["aria-expanded"], "false");
+  quietToggle(c).onclick(); c.render(threads, {workspace: "/elsewhere"}); c.render(threads);
+  assert.equal(quietToggle(c).attrs["aria-expanded"], "false");
+});
+test("quiet threads that run, fail, stall or need the user appear in Working or Attention while Quiet is folded", () => {
+  const c = listSetup();
+  const quiet = (id, extra) => listThread(id, {quiet: true, ...extra});
+  c.render([
+    quiet("idle", {checkpoint: {id: 1}}),
+    quiet("running", {status: "running", response_state: "working", checkpoint: {id: 2}}),
+    quiet("failed", {response_state: "failed", attention_since: NOW - 10, checkpoint: {id: 3}}),
+    quiet("stalled", {status: "stalled", checkpoint: {id: 4}}),
+    quiet("approval", {status: "needs input"}),
+    quiet("question", {open_ask: {id: 5, question: "Which?"}}),
+    quiet("needs-you", {unread: true, attention_since: NOW - 10, checkpoint: {id: 6, next_actor: "user", next_action: "Choose"}}),
+    quiet("lead", {checkpoint: {id: 7}}),
+    listThread("blocked-agent", {supervisor_thread_id: "lead", status: "stalled", checkpoint: {id: 8}}),
+  ]);
+  assert.equal(quietToggle(c).attrs["aria-expanded"], "false");
+  assert.deepEqual(c.rows("working"), ["running"]);
+  assert.deepEqual(new Set(c.rows("attention")), new Set(["failed", "stalled", "approval", "question", "needs-you", "blocked-agent"]));
+  // Only the idle quiet threads are folded: the plain one and the supervisor of the stalled agent.
+  assert.equal(quietToggle(c).text, "Quiet2");
+  quietToggle(c).onclick();
+  assert.deepEqual(c.rows("quiet").sort(), ["idle", "lead"]);
+});
+test("Show all and the empty-thread fold keep keyboard focus when they repaint the List", () => {
+  const c = listSetup();
+  const idle = Array.from({length: 55}, (_, i) => listThread("idle-" + i, {checkpoint: {id: i + 1}}));
+  c.render([...idle, listThread("blank")]);
+  const fold = name => c.host.querySelectorAll("[data-fold]").find(node => node.dataset.fold === name);
+  fold("idle").focus(); fold("idle").onclick();
+  assert.equal(c.doc.activeElement, fold("idle")); assert.equal(fold("idle").text, "Show recent");
+  fold("empty").focus(); fold("empty").onclick();
+  assert.equal(c.doc.activeElement, fold("empty")); assert.equal(fold("empty").attrs["aria-expanded"], "true");
 });
 test("Later and Closed retain nested families without adding active sections", () => {
   for (const attention of ["later", "archived"]) {

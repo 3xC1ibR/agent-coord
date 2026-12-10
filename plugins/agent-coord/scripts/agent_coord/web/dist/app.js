@@ -3431,6 +3431,7 @@ const WorkingSet = (() => {
   }
   const DAY = 86400, IDLE_CAP = 50;
   const SECTIONS = [["pinned", "Pinned"], ["attention", "Attention"], ["working", "Working"], ["idle", "Idle"], ["quiet", "Quiet"]];
+  const FOLDED = /* @__PURE__ */ new Set(["quiet"]);
   const REQUEST_LABELS = { approval: "Approval needed", question: "Question", reminder: "Reminder", failed: "Failed", "needs-you": "Needs you" };
   const PROVIDERS = { codex: "OpenAI · Codex", claude: "Anthropic · Claude Code", muse: "Meta · Muse Code", kimi: "Moonshot · Kimi Code", antigravity: "Google · Antigravity" };
   const engagedAt = (t) => t.last_user_message_at || t.turn_started_at || t.created_at || 0;
@@ -3732,9 +3733,23 @@ const WorkingSet = (() => {
       const node2 = el("section", "tl-section");
       node2.dataset.section = name;
       node2.setAttribute("aria-label", label);
-      const heading = el("h3", "tl-heading", label);
-      heading.append(el("span", "tl-count", String(items.length)));
-      node2.append(heading);
+      const count = el("span", "tl-count", String(items.length)), folds = FOLDED.has(name) && items.length > 0;
+      const heading = el("h3", "tl-heading", folds ? null : label);
+      if (folds) {
+        const open = shown.has(name), toggle = button("", "tl-heading-toggle", () => {
+          open ? shown.delete(name) : shown.add(name);
+          paint();
+        });
+        toggle.dataset.fold = name;
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.append(label, count, icon("disclosure"));
+        heading.append(toggle);
+        node2.append(heading);
+        if (!open) return node2;
+      } else {
+        heading.append(count);
+        node2.append(heading);
+      }
       if (!items.length) {
         node2.append(el("p", "tl-empty", empty));
         return node2;
@@ -3750,17 +3765,20 @@ const WorkingSet = (() => {
       };
       for (const t of all ? items : items.slice(0, IDLE_CAP)) append(t);
       node2.append(list);
-      if (items.length > IDLE_CAP && name === "idle")
-        node2.append(button(all ? "Show recent" : "Show all " + items.length, "quiet tl-more", () => {
+      if (items.length > IDLE_CAP && name === "idle") {
+        const more = button(all ? "Show recent" : "Show all " + items.length, "quiet tl-more", () => {
           all ? shown.delete(name) : shown.add(name);
           paint();
-        }));
+        });
+        more.dataset.fold = name;
+        node2.append(more);
+      }
       return node2;
     }
     function paint() {
       if (!host) return;
       const focused = host.contains(document2.activeElement) ? document2.activeElement : null;
-      const focusThread = focused?.dataset?.thread, focusAction = focused?.dataset?.action;
+      const focusThread = focused?.dataset?.thread, focusAction = focused?.dataset?.action, focusFold = focused?.dataset?.fold;
       const parked2 = ["later", "archived"].includes(options.placement);
       const data = listSections(source, { workspace: options.workspace || "all", pageKey, view: options.placement, agentTree: options.agentTree, now: now() });
       if (data.selected !== pageKey) pageKey = data.selected;
@@ -3782,6 +3800,7 @@ const WorkingSet = (() => {
               paint();
             }
           );
+          fold.dataset.fold = "empty";
           fold.setAttribute("aria-expanded", String(shown.has("empty")));
           fold.append(icon("disclosure"));
           parts.push(fold);
@@ -3796,6 +3815,7 @@ const WorkingSet = (() => {
         el2.scrollLeft = left;
       }
       if (focusThread) [...host.querySelectorAll("[data-thread]")].find((n) => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({ preventScroll: true });
+      else if (focusFold) [...host.querySelectorAll("[data-fold]")].find((n) => n.dataset.fold === focusFold)?.focus({ preventScroll: true });
     }
     return {
       render(threads, target, next = {}) {

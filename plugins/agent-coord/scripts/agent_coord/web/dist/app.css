@@ -8878,6 +8878,31 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list [data-section=attention]:has(.tl-row) > .tl-heading .tl-count {
   color: var(--warm);
 }
+.thread-list .tl-heading-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: inherit;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+}
+.thread-list .tl-heading-toggle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.thread-list .tl-heading-toggle .tl-glyph-disclosure {
+  align-self: center;
+  color: var(--muted);
+}
+.thread-list .tl-heading-toggle:hover:not(:disabled) {
+  background: none;
+}
+.thread-list .tl-heading-toggle:hover :is(.tl-count, .tl-glyph-disclosure) {
+  color: var(--ink);
+}
 .thread-list .tl-empty {
   margin: 0;
   padding: 9px var(--tl-pad);
@@ -9487,6 +9512,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     min-height: 44px;
     margin-top: 6px;
     font-size: var(--text-base);
+  }
+  .thread-list .tl-heading-toggle::before {
+    inset: calc((100% - var(--tl-target)) / 2) 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
