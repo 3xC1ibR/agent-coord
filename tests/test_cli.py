@@ -526,7 +526,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(acknowledged.stdout)["status"], "obsolete")
         self.assertEqual(json.loads(empty.stdout), [])
 
-    def test_send_json_exposes_reply_required_and_accepts_opt_out_flag(self) -> None:
+    def test_full_send_receipt_exposes_reply_required_and_accepts_opt_out_flag(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "state.sqlite3"
             for session_id, client in (("one", "codex"), ("two", "claude")):
@@ -551,8 +551,75 @@ class CliTests(unittest.TestCase):
                 "handoff received",
             )
 
+            full = self._run(
+                database,
+                "send",
+                "--from-session",
+                "one",
+                "--session",
+                "two",
+                "--no-reply-required",
+                "--full",
+                "handoff received",
+            )
+
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(json.loads(result.stdout)["reply_required"])
+        self.assertNotIn("reply_required", json.loads(result.stdout))
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertFalse(json.loads(full.stdout)["reply_required"])
+
+    def test_send_receipt_reports_outcome_identifier_and_retry_key(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "state.sqlite3"
+            for session_id in ("one", "two"):
+                self._run(database, "register", "--session-id", session_id, "--client", "codex", "--cwd", directory)
+            send = ("send", "--from-session", "one", "--session", "two", "--reply-required")
+            plain = self._run(database, *send, "Review the parser.")
+            keyed = self._run(database, *send, "--request-id", "review-parser", "Review the parser again.")
+            retried = self._run(database, *send, "--request-id", "review-parser", "Review the parser again.")
+            full = self._run(database, *send, "--full", "--request-id", "review-lexer", "Review the lexer.")
+            retried_full = self._run(database, *send, "--full", "--request-id", "review-lexer", "Review the lexer.")
+            inbox = self._run(database, "inbox", "--session-id", "two", "--all", "--peek")
+
+        for result in (plain, keyed, retried, full, retried_full, inbox):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+        self.assertEqual(plain.stdout.count("\n"), 1)
+        self.assertNotIn(" ", plain.stdout)
+        self.assertGreater(full.stdout.count("\n"), 10)
+        plain_receipt = json.loads(plain.stdout)
+        keyed_receipt = json.loads(keyed.stdout)
+        self.assertEqual(plain_receipt, {"status": "ok", "id": plain_receipt["id"]})
+        self.assertIsInstance(plain_receipt["id"], int)
+        self.assertEqual(keyed_receipt, {"status": "ok", "id": keyed_receipt["id"], "request_id": "review-parser"})
+        self.assertEqual(json.loads(retried.stdout), {**keyed_receipt, "idempotent": True})
+        complete = json.loads(full.stdout)
+        self.assertEqual(
+            (complete["recipient_session_id"], complete["sender_session_id"], complete["request_id"],
+             complete["idempotent"], complete["reply_required"], complete["classification"]),
+            ("two", "one", "review-lexer", False, True, "action_required"),
+        )
+        self.assertTrue(complete["thread_id"].startswith("message:"))
+        self.assertEqual(json.loads(retried_full.stdout)["id"], complete["id"])
+        self.assertTrue(json.loads(retried_full.stdout)["idempotent"])
+        self.assertEqual([message["id"] for message in json.loads(inbox.stdout)],
+                         [plain_receipt["id"], keyed_receipt["id"], complete["id"]])
+
+    def test_repeated_closure_receipt_reports_the_existing_message(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "state.sqlite3"
+            for session_id in ("one", "two"):
+                self._run(database, "register", "--session-id", session_id, "--client", "codex", "--cwd", directory)
+            close = ("send", "--from-session", "one", "--session", "two", "--classification", "closure",
+                     "--no-reply-required", "--thread-id", "parser-review")
+            first = self._run(database, *close, "Parser review is complete.")
+            second = self._run(database, *close, "Parser review is complete.")
+
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        receipt = json.loads(first.stdout)
+        self.assertEqual(receipt, {"status": "ok", "id": receipt["id"]})
+        self.assertEqual(json.loads(second.stdout), {**receipt, "idempotent": True})
 
     def test_send_and_reply_read_multiline_stdin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -616,7 +683,7 @@ class CliTests(unittest.TestCase):
             for session in ("one", "two"):
                 self._run(database, "register", "--session-id", session, "--client", "codex", "--cwd", directory)
             sent = self._run(database, "send", "--from-session", "one", "--session", "two",
-                             "--reply-required", "Please confirm receipt")
+                             "--reply-required", "--full", "Please confirm receipt")
             original = json.loads(sent.stdout)
             reply = self._run(database, "reply", "--from-session", "two", "--message-id",
                               str(original["id"]), "Received, thanks!")

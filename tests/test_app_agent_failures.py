@@ -461,7 +461,8 @@ class AppAgentFailureTests(unittest.TestCase):
         self.assertTrue(sent["recipient_wake"]["paused"])
         self.assertIn("thread resume", sent["recipient_wake"]["guidance"])
         receipt = mutation_receipt(SimpleNamespace(command="send", full=False), sent)
-        self.assertEqual(receipt["recipient_wake"], sent["recipient_wake"])
+        self.assertEqual(receipt, {"status": "ok", "id": sent["id"], "recipient_wake": sent["recipient_wake"]})
+        self.assertEqual(mutation_receipt(SimpleNamespace(command="send", full=True), sent), sent)
         request = self.store.send_message(sender_session_id=child, recipient_session_id=self.parent,
                                           body="Which branch?", reply_required=True)
         self.assertNotIn("recipient_wake", request)  # The supervisor's own wake is not paused.

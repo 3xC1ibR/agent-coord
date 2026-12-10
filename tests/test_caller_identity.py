@@ -88,7 +88,9 @@ class CallerIdentityTests(unittest.TestCase):
                               env=environment, capture_output=True, text=True, timeout=10)
         self.assertEqual(good.returncode, 0, good.stderr)
         receipt = json.loads(good.stdout)
-        self.assertEqual(receipt["sender_session_id"], "child")
+        sent = next(m for m in self.store.inbox("peer", include_delivered=True, mark_delivered=False)
+                    if m["id"] == receipt["id"])
+        self.assertEqual(sent["sender_session_id"], "child")
         reply = self.store.reply_message(sender_session_id="peer", message_id=receipt["id"], body="Done")
         self.assertEqual(reply["recipient_session_id"], "child")
         self.assertEqual([m["id"] for m in self.store.inbox("parent", mark_delivered=False)], [self.pending["id"]])
@@ -101,7 +103,10 @@ class CallerIdentityTests(unittest.TestCase):
             status, output, error = self.invoke("send", "--from-session", "child", "--session", "parent",
                                                "--no-reply-required", "A message for the parent")
             self.assertEqual(status, 0, error)
-            self.assertEqual(json.loads(output)["sender_session_id"], "child")
+            message_id = json.loads(output)["id"]
+            sent = next(m for m in self.store.inbox("parent", include_delivered=True, mark_delivered=False)
+                        if m["id"] == message_id)
+            self.assertEqual(sent["sender_session_id"], "child")
 
     def test_inspection_and_thread_management_keep_explicit_targets(self):
         with patch.dict(os.environ, {"CODEX_THREAD_ID": "child"}):

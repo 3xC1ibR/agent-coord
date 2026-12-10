@@ -1341,6 +1341,8 @@ def mutation_receipt(arguments, result):
         return result
     if arguments.command == "checkpoint":
         return {"status": "ok", "checkpoint_id": result["checkpoint"]["id"]}
+    if arguments.command == "send" and isinstance(result, dict):
+        return send_receipt(result)
     receipt = {"status": "ok", "command": arguments.command}
     if isinstance(result, dict):
         fields = ("session_id", "thread_id", "id", "activity", "bead_id", "write_scope", "lease_mode",
@@ -1350,6 +1352,33 @@ def mutation_receipt(arguments, result):
         receipt.update({key: result[key] for key in fields if key in result})
     elif isinstance(result, list):
         receipt["count"] = len(result)
+    return receipt
+
+
+def output_format(arguments):
+    """Print compact output on one line; indentation costs every reader tokens.
+
+    A complete result, and every other command, keeps indented JSON.
+    """
+    if arguments.command == "send" and not arguments.full:
+        return {"separators": (",", ":")}
+    return {"indent": 2}
+
+
+def send_receipt(result):
+    """State what a sender acts on: the outcome, the message ID, its retry key and any problem.
+
+    The sender already chose the recipient, thread, classification and reply
+    requirement. A retry that matched an earlier request reports idempotent;
+    a recipient whose automatic wake is paused reports recipient_wake.
+    """
+    receipt = {"status": "ok", "id": result["id"]}
+    if result.get("request_id") is not None:
+        receipt["request_id"] = result["request_id"]
+    if result.get("idempotent"):
+        receipt["idempotent"] = True
+    if result.get("recipient_wake"):
+        receipt["recipient_wake"] = result["recipient_wake"]
     return receipt
 
 
@@ -1412,7 +1441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except CoordinationError as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
-    print(json.dumps(mutation_receipt(arguments, result), indent=2, sort_keys=True))
+    print(json.dumps(mutation_receipt(arguments, result), sort_keys=True, **output_format(arguments)))
     if isinstance(result, dict) and isinstance(result.get("recipient_wake"), dict):
         # Also on stderr, so a receipt filtered through tail or grep cannot hide it.
         print("warning: recipient wake paused: " + result["recipient_wake"]["guidance"], file=sys.stderr)

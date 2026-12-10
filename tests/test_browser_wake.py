@@ -862,7 +862,8 @@ class BrowserWakeTests(unittest.TestCase):
                     capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 sent = json.loads(result.stdout)
-                self.assertEqual(sent["recipient_session_id"], thread)
+                self.assertIn(sent["id"], [message["id"] for message in self.store.inbox(
+                    thread, include_delivered=True, mark_delivered=False)])
                 self.assertEqual(self.store.threads.get(thread)["attention"], "now")
                 self.assertTrue(self.sessions._record(thread)["archived"])
                 self.sessions.inbox_wake.process_once()

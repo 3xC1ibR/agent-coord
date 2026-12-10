@@ -94,6 +94,11 @@ Routine writes (`register`, `set-activity`, `checkpoint`, `thread update`,
 receipts. Add `--full` to retain the previous complete output; read commands
 such as `status` and `thread show` still return complete state.
 Checkpoint writes return only `status` and `checkpoint_id` by default.
+A `send` receipt is one line of JSON with `status`, the message `id` and the
+`request_id` when one was given. It adds `idempotent: true` when a retry matched
+an earlier request and `recipient_wake` when the recipient's automatic wake is
+paused. Programs that verify the recipient, sender or thread pass `--full`, which
+returns the complete indented result.
 The stable launcher is refreshed by rerunning `install-cli` from the new
 installed plugin. It refuses to replace an unmanaged executable.
 
