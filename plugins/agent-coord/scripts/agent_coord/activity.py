@@ -20,7 +20,8 @@ from .store import CoordinationError
 from .workspaces import matches_workspace
 
 KINDS = frozenset({"visit_started", "visit_ended", "message_submitted",
-                   "decision_submitted", "organization_changed", "turn_started", "turn_ended"})
+                   "decision_submitted", "organization_changed", "thread_state_changed",
+                   "turn_started", "turn_ended"})
 TURN_KINDS = frozenset({"turn_started", "turn_ended"})
 VISIT_KINDS = frozenset({"visit_started", "visit_ended"})
 ACTORS = frozenset({"human", "agent", "system"})

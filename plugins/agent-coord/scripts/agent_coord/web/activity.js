@@ -161,7 +161,7 @@
     $("activity-drilldown").querySelector("span").textContent = drilldown ? "Showing: " + drilldown.label : "";
   }
   function renderEvents() {
-    const labels = {visit_started: "Visit started", visit_ended: "Visit ended", decision_submitted: "Decision submitted", message_submitted: "Human message", organization_changed: "Organization changed"};
+    const labels = {visit_started: "Visit started", visit_ended: "Visit ended", decision_submitted: "Decision submitted", message_submitted: "Human message", organization_changed: "Organization changed", thread_state_changed: "Thread state changed"};
     const rows = [...events.values()].sort((a,b) => a.occurred_at - b.occurred_at || a.sequence - b.sequence).map(event => {
       const exposure = event.actor === "system" && {visit_started: "Foreground exposure", visit_ended: "Exposure ended"}[event.kind];
       const tr = make("tr"), when = make("td", timestamp(event.occurred_at)), kind = make("td", exposure || labels[event.kind] || event.kind.replaceAll("_", " "));

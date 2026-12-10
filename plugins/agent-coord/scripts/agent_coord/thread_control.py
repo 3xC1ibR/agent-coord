@@ -347,7 +347,10 @@ class ThreadControlWorker:
                 if not self.control.claim(request["request_id"], self.owner, pending_input=pending_input):
                     continue
                 try:
-                    sessions.close_work_thread(thread_id)
+                    # The close request does not name its requester.
+                    from .threads import change_origin
+                    with change_origin("system", "thread_control"):
+                        sessions.close_work_thread(thread_id)
                 except Exception as exc:
                     self.control.complete(request["request_id"], error=str(exc))
                 else:

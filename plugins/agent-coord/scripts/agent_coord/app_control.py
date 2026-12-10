@@ -463,6 +463,12 @@ class AppControlWorker:
         return {**self.control.settings(thread_id), "turn_id": turn_id}
 
     def _execute(self, request):
+        # Agents submit these requests; thread state changes belong to the sender.
+        from .threads import change_origin
+        with change_origin("agent", "app_control", request.get("sender_session_id")):
+            self._execute_request(request)
+
+    def _execute_request(self, request):
         if not self.control.claim(request["request_id"], self.owner):
             return
         payload = json.loads(request["payload_json"])

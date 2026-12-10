@@ -1352,6 +1352,9 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
     else state.drafts.set(state.selected, $("message").value);
   }
   retainConversation();
+  // "Send quietly" applies to the next message in the conversation where it
+  // was chosen; renderStatus shows the cleared choice.
+  if (state.selected !== id) state.quietNext = false;
   state.selected = id;
   state.updateSubmissions?.select(id);
   if (!state.paneMode) state.activity?.select(id, activitySource);
@@ -1773,9 +1776,10 @@ function renderThread() {
   $("resume-snooze").hidden = !(work.snoozed || work.snooze_due);
   $("resume-snooze").textContent = work.snooze_due ? "Dismiss reminder" : "Move to Now";
   $("snooze-status").textContent = snoozeLabel(work);
-  for (const id of ["snooze-thread-button", "resume-snooze"]) $(id).disabled = state.updatingThreads.has(work.thread_id);
+  const headerWork = headerThread();
+  for (const id of ["snooze-thread-button", "resume-snooze"]) $(id).disabled = !headerWork || state.updatingThreads.has(work.thread_id);
   $("handle-response").hidden = !work.can_handle_response;
-  $("handle-response").disabled = state.updatingThreads.has(work.thread_id);
+  $("handle-response").disabled = !headerWork || state.updatingThreads.has(work.thread_id);
   $("organize-thread").textContent = work.project_id ? "Change group" : "Add to group";
   $("quiet-thread").textContent = work.quiet ? "Turn off quiet" : "Make quiet";
   const signature = JSON.stringify(work);
@@ -2065,18 +2069,22 @@ function renderStatus() {
   $("message").disabled = archived || !!state.transferLocks?.has(state.selected);
   $("stop").hidden = !running;
   $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) ? "Stop and close" : "Close thread";
-  $("close-thread").disabled = !state.detail || state.closing.has(state.selected);
+  const headerWork = headerThread(), headerDraftWork = headerThread({draft: true});
+  $("close-thread").disabled = !headerWork || state.closing.has(state.selected);
   renderCloseWhenDone();
   $("fork-thread").hidden = !["codex", "claude"].includes(activeClient);
-  $("fork-thread").disabled = state.detailRefreshing || !work?.can_fork || active || !!state.detail?.requests?.length || state.forking || state.closing.has(state.selected);
-  $("park").disabled = !state.detail || archived || state.closing.has(state.selected);
+  $("fork-thread").disabled = !headerWork || state.detailRefreshing || !work?.can_fork || active || !!state.detail?.requests?.length || state.forking || state.closing.has(state.selected);
+  $("park").disabled = !headerWork || archived || state.closing.has(state.selected);
+  for (const id of ["snooze-thread-button", "resume-snooze", "handle-response"])
+    $(id).disabled = !headerWork || !!state.updatingThreads?.has(headerWork.thread_id);
+  $("assign-workspace-project").disabled = !headerWork;
   $("edit-checkpoint").disabled = !state.detail;
   $("add-link").disabled = !state.detail;
   $("session-name").disabled = !state.detail || isSessionDraft();
-  $("organize-thread").disabled = !state.detail;
-  $("quiet-thread").disabled = !state.detail;
+  $("organize-thread").disabled = !headerDraftWork;
+  $("quiet-thread").disabled = !headerWork;
   $("move-thread").textContent = isSessionDraft() ? "Choose working directory…" : "Move working directory…";
-  $("move-thread").disabled = !!threadMoveUnavailable(work) || state.detailRefreshing;
+  $("move-thread").disabled = !headerDraftWork || !!threadMoveUnavailable(work) || state.detailRefreshing;
   $("move-thread").title = threadMoveUnavailable(work);
   $("composer-hint").textContent = archived ? "Reopen this thread to continue." : running ? (!steerable ? "Enter to queue after this turn · Shift + Enter for a new line" : "Enter to steer · Tab to queue after this turn · Shift + Enter for a new line") : "Enter to send · Shift + Enter for a new line · /cd · /model · /help";
   if (!archived && !running && activeClient === "codex") $("composer-hint").textContent += " · $ skills";
@@ -3754,7 +3762,7 @@ async function submitWorkspaceProjectMove() {
     $("workspace-project-error").hidden = false;
   }
 }
-$("assign-workspace-project").onclick = () => action(() => openWorkspaceProjectMove(state.detail?.work_thread));
+$("assign-workspace-project").onclick = () => action(onHeaderThread(openWorkspaceProjectMove));
 $("workspace-project-form").onsubmit = event => {event.preventDefault(); action(submitWorkspaceProjectMove, $("save-workspace-project"));};
 
 let movingThread = null;
@@ -3788,13 +3796,13 @@ async function submitThreadMove() {
   }
 }
 $("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd}));
-$("move-thread").onclick = () => action(() => openThreadMove(state.detail?.work_thread));
+$("move-thread").onclick = () => action(onHeaderThread(openThreadMove, {draft: true}));
 $("move-thread-form").onsubmit = event => {
   event.preventDefault();
   action(submitThreadMove, $("save-thread-move"));
 };
-$("organize-thread").onclick = () => action(() => organizeThread(state.detail?.work_thread), $("organize-thread"));
-$("quiet-thread").onclick = () => action(() => toggleThreadQuiet(state.detail.work_thread), $("quiet-thread"));
+$("organize-thread").onclick = () => action(onHeaderThread(organizeThread, {draft: true}), $("organize-thread"));
+$("quiet-thread").onclick = () => action(onHeaderThread(toggleThreadQuiet), $("quiet-thread"));
 // Roles: the user names positions and appoints the conversations that hold them.
 let roleThread = null;
 async function openRoleDialog(thread) {
@@ -3955,6 +3963,18 @@ $("organization-form").onsubmit = event => {
   }, $("save-organization"));
 };
 function isSessionDraft() { return state.selected === "new-session" && !!state.newSessionDraft; }
+// Header actions change the conversation the header shows. While another
+// conversation is opening, the detail still belongs to the previous one, and
+// a new-session draft is not yet a conversation the server can change. Only
+// group and working-directory choices apply to a draft.
+function headerThread({draft = false} = {}) {
+  const work = state.detail?.work_thread;
+  if (!work || work.thread_id !== state.selected) return null;
+  return draft || work.thread_id !== "new-session" ? work : null;
+}
+function onHeaderThread(fn, options) {
+  return () => { const thread = headerThread(options); return thread ? fn(thread) : undefined; };
+}
 function composerDraftId(id = state.selected) {
   return id === "new-session" ? state.newSessionDraft?.draftId || id : id;
 }
@@ -4124,6 +4144,8 @@ async function newSession() {
       } finally { state.choosingSessionFolder = false; }
     }
   }
+  // "Send quietly" chosen in a conversation does not carry into a draft.
+  if (state.selected !== "new-session") state.quietNext = false;
   goHome({restoreDispatcher: false});
   // A fresh draft re-reads configuration changed outside the app.
   if (!state.newSessionDraft) state.sessionDefaults?.clear();
@@ -5092,7 +5114,7 @@ async function threadClosedWhenDone(id) {
   renderList();
   refreshList().catch(showError);
 }
-$("close-when-done").onclick = () => action(toggleCloseWhenDone);
+$("close-when-done").onclick = () => action(onHeaderThread(() => toggleCloseWhenDone()));
 async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess = () => {}) {
   const id = thread?.thread_id || state.selected;
   if (!id || !thread || state.closing.has(id) || state.confirmingCloses?.has(id)) return;
@@ -5182,10 +5204,10 @@ async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess 
   // delay local feedback or keep the action busy after shutdown succeeds.
   refreshList().catch(showError);
 }
-$("close-thread").onclick = () => action(toggleThreadClosed, $("close-thread"));
-$("park").onclick = () => action(() => toggleThreadLater(state.detail.work_thread), $("park"));
-$("snooze-thread-button").onclick = () => openThreadSnooze(state.detail.work_thread);
-$("resume-snooze").onclick = () => action(() => resumeThreadSnooze(state.detail.work_thread), $("resume-snooze"));
+$("close-thread").onclick = () => action(onHeaderThread(thread => toggleThreadClosed(thread)), $("close-thread"));
+$("park").onclick = () => action(onHeaderThread(toggleThreadLater), $("park"));
+$("snooze-thread-button").onclick = () => onHeaderThread(openThreadSnooze)();
+$("resume-snooze").onclick = () => action(onHeaderThread(resumeThreadSnooze), $("resume-snooze"));
 $("snooze-duration").onchange = () => {
   const custom = $("snooze-duration").value === "custom";
   $("snooze-custom-label").hidden = !custom; $("snooze-custom").required = custom;
@@ -5214,7 +5236,7 @@ $("snooze-form").onsubmit = async event => {
   }
   finally { if (revision === state.snoozeDialogRevision) $("save-snooze").disabled = false; }
 };
-$("handle-response").onclick = () => action(() => markThreadHandled(state.detail.work_thread), $("handle-response"));
+$("handle-response").onclick = () => action(onHeaderThread(markThreadHandled), $("handle-response"));
 $("session-name").onclick = startTitleEdit;
 $("rename-name").oninput = () => {
   $("rename-name").setCustomValidity("");
@@ -5273,7 +5295,7 @@ $("link-form").onsubmit = event => { event.preventDefault(); action(async () => 
 $("resume-browser").onclick = () => action(async () => {
   await api(threadPath(state.selected) + "/resume", {}); await refreshDetail(); await refreshList();
 }, $("resume-browser"));
-$("fork-thread").onclick = () => action(forkThread);
+$("fork-thread").onclick = () => action(onHeaderThread(() => forkThread()));
 async function forkThread(onSuccess = () => {}, source = state.selected) {
   const selected = state.selected;
   if (state.forking) return;

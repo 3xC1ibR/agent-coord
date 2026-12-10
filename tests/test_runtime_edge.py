@@ -20,11 +20,15 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/agent-coord/scripts"))
 from agent_coord import desktop_runtime as runtime  # noqa: E402
 from agent_coord.local_http import LocalHTTPServer  # noqa: E402
+from agent_coord import runtime_edge  # noqa: E402
+from agent_coord.acp import ACPConnection  # noqa: E402
+from agent_coord.codex_app_server import CodexRPC  # noqa: E402
 from agent_coord.runtime_edge import EdgeProxy  # noqa: E402
 from test_desktop_runtime import write_fake_provider  # noqa: E402
 
@@ -34,6 +38,9 @@ class _UpstreamStub:
         self.csrf_token = csrf_token
         self.hang = False
         self.drop_posts = False
+        self.drop_reads = False
+        self.response_delay = 0.0
+        self.dropped: list[tuple[str, str]] = []
         self.return_handover_503 = False
         self.requests: list[tuple[str, str, dict[str, str], bytes]] = []
         stub = self
@@ -44,9 +51,14 @@ class _UpstreamStub:
                     time.sleep(0.8)
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length) if length > 0 else b""
-                if stub.drop_posts and self.command == "POST":
+                if (stub.drop_posts and self.command == "POST"
+                        or stub.drop_reads and self.command == "GET" and self.path != "/api/browser/config"):
+                    # The complete request arrived; the connection closes without an answer.
+                    stub.dropped.append((self.command, self.path))
                     self.connection.close()
                     return
+                if stub.response_delay and self.path != "/api/browser/config":
+                    time.sleep(stub.response_delay)
                 if stub.return_handover_503 and self.command in {"POST", "PATCH"}:
                     stub.return_handover_503 = False
                     raw = json.dumps({"error": "Runtime maintenance is pausing new work. Try again shortly."}).encode()
@@ -220,7 +232,41 @@ class EdgeProxyProtocolTests(unittest.TestCase):
                     self.assertEqual(parsed["receivedToken"], "v2-secret-csrf")
                     self.assertEqual(parsed["receivedOrigin"], f"http://localhost:{upstream_v2.port}")
 
-    def test_pre_admission_socket_close_and_handover_503_retry_transparently_onto_v2(self):
+    def _post(self, edge, path, body, method="POST", timeout=5):
+        with closing(http.client.HTTPConnection("127.0.0.1", edge.port, timeout=timeout)) as conn:
+            conn.request(method, path, body=body,
+                         headers={"Host": f"127.0.0.1:{edge.port}", "Content-Type": "application/json",
+                                  "Content-Length": str(len(body)), "X-Agent-Coord-Token": "edge-stable-csrf"})
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+
+    def test_refused_connection_and_handover_503_retry_transparently_onto_v2(self):
+        upstream_v2 = _UpstreamStub("v2-csrf")
+        self.addCleanup(upstream_v2.close)
+        edge = self._start_edge()
+        # The previous coordinator's listener is gone: nothing reached it, so a change may move on.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as vacated:
+            vacated.bind(("127.0.0.1", 0))
+            closed_port = vacated.getsockname()[1]
+        self._set_route("v1", closed_port, "v1-csrf")
+
+        def flip_to_v2():
+            time.sleep(0.03)
+            self._set_route("v2", upstream_v2.port, upstream_v2.csrf_token)
+
+        threading.Thread(target=flip_to_v2, daemon=True).start()
+        status, parsed = self._post(edge, "/api/browser/sessions/t1/messages", b'{"message":"hi"}')
+        self.assertEqual(status, 200)
+        self.assertEqual(parsed["receivedToken"], "v2-csrf")
+        self.assertEqual([entry[:2] for entry in upstream_v2.requests if entry[0] == "POST"],
+                         [("POST", "/api/browser/sessions/t1/messages")])
+
+        # An explicit maintenance refusal precedes any work, so it is retried.
+        upstream_v2.return_handover_503 = True
+        status, _ = self._post(edge, "/api/browser/integrations/stoic", b'{"enabled":false}', method="PATCH")
+        self.assertEqual(status, 200)
+
+    def test_change_received_by_a_closing_coordinator_is_never_repeated(self):
         upstream_v1 = _UpstreamStub("v1-csrf")
         upstream_v2 = _UpstreamStub("v2-csrf")
         self.addCleanup(upstream_v1.close)
@@ -228,30 +274,73 @@ class EdgeProxyProtocolTests(unittest.TestCase):
         edge = self._start_edge()
         upstream_v1.drop_posts = True
         self._set_route("v1", upstream_v1.port, upstream_v1.csrf_token)
+        # A replacement is serving within the cutover hold, yet the first coordinator may have applied the change.
+        threading.Thread(target=lambda: (time.sleep(0.03), self._set_route("v2", upstream_v2.port, upstream_v2.csrf_token)),
+                         daemon=True).start()
+        status, parsed = self._post(edge, "/api/browser/sessions", b'{"client":"codex"}')
+        self.assertEqual(status, 502)
+        self.assertEqual(parsed["error"], runtime_edge.RESPONSE_LOST_CHANGE)
+        self.assertEqual(upstream_v1.dropped, [("POST", "/api/browser/sessions")])
+        time.sleep(0.1)
+        self.assertEqual([entry for entry in upstream_v2.requests if entry[0] == "POST"], [])
 
-        def flip_to_v2():
-            time.sleep(0.03)
-            self._set_route("v2", upstream_v2.port, upstream_v2.csrf_token)
-
-        threading.Thread(target=flip_to_v2, daemon=True).start()
+    def test_read_is_repeated_after_the_coordinator_closes_without_answering(self):
+        upstream_v1 = _UpstreamStub("v1-csrf")
+        upstream_v2 = _UpstreamStub("v2-csrf")
+        self.addCleanup(upstream_v1.close)
+        self.addCleanup(upstream_v2.close)
+        edge = self._start_edge()
+        upstream_v1.drop_reads = True
+        self._set_route("v1", upstream_v1.port, upstream_v1.csrf_token)
+        threading.Thread(target=lambda: (time.sleep(0.03), self._set_route("v2", upstream_v2.port, upstream_v2.csrf_token)),
+                         daemon=True).start()
         with closing(http.client.HTTPConnection("127.0.0.1", edge.port, timeout=5)) as conn:
-            conn.request("POST", "/api/browser/sessions/t1/messages", body=b'{"message":"hi"}',
-                         headers={"Host": f"127.0.0.1:{edge.port}", "Content-Type": "application/json",
-                                  "Content-Length": "16", "X-Agent-Coord-Token": "edge-stable-csrf"})
+            conn.request("GET", "/api/browser/threads", headers={"Host": f"127.0.0.1:{edge.port}"})
             resp = conn.getresponse()
             parsed = json.loads(resp.read())
-            self.assertEqual(resp.status, 200)
-            self.assertEqual(parsed["receivedToken"], "v2-csrf")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(parsed["path"], "/api/browser/threads")
+        self.assertGreaterEqual(len(upstream_v1.dropped), 1)
 
-        # Also test transient handover 503 retry onto v1/v2 when not explicitly paused.
-        upstream_v2.return_handover_503 = True
-        with closing(http.client.HTTPConnection("127.0.0.1", edge.port, timeout=5)) as conn:
-            conn.request("PATCH", "/api/browser/integrations/stoic", body=b'{"enabled":false}',
-                         headers={"Host": f"127.0.0.1:{edge.port}", "Content-Type": "application/json",
-                                  "Content-Length": "17", "X-Agent-Coord-Token": "edge-stable-csrf"})
-            resp = conn.getresponse()
-            resp.read()
-            self.assertEqual(resp.status, 200)
+    def test_slow_answer_outlasts_the_transfer_timeout_and_a_missing_answer_returns_504_once(self):
+        upstream = _UpstreamStub("v1-csrf")
+        self.addCleanup(upstream.close)
+        edge = self._start_edge()
+        self._set_route("v1", upstream.port, upstream.csrf_token)
+        with mock.patch.object(runtime_edge, "UPSTREAM_TRANSFER_TIMEOUT_SECONDS", 0.2), \
+                mock.patch.object(runtime_edge, "UPSTREAM_RESPONSE_TIMEOUT_SECONDS", 1.0):
+            # A provider start slower than the transfer timeout still returns its result.
+            upstream.response_delay = 0.5
+            status, parsed = self._post(edge, "/api/browser/sessions", b'{"client":"codex"}')
+            self.assertEqual(status, 200)
+            self.assertEqual(parsed["path"], "/api/browser/sessions")
+            # No answer within the response timeout: one delivery, then a specific timeout.
+            upstream.requests.clear()
+            upstream.response_delay = 1.6
+            started = time.monotonic()
+            status, parsed = self._post(edge, "/api/browser/sessions", b'{"client":"codex"}')
+            self.assertEqual(status, 504)
+            self.assertEqual(parsed["error"], runtime_edge.RESPONSE_TIMEOUT_CHANGE)
+            self.assertLess(time.monotonic() - started, 1.5)
+            time.sleep(0.8)
+            self.assertEqual([entry[:2] for entry in upstream.requests if entry[0] == "POST"],
+                             [("POST", "/api/browser/sessions")])
+            upstream.response_delay = 1.6
+            with closing(http.client.HTTPConnection("127.0.0.1", edge.port, timeout=5)) as conn:
+                conn.request("GET", "/api/browser/threads", headers={"Host": f"127.0.0.1:{edge.port}"})
+                resp = conn.getresponse()
+                parsed = json.loads(resp.read())
+            self.assertEqual(resp.status, 504)
+            self.assertEqual(parsed["error"], runtime_edge.RESPONSE_TIMEOUT_READ)
+
+    def test_response_timeout_exceeds_every_bounded_provider_start(self):
+        import inspect
+        codex = inspect.signature(CodexRPC.request).parameters["timeout"].default
+        acp = inspect.signature(ACPConnection.request).parameters["timeout"].default
+        # Cold Codex: initialize and thread/start. Cold ACP: initialize, authenticate and session/new.
+        self.assertGreater(runtime_edge.UPSTREAM_RESPONSE_TIMEOUT_SECONDS, 2 * codex)
+        self.assertGreater(runtime_edge.UPSTREAM_RESPONSE_TIMEOUT_SECONDS, 3 * acp)
+        self.assertGreaterEqual(runtime_edge.UPSTREAM_RESPONSE_TIMEOUT_SECONDS, 120)
 
     def test_health_endpoint_sub_millisecond_and_deadlock_detection(self):
         upstream = _UpstreamStub("v1-csrf")

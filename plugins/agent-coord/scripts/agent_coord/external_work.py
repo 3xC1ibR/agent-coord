@@ -574,7 +574,8 @@ class ExternalWorkRuntime:
                     self.store.threads.capture_request(thread_id, request_text)
                 if quiet:
                     # Before the turn starts, so its completion is already quiet.
-                    self.store.threads.update(thread_id, quiet=True, return_thread=False)
+                    self.store.threads.update(thread_id, quiet=True, return_thread=False,
+                                              origin=("agent", "external_work", None), reason="external_work_quiet")
                 with self.lock:
                     self.observers[thread_id] = {"turn": None, "final": None, "early": {}}
                 body = {"message": prompt, "requestId": key[1]}

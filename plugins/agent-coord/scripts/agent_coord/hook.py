@@ -346,7 +346,7 @@ def handle(
             # a user returning to a terminal conversation.
             prompt = payload.get("prompt")
             if not isinstance(prompt, str) or prompt.strip() != WAKE_PROMPT:
-                coordination.threads.user_message(session_id)
+                coordination.threads.user_message(session_id, source="terminal")
         if session["bead_id"] is None and session["activity"] == "idle":
             coordination.touch(session_id, "discussing", turn_active=None if browser else True)
         else:

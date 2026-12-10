@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -16,6 +17,11 @@ from .store import CoordinationError
 from .views import ViewStore
 
 APP_ID = "com.agentcoord.desktop"
+CANONICAL_THREAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+ABBREVIATED_THREAD_ID = re.compile(r"[0-9a-fA-F-]{8,35}")
+# A damaged final group is set aside only when at least 19 characters remain:
+# four intact UUID groups, 80 bits of the identifier.
+MINIMUM_INTACT_GROUPS_LENGTH = 19
 
 
 def window_id(value):
@@ -86,6 +92,31 @@ class NavigationStore:
             raise CoordinationError(f"Ambiguous {kind} {value!r}. Use an ID: {choices}")
         raise CoordinationError(f"Unknown {kind} {value!r}. List available {kind}s first.")
 
+    def _thread(self, thread):
+        """Resolve a linked thread, including an abbreviated or damaged identifier.
+
+        Agents sometimes write a thread link with only the leading part of its
+        identifier, or with a damaged final group. An exact identifier always
+        wins, and a complete identifier that no longer exists is never
+        reinterpreted. Otherwise a prefix must name exactly one thread.
+        """
+        try:
+            return thread, self.store.threads.get(thread)
+        except CoordinationError:
+            if CANONICAL_THREAD_ID.fullmatch(thread) or not ABBREVIATED_THREAD_ID.fullmatch(thread):
+                raise
+        prefixes = [thread.lower()]
+        intact = thread.rsplit("-", 1)[0]
+        if thread.count("-") >= 3 and len(intact) >= MINIMUM_INTACT_GROUPS_LENGTH:
+            prefixes.append(intact.lower() + "-")
+        for prefix in prefixes:
+            with self.store.reading(), self.store._connection() as db:
+                matches = db.execute("""SELECT t.thread_id FROM work_threads t JOIN sessions s ON s.session_id = t.thread_id
+                                        WHERE LOWER(t.thread_id) LIKE ? LIMIT 2""", (prefix + "%",)).fetchall()
+            if len(matches) == 1:
+                return matches[0][0], self.store.threads.get(matches[0][0])
+        raise CoordinationError("Work thread not found.")
+
     def link(self, *, project=None, repository=None, view=None, thread=None, turn=None, item=None):
         if (view is not None or thread is not None) and sum(x is not None for x in (project, repository, view, thread)) != 1:
             raise CoordinationError("Choose a saved view, a thread, or overview filters.")
@@ -100,7 +131,7 @@ class NavigationStore:
             route = {"kind": "view", "id": selected["id"]}
             label = selected["name"]
         elif thread is not None:
-            selected = self.store.threads.get(thread)
+            thread, selected = self._thread(thread)
             route = {"kind": "thread", "id": thread}
             if turn is not None:
                 route.update(turn=turn, item=item)

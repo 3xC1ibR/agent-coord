@@ -58,6 +58,14 @@ a dispatcher, an audit, or a different assignment boundary.
   and app links still arrive as programmatic selections without a surface.
 - `decision_submitted` records explicit app decisions such as an approval, stop,
   or command. `organization_changed` retains organization edits.
+- `thread_state_changed` records each change to a thread's `attention`, `pinned`
+  or `quiet` state, with `details.changes` holding the before and after values.
+  The actor is `human` for app, paired-device, terminal and person-run CLI
+  changes, `agent` for an agent session's CLI command, app-agent request or
+  external work (`details.requester_session_id` names the session when known),
+  and `system` for automatic transitions. `details.reason` explains automatic and
+  side-effect changes: `snooze_due`, `message_accepted`, `quiet_message`,
+  `created_quiet` or `external_work_quiet`.
 - Counts use human-origin observations. Missing visit ends remain incomplete;
   they are not silently converted into attention duration.
 - Coverage includes recording start, pauses, and clearing. Existing work threads

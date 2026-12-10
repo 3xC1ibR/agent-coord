@@ -1,11 +1,14 @@
 """Durable personal work threads. No issue tracker or running client is required."""
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import math
+import sqlite3
 import uuid
-from contextlib import nullcontext
+import warnings
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -19,6 +22,22 @@ PHASES = {"discussion", "investigation", "planning", "orchestrating", "implement
 ATTENTION_STATES = {"now", "later", "archived"}
 NEXT_ACTORS = {"user", "agent", "external", "nobody"}
 LINK_KINDS = {"pull_request", "document", "issue", "bead", "branch", "other"}
+# Changes to these fields are recorded as thread_state_changed activity.
+AUDITED_STATE_FIELDS = ("attention", "pinned", "quiet")
+STATE_CHANGE_KIND = "thread_state_changed"
+# Who changes thread state in the current execution context: (actor, source,
+# requester session). Request handlers bind it; background work is the system.
+CHANGE_ORIGIN = contextvars.ContextVar("agent_coord_change_origin", default=("system", "runtime", None))
+
+
+@contextmanager
+def change_origin(actor: str, source: str, requester: str | None = None):
+    """Attribute thread state changes made within this context."""
+    token = CHANGE_ORIGIN.set((actor, source, requester))
+    try:
+        yield
+    finally:
+        CHANGE_ORIGIN.reset(token)
 
 
 def _text(value, label, limit, *, empty=False):
@@ -479,8 +498,12 @@ class ThreadStore:
                             AND NOT EXISTS (SELECT 1 FROM snooze_notifications n
                                             WHERE n.thread_id = work_threads.thread_id
                                               AND n.snoozed_until = work_threads.snoozed_until)""", (now,))
+            returning = [(row["thread_id"], self.audited_state(db, row["thread_id"])) for row in db.execute(
+                "SELECT thread_id FROM work_threads WHERE attention = 'later' AND snoozed_until <= ?", (now,)).fetchall()]
             db.execute("""UPDATE work_threads SET attention = 'now'
                           WHERE attention = 'later' AND snoozed_until <= ?""", (now,))
+            for thread_id, before in returning:
+                self.record_state_change(db, thread_id, before, origin=("system", "runtime", None), reason="snooze_due")
 
     def snooze_notifications(self, *, include_claimed=False) -> list[dict]:
         self.wake_snoozes()
@@ -514,7 +537,7 @@ class ThreadStore:
                handled_checkpoint_id=None, handled_completion_id=None, handled_attention_key=None,
                repository_id=UNSET, project_id=UNSET, workspace_project_id=UNSET,
                snoozed_until=UNSET, resume_snooze=UNSET, return_thread=True,
-               _live_blocked=False, out_receipt: dict | None = None) -> dict | None:
+               _live_blocked=False, out_receipt: dict | None = None, origin=None, reason=None) -> dict | None:
         self.get(thread_id)
         if title is not None:
             title = _text(title, "Thread title", 160)
@@ -551,8 +574,11 @@ class ThreadStore:
             if snoozed_until is not UNSET and snoozed_until <= self.store.clock():
                 raise CoordinationError("Choose a snooze time in the future.")
         auto_handled = False
+        audited = (attention is not None or pinned is not UNSET or quiet is not UNSET
+                   or snoozed_until is not UNSET or resume_snooze is not UNSET)
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            before = self.audited_state(db, thread_id) if audited else None
             if snoozed_until is not UNSET or resume_snooze is not UNSET:
                 current = db.execute("SELECT attention, snoozed_until FROM work_threads WHERE thread_id = ?", (thread_id,)).fetchone()
                 if current["attention"] == "archived":
@@ -596,9 +622,39 @@ class ThreadStore:
                 db.execute("UPDATE work_threads SET pinned = ? WHERE thread_id = ?", (int(pinned), thread_id))
             if quiet is not UNSET:
                 db.execute("UPDATE work_threads SET quiet = ? WHERE thread_id = ?", (int(quiet), thread_id))
+            if audited:
+                self.record_state_change(db, thread_id, before, origin=origin, reason=reason)
         if out_receipt is not None:
             out_receipt["auto_handled"] = auto_handled
         return self.get(thread_id, history=True) if return_thread else None
+
+    @staticmethod
+    def audited_state(db, thread_id: str) -> dict | None:
+        """The placement and notification fields whose changes are recorded."""
+        row = db.execute("SELECT attention, pinned, quiet FROM work_threads WHERE thread_id = ?", (thread_id,)).fetchone()
+        return None if row is None else {"attention": row["attention"], "pinned": bool(row["pinned"]), "quiet": bool(row["quiet"])}
+
+    def record_state_change(self, db, thread_id: str, before: dict | None, *, origin=None, reason: str | None = None) -> None:
+        """Record changed attention, pinned and quiet fields in the caller's transaction.
+
+        ``origin`` is (actor, source, requester session); it defaults to the
+        current change origin. A recording failure never undoes the change.
+        """
+        after = self.audited_state(db, thread_id) if before is not None else None
+        changes = {field: {"before": before[field], "after": after[field]}
+                   for field in AUDITED_STATE_FIELDS if after is not None and before[field] != after[field]}
+        if not changes:
+            return
+        actor, source, requester = origin or CHANGE_ORIGIN.get()
+        details = {"changes": changes}
+        if reason is not None:
+            details["reason"] = reason
+        if requester is not None:
+            details["requester_session_id"] = requester
+        try:
+            self.activity.record(STATE_CHANGE_KIND, thread_id, actor=actor, source=source, details=details, connection=db)
+        except (CoordinationError, sqlite3.Error):
+            warnings.warn("Thread state activity was not recorded; the change was saved.", RuntimeWarning, stacklevel=2)
 
     def _can_auto_handle(self, db, thread_id: str) -> bool:
         """True only when no sticky blocker (ask, failure, stall, user action, or review/blocked classification) holds."""
@@ -711,16 +767,18 @@ class ThreadStore:
                 (SELECT MAX(id) FROM {table} WHERE thread_id = ? AND (? IS NULL OR id <= ?)), 0))
                 WHERE thread_id = ?""", (thread_id, cursor, cursor, thread_id))
 
-    def user_message(self, session_id: str, *, connection=None) -> None:
+    def user_message(self, session_id: str, *, connection=None, source: str = "app") -> None:
         """Resume a parked thread when a user message is accepted."""
         from .thread_control import cancel_pending
         with (nullcontext(connection) if connection is not None else self.store._connection()) as db:
             if connection is None:
                 db.execute("BEGIN IMMEDIATE")
             cancel_pending(db, session_id, self.store.clock())
+            before = self.audited_state(db, session_id)
             db.execute("""UPDATE work_threads SET attention = 'now', snoozed_until = NULL, updated_at = ?
                           WHERE thread_id = ? AND (attention = 'later' OR (attention = 'now' AND snoozed_until IS NOT NULL))""",
                        (self.store.clock(), session_id))
+            self.record_state_change(db, session_id, before, origin=("human", source, None), reason="message_accepted")
 
     def user_turn_context(self, session_id: str, turn_id: str) -> None:
         """An accepted direct follow-up takes precedence over automatic origin."""

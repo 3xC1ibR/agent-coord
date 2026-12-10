@@ -1,6 +1,6 @@
 """Permanent loopback HTTP and Server-Sent Events edge proxy for desktop sessions."""
 from __future__ import annotations
-import argparse, fcntl, http.client, json, os, secrets, signal, threading, time
+import argparse, fcntl, http.client, json, os, secrets, signal, socket, threading, time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -11,6 +11,19 @@ MAX_PROXY_BODY_BYTES, CUTOVER_HOLD_SECONDS = 32 * 1024 * 1024, 2.0
 HEALTH_PROBE_INTERVAL_SECONDS, HEALTH_PROBE_TIMEOUT_SECONDS = 0.5, 0.35
 SKIP_HEADERS = frozenset({"server", "date", "content-length", "transfer-encoding", "connection"})
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# Connecting, sending a request and reading each part of a response body.
+UPSTREAM_TRANSFER_TIMEOUT_SECONDS = 30.0
+# Waiting for the coordinator to begin its response. The coordinator bounds its
+# own provider work and then answers with a specific error, so the edge must not
+# end a request first. A cold Codex session start waits up to 30 seconds each for
+# initialize and thread/start; a cold Agent Client Protocol start waits up to 60
+# seconds each for initialize, authenticate and session/new (180 seconds).
+UPSTREAM_RESPONSE_TIMEOUT_SECONDS = 300.0
+RESPONSE_TIMEOUT_CHANGE = ("Ribbon Field did not get an answer within 5 minutes. "
+                           "Your change may still finish, so check before trying again.")
+RESPONSE_TIMEOUT_READ = "Ribbon Field did not get an answer within 5 minutes. Try again shortly."
+RESPONSE_LOST_CHANGE = ("Ribbon Field lost the connection before confirming your change. "
+                        "It may have gone through, so check before trying again.")
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -151,11 +164,29 @@ class EdgeProxy:
             headers["Host"], headers["Connection"] = f"{client_host}:{upstream_port}", "close"
             if headers.get("Origin") == f"http://{client_host}:{self.port}": headers["Origin"] = f"http://{client_host}:{upstream_port}"
             if token and secrets.compare_digest(token, self.csrf_token) and upstream_csrf: headers["X-Agent-Coord-Token"] = upstream_csrf
-            with closing(http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=30)) as connection:
+            with closing(http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=UPSTREAM_TRANSFER_TIMEOUT_SECONDS)) as connection:
                 try:
                     connection.request(handler.command, handler.path, body=body, headers=headers)
-                    response = connection.getresponse()
                 except (OSError, http.client.HTTPException):
+                    # The coordinator has not received a complete request, so it
+                    # cannot have acted on it; a cutover may still be in progress.
+                    if time.monotonic() < deadline: time.sleep(min(0.005, 0.001 + attempt * 0.0005)); attempt += 1; continue
+                    return self._reply_json(handler, 503, {"error": "Coordinator unavailable."})
+                # getresponse() detaches the socket from a closing connection;
+                # the response keeps reading its body through the same socket.
+                change, upstream = handler.command in MUTATING_METHODS, connection.sock
+                try:
+                    upstream.settimeout(UPSTREAM_RESPONSE_TIMEOUT_SECONDS)
+                    response = connection.getresponse()
+                    upstream.settimeout(UPSTREAM_TRANSFER_TIMEOUT_SECONDS)
+                except socket.timeout:
+                    # The coordinator holds a complete request. Repeating a change
+                    # could apply it twice, and a repeated read would wait as long again.
+                    return self._reply_json(handler, 504, {"error": RESPONSE_TIMEOUT_CHANGE if change else RESPONSE_TIMEOUT_READ})
+                except (OSError, http.client.HTTPException):
+                    if change:
+                        # The coordinator may have applied the change before closing.
+                        return self._reply_json(handler, 502, {"error": RESPONSE_LOST_CHANGE})
                     if time.monotonic() < deadline: time.sleep(min(0.005, 0.001 + attempt * 0.0005)); attempt += 1; continue
                     return self._reply_json(handler, 503, {"error": "Coordinator unavailable."})
                 if response.status in {400, 409, 503} and not route.get("paused"):

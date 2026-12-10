@@ -1006,9 +1006,11 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             if arguments.thread_command == "cancel-close":
                 return control.cancel(arguments.session_id)
             return control.status(arguments.session_id)
+        # An agent session's command is the agent's change; otherwise a person ran it.
+        requester = caller_session()
         return store.threads.update(arguments.session_id, title=arguments.title, attention=arguments.attention,
                                     **{key: getattr(arguments, key) for key in ("domain", "quiet", "workspace_project_id") if hasattr(arguments, key)},
-                                    **associations)
+                                    **associations, origin=("agent" if requester else "human", "cli", requester))
     if command == "session-control":
         from .session_control import SessionControl
         control = AppControl(store)

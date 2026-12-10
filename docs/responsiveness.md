@@ -308,6 +308,19 @@ This provides duplicate detection, not an exactly-once guarantee from an externa
 provider. Unconfirmed outcomes require inspecting the conversation; the runtime
 does not guess that a timeout means the message was not received.
 
+The loopback edge (`runtime_edge.py`) forwards a request without imposing its own
+latency budget. It waits up to 300 seconds for the coordinator to begin a
+response, longer than any bounded provider wait a request can incur, such as a
+cold Agent Client Protocol start (three 60-second requests) or a cold Codex start
+(two 30-second requests). The coordinator therefore reports a slow provider with
+its own specific error. During a cutover the edge repeats a request whose
+connection was refused or whose transmission failed, and a change the coordinator
+refused for maintenance. It never repeats a change the coordinator received: a
+closed connection after delivery returns 502 and a missing answer returns 504,
+both stating that the change may have been applied. A read that lost its
+connection is repeated within the cutover hold. `503 Coordinator unavailable.`
+means the request did not reach a coordinator.
+
 ### Observer contract and validation
 
 `agent-coord thread metadata --thread-id ID` accepts repeated IDs, with at most

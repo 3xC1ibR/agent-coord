@@ -1069,6 +1069,20 @@ class BrowserHTTPTests(unittest.TestCase):
                 self.assertEqual(raw_get("/dist/app.js")[0], 404)
                 self.assertEqual(raw_get("/dist/../index.html")[0], 404)
 
+    def test_thread_state_changes_over_http_are_recorded_as_the_users(self):
+        status, created = self.request("/api/browser/sessions", {"name": "Audited"})
+        self.assertEqual(status, 201)
+        thread = created["session"]["thread_id"]
+        for body in ({"quiet": True}, {"pinned": True}, {"attention": "later"}, {"quiet": True}):
+            self.assertEqual(self.request(f"/api/browser/threads/{thread}", body)[0], 200, body)
+        with self.store.reading(), self.store._connection() as db:
+            rows = [dict(row) for row in db.execute(
+                "SELECT actor, source, details_json FROM activity_events WHERE kind='thread_state_changed' AND thread_id=?"
+                " ORDER BY sequence", (thread,))]
+        self.assertEqual([(row["actor"], row["source"]) for row in rows], [("human", "app")] * 3)
+        self.assertEqual([sorted(json.loads(row["details_json"])["changes"]) for row in rows],
+                         [["quiet"], ["pinned"], ["attention"]])
+
     def test_quiet_submission_on_create_messages_and_queue_over_http(self):
         # 1. Create with quiet: True
         status, created = self.request("/api/browser/sessions", {"name": "Quiet create", "quiet": True})

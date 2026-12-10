@@ -37,6 +37,7 @@ from .thread_control import ThreadControlWorker
 from .app_control import AppControlWorker
 from .message_timeline import message_timeline, message_cursor, message_changes, message_sends
 from .thread_preview import thread_preview
+from .threads import change_origin
 from .views import ViewStore
 from .web_push import WebPush
 from .native_push import NativePush
@@ -1401,7 +1402,11 @@ def _handler(
                         "Runtime maintenance is pausing new work. Try again shortly.")})
                     return
                 try:
-                    self._admitted_POST()
+                    # Browser and paired-device changes act for the user; external
+                    # work requests come from other agents.
+                    path = urlparse(self.path).path
+                    with change_origin(*(("agent", "external_work") if self._external_work_path(path) else ("human", "app"))):
+                        self._admitted_POST()
                 finally:
                     # Recording a visit or refreshing metrics leaves every thread card intact.
                     if urlparse(self.path).path not in {"/api/browser/activity/events",

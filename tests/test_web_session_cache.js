@@ -1064,3 +1064,23 @@ test("unscoped legacy windows retain all conversation tabs when another window r
   assert.deepEqual(c.state.threadTabs.items.map(item => item.thread_id), ["one", "two"]);
   assert.equal(c.state.selected, "two");
 });
+
+test("Send quietly chosen in one conversation is cleared on opening another or a new draft", async () => {
+  const c = setup();
+  c.state.config = {};
+  c.sessionContext = () => ({cwd: "/project"});
+  vm.runInContext(source.slice(source.indexOf("async function newSession("), source.indexOf("async function sendSessionDraft(")), c);
+  await c.select("one");
+  c.state.quietNext = true;
+  await c.select("one");
+  assert.equal(c.state.quietNext, true, "Reopening the same conversation keeps the choice");
+  await c.select("two");
+  assert.equal(c.state.quietNext, false);
+  c.state.quietNext = true;
+  await c.select("new-session");
+  assert.equal(c.state.selected, "new-session");
+  assert.equal(c.state.quietNext, false);
+  c.state.quietNext = true;
+  await c.select("new-session");
+  assert.equal(c.state.quietNext, true, "Returning to the open draft keeps the draft's choice");
+});

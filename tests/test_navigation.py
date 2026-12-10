@@ -40,6 +40,27 @@ class NavigationTests(unittest.TestCase):
             with self.assertRaises(CoordinationError):
                 self.nav.resolve("agentcoord://" + suffix)
 
+    def test_abbreviated_and_damaged_thread_links_resolve_only_to_one_existing_thread(self):
+        actual, sibling, other = ("01a260c2-2fd0-7169-8a65-38a2a7bdb986", "01a260c2-2fd0-7169-8a66-000000000001",
+                                  "02b37ff0-1111-7222-8333-444455556666")
+        for session_id in (actual, sibling, other):
+            self.store.register(session_id=session_id, client="codex", cwd=str(self.root))
+        self.assertEqual(self.nav.link(thread=actual)["route"]["id"], actual)
+        # An unambiguous eight-character prefix, in either case, names the complete thread.
+        for prefix in ("02b37ff0", "02B37FF0-1111"):
+            target = self.nav.link(thread=prefix)
+            self.assertEqual(target["route"]["id"], other)
+            self.assertTrue(target["url"].startswith(f"agentcoord://thread/{other}?"))
+        # Four intact groups with a damaged final group, as an agent once wrote it.
+        resolved = self.nav.resolve("agentcoord://thread/01a260c2-2fd0-7169-8a65-38a260c2")
+        self.assertEqual(resolved["route"], {"kind": "thread", "id": actual})
+        for unresolved in ("01a260c2",  # ambiguous between two threads
+                           "02b37ff0-1111-7222-9",  # only three groups remain intact
+                           "01a260c2-2fd0-7169-8a65-38a2a7bdb987",  # a complete identifier is never reinterpreted
+                           "01a260c", "02b37ff0%", "manager-1"):
+            with self.subTest(unresolved=unresolved), self.assertRaisesRegex(CoordinationError, "Work thread not found"):
+                self.nav.link(thread=unresolved)
+
     def test_cli_resolves_case_insensitive_names_and_preserves_server_command(self):
         target = run(_parser().parse_args(["--db", str(self.store.database_path), "ui", "link", "--project", "billing & renewals"]))
         self.assertEqual(target["route"]["filters"], {"project": self.billing["id"]})

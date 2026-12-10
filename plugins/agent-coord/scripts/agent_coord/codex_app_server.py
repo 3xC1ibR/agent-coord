@@ -64,6 +64,7 @@ from .workspaces import (
     workspace_choices,
 )
 from .activity_api import activity_context, record_accepted
+from .threads import CHANGE_ORIGIN
 from .provider_transport import ProviderCommandRejected
 
 
@@ -3744,7 +3745,7 @@ class BrowserSessions:
         self.store.threads.update(
             thread_id,
             **associations,
-            **({"quiet": True} if body.get("quiet") is True else {}),
+            **({"quiet": True, "reason": "created_quiet"} if body.get("quiet") is True else {}),
         )
         self._remember_thread(result["thread"])
         with self.lock:
@@ -4437,6 +4438,8 @@ class BrowserSessions:
         if "quiet" in body and not isinstance(body["quiet"], bool):
             raise CoordinationError("Quiet must be true or false.")
         mark_quiet = body.get("quiet") is True
+        # The acknowledgement may commit on a provider thread; keep the requester.
+        origin = CHANGE_ORIGIN.get()
         context = activity_context(body)
         request_id = body.get("requestId")
         event_id = ("request:" + str(uuid.uuid5(uuid.NAMESPACE_URL, thread_id + ":" + request_id))
@@ -4448,7 +4451,9 @@ class BrowserSessions:
             nonlocal activity_recorded, quiet_recorded
             cmd = res.get("command")
             if mark_quiet and not cmd:
+                before = self.store.threads.audited_state(db, thread_id)
                 db.execute("UPDATE work_threads SET quiet = 1 WHERE thread_id = ? AND quiet = 0", (thread_id,))
+                self.store.threads.record_state_change(db, thread_id, before, origin=origin, reason="quiet_message")
                 quiet_recorded = True
             t_id = res.get("turnId") or (res.get("turn") or {}).get("id")
             record_accepted(
@@ -4481,7 +4486,7 @@ class BrowserSessions:
             else:
                 result = self._submit(thread_id, body, queued=queued, on_complete_db=record_inline_activity)
         if mark_quiet and not quiet_recorded and not result.get("command"):
-            self.store.threads.update(thread_id, quiet=True, return_thread=False)
+            self.store.threads.update(thread_id, quiet=True, return_thread=False, origin=origin)
             self._publish("browser/changed", {"threadId": thread_id})
         if result.get("acceptedMessage"):
             # Only a committed completed receipt proves provider acceptance.
@@ -4979,8 +4984,13 @@ class BrowserSessions:
         original_request=None,
         active_steer_clean=False,
         quiet=False,
+        origin=None,
     ):
         from .desktop_runtime import _OWNED_DATABASES
+        # Composer input and a quiet send come from the user, also when the
+        # acknowledgement commits on a worker thread without a bound origin.
+        origin = origin if origin and origin[0] != "system" else ("human", "app", None)
+        audited = self.store.threads.audited_state(db, thread_id) if quiet or user_input else None
         if quiet:
             db.execute("UPDATE work_threads SET quiet = 1 WHERE thread_id = ? AND quiet = 0", (thread_id,))
         owned = self.store._database_identity in _OWNED_DATABASES
@@ -5033,6 +5043,9 @@ class BrowserSessions:
                 self.inbox_wake.checked_pauses.pop(thread_id, None)
             else:
                 self.inbox_wake.resume(thread_id, connection=db)
+        if audited is not None:
+            self.store.threads.record_state_change(db, thread_id, audited, origin=origin,
+                                                   reason="quiet_message" if quiet else "message_accepted")
         db.execute("UPDATE browser_sessions SET updated_at=? WHERE thread_id=?", (time.time(), thread_id))
 
     def _record_accepted_input(
@@ -5050,6 +5063,7 @@ class BrowserSessions:
         # These state changes all describe the same provider acknowledgement.
         # Commit them together before publishing browser/changed.
         after = (lambda: self._publish("browser/changed", {"threadId": thread_id})) if publish_changed else None
+        origin = CHANGE_ORIGIN.get()
         if self.submissions.defer_db_effect(
             lambda db: self._apply_accepted_input_db(
                 db,
@@ -5060,6 +5074,7 @@ class BrowserSessions:
                 original_request=original_request,
                 active_steer_clean=active_steer_clean,
                 quiet=quiet,
+                origin=origin,
             ),
             after_commit=after,
         ):
@@ -5076,6 +5091,7 @@ class BrowserSessions:
                 original_request=original_request,
                 active_steer_clean=active_steer_clean,
                 quiet=quiet,
+                origin=origin,
             )
         if after is not None:
             after()
