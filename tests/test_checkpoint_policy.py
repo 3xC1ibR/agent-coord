@@ -41,7 +41,9 @@ class CheckpointPolicyTests(unittest.TestCase):
 
     def test_lifecycle_guidance_does_not_require_reports_for_every_checkpoint(self):
         guide = Path(__file__).resolve().parents[1] / "plugins/agent-coord/skills/agent-coordination/references/checkpoints.md"
-        self.assertIn("When a milestone or handoff warrants recovery information", guide.read_text())
+        text = guide.read_text()
+        self.assertIn("When a milestone or handoff warrants context advice", text)
+        self.assertNotIn("\"handover\": {", text)
         self.assertNotIn("assignment_message_id", self.store.threads.instructions())
 
     def test_discussion_turns_record_completion_and_activity_without_checkpoints(self):
