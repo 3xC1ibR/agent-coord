@@ -112,7 +112,9 @@ custom-answer field. The meta line reads Blocking · kind · about N min · aske
 N ago, with Blocking first. Unblocks and the rationale stay in view; the rationale
 is clamped to two lines and a quiet More opens the rest in place, shown only when
 it overflows. Answer is quiet until the field has text, then primary; a review's
-Accept is primary and its other outcomes quiet. On phones structured fields stack
+Accept is primary and its other outcomes quiet. A structured decision without preset
+options is resolved only by Answer, so its Answer is primary from the start and sits
+beside More. On phones structured fields stack
 in one column. The open ask's custom-answer row stays pinned at the bottom of the
 strip while its question and choices scroll above it. The composer's send is quiet
 until there is a draft. While the empty overview shows New session, the header's
@@ -214,6 +216,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-09 | A structured decision without options keeps a primary Answer beside More in the conversation strip; the pinned resolution row carries the row's bottom spacing | A 17-field `--fields-json` ask showed no Submit: the strip hid the reply row that held the only Answer. With the rationale open, content also showed beneath the pinned row, and on a phone a press after typing shrank the strip under the pointer. |
 | 2026-12-09 | An empty overview states what is empty and offers New session, Send work and closed history; a running turn shows one Working indicator | An empty Project showed a blank canvas, and the transcript, timer and phone status repeated "Working" up to three times. |
 | 2026-12-09 | Conversation chrome reduced to Context and Thread actions, composer secondary tools under More, asks on the reading measure with one primary action per state | A blind design-hill-climb (Round 0 Overall 5.70) found a crowded icon header, a composer with dead "Not configurable" text and an ask strip on three near-miss edges with a competing white Answer. |
 | 2026-12-08 | Top-level Project membership is independent of execution folders; reuse the thread menu and labelled native select | Keep each thread in one Project while agents work across folders and repositories. |
@@ -261,4 +264,7 @@ Fields are attributes of an ask in the existing Queue and conversation strip.
 Use labelled native inputs, 44 px segmented buttons for compact integer ratings,
 and a range with a numeric input for wide ratings. Optional values stay unset
 until chosen, and optional ratings can be cleared. Resolved values are plain
-definition rows; the existing Answer action commits the form.
+definition rows; the existing Answer action commits the form. In a conversation the
+structured ask's resolution row stays at the bottom of the strip while its fields
+scroll, and stays pinned there when More opens the whole rationale. On a phone, a
+press that ends typing keeps the strip's editing height until it is released.

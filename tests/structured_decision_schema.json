@@ -1,0 +1,129 @@
+{
+  "question": "Complete the weekly review for this reporting period",
+  "context": "The weekly review closes the reporting period. Each answer below becomes part of the period record that the planning agent reads before it proposes the next set of priorities, so a short answer is better than an empty one. Answers are kept verbatim; the planning agent quotes them back when it explains a proposal, so write them for a reader who was not present during the period.\nRatings use the same scale as earlier periods so the trend stays comparable. Leave a rating unset rather than guessing; an unset value is recorded as missing and is excluded from the averages.\nThe completion estimate is the share of the planned work that reached a verifiable result. Partial work counts only when its result can be inspected by someone other than its author. Record the estimate as a whole percentage; the record keeps the value exactly as entered and does not round it.\nCategory selects the reporting stream that receives this record. Choose the stream that received most of the effort; mixed periods are recorded under their largest stream.\nObstacles and risks are read by the planning agent as constraints. Describe what blocked progress, what would remove the block, and who can remove it. An obstacle that has already been removed belongs in Lessons rather than in Risks.\nThe next step should be one concrete action that can be started without further discussion.\nRemarks are free text and are kept with the record without further processing.\nSubmitting resolves this ask and returns every value to the asking conversation.\nDismissing closes the ask without recording any values.",
+  "fields": [
+    {
+      "id": "summary",
+      "label": "Period summary",
+      "type": "textarea",
+      "required": true
+    },
+    {
+      "id": "obstacles",
+      "label": "Obstacles",
+      "type": "textarea"
+    },
+    {
+      "id": "energy",
+      "label": "Energy",
+      "type": "rating",
+      "min": 1,
+      "max": 10,
+      "required": true
+    },
+    {
+      "id": "focus",
+      "label": "Focus",
+      "type": "rating",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "id": "outlook",
+      "label": "Outlook",
+      "type": "rating",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "id": "hours",
+      "label": "Hours recorded",
+      "type": "number",
+      "min": 0,
+      "unit": "h"
+    },
+    {
+      "id": "completion",
+      "label": "Completion",
+      "type": "rating",
+      "min": 0,
+      "max": 100,
+      "unit": "%"
+    },
+    {
+      "id": "primary_output",
+      "label": "Primary output",
+      "type": "text"
+    },
+    {
+      "id": "followed_plan",
+      "label": "Followed the plan",
+      "type": "boolean",
+      "required": true
+    },
+    {
+      "id": "lessons",
+      "label": "Lessons",
+      "type": "textarea"
+    },
+    {
+      "id": "category",
+      "label": "Category",
+      "type": "select",
+      "options": [
+        "Engineering",
+        "Research",
+        "Operations"
+      ]
+    },
+    {
+      "id": "next_step",
+      "label": "Next step",
+      "type": "text"
+    },
+    {
+      "id": "risks",
+      "label": "Risks",
+      "type": "textarea"
+    },
+    {
+      "id": "owner",
+      "label": "Owner",
+      "type": "text"
+    },
+    {
+      "id": "remarks",
+      "label": "Remarks",
+      "type": "textarea"
+    },
+    {
+      "id": "reference",
+      "label": "Reference",
+      "type": "text"
+    },
+    {
+      "id": "label",
+      "label": "Label",
+      "type": "text"
+    }
+  ],
+  "values": {
+    "summary": "Completed the storage migration and its verification.",
+    "obstacles": "Two review cycles waited on a shared build host.",
+    "energy": 7,
+    "focus": 8,
+    "outlook": 6,
+    "hours": 31.5,
+    "completion": 85,
+    "primary_output": "Migration report",
+    "followed_plan": true,
+    "lessons": "Measure the slow path before changing it.",
+    "category": "Engineering",
+    "next_step": "Schedule the rollback rehearsal.",
+    "risks": "The rehearsal host has less memory than production.",
+    "owner": "Platform group",
+    "remarks": "No further remarks.",
+    "reference": "Record 2026-49",
+    "label": "weekly"
+  }
+}

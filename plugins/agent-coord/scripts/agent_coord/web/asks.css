@@ -94,8 +94,10 @@
   .asks-view .thread-asks-toggle, .asks-view .ask-row-folded .ask-title-toggle { min-height: var(--hit-target); }
 }
 body.mobile-chat .thread-asks { max-height: var(--thread-asks-height-narrow); margin-inline: var(--thread-asks-inset-phone); }
-/* Only typing grows the strip: a button press must not move its target between press and release. */
-body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea):focus) { max-height: var(--thread-asks-height-editing); }
+/* Only typing grows the strip: a button press must not move its target between press and release.
+   A press that ends typing holds the height until it is released (thread-asks-held, set in asks.js). */
+body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea):focus),
+body.mobile-chat .thread-asks.thread-asks-held { max-height: var(--thread-asks-height-editing); }
 /* A conversation's asks continue its reading column, with optional background. */
 .conversation .thread-asks {
   display: flex; flex-direction: column; width: calc(100% - var(--chat-reading-inset) * 2); max-width: var(--chat-reading-width);
@@ -126,9 +128,10 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
 .thread-asks .ask-resolve { margin-top: var(--space-2); padding-left: 0; }
 .thread-asks .ask-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-2); }
 .thread-asks .ask-row .ask-option { min-width: 0; min-height: var(--hit-target); padding: var(--space-2) var(--space-3); background: transparent; text-align: left; font-size: var(--text-md); line-height: var(--leading-normal); }
-/* Answer stays quiet until there is something to send; a typed answer makes it the primary action. */
+/* Answer stays quiet until there is something to send; a typed answer makes it the primary action.
+   A structured decision's fields are its answer, so its Answer is primary from the start. */
 .thread-asks .ask-row .ask-send { min-height: var(--hit-target); background: transparent; border-color: var(--line); color: var(--muted); font-size: var(--text-md); }
-.thread-asks .ask-reply:has(.ask-note:not(:placeholder-shown)) .ask-send { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.thread-asks .ask-reply:has(.ask-note:not(:placeholder-shown)) .ask-send, .thread-asks .ask-row .ask-send.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .thread-asks .ask-row .ask-affirm { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .thread-asks .ask-row .ask-entry > .quiet { background: transparent; border-color: var(--line); color: var(--ink); }
 .thread-asks .ask-reply .ask-note { min-height: var(--hit-target); font-size: var(--text-md); }
@@ -139,10 +142,13 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
 
 .thread-asks .ask-row:has(.ask-resolve-structured) { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
 .thread-asks .ask-row:has(.ask-resolve-structured) > :not(form) { flex-shrink: 0; }
+/* In the column layout More keeps its text width at the reading edge instead of stretching across the row. */
+.thread-asks .ask-row:has(.ask-resolve-structured) > .ask-context-toggle { align-self: flex-start; }
 .thread-asks .ask-resolve-structured { display: flex; flex-direction: column; min-height: 0; }
 .thread-asks .ask-resolve-structured .ask-fields { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
-.thread-asks .ask-resolve-structured .ask-entry { flex-shrink: 0; padding-top: var(--space-2); border-top: var(--rule-width) solid var(--line); }
-.thread-asks .ask-resolve-structured .ask-reply .ask-send { display: none; }
+.thread-asks .ask-resolve-structured .ask-entry { flex-shrink: 0; padding-block: var(--space-2) var(--space-3); border-top: var(--rule-width) solid var(--line); }
+/* The entry row carries the open row's bottom spacing, so nothing scrolls into view beneath it when it is pinned. */
+.thread-asks .ask-row:not(.ask-row-folded):has(.ask-resolve-structured) { padding-bottom: 0; }
 .thread-asks .ask-fields { gap: var(--space-3); }
 .thread-asks .ask-unblocks { margin-left: 0; }
 body.mobile-chat .conversation .thread-asks { width: calc(100% - var(--space-4) * 2); margin-inline: auto; }
@@ -176,6 +182,8 @@ body.mobile-chat .thread-asks .ask-row .ask-later button, body.mobile-chat .thre
 .thread-asks .ask-field-control textarea { min-height: var(--hit-target); }
 .thread-asks .ask-row:has(.ask-background-open) { overflow-y: auto; }
 .thread-asks .ask-row:has(.ask-background-open) .ask-resolve-structured, .thread-asks .ask-row:has(.ask-background-open) .ask-fields { flex-shrink: 0; overflow: visible; }
+/* With the whole rationale open the row scrolls as one; Answer stays pinned at its bottom edge. */
+.thread-asks .ask-row:has(.ask-background-open) .ask-resolve-structured .ask-entry { position: sticky; bottom: 0; z-index: 1; background: var(--paper); }
 
 /* Conversation's resolved asks in its side panel. */
 #context-info .thread-scratchpad[hidden] + .thread-asks-history { border-top: var(--context-divider-width) solid var(--line); }

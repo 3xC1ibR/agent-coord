@@ -12451,6 +12451,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
   const REPLY_TITLE_CHARACTERS = 120;
   const REPLIES_STORAGE_KEY = "agent-coord.ask-replies";
   const THREAD_HISTORY_ROWS = 10;
+  const EDITING_FIELD = "input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea";
   function formatAge(seconds) {
     if (!Number.isFinite(seconds) || seconds < 60) return "just now";
     if (seconds < 3600) return Math.floor(seconds / 60) + "m";
@@ -12832,21 +12833,23 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const resolutions = ask.resolutions || ["answered", "dismissed"];
       const decision = kind === "decision";
       const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
-      const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, { prefix: "ask-" + ask.id }) : null;
+      const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, { prefix: (thread ? "ask-" : "thread-ask-") + ask.id }) : null;
       if (structured) {
         form.noValidate = true;
         form.append(structured.element);
       }
+      const commitsFields = Boolean(structured) && decision && !(ask.options || []).length;
       const input = this.node("input", "", "ask-note");
       input.type = "text";
       input.maxLength = 4e3;
       input.placeholder = copy.reply.placeholder;
       input.setAttribute("aria-label", copy.reply.label + ": " + ask.question);
-      const send = this.node("button", copy.reply.send, "ask-send");
+      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields ? " primary" : ""));
       send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
-      reply.append(input, send);
+      if (thread || !structured) reply.append(input, send);
+      else if (!commitsFields) reply.append(send);
       const hint = this.node("p", copy.reply.hint, "ask-hint");
       hint.hidden = true;
       const replied = this.node("p", "", "ask-unblocks ask-replied");
@@ -13017,11 +13020,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        (structured ? entry : reply).append(more);
         if (structured) {
           later.append(input);
           reply.hidden = true;
-        }
+          if (commitsFields) entry.append(send);
+          entry.append(more);
+        } else reply.append(more);
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
           const view = this.document.defaultView, rect = more.getBoundingClientRect();
@@ -13530,7 +13534,26 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.first = this.node("span", "", "thread-asks-first");
       this.toggle.append(this.caret, this.summary, this.blocking, this.first);
       element.replaceChildren(this.toggle, this.list);
+      this.holdEditingHeight();
       this.render();
+    }
+    /* On a phone the strip grows while one of its text fields has focus. A press elsewhere in the strip
+       moves focus to its target and would shrink the strip under the pointer before release, so the
+       press keeps the editing height until it ends and the click lands where it started. */
+    holdEditingHeight() {
+      const { element, document: document2 } = this, view = document2.defaultView;
+      if (!view?.AbortController) return;
+      element.addEventListener("pointerdown", () => {
+        const active = document2.activeElement;
+        if (!element.contains(active) || !active.matches?.(EDITING_FIELD)) return;
+        element.classList.add("thread-asks-held");
+        const pressed = new view.AbortController();
+        const release = () => {
+          pressed.abort();
+          view.requestAnimationFrame(() => element.classList.remove("thread-asks-held"));
+        };
+        for (const type of ["pointerup", "pointercancel"]) view.addEventListener(type, release, { capture: true, signal: pressed.signal });
+      }, { capture: true });
     }
     /* Show the asks of one conversation, or of none. */
     setThread(thread) {

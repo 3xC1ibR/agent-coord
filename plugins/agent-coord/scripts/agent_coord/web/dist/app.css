@@ -11664,7 +11664,8 @@ body.mobile-chat .thread-asks {
   max-height: var(--thread-asks-height-narrow);
   margin-inline: var(--thread-asks-inset-phone);
 }
-body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea):focus) {
+body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea):focus),
+body.mobile-chat .thread-asks.thread-asks-held {
   max-height: var(--thread-asks-height-editing);
 }
 .conversation .thread-asks {
@@ -11798,7 +11799,8 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
   color: var(--muted);
   font-size: var(--text-md);
 }
-.thread-asks .ask-reply:has(.ask-note:not(:placeholder-shown)) .ask-send {
+.thread-asks .ask-reply:has(.ask-note:not(:placeholder-shown)) .ask-send,
+.thread-asks .ask-row .ask-send.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
@@ -11843,6 +11845,9 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
 .thread-asks .ask-row:has(.ask-resolve-structured) > :not(form) {
   flex-shrink: 0;
 }
+.thread-asks .ask-row:has(.ask-resolve-structured) > .ask-context-toggle {
+  align-self: flex-start;
+}
 .thread-asks .ask-resolve-structured {
   display: flex;
   flex-direction: column;
@@ -11855,11 +11860,11 @@ body.mobile-chat .thread-asks:has(:is(input:not([type=checkbox]):not([type=radio
 }
 .thread-asks .ask-resolve-structured .ask-entry {
   flex-shrink: 0;
-  padding-top: var(--space-2);
+  padding-block: var(--space-2) var(--space-3);
   border-top: var(--rule-width) solid var(--line);
 }
-.thread-asks .ask-resolve-structured .ask-reply .ask-send {
-  display: none;
+.thread-asks .ask-row:not(.ask-row-folded):has(.ask-resolve-structured) {
+  padding-bottom: 0;
 }
 .thread-asks .ask-fields {
   gap: var(--space-3);
@@ -11991,6 +11996,12 @@ body.mobile-chat .thread-asks .ask-row .ask-snooze {
 .thread-asks .ask-row:has(.ask-background-open) .ask-fields {
   flex-shrink: 0;
   overflow: visible;
+}
+.thread-asks .ask-row:has(.ask-background-open) .ask-resolve-structured .ask-entry {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--paper);
 }
 #context-info .thread-scratchpad[hidden] + .thread-asks-history {
   border-top: var(--context-divider-width) solid var(--line);

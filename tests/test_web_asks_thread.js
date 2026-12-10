@@ -497,3 +497,53 @@ test("an ask keeps its consequence and rationale in view, and More opens the res
   assert.equal(background.classList.contains("ask-background-open"), false);
   assert.equal(input.value, "Until all steps are complete");
 });
+
+test("a structured decision without options keeps a primary Answer in view that validates and commits every field", async () => {
+  const {schema, fillStructuredDecision, shownWithin} = require("./structured_decision_controls.js");
+  // The CLI's --fields-json asks are decisions with no preset options; resolutions may be omitted.
+  for (const resolutions of [["answered", "dismissed"], undefined]) {
+    const ask = {...base, id: 21, kind: "decision", question: schema.question, context: schema.context, options: [],
+      fields: schema.fields, resolutions, blocking: true};
+    const {ui, rows, posts} = setup([ask], {resolved: []});
+    await ui.refresh(); await ui.showThread("thread-1");
+    const row = rows("open")[0], form = row.byTag("form")[0], entry = row.byClass("ask-entry")[0];
+    assert.equal(row.byClass("ask-field").length, 17);
+    const answers = row.byTag("button").filter(button => button.textContent === "Answer");
+    assert.equal(answers.length, 1, "exactly one Answer, outside the hidden reply row");
+    const [answer] = answers;
+    assert.equal(answer.parent, entry);
+    assert.equal(entry.children[0], answer, "Answer leads the entry row, before More");
+    assert.equal(answer.type, "submit");
+    assert.ok(form.contains(answer), "Answer submits the form that holds the fields");
+    assert.ok(answer.className.split(" ").includes("primary"), "the fields are the answer, so Answer is primary without a note");
+    assert.ok(shownWithin(answer, row));
+    assert.equal(answer.disabled, false);
+    assert.equal(row.byClass("ask-reply")[0].hidden, true);
+    assert.equal(row.byClass("ask-options-toggle")[0].parent, entry);
+
+    // Required fields are checked before anything is sent.
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(posts(), []);
+    assert.deepEqual(row.byClass("ask-field-error").filter(error => !error.hidden).map(error => error.parent.dataset.fieldId),
+      ["summary", "energy", "followed_plan"]);
+
+    fillStructuredDecision(row, "thread-ask-21");
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(posts().map(call => [call.path, call.body]), [["asks/21", {resolution: "answered", values: schema.values}]]);
+  }
+});
+
+test("a structured decision with options resolves on its options, and other structured kinds keep their own primary", async () => {
+  const {schema, shownWithin} = require("./structured_decision_controls.js");
+  const fields = schema.fields.slice(0, 3).map(field => ({...field, required: false}));
+  const chosen = {...base, id: 22, kind: "decision", question: "Which plan leads?", options: ["Monthly", "Annual"], fields,
+    resolutions: ["answered", "dismissed"]};
+  const reviewed = {...base, id: 23, kind: "review", question: "Review the memo", fields, resolutions: ["accepted", "changes_requested", "dismissed"]};
+  const {ui, rows} = setup([chosen, reviewed], {resolved: []});
+  await ui.refresh(); await ui.showThread("thread-1");
+  const row = id => rows("open").find(node => node.dataset.id === id);
+  const primaries = node => node.byTag("button").filter(button => /\b(primary|ask-affirm)\b/.test(button.className) && shownWithin(button, node));
+  assert.deepEqual(row("22").byClass("ask-option").map(button => button.textContent), ["Monthly", "Annual"]);
+  assert.equal(row("22").byTag("button").some(button => button.textContent === "Answer" && shownWithin(button, row("22"))), false);
+  assert.deepEqual(primaries(row("23")).map(button => button.textContent), ["Accept"]);
+});

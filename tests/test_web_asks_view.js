@@ -544,3 +544,25 @@ test("an older backend gets decisions only, answered with the bodies it accepts"
   view.setLegacy(false);
   assert.deepEqual([$("asks-notice").hidden, $("asks-sections").hidden], [true, false]);
 });
+
+test("a structured decision without options answers from a primary Answer beside its optional note", async () => {
+  const {schema, fillStructuredDecision, shownWithin} = require("./structured_decision_controls.js");
+  const ask = {...base, id: 40, kind: "decision", question: schema.question, context: schema.context, options: [],
+    fields: schema.fields, resolutions: ["answered", "dismissed"], blocking: true};
+  const {view, row, posts} = setup([ask]);
+  await view.refresh();
+  const form = row(40).byTag("form")[0];
+  const answers = row(40).byTag("button").filter(button => button.textContent === "Answer");
+  assert.equal(answers.length, 1);
+  const [answer] = answers;
+  assert.ok(shownWithin(answer, row(40)));
+  assert.equal(answer.parent.className, "ask-reply");
+  assert.equal(answer.type, "submit");
+  assert.ok(form.contains(answer));
+  assert.ok(answer.className.split(" ").includes("primary"));
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(posts(), []);
+  fillStructuredDecision(row(40), "ask-40");
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(posts().map(call => [call.path, call.body]), [["asks/40", {resolution: "answered", values: schema.values}]]);
+});

@@ -68,6 +68,8 @@
   const REPLIES_STORAGE_KEY = "agent-coord.ask-replies";
   // A conversation's side panel lists this many of its resolutions; the rest are in the view.
   const THREAD_HISTORY_ROWS = 10;
+  // Fields whose focus means the user is typing; asks.css grows the phone strip for the same fields.
+  const EDITING_FIELD = "input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea";
 
   function formatAge(seconds) {
     if (!Number.isFinite(seconds) || seconds < 60) return "just now";
@@ -421,16 +423,24 @@
       const resolutions = ask.resolutions || ["answered", "dismissed"];
       const decision = kind === "decision";
       const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
-      const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, {prefix: "ask-" + ask.id}) : null;
+      // The asks view can open over the conversation that shows the same ask; distinct prefixes keep field IDs unique.
+      const structured = ask.fields?.length
+        ? structuredAskForm(this.document, ask.fields, {}, {prefix: (thread ? "ask-" : "thread-ask-") + ask.id}) : null;
       if (structured) { form.noValidate = true; form.append(structured.element); }
+      // A structured decision without preset options has no other resolution: Answer commits its
+      // fields, so it is the row's primary action even while the optional note is empty.
+      const commitsFields = Boolean(structured) && decision && !(ask.options || []).length;
       // Every ask takes a reply in the user's own words. The same text is the note when a resolution is chosen.
       const input = this.node("input", "", "ask-note"); input.type = "text"; input.maxLength = 4000;
       input.placeholder = copy.reply.placeholder;
       input.setAttribute("aria-label", copy.reply.label + ": " + ask.question);
-      const send = this.node("button", copy.reply.send, "ask-send"); send.type = "submit";
+      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields ? " primary" : "")); send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
-      reply.append(input, send);
+      // In a conversation a structured ask's note sits under More. Answer sits beside More when it is the only
+      // resolution; otherwise it stays in the hidden reply row as the form's default button for Enter in the note.
+      if (thread || !structured) reply.append(input, send);
+      else if (!commitsFields) reply.append(send);
       const hint = this.node("p", copy.reply.hint, "ask-hint"); hint.hidden = true;
       // What the user last replied, while the ask stays open.
       const replied = this.node("p", "", "ask-unblocks ask-replied");
@@ -578,12 +588,14 @@
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        (structured ? entry : reply).append(more);
         if (structured) {
           // Structured fields already provide the visible answer; the extra note stays optional.
           later.append(input);
           reply.hidden = true;
-        }
+          // Without preset options nothing else resolves the ask, so Answer stays in view beside More.
+          if (commitsFields) entry.append(send);
+          entry.append(more);
+        } else reply.append(more);
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
           const view = this.document.defaultView, rect = more.getBoundingClientRect();
@@ -1032,7 +1044,26 @@
       this.first = this.node("span", "", "thread-asks-first");
       this.toggle.append(this.caret, this.summary, this.blocking, this.first);
       element.replaceChildren(this.toggle, this.list);
+      this.holdEditingHeight();
       this.render();
+    }
+    /* On a phone the strip grows while one of its text fields has focus. A press elsewhere in the strip
+       moves focus to its target and would shrink the strip under the pointer before release, so the
+       press keeps the editing height until it ends and the click lands where it started. */
+    holdEditingHeight() {
+      const {element, document} = this, view = document.defaultView;
+      if (!view?.AbortController) return;
+      element.addEventListener("pointerdown", () => {
+        const active = document.activeElement;
+        if (!element.contains(active) || !active.matches?.(EDITING_FIELD)) return;
+        element.classList.add("thread-asks-held");
+        const pressed = new view.AbortController();
+        const release = () => {
+          pressed.abort();
+          view.requestAnimationFrame(() => element.classList.remove("thread-asks-held"));
+        };
+        for (const type of ["pointerup", "pointercancel"]) view.addEventListener(type, release, {capture: true, signal: pressed.signal});
+      }, {capture: true});
     }
     /* Show the asks of one conversation, or of none. */
     setThread(thread) {
