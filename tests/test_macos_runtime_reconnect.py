@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from swift_compilation import run_swift_compiler
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -115,10 +116,9 @@ backend.detach()
 precondition(backend.process?.processIdentifier == 123)
 ''')
             binary = root / "runtime-reconnect-test"
-            build = subprocess.run([
-                "xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", str(root / "modules"),
-                str(source), str(main), "-o", str(binary),
-            ], capture_output=True, text=True, timeout=120)
+            build = run_swift_compiler([
+                "xcrun", "swiftc", "-swift-version", "5", str(source), str(main), "-o", str(binary),
+            ], timeout=120)
             self.assertEqual(build.returncode, 0, build.stderr)
             result = subprocess.run([str(binary), str(root)], capture_output=True, text=True, timeout=45)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -248,6 +248,73 @@ class TranscriptStoreTests(unittest.TestCase):
         self.assertFalse(list(directory.glob("in_progress.*")))
         self.assertEqual(restart.read_full_history(tid), new)
 
+    def plant_unreferenced_generations(self, tid):
+        """Superseded or orphaned files of the kinds the collector owns."""
+        from agent_coord import transcript_generations as generations
+        directory = self.transcripts.directory_for(tid)
+        planted = [
+            generations.record_path(directory, "full", 4242),
+            generations.record_path(directory, "compact", 4242),
+            generations.record_path(directory, "full", -4343),
+            directory / "in_progress.4444.json.tmp",
+            generations.metadata_path(directory, -4545),
+            directory / "meta.4646.json.tmp",
+        ]
+        for path in planted:
+            path.write_bytes(b"superseded")
+        return planted
+
+    def assert_history_and_offsets_intact(self, tid, history, retained):
+        self.assertEqual(self.transcripts.read_full_history(tid), history)
+        for turn in history["turns"]:
+            self.assertEqual(self.transcripts.read_turn_full(tid, turn["id"]), turn)
+        for path, content in retained.items():
+            self.assertEqual(path.read_bytes(), content, path.name)
+
+    def test_collection_keeps_referenced_generations_and_removes_only_superseded_files(self):
+        tid = "generation-retention"
+        history = {"id": tid, "turns": [_make_turn(1), _make_turn(2, status="inProgress")]}
+        self.transcripts.save_turns(tid, history)
+        history["turns"].append(_make_turn(3))
+        self.transcripts.save_turns(tid, history)
+        # Running threads are not copied, but their superseded files are still collected.
+        self.store.register(session_id=tid, client="codex", cwd=str(self.root))
+        self.store.touch(tid, turn_active=True)
+        directory = self.transcripts.directory_for(tid)
+        retained = {path: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+        self.assertTrue(any(path.name.startswith("in_progress.") for path in retained))
+        output = directory / "outputs" / "unrelated.txt"
+        output.parent.mkdir(exist_ok=True)
+        output.write_bytes(b"output")
+        retained[output] = b"output"
+        planted = self.plant_unreferenced_generations(tid)
+        self.assertGreater(self.transcripts.compact_thread(tid), 0)
+        self.assertEqual([path.name for path in planted if path.exists()], [])
+        self.assert_history_and_offsets_intact(tid, history, retained)
+        self.assertEqual(self.transcripts.compact_thread(tid), 0)
+
+    def test_collection_during_a_backend_update_is_deferred_not_forgotten(self):
+        tid = "generation-update-deferral"
+        history = {"id": tid, "turns": [_make_turn(1)]}
+        self.transcripts.save_turns(tid, history)
+        directory = self.transcripts.directory_for(tid)
+        retained = {path: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+        planted = self.plant_unreferenced_generations(tid)
+        update = {"backup": "rollback.sqlite3", "phase": "activating"}
+        with patch("agent_coord.runtime_update.read", return_value=update):
+            self.assertEqual(self.transcripts.compact_thread(tid), 0)
+        self.assertTrue(all(path.exists() for path in planted))
+        self.assertIn(tid, self.transcripts._collection_deferred)
+        # The next save after the update retries the whole directory.
+        history["turns"].append(_make_turn(2))
+        self.transcripts.save_turns(tid, history)
+        self.assertEqual([path.name for path in planted if path.exists()], [])
+        self.assertNotIn(tid, self.transcripts._collection_deferred)
+        retained = {path: content for path, content in retained.items() if path.name.startswith("turns.")}
+        for path in retained:
+            retained[path] = path.read_bytes()
+        self.assert_history_and_offsets_intact(tid, history, retained)
+
     @staticmethod
     def fail_transaction():
         raise RuntimeError("rollback")

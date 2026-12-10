@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from swift_compilation import run_swift_compiler
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,10 +75,8 @@ _ = updater.perform(menu.action, with: nil)
 precondition(alerts == 5 && installs == 2)
 ''')
             binary = root / "update-notification-test"
-            result = subprocess.run(
-                ["xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", str(root / "modules"),
-                 str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
-                capture_output=True, text=True, timeout=90,
+            result = run_swift_compiler(
+                ["xcrun", "swiftc", "-swift-version", "5", str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)], timeout=90,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
@@ -164,10 +163,8 @@ while Date() < cancelDeadline {
 precondition(presentedAlerts == 1, "Cancelled pending update still presented a modal prompt")
 ''')
             binary = root / "reconcile-modal-test"
-            result = subprocess.run(
-                ["xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", str(root / "modules"),
-                 str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
-                capture_output=True, text=True, timeout=90,
+            result = run_swift_compiler(
+                ["xcrun", "swiftc", "-swift-version", "5", str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)], timeout=90,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
@@ -235,12 +232,12 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 25) { finish("timeout") }
 application.run()
 ''')
         binary = cls.root / "notification-driver"
-        result = subprocess.run([
+        result = run_swift_compiler([
             "xcrun", "swiftc", "-swift-version", "5", "-D", "RIBBON_UPDATER_TESTING",
-            "-module-cache-path", str(cls.root / "modules"), "-F", str(cls.dist), "-framework", "Sparkle",
+            "-F", str(cls.dist), "-framework", "Sparkle",
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
             str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary),
-        ], capture_output=True, text=True, timeout=90)
+        ], timeout=90)
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.binaries[True] = binary

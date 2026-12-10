@@ -198,6 +198,12 @@ def main() -> int:
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("Building the native app requires macOS and Xcode Command Line Tools.")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from disk_capacity import InsufficientDiskSpace, require_free_space
+    try:
+        require_free_space("building Ribbon Field")
+    except InsufficientDiskSpace as exc:
+        parser.exit(2, f"{parser.prog}: {exc}\n")
     try:
         args.sign_identity = resolve_signing_identity(args.sign_identity, install=args.install)
     except (ValueError, subprocess.CalledProcessError) as exc:

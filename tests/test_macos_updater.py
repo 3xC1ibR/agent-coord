@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "plugins/agent-coord/scripts"))
 sys.path.insert(0, str(ROOT / "desktop/macos"))
 import sparkle
 import distribution
+from swift_compilation import run_swift_compiler
 
 # Public RFC 8032 test vector, never a production signing key.
 PUBLIC = base64.b64encode(bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")).decode()
@@ -280,9 +281,7 @@ precondition(!results[4])
 precondition(RibbonUpdateGate.failure("bad signature", permanent: true).localizedDescription == "Update unavailable")
 ''')
             binary = root / "gate-test"
-            result = subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(root / "modules"),
-                                     str(ROOT / "desktop/macos/Updater.swift"), str(harness), "-o", str(binary)],
-                                    capture_output=True, text=True)
+            result = run_swift_compiler(["xcrun", "swiftc", str(ROOT / "desktop/macos/Updater.swift"), str(harness), "-o", str(binary)])
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([str(binary)], check=True, capture_output=True)
 
@@ -464,15 +463,15 @@ class RealSparkleTests(unittest.TestCase):
         for testing in (False, True):
             binary = cls.root / ("testing" if testing else "production")
             command = ["xcrun", "swiftc", "-swift-version", "5", "-target", f"{os.uname().machine}-apple-macosx12.0",
-                       "-module-cache-path", str(cls.root / "modules"), "-F", str(cls.dist), "-framework", "Sparkle",
+                       "-F", str(cls.dist), "-framework", "Sparkle",
                        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]
             if testing:
                 command += ["-D", "RIBBON_UPDATER_TESTING"]
             # The production compile has no observer property; omit the test line.
             main.write_text(SPARKLE_HARNESS if testing else SPARKLE_HARNESS.replace(
                 "ribbon.decisionObserver = { observed.append($0) }", ""))
-            result = subprocess.run(command + [str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
-                                    text=True, capture_output=True, timeout=180)
+            result = run_swift_compiler(command + [str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
+                                        timeout=180)
             if result.returncode:
                 raise AssertionError(result.stderr)
             cls.binaries[testing] = binary

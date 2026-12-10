@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from swift_compilation import run_swift_compiler
+
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "macOS Swift compiler required")
 class WindowRestorationTests(unittest.TestCase):
@@ -74,8 +76,7 @@ print("passed " + mode)
 ''')
         cls.binary = root / "check"
         source = Path(__file__).resolve().parents[1] / "desktop/macos/WindowRestoration.swift"
-        result = subprocess.run(["swiftc", "-module-cache-path", str(root / "cache"), str(source), str(main), "-o", str(cls.binary)],
-                                capture_output=True, text=True, timeout=120)
+        result = run_swift_compiler(["swiftc", str(source), str(main), "-o", str(cls.binary)], timeout=120)
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
 

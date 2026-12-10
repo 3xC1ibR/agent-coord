@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -749,6 +750,122 @@ class SidecarTests(unittest.TestCase):
         self.assertIsNotNone(r2)
         self.assertEqual(self.watches.get(watch["id"])["reviews"], 2)
 
+    def finish_silent_target(self, text, status="completed"):
+        turn_id = "silent-" + str(self.now)
+        self.store.threads.start_turn(self.target, turn_id=turn_id, notification_context={"origin": "schedule"})
+        self.store.touch(self.target, turn_active=True)
+        turn_key = self.store.threads.get(self.target)["turn_key"]
+        self.store.threads.request_silent_completion(self.target, turn_key=turn_key)
+        turn = {"id": turn_key, "status": status, "items": [{"id": "answer", "type": "agentMessage", "text": text}]}
+        with self.sessions.lock:
+            self.sessions._history(self.target)["turns"].append(copy.deepcopy(turn))
+        self.store.threads.finish_turn(self.target, turn_id=turn_id, status=status)
+        self.store.touch(self.target, turn_active=False)
+        self.now += 11
+        return turn_key
+
+    def quiet_bounds(self, start_offset, end_offset):
+        local = datetime.fromtimestamp(self.now)
+        return tuple((local + timedelta(minutes=offset)).strftime("%H:%M") for offset in (start_offset, end_offset))
+
+    def test_include_silent_watch_reviews_clean_silent_completions_with_their_evidence(self):
+        watch = self.attach(include_silent=True)
+        self.assertTrue(watch["include_silent"])
+        r1 = self.review(watch)
+        self.report(watch, r1, verdict="watching", finding="Baseline checked.")
+        cursor = self.watches.get(watch["id"])["cursor"]
+
+        visible = self.finish_target("Visible draft")
+        silent = self.finish_silent_target("Overnight silent result")
+        r2 = self.review(watch)
+        self.assertIsNotNone(r2)
+        current = self.watches.get(watch["id"])
+        self.assertEqual(current["reviews"], 2)
+        self.assertGreater(current["cursor"], cursor)
+        evidence = self.watches.evidence(watch["id"], r2, current["sidecar_id"])
+        # Both unreviewed turns since the last review are batched, the silent one included.
+        self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [visible, silent])
+        self.assertIn("Overnight silent result", json.dumps(evidence))
+
+    def test_default_watch_keeps_silent_completions_unreviewed(self):
+        watch = self.attach()
+        self.assertFalse(watch["include_silent"])
+        self.assertIsNone(watch["quiet_start"])
+        r1 = self.review(watch)
+        self.report(watch, r1, verdict="watching", finding="Baseline checked.")
+        self.finish_silent_target("Silent result")
+        with patch.object(self.runtime, "snapshot", side_effect=AssertionError("Silent turns must not copy history")):
+            self.runtime.process_once()
+        current = self.watches.get(watch["id"])
+        self.assertEqual(current["reviews"], 1)
+        self.assertIsNone(current["review_id"])
+
+    def test_quiet_hours_settings_are_validated(self):
+        for bad in (
+            {"quiet_start": "23:30"},
+            {"quiet_end": "08:00"},
+            {"quiet_start": "08:00", "quiet_end": "8:00"},
+            {"quiet_start": "24:00", "quiet_end": "08:00"},
+            {"quiet_start": "23:30", "quiet_end": "noon"},
+            {"include_silent": "yes"},
+        ):
+            with self.assertRaises(CoordinationError, msg=bad):
+                self.watches.validate("owner", dict(target_id=self.target, purpose="Check", **bad))
+        validated = self.watches.validate("owner", dict(target_id=self.target, purpose="Check", quiet_start="7:05", quiet_end=" 23:30"))
+        self.assertEqual((validated["quiet_start"], validated["quiet_end"]), ("07:05", "23:30"))
+
+    def test_quiet_hours_defer_reviews_without_advancing_cursor_and_refuse_corrections(self):
+        quiet_start, quiet_end = self.quiet_bounds(60, 180)
+        watch = self.attach(mode="message", include_silent=True, quiet_start=quiet_start, quiet_end=quiet_end)
+        self.assertEqual((watch["quiet_start"], watch["quiet_end"]), (quiet_start, quiet_end))
+        r1 = self.review(watch)
+        self.assertIsNotNone(r1)
+        prompt = self.store.inbox(self.watches.get(watch["id"])["sidecar_id"], mark_delivered=False)[-1]["body"]
+        self.assertIn(f"quiet hours from {quiet_start} to {quiet_end} local time", prompt)
+
+        # Enter the quiet window with the review still open: a corrective message is refused.
+        self.now += 90 * 60
+        with self.assertRaisesRegex(CoordinationError, "without --message"):
+            self.report(watch, r1, verdict="watching", finding="Tests are missing.", message="Add the tests.")
+        self.report(watch, r1, verdict="watching", finding="Tests are missing.")
+        self.assertEqual(self.watches.get(watch["id"])["interventions"], 0)
+        cursor = self.watches.get(watch["id"])["cursor"]
+
+        first = self.finish_target("Quiet draft")
+        second = self.finish_silent_target("Quiet silent result")
+        with patch.object(self.runtime, "snapshot", side_effect=AssertionError("Quiet hours must not copy history")):
+            self.runtime.process_once()
+        deferred = self.watches.get(watch["id"])
+        self.assertEqual(deferred["cursor"], cursor)
+        self.assertEqual(deferred["reviews"], 1)
+        self.assertIsNone(deferred["review_id"])
+
+        # After the window ends, one review batches every deferred turn.
+        self.now += 2 * 60 * 60
+        r2 = self.review(watch)
+        self.assertIsNotNone(r2)
+        current = self.watches.get(watch["id"])
+        self.assertGreater(current["cursor"], cursor)
+        evidence = self.watches.evidence(watch["id"], r2, current["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [first, second])
+        self.report(watch, r2, verdict="watching", finding="Tests are missing.", message="Add the tests.")
+        self.assertEqual(self.watches.get(watch["id"])["interventions"], 1)
+
+    def test_quiet_window_spans_midnight(self):
+        from agent_coord.sidecars import in_quiet_window
+        watch = {"quiet_start": "23:30", "quiet_end": "08:00"}
+        def at(hour, minute):
+            return datetime(2026, 12, 10, hour, minute).timestamp()
+        self.assertTrue(in_quiet_window(watch, at(23, 30)))
+        self.assertTrue(in_quiet_window(watch, at(2, 0)))
+        self.assertTrue(in_quiet_window(watch, at(7, 59)))
+        self.assertFalse(in_quiet_window(watch, at(8, 0)))
+        self.assertFalse(in_quiet_window(watch, at(23, 29)))
+        self.assertFalse(in_quiet_window({}, at(2, 0)))
+        daytime = {"quiet_start": "09:00", "quiet_end": "17:00"}
+        self.assertTrue(in_quiet_window(daytime, at(12, 0)))
+        self.assertFalse(in_quiet_window(daytime, at(17, 0)))
+
     def test_legacy_schema_migrates_idempotently_and_cli_supports_context_mode_yolo_and_unbounded_limits(self):
         legacy_db = self.root / "legacy.sqlite3"
         legacy_store = CoordinationStore(legacy_db, clock=lambda: self.now)
@@ -774,7 +891,8 @@ class SidecarTests(unittest.TestCase):
         self.assertIsNotNone(migrated_twice)
         with legacy_store._connection() as db:
             cols = {row[1] for row in db.execute("PRAGMA table_info(sidecar_watches)").fetchall()}
-        self.assertTrue({"context_mode", "last_turn_id", "rotation_date", "dedicated"}.issubset(cols))
+        self.assertTrue({"context_mode", "last_turn_id", "rotation_date", "dedicated",
+                         "include_silent", "quiet_start", "quiet_end"}.issubset(cols))
 
         completed = subprocess.run(
             [
@@ -788,6 +906,9 @@ class SidecarTests(unittest.TestCase):
                 "--continuous",
                 "--max-reviews", "0",
                 "--max-interventions", "250",
+                "--include-silent",
+                "--quiet-start", "23:30",
+                "--quiet-end", "08:00",
                 "--request-id", "cli-stateless-yolo",
             ],
             cwd=self.root,
@@ -802,6 +923,11 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(created["context_mode"], "stateless")
         self.assertEqual(created["max_reviews"], 0)
         self.assertEqual(created["max_interventions"], 250)
+        self.assertTrue(created["include_silent"])
+        self.assertEqual((created["quiet_start"], created["quiet_end"]), ("23:30", "08:00"))
+        persisted = self.watches.get(created["id"])
+        self.assertTrue(persisted["include_silent"])
+        self.assertEqual((persisted["quiet_start"], persisted["quiet_end"]), ("23:30", "08:00"))
         self.assertTrue(self.control.settings(created["sidecar_id"])["yolo"])
 
 

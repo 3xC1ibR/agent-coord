@@ -38,6 +38,36 @@ def _local_calendar_date(timestamp: float) -> str:
     return datetime.fromtimestamp(float(timestamp)).strftime("%Y-%m-%d")
 
 
+def _quiet_minutes(value):
+    """Minutes after local midnight for an HH:MM quiet-hours bound."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        return None
+    hours, minutes = int(parts[0]), int(parts[1])
+    if not (0 <= hours <= 23 and 0 <= minutes <= 59):
+        return None
+    return hours * 60 + minutes
+
+
+def _quiet_bound(value):
+    """Canonical HH:MM text for a valid quiet-hours bound, else None."""
+    minutes = _quiet_minutes(value)
+    return None if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def in_quiet_window(watch, timestamp: float) -> bool:
+    """True when a watch's optional local quiet-hours window covers now."""
+    start = _quiet_minutes(watch.get("quiet_start"))
+    end = _quiet_minutes(watch.get("quiet_end"))
+    if start is None or end is None or start == end:
+        return False
+    local = datetime.fromtimestamp(float(timestamp))
+    now = local.hour * 60 + local.minute
+    return start <= now < end if start < end else (now >= start or now < end)
+
+
 def bounded_record(item: dict, budget: int) -> tuple[str, bool]:
     """Encode an item's reviewable fields in at most ``budget`` characters.
 
@@ -111,6 +141,9 @@ class Sidecars:
         ("last_turn_id", "TEXT"),
         ("rotation_date", "TEXT"),
         ("dedicated", "INTEGER NOT NULL DEFAULT 1"),
+        ("include_silent", "INTEGER NOT NULL DEFAULT 0"),
+        ("quiet_start", "TEXT"),
+        ("quiet_end", "TEXT"),
     )
 
     def __init__(self, store):
@@ -135,6 +168,8 @@ class Sidecars:
                         assignment_json TEXT NOT NULL, finding TEXT NOT NULL DEFAULT '',
                         last_turn_id TEXT, rotation_date TEXT,
                         dedicated INTEGER NOT NULL DEFAULT 1,
+                        include_silent INTEGER NOT NULL DEFAULT 0,
+                        quiet_start TEXT, quiet_end TEXT,
                         last_review_at REAL, created_at REAL NOT NULL);
                     CREATE INDEX IF NOT EXISTS sidecars_target ON sidecar_watches(target_id);
                     CREATE TABLE IF NOT EXISTS sidecar_reviews (
@@ -159,6 +194,7 @@ class Sidecars:
             "target_id", "purpose", "mode", "context_mode", "continuous",
             "existing_id", "client", "model", "effort", "yolo",
             "max_reviews", "max_interventions", "cwd",
+            "include_silent", "quiet_start", "quiet_end",
         }
         if not isinstance(payload, dict) or set(payload) - allowed:
             raise CoordinationError("Unknown sidecar setting.")
@@ -174,6 +210,20 @@ class Sidecars:
             raise CoordinationError("Choose delta or stateless context mode.")
         if type(yolo) is not bool:
             raise CoordinationError("Choose a boolean yolo setting.")
+        include_silent = payload.get("include_silent", False)
+        if type(include_silent) is not bool:
+            raise CoordinationError("Choose a boolean include_silent setting.")
+        quiet_start = payload.get("quiet_start")
+        quiet_end = payload.get("quiet_end")
+        if (quiet_start is None) != (quiet_end is None):
+            raise CoordinationError("Give both quiet hours bounds or neither.")
+        if quiet_start is not None and (
+            _quiet_minutes(quiet_start) is None or _quiet_minutes(quiet_end) is None
+            or _quiet_minutes(quiet_start) == _quiet_minutes(quiet_end)
+        ):
+            raise CoordinationError("Give quiet hours as two different HH:MM bounds.")
+        if quiet_start is not None:
+            quiet_start, quiet_end = _quiet_bound(quiet_start), _quiet_bound(quiet_end)
         limits = {
             "max_reviews": payload.get("max_reviews", 20),
             "max_interventions": payload.get("max_interventions", 2),
@@ -212,6 +262,9 @@ class Sidecars:
             context_mode=context_mode,
             continuous=continuous,
             yolo=yolo,
+            include_silent=include_silent,
+            quiet_start=quiet_start,
+            quiet_end=quiet_end,
             cwd=record["cwd"],
             **limits,
         )
@@ -260,6 +313,7 @@ class Sidecars:
         result.pop("assignment_json", None)
         result["continuous"] = bool(result["continuous"])
         result["dedicated"] = bool(result.get("dedicated", 1))
+        result["include_silent"] = bool(result.get("include_silent", 0))
         result["context_mode"] = result.get("context_mode") or "delta"
         for name in ("target", "sidecar"):
             title = db.execute("SELECT title FROM work_threads WHERE thread_id=?", (row[name + "_id"],)).fetchone()
@@ -321,11 +375,13 @@ class Sidecars:
             if payload.get("existing_id") and self._app(db, sidecar)["turn_active"]:
                 raise CoordinationError("The selected agent started work while attachment was pending.")
             db.execute("""INSERT INTO sidecar_watches
-                (id,owner_id,target_id,sidecar_id,cwd,purpose,mode,context_mode,continuous,max_reviews,max_interventions,assignment_json,rotation_date,dedicated,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (id,owner_id,target_id,sidecar_id,cwd,purpose,mode,context_mode,continuous,max_reviews,max_interventions,assignment_json,rotation_date,dedicated,
+                 include_silent,quiet_start,quiet_end,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (identity, request["sender_session_id"], payload["target_id"], sidecar, payload["cwd"], payload["purpose"],
                  payload["mode"], payload["context_mode"], int(payload["continuous"]), payload["max_reviews"], payload["max_interventions"],
-                 json.dumps(assignment), rotation_date, int(dedicated), now))
+                 json.dumps(assignment), rotation_date, int(dedicated),
+                 int(payload["include_silent"]), payload["quiet_start"], payload["quiet_end"], now))
         self.store.threads.capture_request(sidecar, "Watch " + payload["target_id"] + ": " + payload["purpose"])
         return self.get(identity)
 
@@ -399,6 +455,11 @@ class Sidecars:
             if watch["state"] != "active" or review["completed_at"] is not None:
                 raise CoordinationError("This review is no longer active.")
             now = self.store.clock()
+            if message and in_quiet_window(watch, now):
+                raise CoordinationError(
+                    "Quiet hours are in effect for this watch. Report watching without --message; "
+                    "corrective messages resume after quiet hours end."
+                )
             if message or verdict == "complete":
                 target = self._app(db, watch["target_id"])
                 evidence = json.loads(review["evidence_json"])
@@ -428,8 +489,10 @@ class SidecarRuntime:
         self.worker = None
 
     @staticmethod
-    def _completion_cursors(db, target_id: str, after_cursor: int) -> dict:
-        if exists(db, "turn_notification_context"):
+    def _completion_cursors(db, target_id: str, after_cursor: int, *, include_silent: bool = False) -> dict:
+        # A clean silent completion is reviewable only for an include_silent watch;
+        # a failed silent completion is always reviewable.
+        if exists(db, "turn_notification_context") and not include_silent:
             row = db.execute(
                 """SELECT t.turn_key,
                           COALESCE((SELECT MAX(id) FROM turn_completions WHERE thread_id=t.thread_id), 0) AS cursor,
@@ -574,7 +637,9 @@ class SidecarRuntime:
             # Recheck its boundary under the write lock: a racing completion must
             # never be consumed with evidence captured before that completion.
             with self.store._connection() as db:
-                observed = self._completion_cursors(db, watch["target_id"], watch["cursor"])
+                observed = self._completion_cursors(
+                    db, watch["target_id"], watch["cursor"], include_silent=bool(watch.get("include_silent"))
+                )
                 pending_review = db.execute("SELECT 1 FROM sidecar_reviews WHERE watch_id=? AND completed_at IS NULL", (watch["id"],)).fetchone()
                 sidecar_used = bool(
                     db.execute(
@@ -593,12 +658,19 @@ class SidecarRuntime:
                         db.execute("BEGIN IMMEDIATE")
                         current = self.watches._get(db, watch["id"])
                         if current["state"] == "active" and current["last_review_at"] is not None:
-                            recheck = self._completion_cursors(db, current["target_id"], current["cursor"])
+                            recheck = self._completion_cursors(
+                                db, current["target_id"], current["cursor"],
+                                include_silent=bool(current.get("include_silent")),
+                            )
                             if recheck["cursor"] > current["cursor"] and recheck["reviewable_cursor"] == 0:
                                 db.execute("UPDATE sidecar_watches SET cursor=? WHERE id=?", (recheck["cursor"], current["id"]))
                     continue
 
             now_pre = self.store.clock()
+            if not pending_review and in_quiet_window(watch, now_pre):
+                # Defer without advancing the cursor; the unreviewed turns are
+                # batched into the first review after quiet hours end.
+                continue
             today = _local_calendar_date(now_pre)
             context_mode = watch.get("context_mode") or "delta"
             old_sidecar_id = watch["sidecar_id"]
@@ -669,7 +741,10 @@ class SidecarRuntime:
                             if review_turn and db.execute("SELECT 1 FROM turn_completions WHERE thread_id=? AND turn_key=?", (sidecar["thread_id"], review_turn)).fetchone():
                                 db.execute("UPDATE sidecar_watches SET state='attention',finding='The sidecar ended its review without a report. Open it to inspect the result.' WHERE id=?", (watch["id"],))
                         elif not (self.watches.blocked(db, target["thread_id"]) or self.watches.blocked(db, sidecar["thread_id"]) or sidecar["turn_active"]):
-                            recheck = self._completion_cursors(db, target["thread_id"], watch["cursor"])
+                            recheck = self._completion_cursors(
+                                db, target["thread_id"], watch["cursor"],
+                                include_silent=bool(watch.get("include_silent")),
+                            )
                             cursor = recheck["cursor"]
                             if cursor == observed["cursor"] and target["turn_key"] == observed["turn_key"]:
                                 if watch["last_review_at"] is not None and cursor > watch["cursor"] and recheck["reviewable_cursor"] == 0:
@@ -747,6 +822,12 @@ class SidecarRuntime:
                                                 + ("You may add --message '<specific remaining work>' to a watching report; the runtime checks the intervention budget and target state. " if watch["mode"] == "message" else "This watch is notify-only; do not send corrective messages. ")
                                                 + "Never send direct messages to the watched agent. Use attention for a user decision or exhausted intervention allowance. "
                                                 "If the target changed or is still working, report watching without a message. "
+                                                + (
+                                                    f"This watch has quiet hours from {watch['quiet_start']} to {watch['quiet_end']} local time; "
+                                                    "during them, report watching without --message. "
+                                                    if watch.get("quiet_start") and watch.get("quiet_end")
+                                                    else ""
+                                                )
                                                 + ("This watch continues across future assignments; evaluate the latest user task. " if watch["continuous"] else "The watch ends when you verify this assignment is complete; do not expand it to unrelated work. ")
                                                 + "After reporting, give the user a concise finding in this conversation and end your turn. The runtime will wake you when another review is due.\n\n"
                                                 + f"Responsibility: {watch['purpose']}\nRemaining reviews: {remaining_reviews}\nRemaining corrective messages: {remaining_interventions}"

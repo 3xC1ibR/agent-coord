@@ -116,7 +116,10 @@ Use `--mode notify` when only findings are authorized; `message` permits bounded
 corrective messages. Add `--existing <idle-app-agent-id>` to reuse a dedicated
 agent, or choose `--client`, `--model`, and `--effort` for a new one. No full-access
 permissions are inherited. Add `--continuous` only when the watch should cover
-future assignments. A completed receipt confirms attachment, not goal completion.
+future assignments. `--include-silent` also reviews clean silent turn completions,
+batched with later turns; `--quiet-start HH:MM --quiet-end HH:MM` defers reviews
+and refuses corrective messages during local quiet hours without skipping turns.
+A completed receipt confirms attachment, not goal completion.
 For queued/uncertain requests use `thread request-status --request-id`; never
 create another agent blindly after an uncertain response.
 

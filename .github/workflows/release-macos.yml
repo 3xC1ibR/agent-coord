@@ -31,6 +31,11 @@ on:
 permissions:
   contents: read
 
+# Hosted runners are ephemeral and smaller than the 30 GiB free-space floor
+# that scripts/disk_capacity.py enforces for heavy suites and builds.
+env:
+  AGENT_COORD_ALLOW_LOW_DISK: '1'
+
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && 'macos-release-candidate' || 'macos-release' }}
   cancel-in-progress: false

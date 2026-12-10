@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Hosted runners are ephemeral and smaller than the 30 GiB free-space floor
+# that scripts/disk_capacity.py enforces for heavy suites and builds.
+env:
+  AGENT_COORD_ALLOW_LOW_DISK: '1'
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

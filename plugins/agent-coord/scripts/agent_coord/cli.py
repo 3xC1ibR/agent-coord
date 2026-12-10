@@ -125,6 +125,9 @@ def _parser() -> argparse.ArgumentParser:
     attach.add_argument("--yolo", action="store_true", help="Grant autonomous tool execution permissions to a newly created dedicated sidecar.")
     attach.add_argument("--max-reviews", type=int, default=20, help="Maximum reviews (0 for unlimited).")
     attach.add_argument("--max-interventions", type=int, default=2, help="Maximum corrective messages (0 for unlimited).")
+    attach.add_argument("--include-silent", action="store_true", help="Also review clean silent turn completions, batched with later turns.")
+    attach.add_argument("--quiet-start", help="Local HH:MM when quiet hours begin; requires --quiet-end.")
+    attach.add_argument("--quiet-end", help="Local HH:MM when quiet hours end; requires --quiet-start.")
     attach.add_argument("--request-id", help="Stable retry key.")
     attach.add_argument("--wait", type=float, default=0)
     for name in ("list", "show", "pause", "resume", "detach", "evidence", "report"):
@@ -832,7 +835,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         watches = Sidecars(store)
         operation = arguments.sidecar_command
         if operation == "attach":
-            payload = {key: getattr(arguments, key) for key in ("purpose", "mode", "context_mode", "continuous", "existing_id", "client", "model", "effort", "yolo", "max_reviews", "max_interventions")}
+            payload = {key: getattr(arguments, key) for key in ("purpose", "mode", "context_mode", "continuous", "existing_id", "client", "model", "effort", "yolo", "max_reviews", "max_interventions", "include_silent", "quiet_start", "quiet_end")}
             payload["target_id"] = arguments.target
             control = AppControl(store)
             receipt = control.request("sidecar", arguments.from_session, payload, request_id=arguments.request_id)

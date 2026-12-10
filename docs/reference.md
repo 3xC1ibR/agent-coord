@@ -1984,6 +1984,16 @@ An uncertain creation is never replayed automatically; inspect its returned
 agent identity before creating another. Older backends leave sidecar requests
 queued. No Beads issue is needed.
 
+By default, a clean completion of a turn that requested silence (an automatic
+scheduled or message turn) advances the watch without a review; a failed silent
+turn is still reviewed. Add `--include-silent` to review clean silent turns too:
+the next review batches them with every other turn not yet reviewed. Add
+`--quiet-start HH:MM --quiet-end HH:MM` (local time, both bounds, different
+values; the window may span midnight) to defer reviews during quiet hours. A
+deferred review does not advance the watch, so its turns are reviewed together
+after the window ends, and a report submitted inside the window cannot carry
+`--message`; the sidecar reports `watching` without it.
+
 Each watch captures the original request and current checkpoint; every review
 reads the latest saved user request again. The first review reads a bounded
 recent history. Later reviews, in both `delta` and `stateless` context modes,

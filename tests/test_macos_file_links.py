@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from swift_compilation import run_swift_compiler
+
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "macOS Swift compiler required")
 class WorkspaceFileLinkTests(unittest.TestCase):
@@ -47,9 +49,7 @@ do {
 print("File link resolution passed")
 ''')
             binary = root / "check"
-            build = subprocess.run(["swiftc", "-module-cache-path", str(root / "cache"),
-                                    str(source), str(harness), "-o", str(binary)],
-                                   capture_output=True, text=True, timeout=120)
+            build = run_swift_compiler(["swiftc", str(source), str(harness), "-o", str(binary)], timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             result = subprocess.run([str(binary), str(workspace)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

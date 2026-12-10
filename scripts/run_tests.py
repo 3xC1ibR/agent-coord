@@ -169,6 +169,19 @@ def main(argv=None):
         parser.error("--report is required")
     if sys.flags.inspect or sys.flags.interactive:
         parser.error("interactive interpreter options are unsupported")
+    if args.worker is None:
+        # Load the sibling module without changing sys.path, which workers audit.
+        disk_capacity = sys.modules.get("disk_capacity")
+        if disk_capacity is None:
+            import importlib.util
+            specification = importlib.util.spec_from_file_location(
+                "disk_capacity", Path(__file__).resolve().parent / "disk_capacity.py")
+            disk_capacity = importlib.util.module_from_spec(specification)
+            specification.loader.exec_module(disk_capacity)
+        try:
+            disk_capacity.require_free_space("the test suite")
+        except disk_capacity.InsufficientDiskSpace as exc:
+            parser.exit(2, f"{parser.prog}: {exc}\n")
     args.start_directory = args.start_directory.resolve()
     # The interpreter option is also inherited by test subprocesses through
     # sys.warnoptions; do not silently relax the repository's warning policy.

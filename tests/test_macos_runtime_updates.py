@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from swift_compilation import run_swift_compiler
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,8 +78,7 @@ try backend.accept(rollback)
 precondition(!backend.updateInProgress && notices.last?.1 == true && ready == 1)
 ''')
             binary = root / "runtime-update-test"
-            build = subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", str(root / "modules"),
-                                    str(source), str(main), "-o", str(binary)], capture_output=True, text=True)
+            build = run_swift_compiler(["xcrun", "swiftc", "-swift-version", "5", str(source), str(main), "-o", str(binary)])
             self.assertEqual(build.returncode, 0, build.stderr)
             result = subprocess.run([str(binary), str(root)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)

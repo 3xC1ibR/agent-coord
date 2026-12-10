@@ -3454,7 +3454,11 @@ class TranscriptStore:
         from .desktop_runtime import runtime_directory
         update = runtime_update.read(runtime_directory(self.database_path))
         if update and update.get("backup") and update["phase"] not in runtime_update.TERMINAL:
-            return 0  # The rollback index can still reference earlier generations.
+            # The rollback index can still reference earlier generations. Retry
+            # the whole directory after the update instead of forgetting the
+            # retired files until the maintenance sweep next reaches this thread.
+            self._collection_deferred.add(thread_id)
+            return 0
         if retired is None:
             files = list(generations.generation_files(directory))
         else:
@@ -3513,10 +3517,12 @@ class TranscriptStore:
             return 0
         with generations.reading_directory(directory):
             with self.store.reading(), self.store._connection() as db:
-                if not include_active and db.execute(
-                        "SELECT 1 FROM sessions WHERE session_id=? AND turn_active=1", (thread_id,)).fetchone():
-                    return 0
-                rows = db.execute(
+                # A running thread is not copied, but its superseded generations are
+                # still collected below: collection takes the directory lease
+                # exclusively and defers while any save or reader holds it.
+                active = not include_active and db.execute(
+                    "SELECT 1 FROM sessions WHERE session_id=? AND turn_active=1", (thread_id,)).fetchone()
+                rows = [] if active else db.execute(
                     """SELECT turn_seq, status, file_generation, full_offset, full_length,
                               compact_offset, compact_length FROM thread_turns
                        WHERE thread_id=? ORDER BY file_generation, full_offset""", (thread_id,)).fetchall()

@@ -120,7 +120,7 @@ class AppControl:
             from .session_control import validate
             cwd = validate(self, sender_session_id, thread_id, payload)
         elif operation == "sidecar":
-            from .sidecars import Sidecars
+            from .sidecars import Sidecars, _quiet_bound
             # Exact retries remain readable after the selected agent becomes busy,
             # the watch completes, or either conversation closes.
             with self.store.reading(), self.store._connection() as db:
@@ -135,10 +135,15 @@ class AppControl:
                     "yolo": False,
                     "max_reviews": 20,
                     "max_interventions": 2,
+                    "include_silent": False,
+                    "quiet_start": None,
+                    "quiet_end": None,
                 }
                 for key, value in defaults.items():
                     candidate.setdefault(key, value)
                     saved.setdefault(key, value)
+                for key in ("quiet_start", "quiet_end"):
+                    candidate[key] = _quiet_bound(candidate[key]) or candidate[key]
                 candidate["purpose"] = Sidecars.text(candidate.get("purpose"), "Responsibility")
                 candidate["target_id"] = Sidecars.text(candidate.get("target_id"), "Target", 200)
                 candidate["cwd"] = saved.get("cwd")
