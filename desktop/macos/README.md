@@ -608,7 +608,18 @@ python3 desktop/macos/smoke_test.py --scratchpad-only
 python3 desktop/macos/smoke_test.py --notifications-only
 # Focused title bar checks: control placement, header clearance, band clicks and file pane:
 python3 desktop/macos/smoke_test.py --titlebar-only
+# Watchdog alert cards in WKWebView, in each theme (add --screenshot path.png to keep the result):
+python3 desktop/macos/agent_message_rendering_check.py --theme light
+python3 desktop/macos/agent_message_rendering_check.py --theme dark
 ```
+
+The watchdog alert check serves the bundled stylesheet and `agent-messages.js`
+under the real content policy from a temporary database, in a disposable
+WKWebView (`webkit_page_check.swift`). It renders stalled, unattended-approval,
+failed-turn and malformed alerts. It verifies their title colours, WCAG AA
+contrast of every visible text, the card and Guidance disclosures, the agent link
+and the event row popover, and that unreadable alert text shows as written.
+macOS CI runs both themes.
 
 The native smoke mode uses a temporary database and preference domain, starts
 no model turns, and loads the real UI in two WKWebViews. It checks native menu

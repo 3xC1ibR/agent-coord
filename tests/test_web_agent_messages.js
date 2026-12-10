@@ -336,3 +336,110 @@ test('the timeline folds carded prompts, renders other automatic prompts as rows
   assert.ok(body.indexOf('AgentMessages?.automaticPrompt(item)') < body.indexOf('item.type === "userMessage" || item.type === "agentMessage"'),
     'automatic prompts are handled before ordinary user messages');
 });
+
+const watchdog = (event, values = {}) => JSON.stringify({event, source: 'runtime', stage: event === 'app_agent_turn_failed' ? 'failed_turn' : 'watchdog',
+  session_id: 'child id', turn_id: 'turn-4', incident_id: 12, sequence: 2, url: '/#child%20id',
+  guidance: 'Review this exact turn and its last confirmed progress. No reply is required.', ...values});
+const stalled = watchdog('app_agent_stalled', {classification: 'stalled', inactivity_seconds: 840,
+  detail: 'No provider events for 14 minutes.', actionable_inbox_count: 2, oldest_actionable_age_seconds: 300, user_escalated: true});
+const approval = watchdog('app_agent_unattended_approval', {classification: 'waiting_for_approval', inactivity_seconds: 720, sequence: 1,
+  detail: 'Claude is waiting for approval: Bash rm -rf build', actionable_inbox_count: 0, user_escalated: false});
+const failed = watchdog('app_agent_turn_failed', {classification: 'failed_turn', unrecovered_seconds: 7500,
+  detail: 'Provider stream ended unexpectedly.', agent_owned_work: ['2 queued actionable requests', ''],
+  recovery: 'agent-coord thread resume --session-id child --expected-turn-id turn-4'});
+const childTitle = id => id === 'child id' ? 'Share sheet worker' : null;
+const alertCard = (body, options = {}) => AgentMessages.card(document, sample({id: 51, thread_id: 'app-agent-stall:12:2', body,
+  counterpart: {session_id: 'child id', title: 'Share sheet worker', available: true}}), {titleOf: childTitle, ...options});
+
+test('stall and approval watchdog cards read as attention events under the linked agent and fold their guidance', () => {
+  for (const [body, preview, meta, facts] of [
+    [stalled, 'App agent stalled · Share sheet worker · idle 14 min · 2 queued, oldest 5 min. No provider events for 14 minutes.',
+      ' · No progress · idle 14 min', '2 queued requests, oldest 5 min · Reminder 2 · The user was also notified'],
+    [approval, 'App agent needs approval · Share sheet worker · waiting 12 min. Claude is waiting for approval: Bash rm -rf build',
+      ' · waiting 12 min', null]]) {
+    const card = alertCard(body);
+    assert.match(card.className, /\bagent-message-alert\b/);
+    assert.equal(card.dataset.event, JSON.parse(body).event);
+    const line = withClass(card, 'agent-message-preview');
+    assert.equal(text(line).replace(/\s+/g, ' ').trim(), preview.replace(/\s+/g, ' '));
+    const title = line.children[0];
+    assert.equal(title.className, 'agent-message-event-title attention');
+    assert.equal(title.textContent, JSON.parse(body).event === 'app_agent_stalled' ? 'App agent stalled' : 'App agent needs approval');
+    const link = withClass(withClass(card, 'agent-message-heading'), 'agent-message-peer');
+    assert.equal(link.href, '/?message=51#child%20id', 'the heading links the watched agent');
+    assert.equal(link.textContent, 'Share sheet worker');
+    const body_ = withClass(card, 'agent-message-body');
+    assert.equal(descendants(body_).some(node => node.tag === 'a'), false, 'the open card does not repeat the agent link');
+    const lead = withClass(body_, 'agent-message-outcome');
+    assert.equal(lead.children[0].className, 'agent-message-event-title attention', 'an open card keeps the alert title');
+    assert.equal(lead.children[0].textContent, title.textContent);
+    assert.equal(withClass(body_, 'agent-message-meta').textContent, meta);
+    const notes = descendants(body_).filter(node => node.tag === 'p' && node.className === 'agent-message-meta').map(node => node.textContent);
+    assert.deepEqual(notes, facts ? [facts] : []);
+    const guidance = withClass(body_, 'agent-message-guidance');
+    assert.equal(guidance.tag, 'details');
+    assert.equal(guidance.open, undefined, 'guidance is folded by default');
+    assert.equal(guidance.children[0].textContent, 'Guidance');
+    assert.match(guidance.children[1].textContent, /Review this exact turn/);
+    const raw = withClass(body_, 'agent-message-raw');
+    assert.equal(raw.children[0].textContent, 'Event JSON');
+    assert.equal(raw.children[1].textContent, body);
+    for (const node of descendants(body_).filter(node => !descendants(raw).includes(node)))
+      assert.doesNotMatch(node.textContent || '', /"event"|undefined|NaN/, 'no raw envelope outside the folded JSON');
+  }
+});
+
+test('a failed-turn alert takes the failure role and shows its owned work and recovery command', () => {
+  const card = alertCard(failed);
+  const line = withClass(card, 'agent-message-preview');
+  assert.equal(line.children[0].className, 'agent-message-event-title failed');
+  assert.equal(text(line).replace(/\s+/g, ' ').trim(), 'App agent turn failed · Share sheet worker · unrecovered 2 h 5 min. Provider stream ended unexpectedly.');
+  const body = withClass(card, 'agent-message-body');
+  assert.equal(withClass(body, 'agent-message-outcome').children[0].className, 'agent-message-event-title failed');
+  assert.match(text(body), /Still expected: 2 queued actionable requests\./);
+  assert.equal(descendants(withClass(body, 'agent-message-guidance')).find(node => node.tag === 'code').textContent,
+    'agent-coord thread resume --session-id child --expected-turn-id turn-4');
+});
+
+test('watchdog alerts fall back to their saved text when malformed, misrouted or incomplete', () => {
+  for (const [thread_id, body] of [['app-agent-stall:12:3', '{unparsed'], ['event:sub-1:all', stalled],
+    ['app-agent-stall:12:4', eventBody], ['app-agent-stall:12:5', watchdog('app_agent_stalled', {source: 'agent'})],
+    ['app-agent-stall:12:6', JSON.stringify([1, 2])], ['app-agent-stall:12:7', 'null']]) {
+    const routed = AgentMessages.card(document, sample({thread_id, body}));
+    assert.doesNotMatch(routed.className, /agent-message-alert/, thread_id);
+    assert.equal(withClass(routed, 'agent-message-body').textContent, body, thread_id + ' keeps its exact text');
+  }
+  const sparse = AgentMessages.card(document, sample({thread_id: 'app-agent-stall:13:1',
+    body: JSON.stringify({event: 'app_agent_stalled', source: 'runtime', inactivity_seconds: '840', actionable_inbox_count: 2.5,
+      oldest_actionable_age_seconds: -3, sequence: '2', guidance: 7})}));
+  assert.equal(text(withClass(sparse, 'agent-message-preview')).trim(), 'App agent stalled');
+  const body = withClass(sparse, 'agent-message-body');
+  assert.equal(withClass(body, 'agent-message-guidance'), undefined);
+  assert.doesNotMatch(text(body).replace(/\{.*\}/s, ''), /undefined|NaN|null/);
+  const entry = body => ({id: 60, sender_name: 'Share sheet worker', classification: 'action_required',
+    thread_id: 'app-agent-stall:14:1', reply_required: false, body});
+  const popover = body => withClass(AgentMessages.promptRow(document, AgentMessages.automaticPrompt(delivery(entry(body)))), 'agent-coord-popover');
+  const anonymous = popover(JSON.stringify({event: 'app_agent_stalled', source: 'runtime'}));
+  assert.equal(descendants(anonymous).some(node => node.tag === 'a'), false, 'no link without an agent identity');
+  assert.match(text(anonymous), /App agent/);
+  const unknown = popover(watchdog('app_agent_stalled', {inactivity_seconds: 30}));
+  const link = descendants(unknown).find(node => node.tag === 'a');
+  assert.equal(link.textContent, 'App agent', 'an agent outside the list keeps its link under a generic name');
+  assert.equal(link.href, '/#child%20id');
+  assert.match(text(unknown), /idle under 1 min/);
+});
+
+test('an uncarded watchdog delivery becomes an event row whose popover links the agent', () => {
+  const entry = {id: 52, sender_session_id: 'child id', sender_name: 'Share sheet worker', classification: 'action_required',
+    thread_id: 'app-agent-stall:12:2', reply_required: false, body: approval};
+  const prompt = AgentMessages.automaticPrompt(delivery(entry));
+  assert.equal(prompt.kind, 'event');
+  const row = AgentMessages.promptRow(document, prompt, {titleOf: childTitle});
+  assert.equal(text(withClass(row, 'agent-coord-row-title')).trim(), 'Agent Coord event');
+  assert.equal(withClass(row, 'agent-coord-row-detail').textContent, 'App agent needs approval · Share sheet worker · waiting 12 min');
+  const panel = withClass(row, 'agent-coord-popover');
+  assert.equal(withClass(panel, 'agent-coord-entry-title').textContent, 'App agent needs approval');
+  assert.equal(descendants(panel).find(node => node.tag === 'a').href, '/#child%20id');
+  assert.equal(withClass(panel, 'agent-coord-body markdown'), undefined, 'the JSON body is not rendered as prose');
+  assert.equal(withClass(panel, 'agent-coord-body plain'), undefined);
+});

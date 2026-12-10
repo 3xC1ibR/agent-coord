@@ -72,6 +72,11 @@ jobs:
           python3 desktop/macos/openui_smoke.py --portfolio
           python3 desktop/macos/openui_smoke.py --contrast --theme dark
           python3 desktop/macos/openui_smoke.py --contrast --theme light
+      - name: Verify watchdog alert cards in WebKit
+        if: runner.os == 'macOS'
+        run: |
+          python3 desktop/macos/agent_message_rendering_check.py --theme light
+          python3 desktop/macos/agent_message_rendering_check.py --theme dark
       - name: Run Python tests
         env:
           RIBBON_BENCH_REPORT: build/runtime-cutover.json

@@ -5675,6 +5675,36 @@ span.agent-message-peer {
 .agent-message-outcome-summary {
   display: block;
 }
+.agent-message-event-title {
+  font-weight: 600;
+}
+.agent-message-event-title.attention {
+  color: color-mix(in srgb, var(--warm) 85%, var(--ink));
+}
+.agent-message-event-title.failed {
+  color: color-mix(in srgb, var(--danger) 85%, var(--ink));
+}
+.agent-message-guidance {
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.agent-message-guidance > summary {
+  cursor: pointer;
+}
+.agent-message-guidance > p {
+  margin: var(--space-1) 0 0;
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+.agent-message-guidance > code {
+  display: block;
+  margin-top: var(--space-1);
+  font-family: var(--font-mono);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .agent-coord-row {
   margin: 0 0 var(--space-1);
   min-width: 0;

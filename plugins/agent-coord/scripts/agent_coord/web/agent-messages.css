@@ -21,6 +21,15 @@ span.agent-message-peer { text-decoration: none; }
 .agent-message-meta { color: var(--muted); }
 .agent-message-outcome { margin: 0 0 var(--space-1); }
 .agent-message-outcome-summary { display: block; }
+/* Watchdog alerts: the title takes the attention or failure role; guidance stays folded. */
+.agent-message-event-title { font-weight: 600; }
+/* Mixed toward ink: the role colours alone fall below 4.5:1 on the card tint in the light theme. */
+.agent-message-event-title.attention { color: color-mix(in srgb, var(--warm) 85%, var(--ink)); }
+.agent-message-event-title.failed { color: color-mix(in srgb, var(--danger) 85%, var(--ink)); }
+.agent-message-guidance { margin-top: var(--space-2); color: var(--muted); font-size: var(--text-xs); }
+.agent-message-guidance > summary { cursor: pointer; }
+.agent-message-guidance > p { margin: var(--space-1) 0 0; color: var(--ink); font-size: var(--text-sm); }
+.agent-message-guidance > code { display: block; margin-top: var(--space-1); font-family: var(--font-mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Runtime-generated prompts: one system row in the tool-row grammar, details in a popover. */
 .agent-coord-row { margin: 0 0 var(--space-1); min-width: 0; }

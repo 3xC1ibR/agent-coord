@@ -13,13 +13,50 @@
     "If their bodies are missing, retrieve them with agent-coord inbox --unread.";
   const AUTOMATIC_HEADER = /^\[(Automatic [^\]\n]{3,120})\]$/;
   const CLASSIFICATIONS = {action_required: "Action required", deferred: "Deferred", informational: "Informational", closure: "Closure"};
-  const EVENTS = {subscription_matched: "Subscription matched", subscription_timeout: "Subscription timed out"};
+  const EVENTS = {subscription_matched: "Subscription matched", subscription_timeout: "Subscription timed out",
+    app_agent_stalled: "App agent stalled", app_agent_unattended_approval: "App agent needs approval",
+    app_agent_turn_failed: "App agent turn failed"};
+  // Watchdog alerts from stall_notifications.py reach a supervisor on an
+  // app-agent-stall:<incident>:<sequence> exchange, sent as the watched agent.
+  const WATCHDOG_EVENTS = new Set(["app_agent_stalled", "app_agent_unattended_approval", "app_agent_turn_failed"]);
+  // Only states the alert's title does not already say (approval and failure do).
+  const WATCHDOG_STATES = {stalled: "No progress", unverified_tool: "Tool outcome unconfirmed",
+    long_running_tool: "Long-running tool"};
   const promptText = item => (item.content || []).map(part => part.text || "").join("\n");
   function eventOf(entry) {
-    if (typeof entry?.thread_id !== "string" || !entry.thread_id.startsWith("event:") || typeof entry.body !== "string") return null;
+    if (typeof entry?.thread_id !== "string" || typeof entry.body !== "string") return null;
+    const watchdog = entry.thread_id.startsWith("app-agent-stall:");
+    if (!watchdog && !entry.thread_id.startsWith("event:")) return null;
     let event;
     try { event = JSON.parse(entry.body); } catch { return null; }
-    return event && EVENTS[event.event] ? event : null;
+    if (!event || typeof event !== "object" || !Object.hasOwn(EVENTS, event.event)) return null;
+    // Each exchange carries only its own family, and a watchdog alert comes from the runtime.
+    if (WATCHDOG_EVENTS.has(event.event) !== watchdog || (watchdog && event.source !== "runtime")) return null;
+    return event;
+  }
+  /* "14 min", "2 h 5 min" or "3 d"; null for a missing or invalid number of seconds. */
+  function duration(seconds) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return null;
+    const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+    if (minutes < 1) return "under 1 min";
+    if (minutes < 60) return minutes + " min";
+    if (hours < 48) return hours + " h" + (minutes % 60 ? " " + (minutes % 60) + " min" : "");
+    return Math.floor(hours / 24) + " d";
+  }
+  const nonEmpty = value => typeof value === "string" && value.trim() ? value.trim() : null;
+  /* The watched agent, its wait and its outstanding work, from a watchdog alert's saved fields only. */
+  function watchdogSummary(event, titleOf) {
+    const session = nonEmpty(event.session_id);
+    const agent = (session && nonEmpty(titleOf?.(session))) || null;
+    const failed = event.event === "app_agent_turn_failed";
+    const elapsed = duration(failed ? event.unrecovered_seconds : event.inactivity_seconds);
+    const wait = elapsed && (failed ? "unrecovered " : event.event === "app_agent_unattended_approval" ? "waiting " : "idle ") + elapsed;
+    const count = event.actionable_inbox_count, oldest = duration(event.oldest_actionable_age_seconds);
+    const queued = Number.isInteger(count) && count > 0 ? count + " queued" + (oldest ? ", oldest " + oldest : "") : null;
+    const title = EVENTS[event.event];
+    return {title, watchdog: true, session, agent, wait, queued, outcomes: [], states: [],
+      tone: failed ? "failed" : "attention", line: [title, agent, wait, queued].filter(Boolean).join(" · "),
+      summary: nonEmpty(event.detail)};
   }
   /* Recognize a runtime-generated user turn: {kind, title, entries, raw}, or null for human text. */
   function automaticPrompt(item) {
@@ -62,6 +99,7 @@
     return prompts;
   }
   function eventSummary(event, titleOf) {
+    if (WATCHDOG_EVENTS.has(event.event)) return watchdogSummary(event, titleOf);
     const outcomes = Array.isArray(event.outcomes) ? event.outcomes : [];
     const states = [...new Set(outcomes.map(outcome => outcome?.state).filter(state => typeof state === "string"))];
     const named = outcomes.map(outcome => outcome?.session_id && titleOf?.(outcome.session_id)).filter(Boolean);
@@ -141,8 +179,48 @@
     details.append(make(document, "summary", label), make(document, "pre", text));
     return details;
   }
-  function eventDetails(document, event, titleOf) {
+  /*
+   * A watchdog alert: what happened and to whom, its wait, outstanding work,
+   * then folded guidance. The first line supplies what its heading lacks: a
+   * card's heading links the agent, so it leads with the alert's title; a
+   * popover entry's heading is the title, so it leads with the agent's link.
+   */
+  function watchdogDetails(document, event, summary, heading) {
+    const nodes = [], row = make(document, "p", null, "agent-message-outcome");
+    const name = summary.agent || "App agent";
+    if (heading === "agent") row.append(make(document, "strong", summary.title, "agent-message-event-title " + summary.tone));
+    else if (summary.session) {
+      // A fragment link opens the agent's conversation through the workspace's own navigation.
+      const link = make(document, "a", name, "agent-message-peer");
+      link.href = "/#" + encodeURIComponent(summary.session);
+      link.title = "Open " + name;
+      row.append(link);
+    } else row.append(make(document, "strong", name));
+    const state = Object.hasOwn(WATCHDOG_STATES, event.classification) ? WATCHDOG_STATES[event.classification] : null;
+    const meta = [state, summary.wait].filter(Boolean).join(" · ");
+    if (meta) row.append(make(document, "span", " · " + meta, "agent-message-meta"));
+    if (summary.summary) row.append(make(document, "span", summary.summary, "agent-message-outcome-summary"));
+    nodes.push(row);
+    const facts = [summary.queued && summary.queued.replace(" queued", " queued request" +
+        (event.actionable_inbox_count === 1 ? "" : "s")),
+      Number.isInteger(event.sequence) && event.sequence > 1 ? "Reminder " + event.sequence : null,
+      event.user_escalated === true ? "The user was also notified" : null].filter(Boolean);
+    if (facts.length) nodes.push(make(document, "p", facts.join(" · "), "agent-message-meta"));
+    const owned = Array.isArray(event.agent_owned_work) ? event.agent_owned_work.map(nonEmpty).filter(Boolean) : [];
+    if (owned.length) nodes.push(make(document, "p", "Still expected: " + owned.join("; ") + ".", "agent-message-meta"));
+    const guidance = nonEmpty(event.guidance), recovery = nonEmpty(event.recovery);
+    if (guidance || recovery) {
+      const details = make(document, "details", null, "agent-message-guidance");
+      details.append(make(document, "summary", "Guidance"));
+      if (guidance) details.append(make(document, "p", guidance));
+      if (recovery) details.append(make(document, "code", recovery));
+      nodes.push(details);
+    }
+    return nodes;
+  }
+  function eventDetails(document, event, titleOf, heading = "event") {
     const summary = eventSummary(event, titleOf), nodes = [];
+    if (summary.watchdog) return watchdogDetails(document, event, summary, heading);
     for (const outcome of summary.outcomes) {
       if (!outcome || typeof outcome !== "object") continue;
       const row = make(document, "p", null, "agent-message-outcome");
@@ -333,12 +411,21 @@
     const compactText = previewText(message, text, titleOf).replace(/\s+/g, " ");
     const preview = compactText.slice(0, 180) + (compactText.length > 180 ? "…" : "");
     const summary = el("summary");
-    summary.append(heading, el("span", preview, "agent-message-preview"));
     const event = eventOf(message);
+    const watchdog = event && WATCHDOG_EVENTS.has(event.event) ? eventSummary(event, titleOf) : null;
+    if (watchdog) {
+      // A runtime alert, not the agent's words: its title leads in the attention role.
+      article.className += " agent-message-alert";
+      article.dataset.event = event.event;
+      const line = el("span", null, "agent-message-preview");
+      line.append(el("strong", watchdog.title, "agent-message-event-title " + watchdog.tone), preview.slice(watchdog.title.length));
+      summary.append(heading, line);
+    } else summary.append(heading, el("span", preview, "agent-message-preview"));
     if (event) {
       // An event's JSON is runtime data; its outcomes are the readable content.
       const body = el("div", null, "agent-message-body");
-      body.append(...eventDetails(document, event, titleOf), raw(document, "Event JSON", text, "agent-message-event:" + message.id));
+      // The card's heading names and links the sending agent.
+      body.append(...eventDetails(document, event, titleOf, "agent"), raw(document, "Event JSON", text, "agent-message-event:" + message.id));
       details.append(summary, body);
     } else details.append(summary, el("div", text, "agent-message-body"));
     article.append(details);
