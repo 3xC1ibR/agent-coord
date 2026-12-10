@@ -9055,6 +9055,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   display: contents;
 }
 .thread-list .tl-open {
+  position: relative;
+  z-index: 1;
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
@@ -9127,6 +9129,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .thread-list .tl-phase,
 .thread-list .tl-time {
+  position: relative;
+  z-index: 1;
   grid-row: 1;
   min-width: 0;
   overflow: hidden;
@@ -9150,7 +9154,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .thread-list .tl-agents {
   position: relative;
-  z-index: 1;
+  z-index: 0;
   grid-column: 1;
   grid-row: 2;
   justify-self: start;
@@ -9373,6 +9377,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     --tl-sub-reach: var(--tl-head-reserve);
   }
   .thread-list .tl-head {
+    position: relative;
+    z-index: 1;
     grid-row: 1;
     grid-column: 1 / -1;
     display: flex;

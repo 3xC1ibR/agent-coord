@@ -525,7 +525,11 @@ const WorkingSet = (() => {
       return b;
     };
     let host, source = [], options = {}, context = "", pageKey = ALL, signature = "";
-    const expanded = new Set(), shown = new Set();
+    // A family whose agents reach beyond this list is open, and its disclosure opens the agent tree. On a
+    // phone the tree covers the conversation, so there the disclosure folds the agents listed here instead.
+    const expanded = new Set(), collapsed = new Set(), shown = new Set();
+    const opensTree = (count, outsideScope) => outsideScope && !(options.foldFamilies && count > 0);
+    const familyOpen = (id, count, outsideScope) => count > 0 && (outsideScope ? !collapsed.has(id) : expanded.has(id));
     // Icons are drawn by the stylesheet from currentColor, so they follow the theme tokens.
     const icon = name => { const n = el("span", "tl-glyph tl-glyph-" + name); n.setAttribute("aria-hidden", "true"); return n; };
     // `detail` gives a row a second line for its reason; `rails` says, for each
@@ -547,7 +551,7 @@ const WorkingSet = (() => {
       const descendants = options.agentTree?.nodes.has(t.thread_id)
         ? options.agentTree.openDescendants(t.thread_id).map(id => options.agentTree.nodes.get(id)) : scopedDescendants;
       const outsideScope = !!onShowAgents && descendants.some(child => !data.byId.has(child.thread_id));
-      const isOpen = children.length > 0 && (outsideScope || expanded.has(t.thread_id));
+      const isOpen = familyOpen(t.thread_id, children.length, outsideScope);
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
@@ -582,12 +586,15 @@ const WorkingSet = (() => {
         // Only what escalates needs the user; agents' questions are for their supervisor.
         const working = descendants.filter(running).length, waiting = descendants.filter(c => escalates(c) && requestOf(c) !== "failed").length;
         const failed = descendants.filter(c => requestOf(c) === "failed").length;
+        const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
-          if (outsideScope) { onShowAgents(t.thread_id); return; }
-          isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id); paint();
+          if (tree) { onShowAgents(t.thread_id); return; }
+          if (outsideScope) isOpen ? collapsed.add(t.thread_id) : collapsed.delete(t.thread_id);
+          else isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id);
+          paint();
         });
         toggle.dataset.thread = t.thread_id; toggle.dataset.action = "agents";
-        if (!outsideScope) toggle.setAttribute("aria-expanded", String(isOpen));
+        if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
         if (working) toggle.append(" · " + working + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
@@ -658,9 +665,9 @@ const WorkingSet = (() => {
       const detail = name === "attention";
       const append = (t, depth = 0, rails = []) => {
         list.append(row(t, data, depth, {detail: detail && depth === 0, rails}));
-        const outsideScope = !!onShowAgents && options.agentTree?.openDescendants(t.thread_id).some(id => !data.byId.has(id));
-        if (!expanded.has(t.thread_id) && !outsideScope) return;
+        const outsideScope = !!onShowAgents && !!options.agentTree?.openDescendants(t.thread_id).some(id => !data.byId.has(id));
         const family = data.agents.get(t.thread_id) || [];
+        if (!familyOpen(t.thread_id, family.length, outsideScope)) return;
         family.forEach((child, index) => append(child, depth + 1, [...rails, index < family.length - 1]));
       };
       for (const t of all ? items : items.slice(0, IDLE_CAP)) append(t);
@@ -710,10 +717,11 @@ const WorkingSet = (() => {
         if (host !== target) { host = target; host.classList.add("thread-list"); }
         const controlled = next.selectedGroup !== undefined;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies]);
         // The app's list revision changes whenever thread data changes, and once a minute for relative times.
         if (signature === nextSignature && next.revision !== undefined) return;
-        if (context !== nextContext) { context = nextContext; expanded.clear(); shown.clear(); }
+        if (context !== nextContext) { context = nextContext; expanded.clear(); collapsed.clear(); shown.clear(); }
+        if (!next.foldFamilies) collapsed.clear();
         // Shared group tabs and Filters own selection; old List preferences must
         // not retain a second, invisible filter after its navigation is removed.
         pageKey = next.selectedGroup == null ? ALL : "group:" + next.selectedGroup;

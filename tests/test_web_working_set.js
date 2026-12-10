@@ -625,6 +625,33 @@ test("Project rows count the complete open family while retaining exclusive inli
   c.render([parent], {revision: "unchanged", agentRevision: 2, agentTree: updated});
   assert.match(c.control("parent", "agents").text, /^1 agent/);
 });
+test("on a phone a family reaching beyond the list folds its listed agents instead of opening the tree", () => {
+  const c = listSetup();
+  const parent = listThread("parent", {checkpoint: {id: 1}, workspace_project_id: "root"});
+  const inside = listThread("inside", {supervisor_thread_id: "parent", workspace_project_id: "root", browser_session: true});
+  const outside = listThread("outside", {supervisor_thread_id: "parent", workspace_project_id: "other", browser_session: true});
+  const graph = require("../plugins/agent-coord/scripts/agent_coord/web/agent-tree.js").graph;
+  const tree = graph([parent, inside, outside]);
+  const ids = () => c.host.querySelectorAll(".tl-row").map(row => row.dataset.thread);
+  c.render([parent, inside], {agentTree: tree, foldFamilies: true});
+  assert.deepEqual(ids(), ["parent", "inside"]);
+  assert.equal(c.control("parent", "agents").attrs["aria-expanded"], "true");
+  c.control("parent", "agents").onclick();
+  assert.deepEqual(ids(), ["parent"]);
+  assert.equal(c.control("parent", "agents").attrs["aria-expanded"], "false");
+  c.control("parent", "agents").onclick();
+  assert.deepEqual(ids(), ["parent", "inside"]);
+  assert.deepEqual(c.calls, []);
+  // With no agent listed here, the disclosure is the only way to the others and still opens the tree.
+  c.render([parent], {agentTree: graph([parent, outside]), agentRevision: 1, foldFamilies: true});
+  assert.equal(c.control("parent", "agents").attrs["aria-expanded"], undefined);
+  c.control("parent", "agents").onclick();
+  assert.deepEqual(c.calls, [["agents", "parent"]]);
+  // A wider window returns the family to the tree, open in the list.
+  c.render([parent, inside], {agentTree: tree, agentRevision: 2});
+  assert.deepEqual(ids(), ["parent", "inside"]);
+  assert.equal(c.control("parent", "agents").attrs["aria-expanded"], undefined);
+});
 test("working rows defer earlier unread results until execution and supervised work finish", () => {
   const c = listSetup();
   const root = listThread("root", {unread_result: true, attention_since: NOW - 60});

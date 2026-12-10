@@ -1030,7 +1030,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
       placement: $("view").value, revision: state.listSignature, agentTree: state.agentTreeController?.tree, emptyState: overviewEmptyState,
-      agentRevision: state.agentTreeController?.revision});
+      agentRevision: state.agentTreeController?.revision, foldFamilies: !!state.mobileChat?.matches});
   }
   host.hidden = !atlas;
   if (workingHost) workingHost.hidden = !workingSet;

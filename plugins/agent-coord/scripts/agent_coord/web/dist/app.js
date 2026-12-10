@@ -3595,7 +3595,9 @@ const WorkingSet = (() => {
       return b;
     };
     let host, source = [], options = {}, context = "", pageKey = ALL, signature = "";
-    const expanded = /* @__PURE__ */ new Set(), shown = /* @__PURE__ */ new Set();
+    const expanded = /* @__PURE__ */ new Set(), collapsed = /* @__PURE__ */ new Set(), shown = /* @__PURE__ */ new Set();
+    const opensTree = (count, outsideScope) => outsideScope && !(options.foldFamilies && count > 0);
+    const familyOpen = (id, count, outsideScope) => count > 0 && (outsideScope ? !collapsed.has(id) : expanded.has(id));
     const icon = (name) => {
       const n = el("span", "tl-glyph tl-glyph-" + name);
       n.setAttribute("aria-hidden", "true");
@@ -3614,7 +3616,7 @@ const WorkingSet = (() => {
       for (let i = 0; i < scopedDescendants.length; i++) scopedDescendants.push(...data.agents.get(scopedDescendants[i].thread_id) || []);
       const descendants = options.agentTree?.nodes.has(t.thread_id) ? options.agentTree.openDescendants(t.thread_id).map((id) => options.agentTree.nodes.get(id)) : scopedDescendants;
       const outsideScope = !!onShowAgents && descendants.some((child) => !data.byId.has(child.thread_id));
-      const isOpen = children.length > 0 && (outsideScope || expanded.has(t.thread_id));
+      const isOpen = familyOpen(t.thread_id, children.length, outsideScope);
       const li = el("li", "tl-row");
       li.dataset.thread = t.thread_id;
       li.setAttribute("aria-level", String(depth + 1));
@@ -3658,17 +3660,19 @@ const WorkingSet = (() => {
       if (descendants.length) {
         const working2 = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
         const failed = descendants.filter((c) => requestOf(c) === "failed").length;
+        const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
-          if (outsideScope) {
+          if (tree) {
             onShowAgents(t.thread_id);
             return;
           }
-          isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id);
+          if (outsideScope) isOpen ? collapsed.add(t.thread_id) : collapsed.delete(t.thread_id);
+          else isOpen ? expanded.delete(t.thread_id) : expanded.add(t.thread_id);
           paint();
         });
         toggle.dataset.thread = t.thread_id;
         toggle.dataset.action = "agents";
-        if (!outsideScope) toggle.setAttribute("aria-expanded", String(isOpen));
+        if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
         if (working2) toggle.append(" · " + working2 + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
@@ -3758,9 +3762,9 @@ const WorkingSet = (() => {
       const detail = name === "attention";
       const append = (t, depth = 0, rails = []) => {
         list.append(row(t, data, depth, { detail: detail && depth === 0, rails }));
-        const outsideScope = !!onShowAgents && options.agentTree?.openDescendants(t.thread_id).some((id) => !data.byId.has(id));
-        if (!expanded.has(t.thread_id) && !outsideScope) return;
+        const outsideScope = !!onShowAgents && !!options.agentTree?.openDescendants(t.thread_id).some((id) => !data.byId.has(id));
         const family = data.agents.get(t.thread_id) || [];
+        if (!familyOpen(t.thread_id, family.length, outsideScope)) return;
         family.forEach((child, index) => append(child, depth + 1, [...rails, index < family.length - 1]));
       };
       for (const t of all ? items : items.slice(0, IDLE_CAP)) append(t);
@@ -3825,13 +3829,15 @@ const WorkingSet = (() => {
         }
         const controlled = next.selectedGroup !== void 0;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies]);
         if (signature === nextSignature && next.revision !== void 0) return;
         if (context !== nextContext) {
           context = nextContext;
           expanded.clear();
+          collapsed.clear();
           shown.clear();
         }
+        if (!next.foldFamilies) collapsed.clear();
         pageKey = next.selectedGroup == null ? ALL : "group:" + next.selectedGroup;
         source = threads;
         options = next;
@@ -17920,7 +17926,8 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       revision: state.listSignature,
       agentTree: state.agentTreeController?.tree,
       emptyState: overviewEmptyState,
-      agentRevision: state.agentTreeController?.revision
+      agentRevision: state.agentTreeController?.revision,
+      foldFamilies: !!state.mobileChat?.matches
     });
   }
   host.hidden = !atlas;

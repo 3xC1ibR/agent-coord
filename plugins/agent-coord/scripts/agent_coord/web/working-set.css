@@ -137,7 +137,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 
 .thread-list .tl-main { grid-column: 3; grid-row: 1; display: grid; grid-template-columns: var(--tl-title) minmax(0, 1fr); column-gap: var(--tl-title-gap); align-items: start; min-width: 0; }
 .thread-list .tl-head { display: contents; }
-.thread-list .tl-open { grid-column: 1; grid-row: 1; min-width: 0; border: 0; border-radius: 0; background: none; padding: 0; text-align: left; font: inherit; font-size: var(--text-base); font-weight: 450; line-height: var(--tl-line); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+/* The disclosure's touch target reaches up into the title line; the title line stays above it, so a tap anywhere
+   on the title opens the conversation. The phase, age and row actions follow it and stay above both. */
+.thread-list .tl-open { position: relative; z-index: 1; grid-column: 1; grid-row: 1; min-width: 0; border: 0; border-radius: 0; background: none; padding: 0; text-align: left; font: inherit; font-size: var(--text-base); font-weight: 450; line-height: var(--tl-line); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .thread-list .tl-open:hover:not(:disabled) { background: none; }
 .thread-list .tl-open:focus-visible { outline: none; }
 .thread-list .tl-unread .tl-open { font-weight: 620; }
@@ -150,13 +152,13 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-reply .tl-label { color: var(--tl-unread-label); font-weight: 500; }
 /* A wide row keeps its summary cell to one line; the full reason and summary are in its tooltip.
    Only a title-cell relationship line makes a row taller. */
-.thread-list .tl-phase, .thread-list .tl-time { grid-row: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); font-weight: 400; line-height: var(--tl-line); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.thread-list .tl-phase, .thread-list .tl-time { position: relative; z-index: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); font-weight: 400; line-height: var(--tl-line); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .thread-list .tl-phase { grid-column: 4; }
 .thread-list .tl-time { grid-column: 5; text-align: right; }
 .thread-list :is(.tl-main, .tl-phase, .tl-time) { align-self: baseline; }
 
 /* An agent family is a quiet disclosure button on the title cell's second line. */
-.thread-list .tl-agents { position: relative; z-index: 1; grid-column: 1; grid-row: 2; justify-self: start; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--tl-disclosure); margin: calc((var(--tl-line-2) - var(--tl-disclosure)) / 2) 0 calc((var(--tl-line-2) - var(--tl-disclosure)) / 2) -5px; padding: 0 7px 0 var(--space-1); border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-sm); line-height: 18px; white-space: nowrap; }
+.thread-list .tl-agents { position: relative; z-index: 0; grid-column: 1; grid-row: 2; justify-self: start; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--tl-disclosure); margin: calc((var(--tl-line-2) - var(--tl-disclosure)) / 2) 0 calc((var(--tl-line-2) - var(--tl-disclosure)) / 2) -5px; padding: 0 7px 0 var(--space-1); border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-sm); line-height: 18px; white-space: nowrap; }
 .thread-list .tl-agents::before { content: ""; position: absolute; inset: calc((var(--tl-disclosure) - var(--tl-disclosure-hit)) / 2) 0; }
 .thread-list .tl-agents:is(:hover, :focus-visible):not(:disabled) { background: var(--line); color: var(--ink); }
 .thread-list .tl-agents:focus-visible { outline-offset: 0; }
@@ -206,7 +208,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-row { align-content: start; }
   .thread-list .tl-main, .thread-list .tl-agent .tl-main { grid-column: 3 / 6; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-2); row-gap: var(--tl-line-gap); align-items: center; align-self: start; }
   .thread-list .tl-row { --tl-head-reserve: calc(var(--tl-phase) + var(--tl-time) + 2 * var(--tl-gap)); --tl-sub-reach: var(--tl-head-reserve); }
-  .thread-list .tl-head { grid-row: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); min-width: 0; padding-right: var(--tl-head-reserve); }
+  .thread-list .tl-head { position: relative; z-index: 1; grid-row: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); min-width: 0; padding-right: var(--tl-head-reserve); }
   .thread-list .tl-open { flex: 0 1 auto; }
   /* The title line holds only the title; an app agent's supervisor is a meta line beneath it. */
   .thread-list .tl-supervisor { flex: 0 0 calc(100% + var(--tl-sub-reach)); margin-right: calc(-1 * var(--tl-sub-reach)); font-size: var(--text-sm); line-height: 18px; }
