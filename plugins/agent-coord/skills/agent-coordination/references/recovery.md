@@ -82,6 +82,7 @@ incumbent scope, deny edits outside declared scopes, and deny overlaps.
   Refreshing plugins alone may leave the active backend unchanged. Report the
   pending backend update; do not silently substitute a wake-capable message.
 - Read messages awaiting delivery with `agent-coord inbox --unread`. Use `--all` only for complete history.
+  Each message has its whole body and the fields needed to act on it; add `--full` for delivery metadata.
 - Block for a peer handoff without polling with
   `agent-coord inbox --wait`. It returns immediately if a
   message is undelivered, otherwise it polls the local store and

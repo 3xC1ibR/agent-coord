@@ -526,6 +526,70 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(acknowledged.stdout)["status"], "obsolete")
         self.assertEqual(json.loads(empty.stdout), [])
 
+    def test_inbox_returns_actionable_fields_and_full_returns_delivery_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "state.sqlite3"
+            self._run(database, "register", "--session-id", "one", "--client", "codex", "--cwd", directory,
+                      "--name", "Parser owner")
+            self._run(database, "register", "--session-id", "two", "--client", "claude", "--cwd", directory)
+            empty = self._run(database, "inbox", "--session-id", "two")
+            empty_full = self._run(database, "inbox", "--session-id", "two", "--full")
+            body = "Review the parser.\n\nKeep the trailing whitespace rules.  " + "x" * 20000
+            request = json.loads(self._run(database, "send", "--from-session", "one", "--session", "two",
+                                           "--reply-required", "--thread-id", "parser-review", "-",
+                                           input_text=body).stdout)
+            peeked = self._run(database, "inbox", "--session-id", "two", "--unread", "--peek")
+            delivered = self._run(database, "inbox", "--session-id", "two")
+            history = self._run(database, "inbox", "--session-id", "two", "--all", "--full")
+            reply = json.loads(self._run(database, "reply", "--from-session", "two", "--message-id",
+                                         str(request["id"]), "Parser reviewed.").stdout)
+            answer = self._run(database, "inbox", "--session-id", "one", "--wait", "--timeout", "5")
+            answer_full = self._run(database, "inbox", "--session-id", "one", "--all", "--peek", "--full")
+
+        for result in (empty, empty_full, peeked, delivered, history, answer, answer_full):
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(empty.stdout), [])
+        self.assertEqual(json.loads(empty_full.stdout), [])
+        message = {
+            "id": request["id"], "sender_session_id": "one", "sender_name": "Parser owner",
+            "classification": "action_required", "thread_id": "parser-review", "reply_required": True,
+            "body": body.strip(),
+        }
+        self.assertEqual(json.loads(peeked.stdout), [message])
+        self.assertEqual(json.loads(delivered.stdout), [message])
+        self.assertEqual(peeked.stdout.count("\n"), 1)
+        self.assertGreater(history.stdout.count("\n"), 10)
+        complete = json.loads(history.stdout)[0]
+        self.assertEqual({key: complete[key] for key in message}, message)
+        self.assertEqual((complete["recipient_session_id"], complete["sender_client"], complete["in_reply_to"],
+                          complete["terminal"], complete["acknowledged_at"]),
+                         ("two", "codex", None, False, None))
+        self.assertIsNotNone(complete["created_at"])
+        self.assertIsNotNone(complete["delivered_at"])
+        answered = json.loads(answer.stdout)
+        self.assertEqual(answered, [{
+            "id": reply["id"], "sender_session_id": "two", "classification": "action_required",
+            "thread_id": "parser-review", "reply_required": False, "body": "Parser reviewed.",
+            "in_reply_to": request["id"],
+        }])
+        self.assertEqual(json.loads(answer_full.stdout)[0]["recipient_session_id"], "one")
+
+    def test_inbox_message_omits_delivery_bookkeeping_and_redundant_sender_fields(self) -> None:
+        from agent_coord.cli import inbox_message
+        message = {
+            "id": 7, "sender_session_id": "one", "sender_name": "one", "sender_client": "codex",
+            "sender_bead_id": "bd-12", "recipient_session_id": "two", "body": "  Indented body\n",
+            "classification": "closure", "thread_id": "parser-review", "reply_required": False,
+            "in_reply_to": None, "terminal": True, "created_at": "2026-12-09T00:00:00+00:00",
+            "delivered_at": None, "acknowledged_at": None,
+        }
+        self.assertEqual(inbox_message(message), {
+            "id": 7, "sender_session_id": "one", "classification": "closure", "thread_id": "parser-review",
+            "reply_required": False, "body": "  Indented body\n",
+        })
+        self.assertNotIn("sender_name", inbox_message({**message, "sender_name": ""}))
+        self.assertEqual(inbox_message({**message, "sender_name": "Parser owner", "in_reply_to": 3})["in_reply_to"], 3)
+
     def test_full_send_receipt_exposes_reply_required_and_accepts_opt_out_flag(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "state.sqlite3"

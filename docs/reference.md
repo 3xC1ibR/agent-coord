@@ -226,6 +226,7 @@ agent-coord send \
 agent-coord inbox
 agent-coord inbox --unread
 agent-coord inbox --all
+agent-coord inbox --all --full
 agent-coord inbox --wait
 agent-coord inbox --wait --timeout 120
 agent-coord reply --message-id <message-id> --request-id <stable-key> 'Tests passed.'
@@ -395,6 +396,12 @@ for a material state change.
 The default `inbox` returns undelivered messages. `inbox --unread` is the compact
 pending-delivery view, including uncertain attempts; use `inbox --all` for complete
 history. Reading the inbox returns full bodies and records their retrieval.
+The result is one line of JSON. Each message contains what a recipient acts on:
+`id`, `sender_session_id`, `sender_name` when the sender has one,
+`classification`, `thread_id`, `reply_required` and the whole `body`, plus
+`in_reply_to` and the `context_lifecycle` handoff snapshot when present. Add
+`--full` for indented messages with the recipient, the sender's client and bead,
+the closure flag and the creation, delivery and acknowledgement times.
 
 `inbox --wait` blocks without model-token use until a message arrives,
 polling the local SQLite store and refreshing session liveness on each check.

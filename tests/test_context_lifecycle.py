@@ -120,6 +120,33 @@ class ContextLifecycleTests(unittest.TestCase):
         response = self.store.reply_message(sender_session_id="worker", message_id=self.assignment["id"], body="Result")
         self.assertNotIn("context_lifecycle", response)
 
+    def test_compact_inbox_keeps_reply_linkage_and_handoff_context(self):
+        import contextlib
+        import io
+        from agent_coord.cli import main
+        checkpoint = self.save()["checkpoint"]
+        response = self.store.reply_message(sender_session_id="worker", message_id=self.assignment["id"], body="Result")
+
+        def inbox(*flags):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                code = main(["--db", str(self.store.database_path), "inbox", "--session-id", "owner",
+                             "--all", "--peek", *flags])
+            self.assertEqual(code, 0)
+            return json.loads(output.getvalue())
+
+        compact, full = inbox(), inbox("--full")
+        self.assertEqual(compact, [{
+            "id": response["id"], "sender_session_id": "worker", "classification": "action_required",
+            "thread_id": self.assignment["thread_id"], "reply_required": False, "body": "Result",
+            "in_reply_to": self.assignment["id"],
+            "context_lifecycle": {"checkpoint_id": checkpoint["id"], **self.report()},
+        }])
+        self.assertEqual(full[0]["context_lifecycle"], compact[0]["context_lifecycle"])
+        self.assertEqual((full[0]["recipient_session_id"], full[0]["sender_client"], full[0]["terminal"]),
+                         ("owner", "codex", False))
+        self.assertLessEqual(set(compact[0]), set(full[0]))
+
     def test_reply_snapshots_are_immutable_and_arrive_with_normal_delivery(self):
         checkpoint = self.save()["checkpoint"]
         response = self.store.reply_message(sender_session_id="worker", message_id=self.assignment["id"], body="Result")

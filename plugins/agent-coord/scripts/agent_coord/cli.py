@@ -554,6 +554,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="Only valid with --wait. Positive number of seconds to wait.",
     )
+    inbox.add_argument("--full", action="store_true", help="Return full delivery metadata for each message.")
 
     message = subcommands.add_parser("message", help="Read a bounded message page and its delivery status.")
     message.add_argument("--session-id", help="Sender or recipient; defaults to the current caller.")
@@ -1355,14 +1356,44 @@ def mutation_receipt(arguments, result):
     return receipt
 
 
+INBOX_MESSAGE_FIELDS = ("id", "sender_session_id", "classification", "thread_id", "reply_required", "body")
+INBOX_MESSAGE_OPTIONAL_FIELDS = ("in_reply_to", "context_lifecycle")
+COMPACT_OUTPUT_COMMANDS = frozenset({"send", "inbox"})
+
+
+def command_output(arguments, result):
+    """Return what the caller acts on; --full returns the complete result."""
+    if arguments.command == "inbox":
+        if arguments.full or not isinstance(result, list):
+            return result
+        return [inbox_message(message) for message in result]
+    return mutation_receipt(arguments, result)
+
+
 def output_format(arguments):
     """Print compact output on one line; indentation costs every reader tokens.
 
     A complete result, and every other command, keeps indented JSON.
     """
-    if arguments.command == "send" and not arguments.full:
+    if arguments.command in COMPACT_OUTPUT_COMMANDS and not arguments.full:
         return {"separators": (",", ":")}
     return {"indent": 2}
+
+
+def inbox_message(message):
+    """Keep what a recipient needs to act on one message, with its whole body.
+
+    Omitted: the recipient (the caller), delivery and acknowledgement times,
+    the creation time, the sender's client and bead, the closure flag
+    (classification carries it) and every absent optional field. inbox --full
+    returns them.
+    """
+    compact = {key: message[key] for key in INBOX_MESSAGE_FIELDS if key in message}
+    name = message.get("sender_name")
+    if name and name != message.get("sender_session_id"):
+        compact["sender_name"] = name
+    compact.update({key: message[key] for key in INBOX_MESSAGE_OPTIONAL_FIELDS if message.get(key) is not None})
+    return compact
 
 
 def send_receipt(result):
@@ -1441,7 +1472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except CoordinationError as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
-    print(json.dumps(mutation_receipt(arguments, result), sort_keys=True, **output_format(arguments)))
+    print(json.dumps(command_output(arguments, result), sort_keys=True, **output_format(arguments)))
     if isinstance(result, dict) and isinstance(result.get("recipient_wake"), dict):
         # Also on stderr, so a receipt filtered through tail or grep cannot hide it.
         print("warning: recipient wake paused: " + result["recipient_wake"]["guidance"], file=sys.stderr)
