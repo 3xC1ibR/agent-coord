@@ -156,6 +156,8 @@ def main(argv=None):
     began = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 1))
+    parser.add_argument("--exclusive-first", action="store_true",
+                        help="Run exclusive measurements before parallel workloads")
     parser.add_argument("--start-directory", type=Path, default=ROOT / "tests")
     parser.add_argument("--pattern", default="test*.py")
     parser.add_argument("--report", type=Path)
@@ -260,17 +262,23 @@ def main(argv=None):
             scheduled = [(index, unit) for index, unit in enumerate(suite) if unit.countTestCases()]
             parallel = [(index, unit) for index, unit in scheduled if not requires_exclusive_execution(unit)]
             exclusive = [(index, unit) for index, unit in scheduled if requires_exclusive_execution(unit)]
-            # Measure resource-sensitive suites before parallel workers load the host.
             units = []
-            for index, unit in exclusive:
-                result = worker(index, test_ids(unit), Path(temporary.name))
-                units.append({**result, "execution_mode": "exclusive"})
-                print(f"{len(units)}/{len(scheduled)} suites finished (exclusive)", flush=True)
+
+            def run_exclusive():
+                for index, unit in exclusive:
+                    result = worker(index, test_ids(unit), Path(temporary.name))
+                    units.append({**result, "execution_mode": "exclusive"})
+                    print(f"{len(units)}/{len(scheduled)} suites finished (exclusive)", flush=True)
+
+            if args.exclusive_first:
+                run_exclusive()
             futures = [pool.submit(worker, index, test_ids(unit), Path(temporary.name))
                        for index, unit in parallel]
             for future in as_completed(futures):
                 units.append({**future.result(), "execution_mode": "parallel"})
                 print(f"{len(units)}/{len(scheduled)} suites finished", flush=True)
+            if not args.exclusive_first:
+                run_exclusive()
         finally:
             cancelled.set()
             with lock:

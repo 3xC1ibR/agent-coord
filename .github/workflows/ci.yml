@@ -92,7 +92,7 @@ jobs:
       - name: Run Python tests
         env:
           RIBBON_BENCH_REPORT: build/runtime-cutover.json
-        run: python3 -W error::ResourceWarning scripts/run_tests.py --report build/test-report.json
+        run: python3 -W error::ResourceWarning scripts/run_tests.py --exclusive-first --report build/test-report.json
       - name: Verify all provider contract outcomes
         if: always() && hashFiles('build/test-report.json') != ''
         run: python3 scripts/report_provider_contract.py build/test-report.json build/provider-contract.json
