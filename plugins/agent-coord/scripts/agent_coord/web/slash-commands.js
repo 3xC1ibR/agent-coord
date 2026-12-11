@@ -8,6 +8,7 @@
     {name: "/yolo", arguments: "", description: "Enable full machine access without approval prompts"},
     {name: "/fork", arguments: "", description: "Fork this Codex or Claude conversation into a new thread"},
     {name: "/compact", arguments: "[instructions]", description: "Summarize earlier conversation context"},
+    {name: "/queue", arguments: "<message>", description: "Add a message to the next idle batch"},
     {name: "/close", arguments: "", description: "Stop and close this thread, keeping its history"},
     {name: "/help", arguments: "", description: "Show available commands and usage"},
     {name: "/fast", arguments: "[on|off|status]", description: "Toggle Codex Fast mode for subsequent messages", codexOnly: true},
@@ -118,7 +119,8 @@
       if (query.kind === "command") {
         const session = this.getSession() || {}, client = session.client || "codex";
         return this.getCommands().filter(command => (!command.codexOnly || client === "codex") &&
-          (command.name !== "/compact" || session.supports_compaction !== false))
+          (command.name !== "/compact" || session.supports_compaction !== false) &&
+          (command.name !== "/queue" || session.canBatch))
           .map(command => command.name === "/compact" && ["codex", "muse"].includes(client) ?
             {...command, arguments: ""} : command);
       }

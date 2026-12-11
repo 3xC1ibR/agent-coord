@@ -5207,6 +5207,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     { name: "/yolo", arguments: "", description: "Enable full machine access without approval prompts" },
     { name: "/fork", arguments: "", description: "Fork this Codex or Claude conversation into a new thread" },
     { name: "/compact", arguments: "[instructions]", description: "Summarize earlier conversation context" },
+    { name: "/queue", arguments: "<message>", description: "Add a message to the next idle batch" },
     { name: "/close", arguments: "", description: "Stop and close this thread, keeping its history" },
     { name: "/help", arguments: "", description: "Show available commands and usage" },
     { name: "/fast", arguments: "[on|off|status]", description: "Toggle Codex Fast mode for subsequent messages", codexOnly: true },
@@ -5353,7 +5354,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       }));
       if (query.kind === "command") {
         const session = this.getSession() || {}, client = session.client || "codex";
-        return this.getCommands().filter((command) => (!command.codexOnly || client === "codex") && (command.name !== "/compact" || session.supports_compaction !== false)).map((command) => command.name === "/compact" && ["codex", "muse"].includes(client) ? { ...command, arguments: "" } : command);
+        return this.getCommands().filter((command) => (!command.codexOnly || client === "codex") && (command.name !== "/compact" || session.supports_compaction !== false) && (command.name !== "/queue" || session.canBatch)).map((command) => command.name === "/compact" && ["codex", "muse"].includes(client) ? { ...command, arguments: "" } : command);
       }
       if (query.kind === "speed") return [
         { name: "on", arguments: "", description: "Enable this speed mode" },
@@ -19232,16 +19233,23 @@ function renderStatus() {
   const ordinaryStartingInput = starting && (orderedInput || state.detail?.acceptsUntargetedInput) && ["codex", "claude"].includes(activeClientForSend);
   const invalidatedColdRead = Boolean(state.detailRefreshing && state.detail && !fallbackSession);
   const optimisticAllowed = knownBrowserSession && Boolean(state.detail || fallbackSession) && !invalidatedColdRead;
-  $("send").disabled = !optimisticAllowed || starting && !ordinaryStartingInput || archived || sessionBusy() || !!state.attachments?.pending() || state.closing.has(state.selected);
+  const batchDraft = state.config?.batchUntilIdle && /^\s*\/queue(?:\s|$)/i.test($("message").value || "");
+  $("send").disabled = !optimisticAllowed || starting && !ordinaryStartingInput && !batchDraft || archived || sessionBusy() || !!state.attachments?.pending() || state.closing.has(state.selected);
   if ($("composer-quiet")) {
     $("composer-quiet").setAttribute?.("aria-pressed", String(Boolean(state.quietNext)));
     $("composer-quiet").disabled = archived || !optimisticAllowed;
   }
-  const sendAction = dispatcher ? "Send request" : orderedInput ? "Send after pending messages" : running && !ordinaryStartingInput ? !steerable ? "Queue message" : "Steer current turn" : "Send message";
+  const sendAction = batchDraft ? "Batch until idle" : dispatcher ? "Send request" : orderedInput ? "Send after pending messages" : running && !ordinaryStartingInput ? !steerable ? "Queue message" : "Steer current turn" : "Send message";
   $("send").setAttribute?.("aria-label", sendAction);
+  if (state.config?.batchUntilIdle) $("send").dataset.batchDraft = String(Boolean(batchDraft));
   $("send").title = sendAction + " (Enter)";
   $("queue").hidden = dispatcher || !running || !steerable;
   $("queue").disabled = $("send").disabled || starting || !!orderedInput;
+  const batchControl = $("batch-until-idle");
+  if (batchControl) {
+    batchControl.hidden = !state.config?.batchUntilIdle || !knownBrowserSession || isSessionDraft() || dispatcher || archived;
+    batchControl.disabled = sessionBusy() || !($("message").value || "").trim() || !!state.attachments?.pending() || state.closing.has(state.selected) || state.detail?.reviews?.some((run) => run.active);
+  }
   $("message").disabled = archived || !!state.transferLocks?.has(state.selected);
   $("stop").hidden = !running;
   $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) ? "Stop and close" : "Close thread";
@@ -19402,19 +19410,40 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
 function renderQueuedMessages() {
   const area = $("queued-messages"), id = state.selected;
   const items = state.detail?.queuedMessages || [];
+  const archived = state.detail?.work_thread?.attention === "archived";
+  const signature = JSON.stringify([id, items, archived, state.detailRefreshing]);
+  if (area.dataset.queueSignature === signature) return;
+  const sameThread = area.dataset.queueThread === id;
+  const expanded = sameThread && area.querySelector("details")?.open;
+  const editing = new Map(sameThread ? [...area.querySelectorAll("textarea[data-queue-item]")].map((input) => [input.dataset.queueItem, {
+    value: input.value,
+    focused: input === input.ownerDocument.activeElement,
+    start: input.selectionStart,
+    end: input.selectionEnd
+  }]) : []);
+  area.dataset.queueSignature = signature;
+  area.dataset.queueThread = id || "";
   area.hidden = !items.length;
   area.replaceChildren();
   if (!items.length) return;
-  area.append(node("strong", "Queued for after this turn"));
-  const archived = state.detail?.work_thread?.attention === "archived";
   const change = (body) => action(async () => {
     await api(sessionPath(id) + "/queue", body);
     if (state.selected === id) await refreshDetail();
     await refreshList();
   });
-  for (const item of items) {
+  const pending = items.filter((item) => !item.batch), batch = items.filter((item) => item.batch);
+  let batchList;
+  if (pending.length) area.append(node("strong", "Queued for after this turn"));
+  if (batch.length) {
+    batchList = node("details", null, "queued-batch");
+    batchList.open = expanded || batch.some((item) => item.state === "paused");
+    batchList.append(node("summary", batch.length === 1 ? "1 batched message" : batch.length + " batched messages"));
+    area.append(batchList);
+  }
+  for (const item of [...batch, ...pending]) {
     const row = node("div", null, "queued-message");
-    row.append(node("p", item.message));
+    const message = node("p", item.message);
+    row.append(message);
     if (item.images?.length) ChatImageAttachments.appendPreviews(document, row, item.images);
     if (item.error) row.append(node("small", item.error, "queued-error"));
     const cancel = node("button", "Remove", "quiet");
@@ -19422,8 +19451,46 @@ function renderQueuedMessages() {
     cancel.disabled = state.detailRefreshing || archived || item.state === "sending";
     cancel.setAttribute("aria-label", "Remove queued message: " + (item.message.slice(0, 80) || "Attached images"));
     cancel.onclick = () => change({ action: "cancel", id: item.id });
-    row.append(cancel);
-    area.append(row);
+    if (item.batch) {
+      let editItem = function(draft) {
+        const input = node("textarea");
+        input.value = draft?.value ?? item.message;
+        input.rows = 3;
+        input.dataset.queueItem = item.id;
+        input.setAttribute("aria-label", "Queued message");
+        const save = node("button", "Save", "quiet");
+        save.type = "button";
+        const discard = node("button", "Cancel", "quiet");
+        discard.type = "button";
+        input.oninput = () => {
+          save.disabled = cancel.disabled || !input.value.trim();
+        };
+        input.oninput();
+        save.onclick = () => change({ action: "edit", id: item.id, message: input.value });
+        discard.onclick = () => {
+          input.replaceWith(message);
+          controls.replaceChildren(edit, cancel);
+          edit.focus();
+        };
+        message.replaceWith(input);
+        controls.replaceChildren(save, discard);
+        if (!draft || draft.focused) input.focus();
+        if (draft) input.setSelectionRange(draft.start, draft.end);
+      };
+      const controls = node("div", null, "queued-batch-actions");
+      const edit = node("button", "Edit", "quiet");
+      edit.type = "button";
+      edit.disabled = cancel.disabled;
+      edit.setAttribute("aria-label", "Edit queued message: " + item.message.slice(0, 80));
+      edit.onclick = () => editItem();
+      controls.append(edit, cancel);
+      row.append(controls);
+      batchList.append(row);
+      if (editing.has(item.id)) editItem(editing.get(item.id));
+    } else {
+      row.append(cancel);
+      area.insertBefore(row, batchList || null);
+    }
   }
   if (items.some((item) => item.state === "paused")) {
     const resume = node("button", "Resume queue", "quiet");
@@ -21719,6 +21786,7 @@ $("thread-actions").onclick = (event) => {
 document.addEventListener("pointerdown", guardHeaderGesture, true);
 document.addEventListener("click", guardHeaderGesture, true);
 $("composer-more").onclick = (event) => {
+  if (state.config?.batchUntilIdle) renderStatus();
   if (state.mobileChat?.matches && !state.mobileChat.docked) {
     event.preventDefault();
     state.mobileChat.open("actions");
@@ -22306,8 +22374,8 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
   const reviewing = state.detail?.reviews?.some((run) => run.active);
   const knownThread = state.detail?.work_thread || state.sessions?.find((s) => s.thread_id === state.selected);
   const activeClient = knownThread?.client;
-  if (reviewing) mode = "steer";
-  else if (state.detail?.running && ["antigravity", "kimi"].includes(activeClient) && !knownThread?.can_steer) mode = "queue";
+  if (reviewing && mode !== "batch") mode = "steer";
+  else if (mode !== "batch" && state.detail?.running && ["antigravity", "kimi"].includes(activeClient) && !knownThread?.can_steer) mode = "queue";
   const detail = state.detail;
   const dispatcher = !!knownThread?.dispatcher;
   const id = state.selected, text = $("message").value;
@@ -22319,8 +22387,14 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
   const ticket = state.rollUp?.ticket(id);
   const images = state.attachments?.snapshot(draftId) || [];
   const commandParts = text.trim().split(/\s+/), commandName = commandParts[0].toLowerCase();
-  const turnBoundCommand = ["/compact", "/yolo"].includes(commandName) || ["/fast", "/ultrafast", "/utrafast"].includes(commandName) && (commandParts.length === 1 || commandParts[1].toLowerCase() !== "status") || ["/cd", "/model", "/effort", "/permissions"].includes(commandName) && commandParts.length > 1;
-  if (/^\s*\/compact(?:\s|$)/i.test(text)) {
+  const batch = mode === "batch" || commandName === "/queue";
+  if (batch) {
+    if (!state.config?.batchUntilIdle) throw new Error("Update the Ribbon Field backend to batch messages.");
+    if (draft || dispatcher || reviewing) throw new Error("Batch messages in an existing conversation outside a review.");
+    mode = "batch";
+  }
+  const turnBoundCommand = batch || ["/compact", "/yolo"].includes(commandName) || ["/fast", "/ultrafast", "/utrafast"].includes(commandName) && (commandParts.length === 1 || commandParts[1].toLowerCase() !== "status") || ["/cd", "/model", "/effort", "/permissions"].includes(commandName) && commandParts.length > 1;
+  if (!batch && /^\s*\/compact(?:\s|$)/i.test(text)) {
     if (images.length) throw new Error("Remove attached images before using /compact.");
     if (draft || detail?.thread?.turns?.length === 0 && !knownThread?.turn_id)
       throw new Error("Send a message before compacting this conversation.");
@@ -22337,14 +22411,15 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     else state.drafts.delete(targetId);
   };
   if (isBusy || !browserSession || archived || state.closing?.has(state.selected) || !dispatcher && !reviewing && detail?.running && !detail.activeTurn && !ordinaryStartingInput && !turnBoundCommand || state.attachments?.pending(draftId) || !text.trim() && !images.length) return;
-  const sendQuietly = Boolean(quiet || state.quietNext);
-  if (state.quietNext) {
+  const sendQuietly = !batch && Boolean(quiet || state.quietNext);
+  if (!batch && state.quietNext) {
     state.quietNext = false;
     $("composer-quiet")?.setAttribute?.("aria-pressed", "false");
   }
   const mentions = state.mentions?.snapshot(draftId, text) || [];
   const body = { message: text };
-  if (state.failureContinuation?.threadId === id) body.continueAfterTurnId = state.failureContinuation.turnId;
+  if (batch) body.batchUntilIdle = true;
+  if (!batch && state.failureContinuation?.threadId === id) body.continueAfterTurnId = state.failureContinuation.turnId;
   if (sendQuietly) body.quiet = true;
   if (mentions.length) body.mentions = mentions;
   if (state.sourceWindowId) body.windowId = state.sourceWindowId;
@@ -22363,7 +22438,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
   let commandCompleted = false;
   try {
     const command = text.trim().split(/\s+/)[0].toLowerCase();
-    if (command === "/fork" || command === "/close") {
+    if (!batch && (command === "/fork" || command === "/close")) {
       if (text.trim().toLowerCase() !== command) throw new Error("Use " + command + " without arguments.");
       if (images.length) throw new Error("Remove attached images before using " + command + ".");
     }
@@ -22381,7 +22456,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
       await sendSessionDraft(text, images, mentions, { quiet: sendQuietly });
       return;
     }
-    if (command === "/fork" || command === "/close") {
+    if (!batch && (command === "/fork" || command === "/close")) {
       const clearCommand = () => {
         state.commandFeedback.delete(id);
         if (id === state.selected && $("message").value === text) {
@@ -22397,9 +22472,9 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;
       body.requestId = DispatchUI.requestKey(sessionStorage, id, body);
     }
-    if (command !== "/compact" && !reviewing && !detail?.running && mode !== "queue" && !body.continueAfterTurnId) state.reviewUI?.decorate(body, id);
+    if (!batch && command !== "/compact" && !reviewing && !detail?.running && mode !== "queue" && !body.continueAfterTurnId) state.reviewUI?.decorate(body, id);
     body.requestId ||= DispatchUI.requestKey(sessionStorage, id, body);
-    echo = !text.trim().startsWith("/") && body.review == null && (dispatcher || mode !== "queue") ? state.outgoing?.add(id, {
+    echo = !batch && !text.trim().startsWith("/") && body.review == null && (dispatcher || mode !== "queue") ? state.outgoing?.add(id, {
       text,
       images: images.length,
       requestId: dispatcher ? body.requestId : null,
@@ -22425,7 +22500,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     }
     let result;
     try {
-      result = await api(sessionPath(id) + (!dispatcher && mode === "queue" ? "/queue" : "/messages"), body);
+      result = await api(sessionPath(id) + (!dispatcher && ["queue", "batch"].includes(mode) ? "/queue" : "/messages"), body);
     } catch (error) {
       if (echo?.acceptance) result = { acceptedMessage: echo.acceptance };
       else if (echo?.transferReceipt) result = { transferSubmission: echo.transferReceipt };
@@ -22570,6 +22645,10 @@ function prewarmConversation({ typed = false } = {}) {
 $("message").addEventListener("input", () => prewarmConversation({ typed: true }));
 $("message").addEventListener("pointerdown", () => prewarmConversation());
 $("queue").onclick = () => action(() => sendMessage("queue"));
+if ($("batch-until-idle")) $("batch-until-idle").onclick = () => {
+  $("composer-tools").hidePopover?.();
+  action(() => sendMessage("batch"));
+};
 $("stop").onclick = () => action(async () => {
   await api(sessionPath(state.selected) + "/interrupt", {});
 }, $("stop"));
@@ -23192,7 +23271,8 @@ async function boot() {
     getSession: () => ({
       ...state.detail?.session,
       model: state.detail?.session?.model || state.detail?.session && effectiveSessionSettings(state.detail.session).model,
-      cwd: state.detail?.session?.cwd || state.detail?.work_thread?.cwd || state.config?.cwd
+      cwd: state.detail?.session?.cwd || state.detail?.work_thread?.cwd || state.config?.cwd,
+      canBatch: state.config?.batchUntilIdle && !isSessionDraft() && !state.detail?.work_thread?.dispatcher
     }),
     catalogs: state.modelCatalogs ||= /* @__PURE__ */ new Map(),
     getModelClients: sessionModelClients,
@@ -23222,6 +23302,10 @@ async function boot() {
   state.attachments.bind();
   $("message").addEventListener("input", () => {
     if (!state.selected) return;
+    if (state.config?.batchUntilIdle) {
+      const batchDraft = /^\s*\/queue(?:\s|$)/i.test($("message").value);
+      if ($("send").dataset.batchDraft !== String(batchDraft) || $("composer-tools").matches?.(":popover-open")) renderStatus();
+    }
     if (typeof persistentConversationCache !== "undefined") persistentConversationCache.saveDraft(state.selected, $("message").value);
     else state.drafts.set(state.selected, $("message").value);
   });

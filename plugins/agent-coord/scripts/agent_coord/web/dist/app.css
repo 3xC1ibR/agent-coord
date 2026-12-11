@@ -2782,6 +2782,28 @@ pre {
   grid-column: 1 / -1;
   color: var(--muted);
 }
+.queued-batch .queued-message {
+  align-items: center;
+}
+.queued-batch summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: var(--space-1);
+}
+.queued-batch .queued-message > textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+.queued-batch-actions {
+  display: flex;
+  gap: var(--space-1);
+}
+.mobile-chat .queued-batch summary,
+.mobile-chat .queued-batch-actions button {
+  min-height: var(--hit-target);
+  align-content: center;
+}
 .composer textarea {
   display: block;
   width: 100%;

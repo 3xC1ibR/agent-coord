@@ -86,6 +86,55 @@ class BrowserQueueTests(unittest.TestCase):
         turns = self.sessions.rpc.threads[self.thread_id]["turns"]
         self.assertEqual([t["items"][0]["content"][0]["text"] for t in turns], ["Initial work", "First follow-up", "Second follow-up"])
 
+    def test_batch_delivers_edited_items_once_in_one_turn(self):
+        from agent_coord.browser_queue import BATCH_INSTRUCTIONS
+        import json
+
+        first = {"message": "/queue Inspect the change", "requestId": "batch-first"}
+        entry = self.sessions.submit(self.thread_id, first)
+        self.assertEqual(self.sessions.submit(self.thread_id, first)["id"], entry["id"])
+        self.sessions.submit(self.thread_id, {"message": "Verify rollback", "batchUntilIdle": True}, queued=True)
+        removed = self.sessions.submit(self.thread_id, {"message": "/queue Obsolete request"})
+        self.sessions.queue.change(self.thread_id, {"action": "edit", "id": entry["id"], "message": "Inspect the updated change"})
+        self.sessions.queue.change(self.thread_id, {"action": "cancel", "id": removed["id"]})
+        self.assertEqual(len(self.pending()), 2)
+        self.assertTrue(all(item["batch"] for item in self.pending()))
+        self.assertEqual(len(self.sessions.rpc.threads[self.thread_id]["turns"]), 1)
+
+        self.finish()
+        self.wait_for(lambda: not self.pending())
+        turns = self.sessions.rpc.threads[self.thread_id]["turns"]
+        self.assertEqual(len(turns), 2)
+        prompt = turns[1]["items"][0]["content"][0]["text"]
+        instructions, payload = prompt.split("\n\n", 1)
+        self.assertEqual(instructions, BATCH_INSTRUCTIONS)
+        self.assertEqual(json.loads(payload), ["Inspect the updated change", "Verify rollback"])
+
+    def test_batch_preserves_streaming_order_and_stopped_queue(self):
+        self.sessions.queue.enqueue(self.thread_id, {"message": "Streaming follow-up"})
+        self.sessions.submit(self.thread_id, {"message": "/queue First batch item"})
+        self.sessions.interrupt(self.thread_id)
+        self.sessions.submit(self.thread_id, {"message": "/queue Second batch item"})
+        self.assertEqual([item["state"] for item in self.pending()], ["paused"] * 3)
+        self.assertEqual(len(self.sessions.rpc.threads[self.thread_id]["turns"]), 1)
+        self.sessions.queue.change(self.thread_id, {"action": "resume"})
+        self.wait_for(lambda: len(self.pending()) == 2)
+        turns = self.sessions.rpc.threads[self.thread_id]["turns"]
+        self.assertEqual(turns[-1]["items"][0]["content"][0]["text"], "Streaming follow-up")
+        self.finish()
+        self.wait_for(lambda: not self.pending())
+        self.assertEqual(len(turns), 3)
+
+    def test_inbox_hold_applied_after_capture_requires_explicit_queue_resume(self):
+        self.sessions.submit(self.thread_id, {"message": "/queue Follow-up"})
+        self.sessions.inbox_wake.pause(self.thread_id, "Supervisor paused the conversation.", kind="supervisor")
+        self.finish()
+        self.wait_for(lambda: self.pending()[0]["state"] == "paused")
+        self.assertEqual(len(self.sessions.rpc.threads[self.thread_id]["turns"]), 1)
+        self.sessions.queue.change(self.thread_id, {"action": "resume"})
+        self.wait_for(lambda: not self.pending())
+        self.assertEqual(len(self.sessions.rpc.threads[self.thread_id]["turns"]), 2)
+
     def test_stop_pauses_until_explicit_resume(self):
         self.sessions.queue.enqueue(self.thread_id, {"message": "Later"})
         self.sessions.interrupt(self.thread_id)
