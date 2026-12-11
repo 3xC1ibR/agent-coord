@@ -132,7 +132,7 @@ class KimiRPC:
     def _emit(self, method, thread_id, **params):
         self.on_event({"method": method, "params": {"threadId": thread_id, **params}})
 
-    def _persist_session_state(self, thread_id: str) -> None:
+    def _persist_session_state(self, thread_id: str, *, before_submission=False) -> None:
         with self.lock:
             native_id = self.native.get(thread_id)
             options = dict(self.options.get(thread_id) or {})
@@ -180,7 +180,10 @@ class KimiRPC:
                     (thread_id, native_id, cwd, channel, native_id, turn_id, request_id, options_json, approvals_json),
                 )
 
-        run_or_capture_write(write_row, required=True)
+        if before_submission:
+            write_row()
+        else:
+            run_or_capture_write(write_row, required=True)
 
     @classmethod
     def _approval_display(cls, thread_id: str, turn_id: str | None, pending: dict) -> tuple[str, dict]:
@@ -593,7 +596,7 @@ class KimiRPC:
             self._shutdown(thread_id)
             raise
 
-    def _models(self):
+    def _models(self, *, allow_probe=True):
         with self.catalog_lock:
             path = kimi_home() / "config.toml"
             try:
@@ -607,6 +610,8 @@ class KimiRPC:
             if local:
                 self.catalog, self.catalog_revision = local, key
                 return copy.deepcopy(local)
+            if not allow_probe:
+                return None
             root = self.store.database_path.parent / "providers" / "kimi"
             root.mkdir(parents=True, exist_ok=True)
             probe = self.connection_factory(self.store, lambda message: None, {"cwd": str(root)})
@@ -644,14 +649,7 @@ class KimiRPC:
                 probe.close()
 
     def cached_models(self):
-        path = kimi_home() / "config.toml"
-        with self.catalog_lock:
-            local = model_catalog(read_config(path)[1])
-            if local:
-                return local
-            if self.catalog_revision and self.catalog_revision[0] == revision(path):
-                return copy.deepcopy(self.catalog)
-            return None
+        return self._models(allow_probe=False)
 
     def steering_supported(self, thread_id):
         capabilities = self.capabilities.get(thread_id, {})
@@ -790,7 +788,16 @@ class KimiRPC:
                 if compact:
                     self.compactions[thread_id] = {"phase": "requested", "accepted": False,
                                                    "source": "manual", "id": request_id}
-            self._persist_session_state(thread_id)
+            try:
+                self._persist_session_state(thread_id, before_submission=True)
+            except Exception as exc:
+                with self.lock:
+                    self.turns.pop(thread_id, None)
+                    self.turn_events.pop(turn["id"], None)
+                    self.active_request_ids.pop(thread_id, None)
+                    self.journals.pop(thread_id, None)
+                    self.compactions.pop(thread_id, None)
+                raise ProviderCommandRejected("Kimi prompt admission could not be saved.") from exc
             self._emit("turn/started", thread_id, turn=copy.deepcopy(turn))
             try:
                 submit_kwargs = {"request_id": request_id} if accepts_keyword(connection.submit, "request_id") else {}

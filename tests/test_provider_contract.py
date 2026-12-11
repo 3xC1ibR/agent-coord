@@ -107,6 +107,22 @@ class ProviderContract(unittest.TestCase):
         self.assertFalse(self.history())
         self.assertNotIn(self.thread, self.sessions.active)
 
+        if self.provider == "kimi":
+            self.native.start()
+            records = [{"type": "turn.prompt", "turnId": 0, "promptId": "native-input"},
+                {"type": "context.append_message", "message": {"role": "assistant",
+                    "origin": {"kind": "hook_result", "event": "UserPromptSubmit", "blocked": True},
+                    "content": [{"type": "text", "text": "python: can't open file '/retired/plugins/agent-coord/scripts/agent-coord-hook': [Errno 2] No such file or directory"}]}},
+                {"type": "prompt.completed", "promptId": "native-input", "reason": "blocked"}]
+            self.native.journal([{**row, "agentId": "main", "time": 10**15} for row in records])
+            self.native.connection.future.set_result({"stopReason": "end_turn"})
+            saved, = self.history()
+            self.assertEqual(saved["status"], "failed")
+            self.assertIn("hook executable is missing", saved["error"]["message"])
+            self.assertNotIn("retired", json.dumps(saved["error"]))
+            self.assertEqual(self.store.usage.summary(self.thread)["totals"], {})
+            self.assertEqual(CoordinationStore(self.store.database_path).transcripts.read_window(self.thread)["turns"], [saved])
+
     def native_failure(self):
         self.start()
         self.native.finish(error=True)

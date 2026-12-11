@@ -217,6 +217,30 @@ class KimiTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.sessions.cached_models("kimi")], ["custom"])
         self.assertEqual(self.connections, [])
 
+    def test_submission_saves_cursor_before_native_write_and_recovers_failed_admission(self):
+        thread = self.create()
+        persist = self.sessions.kimi._persist_session_state
+        def reject(thread_id, **options):
+            if options.get("before_submission"):
+                raise OSError("database unavailable")
+            return persist(thread_id, **options)
+        with patch.object(self.sessions.kimi, "_persist_session_state", side_effect=reject):
+            with self.assertRaisesRegex(CoordinationError, "admission could not be saved"):
+                self.start(thread)
+        self.assertNotIn(thread, self.sessions.kimi.turns)
+        connection = self.sessions.kimi.connections[thread]
+        self.assertFalse(any(method == "session/prompt" for method, _ in connection.calls))
+        submit = connection.submit
+        def inspect(method, params):
+            with self.store.reading(), self.store._connection() as db:
+                row = db.execute("SELECT request_id,options_json FROM kimi_sessions WHERE thread_id=?", (thread,)).fetchone()
+            cursor = json.loads(row["options_json"])["_prompt_cursor"]
+            self.assertTrue(row["request_id"])
+            self.assertEqual(cursor["request_id"], row["request_id"])
+            return submit(method, params)
+        with patch.object(connection, "submit", new=inspect):
+            self.start(thread)
+
     def test_post_turn_decision_retains_original_channel(self):
         thread = self.create()
         connection = self.start(thread)
