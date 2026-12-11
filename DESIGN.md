@@ -105,7 +105,9 @@ measure's edge and disclosure chevrons trail at its far edge. Context remains a
 direct desktop action; window controls and thread management share Thread
 actions. Scheduled prompts and attached sidecars also appear as quiet 32px header
 marks before Context while the thread has them. Phones show
-Back, conversation identity and Thread actions. Composer secondary actions share
+Back, conversation identity and Thread actions. Batch until idle is a message action in More. Batched messages share the composer’s
+queue strip, with a count that opens the items and their Edit and Remove actions.
+Composer secondary actions share
 More; its original controls appear in a popover on desktop and the existing thread
 sheet on phones. An ask leads with its question, then preset answers and a visible
 custom-answer field. The meta line reads Blocking · kind · about N min · asked

@@ -25,7 +25,7 @@ from .context import client_environment
 from .permission_modes import (CLAUDE_MODES, codex_effective_mode, codex_modes, codex_options, is_legacy_yolo,
                                legacy_mode, requested_mode, selected_mode, selection, validate_mode)
 from .store import CoordinationError, CoordinationStore, _json_scopes
-from .browser_queue import BrowserMessageQueue
+from .browser_queue import BATCH_COMMAND, BrowserMessageQueue
 from .thread_inventory import WAKE_PAUSES, has_table, wake_acknowledged, wake_attention_key, wake_fields
 from .inventory_projection import entity_tag, list_card
 from .conversation_residency import Resident, releasable
@@ -3741,7 +3741,7 @@ class BrowserSessions:
                                    client, "workspace access with approval prompts")
         if command == "/help":
             reply = ("Commands: /cd [directory], /model [model-id] [effort], /effort [level], "
-                     "/permissions [mode-id], /yolo, /help. Changes apply to your next message. "
+                     "/permissions [mode-id], /yolo, /queue <text>, /help. Changes apply to your next message. "
                      "Use /cd with a relative, absolute, or ~ path. "
                      "Permissions: default uses " + default_permissions + "; "
                      "yolo selects the provider's legacy broad-access mode; native confirmations, rules and questions may still apply. "
@@ -4644,6 +4644,12 @@ class BrowserSessions:
         if body.get("continueAfterTurnId") is not None and (
                 queued or body.get("review") is not None or self.dispatch.settings(thread_id)["enabled"]):
             raise BrowserBusyError("Continue from saved progress with a direct message, without queueing or review routing.")
+        batch = body.get("batchUntilIdle") is True or (isinstance(message, str) and BATCH_COMMAND.match(message))
+        if batch:
+            if body.get("review") is not None or self.dispatch.settings(thread_id)["enabled"]:
+                raise BrowserNotSubmittedError("Batch messages in an ordinary conversation.")
+            return self.submissions.run(thread_id, body, lambda: self.queue.enqueue(thread_id, body, batch=True),
+                                        queued=queued, on_complete_db=on_complete_db)
         if compact_command(message):
             if body.get("images"):
                 raise BrowserNotSubmittedError("Remove attached images before using /compact.")

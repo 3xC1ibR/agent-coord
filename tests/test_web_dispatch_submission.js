@@ -31,6 +31,32 @@ function setup() {
   return {c, values, calls, warnings, delays, errors};
 }
 
+test("the slash command and explicit batch action use the durable queue during a turn", async () => {
+  for (const [text, mode] of [["/queue Review the patch", "send"], ["Verify rollback", "batch"]]) {
+    const {c, calls} = setup();
+    c.state.config.batchUntilIdle = true;
+    c.state.detail.work_thread.dispatcher = false;
+    c.state.detail.running = true;
+    c.state.detail.activeTurn = "working-turn";
+    c.$("message").value = text;
+    c.response.json = async () => ({queued: true, id: "item"});
+    await c.sendMessage(mode);
+    assert.equal(calls[0].path, "/api/browser/sessions/dispatcher/queue");
+    assert.equal(calls[0].body.batchUntilIdle, true);
+    assert.equal(calls[0].body.expectedTurnId, undefined);
+    assert.equal(c.$("message").value, "");
+  }
+});
+
+test("an older backend cannot receive /queue as literal input", async () => {
+  const {c, calls} = setup();
+  c.state.detail.work_thread.dispatcher = false;
+  c.$("message").value = "/queue Review the patch";
+  await assert.rejects(c.sendMessage(), /Update the Ribbon Field backend/);
+  assert.equal(calls.length, 0);
+  assert.equal(c.$("message").value, "/queue Review the patch");
+});
+
 test("ordinary conversation retry retains its request ID across provider and window changes", async () => {
   const {c, calls, values} = setup();
   c.state.detail.work_thread.dispatcher = false;

@@ -993,6 +993,7 @@ def _handler(
                 with browser_sessions.changed:
                     event_cursor = browser_sessions.sequence
                 self._json(HTTPStatus.OK, {"token": csrf_token, "cwd": browser_sessions.cwd or os.getcwd(), "workspaceRoot": browser_sessions.cwd,
+                                          "batchUntilIdle": True,
                                           "recurringSchedules": True,
                                           # Recurrences accept days_of_week and active_hours.
                                           "scheduleWindows": True,
