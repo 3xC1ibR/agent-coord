@@ -63,9 +63,11 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
                 if method == "thread/archive":
                     state["archived"] = True
             return original(method, params)
-        self.enterContext(patch.object(self.sessions.rpc, "request", side_effect=request))
-        self.enterContext(patch.object(session_close, "rollout_is_archived",
-                                       side_effect=lambda identity: held and identity == thread_id and state["archived"]))
+        for replacement in (patch.object(self.sessions.rpc, "request", side_effect=request),
+                            patch.object(session_close, "rollout_is_archived",
+                                         side_effect=lambda identity: held and identity == thread_id and state["archived"])):
+            replacement.start()
+            self.addCleanup(replacement.stop)
         return state
 
     def methods(self, thread_id, since=0):
