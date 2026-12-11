@@ -1,4 +1,5 @@
 """Native compaction must preserve provider identity and pending user context."""
+import os
 import tempfile
 import time
 import unittest
@@ -24,12 +25,32 @@ class ProviderCompactionTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
+        environment = patch.dict(os.environ, {"KIMI_CODE_HOME": str(self.root / "kimi")})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.store = CoordinationStore(self.root / "coordination.sqlite3")
         self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex, claude_factory=claude_factory,
             antigravity_factory=lambda store, callback: AntigravityRPC(store, callback, connection_factory=FakeACP),
             kimi_factory=lambda store, callback: KimiRPC(store, callback, connection_factory=FakeKimi),
             muse_factory=lambda store, callback: MuseRPC(store, callback, connection_factory=FakeMuse))
         self.addCleanup(self.sessions.close)
+
+    def kimi_journal(self, connection):
+        directory = self.root / "kimi/sessions/workspace" / connection.native_id
+        wire = directory / "agents/main/wire.jsonl"
+        wire.parent.mkdir(parents=True)
+        (directory / "state.json").write_text(json.dumps({"id": connection.native_id, "cwd": str(self.root)}))
+        wire.write_text('{"type":"metadata","protocol_version":"1.5"}\n')
+        return wire
+
+    def complete_kimi_compaction(self, thread, wire):
+        rpc = self.sessions.kimi
+        turn_id = rpc.turns[thread]["id"]
+        self.assertTrue(rpc.compactions[thread]["accepted"])
+        with wire.open("a") as out:
+            for event in ("full_compaction.begin", "context.apply_compaction", "full_compaction.complete"):
+                out.write(json.dumps({"type": event, "agentId": "main", "source": "manual", "time": 10**15}) + "\n")
+        rpc._settle_compaction(thread, turn_id)
 
     def test_compact_rejects_empty_busy_images_and_unsupported_focus(self):
         thread = self.sessions.create({})["session"]["thread_id"]
@@ -88,6 +109,8 @@ class ProviderCompactionTests(unittest.TestCase):
                 provider = self.sessions._provider(client)
                 self.sessions.submit(thread, {"message": "Remember the decision"})
                 connection = provider.connections[thread]
+                if client == "kimi":
+                    wire = self.kimi_journal(connection)
                 def notify(**update):
                     connection.callback({"method": "session/update", "params": {
                         "sessionId": provider.native[thread], "update": update}})
@@ -106,6 +129,8 @@ class ProviderCompactionTests(unittest.TestCase):
                 self.assertEqual([params["prompt"] for method, params in connection.calls[calls:]
                                   if method == "session/prompt"], [command])
                 connection.future.set_result({"stopReason": "end_turn"})
+                if client == "kimi":
+                    self.complete_kimi_compaction(thread, wire)
                 self.sessions._await_persistence(thread)
                 self.wait_until(lambda: thread not in self.sessions.active, client + " compaction to end")
         with self.subTest(client="muse"):
@@ -146,6 +171,8 @@ class ProviderCompactionTests(unittest.TestCase):
                 provider = self.sessions._provider(client)
                 self.sessions.submit(thread, {"message": "Remember the decision"})
                 connection = provider.connections[thread]
+                if client == "kimi":
+                    wire = self.kimi_journal(connection)
                 def notify(**update):
                     connection.callback({"method": "session/update", "params": {
                         "sessionId": provider.native[thread], "update": update}})
@@ -171,6 +198,8 @@ class ProviderCompactionTests(unittest.TestCase):
                 else:
                     notify(sessionUpdate="usage_update", used=2184, size=10000)
                 connection.future.set_result({"stopReason": "end_turn"})
+                if client == "kimi":
+                    self.complete_kimi_compaction(thread, wire)
                 self.sessions._await_persistence(thread)
                 compact = self.store.transcripts.read_window(thread)["turns"][-1]
                 full = self.store.transcripts.read_turn_full(thread, compact["id"])
@@ -178,7 +207,7 @@ class ProviderCompactionTests(unittest.TestCase):
                     self.assertEqual(persisted["status"], "completed")
                     items = [item for item in persisted["items"] if item["type"] == "contextCompaction"]
                     self.assertEqual(len(items), 1)
-                    self.assertIn("2,184" if client == "antigravity" else "started", items[0]["detail"])
+                    self.assertIn("2,184" if client == "antigravity" else "completed", items[0]["detail"])
                 self.sessions.submit(thread, {"message": "Continue"})
                 self.assertIs(provider.connections[thread], connection)
                 notify(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Continuing"})

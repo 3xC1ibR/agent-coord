@@ -427,7 +427,13 @@ class ThreadUsageStore:
         note = period_note or (notes[0]["note"] if notes else best["note"] if best else None)
         if note is None and status != "available":
             note = "Usage coverage is incomplete." if totals else "Token consumption telemetry is unavailable."
-        return {"provider": provider, "status": status, "scope": best["scope"] if best else "direct",
+        scope = best["scope"] if best else "direct"
+        accounting = {}
+        if provider == "kimi":
+            from .kimi_accounting import read
+            with self.store.reading(), self.store._connection() as db:
+                accounting["accounting_periods"] = read(db, thread_id, scope)
+        return {**accounting, "provider": provider, "status": status, "scope": scope,
                 "totals": totals, "models": model_list,
                 "context": {"used_tokens": context["used_tokens"], "limit_tokens": context["limit_tokens"]} if context else None,
                 "observed_at": _iso(observed), "note": note}

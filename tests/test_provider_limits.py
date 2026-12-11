@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -465,3 +466,47 @@ class UsageHTTPTests(unittest.TestCase):
     def test_usage_browser_behavior(self):
         result = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_web_provider_usage.js"))], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class KimiLimitsTests(unittest.TestCase):
+    def test_ratios_and_monthly_contribution(self):
+        payload = {"usages": {"limit_5h": {"used_ratio": "0"},
+            "limit_month_total": {"used_ratio": 1.05, "reset_time": "2027-01-01T00:00:00Z"},
+            "limit_month_code": {"used_ratio": "0.5"}, "limit_7d": {"used_ratio": "NaN"}}}
+        windows = limits.kimi_windows(payload)
+        self.assertEqual([(r["id"], r["used_percent"]) for r in windows],
+                         [("five_hour", 0), ("monthly_total", 105), ("monthly_code", 50)])
+        self.assertIsNone(windows[0]["resets_at"])
+        self.assertEqual(windows[-1]["breakdown_of"], "monthly_total")
+
+    def test_expiry_and_account_switch_before_cache_read(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"KIMI_CODE_HOME": directory}):
+            home = Path(directory)
+            (home / "config.toml").write_text('default_model="m"\n[models.m]\nprovider="managed:kimi-code"\n'
+                '[providers."managed:kimi-code"]\nbase_url="https://api.kimi.ai/coding/v1"\n'
+                'oauth={storage="file",key="oauth/test"}\n')
+            (home / "credentials").mkdir()
+            credential = home / "credentials/test.json"
+            def set_credential(value, expiry):
+                credential.write_text(json.dumps({"access_token": value, "expires_at": expiry, "refresh_token": "private"}))
+            def fetch(url, *, headers):
+                if url.endswith("/me"):
+                    raise limits.QuotaError("Unavailable")
+                return {"usages": {"limit_5h": {"used_ratio": 0.25}}}
+            now = [100]
+            service = limits.ProviderLimits(None, clock=lambda: now[0])
+            def read():
+                return next(x for x in service.refresh("kimi")["providers"] if x["provider"] == "kimi")
+            set_credential("one", 160)
+            with patch.object(limits, "_http_json", side_effect=fetch) as http:
+                self.assertEqual(read()["windows"][0]["used_percent"], 25)
+                self.assertIsNone(read()["plan"])
+                self.assertEqual(http.call_count, 2)
+                set_credential("two", 130)
+                self.assertEqual(read()["state"], "ready")
+                self.assertEqual(http.call_count, 4)
+                now[0] = 130
+                self.assertEqual(read()["state"], "sign_in_required")
+                self.assertEqual(read()["windows"], [])
+                self.assertEqual(http.call_count, 4)
+                self.assertNotIn("private", json.dumps(service.snapshot()))

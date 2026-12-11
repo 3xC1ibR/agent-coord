@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .antigravity_setup import provider_directory, resolve_runtime as antigravity_runtime
+from .kimi_config import kimi_home, read_config
 from .muse_setup import resolve_runtime as muse_runtime
 from .store import CoordinationError
 
@@ -212,6 +214,62 @@ def muse_windows(allowance):
     return windows
 
 
+def kimi_windows(payload):
+    usages = payload.get("usages") if isinstance(payload, dict) else None
+    if not isinstance(usages, dict):
+        raise QuotaError("Kimi returned an unrecognized quota response.")
+    windows = []
+    for key, identifier, label in (
+        ("limit_5h", "five_hour", "5 hours"), ("limit_month_total", "monthly_total", "Monthly total"),
+        ("limit_7d", "seven_day", "Weekly"), ("limit_month_code", "monthly_code", "Monthly code contribution"),
+    ):
+        entry = usages.get(key)
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("used_ratio")
+        if type(value) not in {str, float, int}:
+            continue
+        try:
+            percent = float(value) * 100
+        except (ValueError, OverflowError):
+            continue
+        if _number(percent) is not None:
+            window = _window(identifier, label, percent, entry.get("reset_time"))
+            if identifier == "monthly_code":
+                window["breakdown_of"] = "monthly_total"
+            windows.append(window)
+    return windows
+
+
+def _kimi_credential(now):
+    home = kimi_home()
+    _, config = read_config(home / "config.toml")
+    models, providers = config.get("models") or {}, config.get("providers") or {}
+    model = models.get(config.get("default_model"), {})
+    key = model.get("provider")
+    if key != "managed:kimi-code":
+        raise QuotaError("Account limits require a managed Kimi Code connection.", state="unsupported")
+    provider = providers.get(key, {})
+    base = str(provider.get("base_url", "")).rstrip("/")
+    if base not in {"https://api.kimi.com/coding/v1", "https://api.kimi.ai/coding/v1"}:
+        raise QuotaError("Account limits require the Kimi Code service address.", state="unsupported")
+    auth = provider.get("oauth") or {}
+    match = re.fullmatch(r"oauth/([a-zA-Z0-9_-]{1,128})", str(auth.get("key")))
+    if auth.get("storage") != "file" or not match:
+        raise QuotaError("Open Kimi Code and sign in to read account limits.", state="sign_in_required")
+    path = home / "credentials" / (match[1] + ".json")
+    if path.resolve() != path:
+        raise QuotaError("Kimi sign-in storage is unavailable.", state="sign_in_required")
+    data = _read_json(path)
+    expiry = _number(data.get("expires_at"))
+    token = data.get("access_token")
+    if not isinstance(token, str) or not token or expiry is None or expiry <= now:
+        raise QuotaError("Open Kimi Code and sign in again to refresh the expired credential.", state="sign_in_required")
+    # Only the native CLI owns token refresh. A replacement token invalidates
+    # the previous account observation even if it reuses the same file.
+    return base, token, str(path)
+
+
 def _run_json(command, *, env, timeout=25):
     """Run a provider CLI that prints one JSON object. Output never leaves this module."""
     with tempfile.TemporaryDirectory(prefix="ribbon-quota-") as scratch:
@@ -376,9 +434,11 @@ class ProviderLimits:
                            "next_refresh_at": 0, "message": "Refresh to load account limits."}
                       for key, name in PROVIDERS.items()}
         self.collectors = collectors if collectors is not None else {
-            "codex": self._codex, "claude": self._claude, "antigravity": self._antigravity, "muse": self._muse}
+            "codex": self._codex, "claude": self._claude, "antigravity": self._antigravity, "muse": self._muse,
+            "kimi": self._kimi}
         # Last observed Muse windows. Muse reports nothing between a window
         # reset and its first turn; an unexpired weekly block is still true.
+        self.native_kimi = collectors is None
         self.muse_observed = []
         for key in PROVIDERS.keys() - self.collectors.keys():
             self.cache[key].update(state="unsupported", message="Account limits are not available from this integration yet.")
@@ -404,12 +464,24 @@ class ProviderLimits:
         if not isinstance(provider, str) or provider not in PROVIDERS:
             raise CoordinationError("Unknown usage provider.")
         with self.locks[provider]:
-            with self.lock:
-                current = self.cache[provider]
-                if provider not in self.collectors or self.clock() < current["next_refresh_at"]:
-                    return self.snapshot()
+            current = self.cache[provider]
             try:
-                result = self.collectors[provider]()
+                if provider == "kimi" and self.native_kimi:
+                    credentials = _kimi_credential(self.clock())
+                    previous = self.identities.get(provider)
+                    identity = self._identity(provider, repr(credentials))
+                    if previous != identity:
+                        with self.lock:
+                            current["next_refresh_at"] = 0
+                with self.lock:
+                    if provider not in self.collectors or self.clock() < current["next_refresh_at"]:
+                        return self.snapshot()
+                if provider == "kimi" and self.native_kimi:
+                    result = self._kimi(credentials)
+                    if _kimi_credential(self.clock()) != credentials:
+                        raise QuotaError("Kimi sign-in changed during refresh. Refresh account limits again.", state="unavailable")
+                else:
+                    result = self.collectors[provider]()
                 windows = result.get("windows", [])
                 if not windows:
                     raise QuotaError("This account did not report any quota windows.", state="unavailable")
@@ -429,6 +501,17 @@ class ProviderLimits:
                     current.update(state=error.state, message=str(error), checked_at=now,
                                    next_refresh_at=now + error.retry_after)
         return self.snapshot()
+
+    def _kimi(self, credential):
+        base, token, _ = credential
+        headers = {"Authorization": "Bearer " + token}
+        windows = kimi_windows(_http_json(base + "/usages", headers=headers))
+        try:
+            profile = _http_json(base + "/me", headers=headers)
+            plan = _text(profile.get("user_level_name")) or None
+        except QuotaError:
+            plan = None
+        return {"windows": windows, "plan": plan, "account": None}
 
     def _codex(self):
         account = self.sessions.rpc.request("account/read", {"refreshToken": False}).get("account")

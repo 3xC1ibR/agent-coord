@@ -4,23 +4,20 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
-import sys
 import tempfile
 import threading
 
-from .context import cli_path
+from .context import cli_path, installed_command
+from .kimi_config import kimi_home, read_config, tomllib
 from .store import CoordinationError
 
 START = "# BEGIN RIBBON FIELD KIMI HOOKS"
 END = "# END RIBBON FIELD KIMI HOOKS"
 CONFIG_LOCK = threading.Lock()
 INSTALL = "Install Kimi Code CLI (brew install kimi-code or npm install -g @moonshot-ai/kimi-code), then run kimi login."
-
-
-def kimi_home():
-    return Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code").expanduser().resolve()
 
 
 def resolve_runtime():
@@ -37,47 +34,123 @@ def resolve_runtime():
                             " Set AGENT_COORD_KIMI_BIN to its executable if needed.")
 
 
-def ensure_hooks():
-    """Preserve user settings and replace only our managed hook block.
+EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolUse")
+CONDITION = 'if [ "$AGENT_COORD_CLIENT" = kimi ] && [ -n "$AGENT_COORD_SESSION_ID" ]; then '
 
-    Kimi reads hooks only from its user config. Each command is inert unless
-    the process was launched with a Ribbon Field session identity. Discovery
-    does not call this function; a selected Kimi conversation does.
-    """
-    hook = cli_path().with_name("agent-coord-hook")
-    if not hook.is_file():
-        raise CoordinationError(f"Ribbon Field's Kimi hook is missing: {hook}. Reinstall or rebuild Ribbon Field.")
-    command = ('if [ "$AGENT_COORD_CLIENT" = kimi ] && [ -n "$AGENT_COORD_SESSION_ID" ]; then '
-               + shlex.join([sys.executable, str(hook)]) + '; fi')
-    rules = [START]
-    for event in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
-        rules.extend(["[[hooks]]", "event = " + json.dumps(event),
-                      "command = " + json.dumps(command), "timeout = 10", ""])
-    rules.append(END)
-    block = "\n".join(rules) + "\n"
-    with CONFIG_LOCK:
-        path = (kimi_home() / "config.toml").resolve()
-        original = path.read_text(encoding="utf-8") if path.exists() else ""
-        if START in original or END in original:
-            if original.count(START) != 1 or original.count(END) != 1 or original.index(END) < original.index(START):
-                raise CoordinationError(f"Cannot update the Ribbon Field hook block in {path}; repair its markers first.")
-            before, rest = original.split(START, 1)
-            _, after = rest.split(END, 1)
-            updated = before + block.rstrip("\n") + after
-        else:
-            updated = original.rstrip("\n") + "\n\n" + block
+
+def _managed(rule):
+    if (not isinstance(rule, dict) or set(rule) != {"event", "command", "timeout"}
+            or rule["event"] not in EVENTS or rule["timeout"] != 10 or not isinstance(rule["command"], str)):
+        return False
+    command = rule["command"]
+    if not command.startswith(CONDITION) or not command.endswith("; fi"):
+        return False
+    invocation = command[len(CONDITION):-4]
+    try:
+        arguments = shlex.split(invocation)
+    except ValueError:
+        return False
+    if len(arguments) != 2 or shlex.join(arguments) != invocation:
+        return False
+    interpreter, hook = map(Path, arguments)
+    return bool(interpreter.is_absolute() and re.fullmatch(r"python(?:3(?:\.\d+)?)?", interpreter.name)
+                and hook.is_absolute() and hook.name == "agent-coord-hook" and
+                (hook.parts[-3:-1] == ("agent-coord", "scripts")
+                 or hook.parts[-2] == "scripts" and "agent-coord" in hook.parts
+                 or hook.parts[-2] == "backend"))
+
+
+def _configuration(original, config, command):
+    newline = "\r\n" if "\r\n" in original else "\n"
+    rules = [{"event": event, "command": command, "timeout": 10} for event in EVENTS]
+    lines = [START]
+    for rule in rules:
+        lines.extend(["[[hooks]]", *(f"{k} = {json.dumps(v)}" for k, v in rule.items()), ""])
+    block = newline.join([*lines, END, ""])
+    hooks = config.get("hooks", [])
+    if not isinstance(hooks, list):
+        raise CoordinationError("Kimi hooks must be a TOML array of tables.")
+    managed = [rule for rule in hooks if _managed(rule)]
+    if original.count(START) == original.count(END) == 1 and block in original and managed == rules:
+        return original
+
+    # An apparent table or marker inside a multiline string cannot have a
+    # complete TOML document before it. Limit source-location work explicitly.
+    candidates = list(re.finditer(r"(?m)^[ \t]*(?:\[\[hooks\]\][ \t]*(?:#[^\r\n]*)?|"
+                                  + re.escape(START) + "|" + re.escape(END) + r")[ \t]*\r?$", original))
+    if len(candidates) > 256:
+        raise CoordinationError("Kimi hook configuration exceeds the supported number of entries.")
+    edits, markers = [], []
+    for candidate in candidates:
+        try:
+            tomllib.loads(original[:candidate.start()])
+        except ValueError:
+            continue
+        start = candidate.start()
+        line = candidate.group().strip()
+        stop = original.find("\n", candidate.end())
+        pos = len(original) if stop == -1 else stop + 1
+        if line in {START, END}:
+            markers.append(line)
+            edits.append((start, pos, ""))
+            continue
+        body = re.match(r"(?:(?:[ \t]*(?:#[^\n]*)?\r?\n)|(?:[ \t]*(?:event|command|timeout)[ \t]*=[^\n]*(?:\n|$)))*", original[pos:])
+        end = pos + body.end()
+        try:
+            rule = tomllib.loads(original[start:end])["hooks"][0]
+        except ValueError:
+            continue
+        if not _managed(rule) or rule not in managed:
+            continue
+        # Retain comments, including end-of-line comments on removed settings.
+        retained = []
+        for source_line in original[start:end].splitlines(keepends=True):
+            stripped = source_line.lstrip()
+            if not stripped.strip() or stripped.startswith("#"):
+                retained.append(source_line)
+                continue
+            for comment in re.finditer("#", source_line):
+                try:
+                    tomllib.loads(source_line[:comment.start()])
+                except ValueError:
+                    continue
+                retained.append(source_line[comment.start():])
+                break
+        edits.append((start, end, "".join(retained)))
+    if markers not in ([], [START, END]):
+        raise CoordinationError("Cannot update the Ribbon Field hook block. Repair its markers first.")
+    updated = original
+    for start, end, replacement in reversed(edits):
+        updated = updated[:start] + replacement + updated[end:]
+    updated += (newline if updated and not updated.endswith(newline) else "") + block
+    expected = {**config, "hooks": [rule for rule in hooks if not _managed(rule)] + rules}
+    if tomllib.loads(updated) != expected:
+        raise CoordinationError("Cannot migrate Kimi hooks while preserving the existing configuration.")
+    return updated
+
+
+def ensure_hooks():
+    """Install one managed entry per event while preserving other TOML source."""
+    import fcntl
+    python, hook = installed_command(cli_path().with_name("agent-coord-hook"))
+    command = CONDITION + shlex.join([str(python), str(hook)]) + "; fi"
+    path = (kimi_home() / "config.toml").resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with CONFIG_LOCK, (path.parent / ".ribbon-field-hooks.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        original, config = read_config(path)
+        updated = _configuration(original, config, command)
         if updated == original:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as output:
                 temporary = Path(output.name)
-                output.write(updated)
-            temporary.chmod(path.stat().st_mode & 0o777 if path.exists() else 0o600)
-            # Do not overwrite a config concurrently changed by Kimi or a user.
-            current = path.read_text(encoding="utf-8") if path.exists() else ""
-            if current != original:
+                output.write(updated.encode("utf-8"))
+                output.flush()
+                os.fchmod(output.fileno(), path.stat().st_mode & 0o777 if path.exists() else 0o600)
+                os.fsync(output.fileno())
+            if read_config(path)[0] != original:
                 raise CoordinationError("Kimi configuration changed during hook setup. Try again.")
             os.replace(temporary, path)
         finally:

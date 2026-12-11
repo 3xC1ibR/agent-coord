@@ -244,3 +244,12 @@ def listed_threads(threads, db, workspace=None):
             listed.append({"thread_id": thread_id, "attention": attention, "project_cwd": project_cwd,
                            "repository_id": repository_id, "project_id": project_id, "workspace_project_id": workspace_project_id})
     return listed
+
+
+def external_kimi_threads(store, allows_workspace, *, archived=None, native_id=None):
+    from .kimi_history import external_sessions
+    with store.reading(), store._connection() as db:
+        mapped = set()
+        if has_table(db, "kimi_sessions"):
+            mapped.update(row[0] for row in db.execute("SELECT native_id FROM kimi_sessions"))
+    return external_sessions(mapped, archived=archived, native_id=native_id, allows_workspace=allows_workspace)

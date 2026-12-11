@@ -15,7 +15,8 @@ import threading
 import time
 from pathlib import Path
 
-from .kimi_setup import kimi_home
+from .kimi_config import kimi_home
+from . import kimi_accounting
 
 
 WIRE_VERSIONS = frozenset({"1.5"})
@@ -67,7 +68,7 @@ def read_journal(path, agent_id, *, forked=False, max_bytes=_MAX_IMPORT_BYTES):
     Nothing from prompts, responses, tools, credentials or raw usage is retained.
     """
     path = Path(path)
-    models, records, notes = {}, 0, set()
+    models, periods, records, notes = {}, {}, 0, set()
     boundary, offset, version, marker = 0, 0, None, False
     digest = hashlib.sha256()
     with path.open("rb") as journal:
@@ -112,7 +113,7 @@ def read_journal(path, agent_id, *, forked=False, max_bytes=_MAX_IMPORT_BYTES):
                     raise ValueError("Kimi fork marker has a different agent identity")
                 # Forks copy their source's journal. Only newly incurred work
                 # after the last inherited fork boundary belongs to this agent.
-                models, records, boundary, marker = {}, 0, offset, True
+                models, periods, records, boundary, marker = {}, {}, 0, offset, True
                 notes.add("inherited_prefix_excluded")
                 continue
             if kind != "usage.record":
@@ -123,6 +124,7 @@ def read_journal(path, agent_id, *, forked=False, max_bytes=_MAX_IMPORT_BYTES):
                     or not isinstance(usage, dict) or not isinstance(model, str)
                     or not model or len(model) > 500):
                 raise ValueError("Unsupported Kimi usage record shape")
+            kimi_accounting.accumulate(periods, model, record)
             totals = _totals(usage)
             if len(totals) < 5:
                 notes.add("missing_provider_counters")
@@ -141,7 +143,7 @@ def read_journal(path, agent_id, *, forked=False, max_bytes=_MAX_IMPORT_BYTES):
     buckets = [{"model": model, "totals": _sum_totals(entries)}
                for model, entries in sorted(models.items())]
     return {"totals": _sum_totals([entry["totals"] for entry in buckets]),
-            "models": buckets, "records": records, "notes": sorted(notes),
+            "models": buckets, "periods": list(periods.values()), "records": records, "notes": sorted(notes),
             "provenance": {"agent_id": agent_id, "wire_version": version,
                            "device": stat.st_dev, "inode": stat.st_ino,
                            "size_bytes": stat.st_size,
@@ -170,6 +172,10 @@ def _session_directory(native_id, cwd, transcript_path):
                 continue
             state = json.loads(state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        root = kimi_home() / "sessions"
+        if (directory.resolve() != directory or not directory.is_relative_to(root) or
+                state_path.is_symlink() or directory.name != native_id):
             continue
         if (isinstance(state, dict) and state.get("id") == native_id
                 and state.get("cwd") == cwd):
@@ -242,6 +248,7 @@ def backfill_usage(store, thread_id, transcript_path=None):
                 remaining -= child["provenance"]["size_bytes"]
             except (OSError, ValueError):
                 missing.append(path.parent.name)
+        kimi_accounting.persist(store, thread_id, native_id, [main, *children])
         # These snapshots have already excluded inherited fork history.
         store.usage.set_baseline(thread_id, provider="kimi", native_id=native_id, totals={})
         for scope, journals in (("direct", [main]), ("including_native_children", [main, *children])):

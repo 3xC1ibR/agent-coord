@@ -48,6 +48,8 @@ from .schedules import ScheduledPrompts
 from .claude_code import ClaudeRPC
 from .antigravity import AntigravityRPC
 from .kimi import KimiRPC
+from .kimi_history import PREFIX as KIMI_EXTERNAL_PREFIX, read_external as read_kimi_external
+from .thread_inventory import external_kimi_threads
 from .muse_code import MuseRPC
 from .attention import AttentionClassifier
 from .thread_mentions import thread_mentions, provider_message
@@ -1175,6 +1177,7 @@ class BrowserSessions:
                 # continuation's request stays answerable after another turn ends.
                 keeps_other_turns = self.loaded_clients.get(thread_id) == "muse"
                 self.requests = {k: v for k, v in self.requests.items() if v["params"].get("threadId") != thread_id
+                                 or self.loaded_clients.get(thread_id) == "kimi"
                                  or keeps_other_turns and v["params"].get("turnId") not in {None, turn.get("id")}}
                 stopped = (turn.get("termination") or {}).get("origin") == "user"
                 state = ("idle" if turn.get("status") == "completed" else "stopped" if stopped
@@ -1403,7 +1406,8 @@ class BrowserSessions:
             automatic_compaction = self._finish_auto_compaction(thread_id, turn.get("id"))
             if turn.get("status") == "completed":
                 self._after_completed_turn(thread_id, compacted=automatic_compaction)
-            elif automatic_compaction and not user_stop:
+            elif (automatic_compaction or (self.loaded_clients.get(thread_id) == "kimi" and
+                    turn.get("trigger", {}).get("kind") == "contextCompaction")) and not user_stop:
                 # A failed automatic compaction must not hold the user's queued work.
                 self._after_completed_turn(thread_id, compacted=True)
             elif not (getattr(self, "runtime_handover", False) or update_recovery) or user_stop:
@@ -1561,6 +1565,8 @@ class BrowserSessions:
     def _provider_compacting(self, thread_id):
         with self.lock:
             client = self.loaded_clients.get(thread_id)
+            if client == "kimi":
+                return thread_id in self.kimi.compactions
             if thread_id not in self.active or client not in self.AUTO_COMPACTION_CLIENTS:
                 return False
             if thread_id in self.auto_compactions or thread_id in self.provider_compactions:
@@ -2752,6 +2758,11 @@ class BrowserSessions:
             return waiting, thread_id in self.active, thread_id in self.loaded, health
 
     def work_thread(self, thread_id: str, *, history=True, _creators=None, _inventory=None, _runtime=None) -> dict:
+        if (_inventory is None and thread_id.startswith(KIMI_EXTERNAL_PREFIX)
+                and not self.store.threads.is_browser_session(thread_id)):
+            rows = external_kimi_threads(self.store, self.allows_workspace, native_id=thread_id[len(KIMI_EXTERNAL_PREFIX):])
+            if rows:
+                return rows[0]
         thread = (self.store.threads.get(thread_id, history=history) if _inventory is None
                   else _inventory.projected[thread_id])
         if _inventory is None and not self.allows_thread(thread_id, cwd=thread["cwd"], project_cwd=thread.get("project_cwd")):
@@ -2926,8 +2937,10 @@ class BrowserSessions:
                                          or session["presence"] == "stale" and not session["turn_active"]))
         # Antigravity steering depends on the live runtime (agy acp 1.5+).
         thread["can_steer"] = bool(thread["client"] in {"codex", "claude", "muse"} or (
-            thread["client"] == "antigravity" and self.antigravity.steering_supported(thread_id)))
+            thread["client"] == "antigravity" and self.antigravity.steering_supported(thread_id)) or (
+            thread["client"] == "kimi" and getattr(self.kimi, "steering_supported", lambda _: False)(thread_id)))
         fork_supported = thread["client"] == "codex" or (thread["client"] == "claude" and thread["browser_session"])
+        fork_supported |= thread["client"] == "kimi" and thread["browser_session"] and getattr(self.kimi, "supports_fork", lambda _: False)(thread_id)
         thread["can_fork"] = bool(fork_supported and thread["attention"] != "archived"
                                   and thread["status"] in {"idle", "saved"}
                                   and (thread["browser_session"] or session["presence"] == "offline"))
@@ -2999,7 +3012,8 @@ class BrowserSessions:
                 tid = request["params"].get("threadId")
                 inventory.waiting.setdefault(tid, {})[key] = request.copy()
             inventory.health = self.watchdog.snapshots() if hasattr(self, "watchdog") else {}
-        return notification_policy.group_attention([
+        external = external_kimi_threads(self.store, self.allows_workspace, archived=archived)
+        return notification_policy.group_attention(external + [
             self.work_thread(thread_id, history=False, _creators=inventory.creators, _inventory=inventory)
             for thread_id in inventory.projected])
 
@@ -3244,11 +3258,47 @@ class BrowserSessions:
         self._publish("browser/changed", {"threadId": thread_id})
         return self.work_thread(thread_id)
 
+    def _adopt_kimi(self, external):
+        thread_id, native_id, cwd = external["thread_id"], external["native_id"], external["cwd"]
+        from .kimi_config import kimi_home
+        owner = kimi_home() / "locks/sessions" / (native_id + ".lock")
+        if owner.exists():
+            raise BrowserBusyError("The native Kimi session has an execution owner.")
+        history = read_kimi_external(external)
+        if any(turn.get("status") == "inProgress" for turn in history["turns"]):
+            raise BrowserBusyError("The native Kimi session has an unsettled turn.")
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM kimi_sessions WHERE native_id=?", (native_id,)).fetchone():
+                raise BrowserBusyError("The native Kimi session already has an execution owner.")
+            db.execute("INSERT INTO kimi_sessions(thread_id,native_id,cwd) VALUES(?,?,?)", (thread_id, native_id, cwd))
+        try:
+            self.kimi._connection(thread_id, self.kimi._options({"cwd": cwd}))
+            if owner.exists():
+                raise BrowserBusyError("A native Kimi process acquired the session during adoption.")
+            self.store.register(session_id=thread_id, client="kimi", cwd=cwd, name=external["title"])
+            now = self.store.clock()
+            with self.store._connection() as db:
+                db.execute("""INSERT INTO browser_sessions(thread_id,cwd,name,client,created_at,updated_at)
+                    VALUES(?,?,?,'kimi',?,?)""", (thread_id, cwd, external["title"], now, now))
+        except Exception:
+            self.kimi._shutdown(thread_id)
+            with self.store._connection() as db:
+                db.execute("DELETE FROM kimi_sessions WHERE thread_id=? AND native_id=?", (thread_id, native_id))
+            raise
+        with self.lock:
+            self.loaded.add(thread_id)
+            self.loaded_clients[thread_id] = "kimi"
+        self._publish("browser/changed", {"threadId": thread_id})
+        return self.work_thread(thread_id)
+
     def resume_work_thread(self, thread_id: str) -> dict:
         with self._thread_lock(thread_id):
             thread = self.work_thread(thread_id)
             if not thread["can_resume"] or thread["attention"] == "archived":
                 raise CoordinationError("Reopen the thread and close its terminal session before continuing in the browser.")
+            if thread["client"] == "kimi" and thread.get("native_id"):
+                return self._adopt_kimi(thread)
             previous = self.store.get_session(thread_id)
             if previous["presence"] not in {"offline", "stale"} or previous["turn_active"]:
                 raise BrowserBusyError("The conversation is active outside Ribbon Field. Exit it there before continuing.")
@@ -3414,6 +3464,8 @@ class BrowserSessions:
             provider = self._provider(client)
         except CoordinationError:
             return None
+        if client == "kimi" and hasattr(provider, "cached_models"):
+            return provider.cached_models()
         with self.lock:
             cached = self.model_catalogs.get(client)
             if cached is not None:
@@ -4028,6 +4080,12 @@ class BrowserSessions:
         """Read native history without acquiring execution or changing metadata."""
         thread_id = work_thread["thread_id"]
         thread = {"id": thread_id, "turns": [], "historyUnavailable": True}
+        if work_thread["client"] == "kimi" and work_thread.get("native_id"):
+            try:
+                thread = read_kimi_external(work_thread)
+                thread["turns"] = [retain_turn(turn) for turn in thread["turns"]]
+            except (OSError, ValueError, CoordinationError):
+                thread["historyError"] = "The native Kimi journal is unavailable or has an unsupported format."
         if work_thread["client"] == "codex":
             try:
                 with self.lock:
@@ -4045,7 +4103,7 @@ class BrowserSessions:
             thread = recent_view(thread, before_seq=before_seq, limit=limit)
         return {"session": {"thread_id": thread_id, "cwd": work_thread["cwd"], "client": work_thread["client"]},
                 "thread": thread, "work_thread": work_thread, "requests": [], "running": False, "activeTurn": None,
-                "coordinationMessages": self._message_timeline(thread_id, work_thread["cwd"]),
+                "coordinationMessages": [] if work_thread.get("native_id") else self._message_timeline(thread_id, work_thread["cwd"]),
                 "dispatchRequests": [], "reviews": [], "queuedMessages": []}
 
     def _read_snapshot(
@@ -4585,7 +4643,9 @@ class BrowserSessions:
             body = {key: value for key, value in body.items() if key != "expectedTurnId"}
         held = (not queued and not compact_command(message) and not body.get("continueAfterTurnId")
                 and self._provider_compacting(thread_id))
-        if held:
+        awaiting_decision = (self.loaded_clients.get(thread_id) == "kimi" and not body.get("expectedTurnId")
+                             and self.pending_requests(thread_id))
+        if held or awaiting_decision:
             # Compaction cannot be steered. Hold the message until it finishes,
             # then run it on the compacted context.
             queued = True
@@ -4597,7 +4657,7 @@ class BrowserSessions:
             return {**entry, "queuedReason": "turn"} if deferred else entry
 
         result = self.submissions.run(thread_id, body, deliver,
-            queued=requested_queued if deferred else queued, on_complete_db=on_complete_db)
+            queued=requested_queued if deferred or held or awaiting_decision else queued, on_complete_db=on_complete_db)
         return {**result, "queuedReason": "compaction"} if held and isinstance(result, dict) else result
 
     def _turn_in_progress(self, thread_id):
@@ -5249,6 +5309,8 @@ class BrowserSessions:
             self.requests.pop(key, None)
             self.execution.capture(thread_id)
         self._publish("browser/requests", {"threadId": thread_id})
+        if rpc is self.kimi and not self.pending_requests(thread_id):
+            self.queue.wake()
         return {}
 
     def close(self) -> None:

@@ -146,6 +146,29 @@ def parse_transcript_usage(client: str, transcript_path: str | Path) -> dict[str
         return _codex_usage(path)
     if client == "claude":
         return _claude_usage(path)
+    if client == "kimi":
+        from .kimi_config import kimi_home
+        from .kimi_usage import read_journal
+        from .kimi_accounting import estimate
+        root = kimi_home() / "sessions"
+        try:
+            canonical = path.absolute()
+            relative = canonical.relative_to(root)
+            workspace, native, agents, agent, filename = relative.parts
+            if agents != "agents" or filename != "wire.jsonl" or canonical.resolve() != canonical:
+                raise ValueError
+            state_path = root / workspace / native / "state.json"
+            if state_path.is_symlink() or state_path.stat().st_size > 1024 * 1024:
+                raise ValueError
+            state = json.loads(state_path.read_text())
+            if state.get("id") != native or not isinstance(state.get("cwd"), str):
+                raise ValueError
+            journal = read_journal(canonical, agent, forked=bool(state.get("forkedFrom")))
+        except (OSError, ValueError, AttributeError):
+            raise UsageParseError("Kimi transcript does not identify a supported native journal.") from None
+        return {"normalized": journal["totals"], "client": {"records": journal["records"]},
+                "accounting_version": 1, "scope": "direct", "models": journal["models"],
+                "periods": [estimate(row) for row in journal["periods"]]}
     raise UsageParseError(f"Unsupported delegated client: {client}")
 
 

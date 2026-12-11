@@ -190,6 +190,35 @@ def persist_claude_environment(database_path, session_id) -> bool:
     return True
 
 
+def installed_command(source):
+    """Select executable and interpreter retained independently of build checkouts."""
+    from .store import CoordinationError
+
+    source = source.resolve()
+    if not source.is_file() or not os.access(source, os.X_OK):
+        raise CoordinationError(f"Ribbon Field's Kimi hook is missing or not executable: {source}")
+    transient = ".worktrees" in source.parts or "payloads" in source.parts
+    if transient:
+        for applications in (Path.home() / "Applications", Path("/Applications")):
+            resources = applications / "Ribbon Field.app/Contents/Resources"
+            target = resources / "backend" / source.name
+            if not target.is_file():
+                continue
+            from .desktop_runtime import payload_command
+            interpreter = Path(payload_command(resources)[0])
+            if (".worktrees" not in target.resolve().parts and ".worktrees" not in interpreter.resolve().parts
+                    and os.access(target, os.X_OK) and os.access(interpreter, os.X_OK)):
+                return interpreter.absolute(), target.absolute()
+        stable = Path.home() / ".local/share/agent-coord/current/scripts" / source.name
+        if not stable.is_file() or ".worktrees" in stable.resolve().parts or not os.access(stable, os.X_OK):
+            raise CoordinationError("Install Ribbon Field or a persistent Agent Coord plugin before registering the Kimi hook.")
+        source = stable
+    python = Path(sys.executable)
+    if ".worktrees" in python.resolve().parts or not os.access(python, os.X_OK):
+        raise CoordinationError("Install a persistent Python interpreter before registering the Kimi hook.")
+    return python, source
+
+
 def install_cli(bin_dir: str | None = None) -> dict:
     """Install a stable executable; rerunning after plugin refresh retargets it."""
     from .store import CoordinationError
@@ -197,6 +226,7 @@ def install_cli(bin_dir: str | None = None) -> dict:
     directory = Path(bin_dir).expanduser() if bin_dir else Path.home() / ".local/bin"
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    _, executable = installed_command(cli_path())
     target = directory / "agent-coord"
     marker = "# Agent Coord managed launcher\n"
     if target.exists() or target.is_symlink():
@@ -206,11 +236,11 @@ def install_cli(bin_dir: str | None = None) -> dict:
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
             temporary = Path(output.name)
-            output.write("#!/bin/sh\n" + marker + "exec " + shlex.quote(str(cli_path())) + ' "$@"\n')
+            output.write("#!/bin/sh\n" + marker + "exec " + shlex.quote(str(executable)) + ' "$@"\n')
         temporary.chmod(0o755)
         os.replace(temporary, target)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
-    return {"status": "installed", "path": str(target), "target": str(cli_path()),
+    return {"status": "installed", "path": str(target), "target": str(executable),
             "on_path": str(directory) in os.environ.get("PATH", "").split(os.pathsep)}

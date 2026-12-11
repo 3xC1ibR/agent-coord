@@ -203,6 +203,32 @@ class KimiTests(unittest.TestCase):
         self.assertEqual(one.writes[-1]["result"]["outcome"], {"outcome": "selected", "optionId": "reject"})
         self.assertFalse(two.writes)
 
+    def test_local_catalog_preserves_effort_defaults_and_invalidates_outer_cache(self):
+        config = self.root / "kimi/config.toml"
+        config.parent.mkdir()
+        standard = ('default_model="custom"\n[thinking]\neffort="max"\n[models.custom]\n'
+                    'capabilities=["always_thinking"]\ndefault_effort="high"\nsupport_efforts=["low","high","max"]\n')
+        config.write_text(standard + '[models.fast]\ncapabilities=["always_thinking"]\n')
+        models = self.sessions.models("kimi")
+        self.assertEqual([r["defaultReasoningEffort"] for r in models], ["high", "on"])
+        self.assertEqual(models[-1]["supportedReasoningEfforts"], [{"reasoningEffort": "on", "description": "on"}])
+        config.write_text(standard)
+        self.assertEqual([r["id"] for r in self.sessions.cached_models("kimi")], ["custom"])
+        self.assertEqual(self.connections, [])
+
+    def test_post_turn_decision_retains_original_channel(self):
+        thread = self.create()
+        connection = self.start(thread)
+        self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Done"})
+        first = self.permission(thread)
+        connection.future.set_result({"stopReason": "end_turn"})
+        self.assertEqual(self.sessions.pending_requests(thread)[0]["key"], first["key"])
+        self.sessions.answer(thread, first["key"], {"decision": "decline"})
+        second = self.permission(thread)
+        self.assertIsNone(second["params"]["turnId"])
+        self.sessions.answer(thread, second["key"], {"decision": "accept"})
+        self.assertEqual([m["result"]["outcome"]["optionId"] for m in connection.writes], ["reject", "approve"])
+
     def test_late_context_is_saved_without_creating_consumption(self):
         thread = self.create()
         connection = self.start(thread)
@@ -583,6 +609,50 @@ for line in sys.stdin:
             with patch.dict(os.environ, {"AGENT_COORD_KIMI_BIN": str(self.root / "missing")}):
                 with self.assertRaises(CoordinationError):
                     resolve_runtime()
+
+
+    def test_install_survives_retirement_and_migrates_only_generated_hooks(self):
+        import shutil
+        import shlex
+        from agent_coord.context import install_cli
+        from agent_coord.kimi_config import read_config
+        from agent_coord.kimi_setup import CONDITION, EVENTS
+
+        checkout = self.root / ".worktrees/build/plugins/agent-coord/scripts"
+        checkout.mkdir(parents=True)
+        resources = self.root / "Applications/Ribbon Field.app/Contents/Resources"
+        installed = resources / "backend"
+        installed.mkdir(parents=True)
+        for script in ("agent-coord", "agent-coord-hook"):
+            shutil.copy2(SCRIPTS / script, checkout / script)
+            shutil.copy2(SCRIPTS / script, installed / script)
+        shutil.copytree(SCRIPTS / "agent_coord", installed / "agent_coord",
+                        ignore=shutil.ignore_patterns("__pycache__", "web"))
+        (resources / "backend.json").write_text(json.dumps({"python": sys.executable}))
+        config = self.root / "kimi-home/config.toml"
+        config.parent.mkdir()
+        user_rule = '[[hooks]]\nevent = "UserPromptSubmit"\ncommand = "echo agent-coord-hook"\n# user policy\n'
+        old = CONDITION + shlex.join([sys.executable, str(checkout / "agent-coord-hook")]) + "; fi"
+        config.write_text(user_rule + "".join(f'[[hooks]]\nevent = "{event}"\ncommand = {json.dumps(old)}\ntimeout = 10\n'
+                                              for event in EVENTS))
+        config.chmod(0o640)
+        with patch.dict(os.environ, {"HOME": str(self.root)}), patch("agent_coord.context.cli_path", return_value=checkout / "agent-coord"), patch("agent_coord.kimi_setup.cli_path", return_value=checkout / "agent-coord"):
+            receipt = install_cli(str(self.root / "bin"))
+            ensure_hooks()
+            original = config.read_bytes()
+            ensure_hooks()
+        self.assertEqual(config.read_bytes(), original)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o640)
+        self.assertTrue(config.read_text().startswith(user_rule))
+        rules = read_config(config)[1]["hooks"]
+        self.assertEqual([r["event"] for r in rules[1:]], list(EVENTS))
+        self.assertNotIn(".worktrees", config.read_text())
+        shutil.rmtree(self.root / ".worktrees")
+        self.store.register(session_id="ribbon-thread", client="kimi", cwd=str(self.root))
+        subprocess.run([receipt["path"], "status"], check=True, capture_output=True)
+        outcome = subprocess.run(rules[1]["command"], shell=True, check=True, text=True, capture_output=True,
+            input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "fixture", "cwd": str(self.root)}))
+        self.assertIsInstance(json.loads(outcome.stdout), dict)
 
 
 if __name__ == "__main__":

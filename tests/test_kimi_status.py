@@ -155,3 +155,35 @@ class KimiStatusTests(unittest.TestCase):
         )
         self.assertIn("failed without error details", pre_turn.failure()["message"])
 
+
+    def test_correlated_blocked_prompt_zero_survives_handover_and_split_tail(self):
+        cursor = self.cursor()
+        original = cursor.snapshot("request")
+        hook = {"type": "context.append_message", "agentId": "main", "message": {"role": "assistant",
+                "origin": {"kind": "hook_result", "event": "UserPromptSubmit", "blocked": True},
+                "content": [{"type": "text", "text": "python: can't open file '/removed/plugins/agent-coord/scripts/agent-coord-hook': [Errno 2] No such file or directory\nprivate hook text"}]}}
+        completed = {"type": "prompt.completed", "agentId": "main", "promptId": "0", "reason": "blocked"}
+        self.append(self.prompt(), hook)
+        encoded = json.dumps(completed).encode()
+        with self.path.open("ab") as stream:
+            stream.write(encoded[:20])
+        restored = PromptJournal.restore(original, "session_native", str(self.root), "request")
+        self.assertEqual(restored._scan(), (False, None))
+        with self.path.open("ab") as stream:
+            stream.write(encoded[20:] + b"\n")
+        result = restored.failure()["message"]
+        self.assertIn("hook executable is missing", result)
+        self.assertNotIn("private", result)
+        self.assertNotIn("/removed", result)
+        self.assertIsNone(PromptJournal.restore(original, "session_native", str(self.root), "new request"))
+        self.append(self.prompt(1), self.ended(1, reason="completed"))
+        self.assertIsNone(restored.failure())
+
+    def test_deliberate_hook_denial_has_its_own_diagnostic(self):
+        cursor = self.cursor()
+        self.append(self.prompt(), {"type": "context.append_message", "agentId": "main", "message": {
+            "role": "assistant", "origin": {"kind": "hook_result", "event": "UserPromptSubmit", "blocked": True},
+            "content": [{"type": "text", "text": "private decision"}]}},
+            {"type": "prompt.completed", "agentId": "main", "promptId": "0", "reason": "blocked"})
+        self.assertIn("configured hook", cursor.failure()["message"])
+        self.assertNotIn("private", cursor.failure()["message"])

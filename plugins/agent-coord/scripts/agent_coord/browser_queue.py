@@ -187,7 +187,8 @@ class BrowserMessageQueue:
                 sessions._await_persistence(thread_id)
                 self._open(thread_id)
                 # Re-read before delivery: another browser may have started work.
-                if sessions.read(thread_id)["running"]:
+                snapshot = sessions.read(thread_id)
+                if snapshot["running"] or snapshot.get("requests"):
                     return
                 # Reading native state can discover a missed failure. Its pause
                 # must commit while this item is still queued, before claiming
