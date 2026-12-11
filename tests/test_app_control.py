@@ -463,6 +463,28 @@ class AppControlTests(unittest.TestCase):
         self.cli(*args, "--subscribe", "Work")
         self.assertEqual(len(self.sessions.event_subscriptions.list("dispatcher")), 1)
 
+    def test_terminal_creation_and_cli_watch_wait_for_finished_checkpoint(self):
+        args = ("create", "--name", "Worker", "--subscribe-terminal", "--wait", "0",
+                "--request-id", "terminal-creation", "Complete the assignment.")
+        queued = self.cli(*args)
+        self.cli(*args)
+        self.worker.process_once()
+        receipt = self.control.status(queued["request_id"])["result"]
+        self.assertTrue(receipt["subscribe_terminal"])
+        child = receipt["session_id"]
+        self.sessions.inbox_wake._dispatch(child)
+        self.assertIn("Save a finished checkpoint", self.deliver(child))
+        self.finish(child)
+        events = self.sessions.event_subscriptions
+        watched = self.coord_cli("subscribe", "--terminal-session", child)
+        self.assertEqual(events.process_once(), [])
+        self.store.threads.checkpoint(child, {"phase": "finished", "summary": "Requested result."})
+        events.process_once()
+        for subscription_id in (receipt["subscription_id"], watched["id"]):
+            with self.subTest(subscription_id=subscription_id):
+                outcome = events.get("dispatcher", subscription_id)["items"][0]["outcome"]
+                self.assertEqual(outcome["state"], "finished")
+
     def test_quiet_creation_marks_thread_quiet_before_initial_request_exists(self):
         for client in ("codex", "claude"):
             with self.subTest(client=client):

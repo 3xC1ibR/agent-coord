@@ -1,4 +1,4 @@
-"""Durable one-shot turn/job events delivered through the ordinary inbox.
+"""Durable one-shot turn, assignment and job events delivered through the ordinary inbox.
 
 Matching and message receipts are atomic. Provider execution is deliberately left
 to the inbox wake transport (including its Stop and uncertain-send protections).
@@ -59,11 +59,11 @@ class EventSubscriptions:
             if "assignment_message_id" not in columns:
                 db.execute("ALTER TABLE event_subscription_items ADD COLUMN assignment_message_id INTEGER REFERENCES messages(id)")
 
-    def create_for_message(self, db, message):
+    def create_for_message(self, db, message, *, terminal=False):
         """Subscribe atomically with an app agent's initial inbox message.
 
-        The first provider turn does not exist yet. Delivery/wake evidence later
-        binds this item to that message's turn, never the session's latest turn.
+        The first provider turn does not exist yet. Delivery evidence defines
+        the first turn to watch, even when the subscription outlives that turn.
         The caller owns the transaction and has already initialized this schema.
         """
         owner = self._owner(db, message["sender_session_id"])
@@ -73,13 +73,16 @@ class EventSubscriptions:
             (id, owner_session_id, cwd, mode, continuation, state, request_json, created_at, updated_at)
             VALUES (?, ?, ?, 'all', ?, 'pending', ?, ?, ?)""",
             (identifier, message["sender_session_id"], owner["cwd"],
-             "Read the app agent's result and checkpoint, evaluate any context_lifecycle advice, "
-             "and continue the original task. A turn ending does not establish assignment success. "
-             "Delivery receipts are automatic; no reply is required.",
+             ("Review the assignment outcome and checkpoint before resuming the original task. "
+              "Delivery receipts are automatic; no reply is required." if terminal else
+              "Read the app agent's result and checkpoint, evaluate any context_lifecycle advice, "
+              "and continue the original task. A turn ending does not establish assignment success. "
+              "Delivery receipts are automatic; no reply is required."),
              json.dumps({"assignment_message_id": message["id"]}), now, now))
         db.execute("""INSERT INTO event_subscription_items
             (subscription_id, id, kind, session_id, assignment_message_id)
-            VALUES (?, '1', 'message', ?, ?)""", (identifier, message["recipient_session_id"], message["id"]))
+            VALUES (?, '1', ?, ?, ?)""", (identifier, "assignment" if terminal else "message",
+                                     message["recipient_session_id"], message["id"]))
         return identifier
 
     def _jobs(self):
@@ -123,7 +126,7 @@ class EventSubscriptions:
                                        | ({row["message_id"]} if row["message_id"] is not None else set()))
         return result
 
-    def create(self, session_id, *, sessions=None, turns=None, jobs=None, mode="all",
+    def create(self, session_id, *, sessions=None, turns=None, jobs=None, terminal_sessions=None, mode="all",
                continuation="", timeout=None, subscription_id=None):
         self._text(session_id, "Owner session")
         if not isinstance(mode, str) or mode not in {"each", "any", "all"}:
@@ -137,11 +140,11 @@ class EventSubscriptions:
                 valid_timeout = False
             if not valid_timeout:
                 raise CoordinationError("Timeout must be a finite positive number of seconds.")
-        targets = [([] if value is None else value) for value in (sessions, turns, jobs)]
+        targets = [([] if value is None else value) for value in (sessions, turns, jobs, terminal_sessions)]
         if any(not isinstance(value, list) for value in targets) or not 0 < sum(map(len, targets)) <= 100:
             raise CoordinationError("Choose between 1 and 100 explicit event targets in lists.")
-        sessions, turns, jobs = targets
-        for target in sessions:
+        sessions, turns, jobs, terminal_sessions = targets
+        for target in sessions + terminal_sessions:
             self._text(target, "Watched session")
             if target == session_id:
                 raise CoordinationError("Cannot watch your own session or turn.")
@@ -155,8 +158,11 @@ class EventSubscriptions:
         for job in jobs:
             self._text(job, "Job ID")
         subscription_id = self._text(str(uuid.uuid4()) if subscription_id is None else subscription_id, "Subscription ID")
-        request = json.dumps(dict(sessions=sessions, turns=turns, jobs=jobs, mode=mode,
-                                  continuation=continuation, timeout=timeout), sort_keys=True)
+        request_fields = dict(sessions=sessions, turns=turns, jobs=jobs, mode=mode,
+                              continuation=continuation, timeout=timeout)
+        if terminal_sessions:
+            request_fields["terminal_sessions"] = terminal_sessions
+        request = json.dumps(request_fields, sort_keys=True)
         if jobs:
             self._jobs()  # Initialize schema before taking the subscription write lock.
             for job in jobs:
@@ -176,6 +182,11 @@ class EventSubscriptions:
                 if row is None or not row["turn_key"]:
                     raise CoordinationError("Watched session has no retained turn.")
                 items.add(("turn", watched, row["turn_key"], None))
+            for watched in terminal_sessions:
+                row = db.execute("SELECT turn_key FROM work_threads WHERE thread_id = ?", (watched,)).fetchone()
+                if row is None:
+                    raise CoordinationError("Watched session not found.")
+                items.add(("assignment", watched, row["turn_key"], None))
             for target in turns:
                 if not db.execute("SELECT 1 FROM sessions WHERE session_id = ?", (target["session_id"],)).fetchone():
                     raise CoordinationError("Watched session not found.")
@@ -224,7 +235,76 @@ class EventSubscriptions:
             db.execute("UPDATE event_subscription_items SET state = 'cancelled' WHERE subscription_id = ? AND message_id IS NULL", (row["id"],))
             return self._describe(db, self._get(db, session_id, subscription_id))
 
-    def _outcome(self, db, owner, item, deadline):
+    def _assignment_outcome(self, db, item, created_at, deadline):
+        thread_id = item["session_id"]
+        thread = db.execute("""SELECT t.*, s.ended_at FROM work_threads t
+            JOIN sessions s ON s.session_id=t.thread_id WHERE t.thread_id=?""", (thread_id,)).fetchone()
+        if thread is None:
+            return None
+
+        def outcome(state, at, turn_id=None, **details):
+            if deadline is not None and at > deadline:
+                return None
+            return {"kind": "assignment", "session_id": thread_id, "state": state,
+                    "completed_at": at, "turn_id": turn_id,
+                    "result_ref": {"session_id": thread_id, "turn_id": turn_id}, **details}
+
+        signals = []
+        if thread["attention"] == "archived":
+            signals.append(outcome("archived", thread["updated_at"], thread["turn_id"]))
+        elif thread["ended_at"] is not None:
+            signals.append(outcome("closed", thread["ended_at"], thread["turn_id"]))
+
+        message_id = item["assignment_message_id"]
+        turn_key = item["turn_id"]
+        if message_id is not None:
+            message = db.execute("""SELECT COALESCE(recipient_turn_id, wake_turn_id) AS turn_id
+                FROM messages WHERE id=? AND recipient_session_id=?""", (message_id, thread_id)).fetchone()
+            # Archive or closure can resolve even an assignment that was never delivered.
+            if not message or not message["turn_id"]:
+                return next((signal for signal in signals if signal is not None), None)
+            turn_key = message["turn_id"]
+
+        latest = db.execute("""SELECT id, phase, summary, next_action, next_actor, turn_id, refreshed_at
+            FROM thread_checkpoints WHERE thread_id=? ORDER BY id DESC LIMIT 1""", (thread_id,)).fetchone()
+        checkpoint_floor = created_at if message_id is not None else (thread["turn_started_at"] or 0)
+        if latest and latest["phase"] == "finished" and latest["refreshed_at"] >= checkpoint_floor:
+            signals.append(outcome("finished", latest["refreshed_at"], latest["turn_id"], checkpoint=dict(latest)))
+
+        failure = db.execute("""SELECT c.id, c.turn_key, c.completed_at FROM turn_completions c
+            WHERE c.thread_id=? AND c.status='failed' AND (c.turn_key=? OR c.completed_at>=?)
+            ORDER BY c.id LIMIT 1""", (thread_id, turn_key, created_at)).fetchone()
+        if failure:
+            details = result_snapshot(db, thread_id, failure["turn_key"], message_id) if message_id else {}
+            signals.append(outcome("failed", failure["completed_at"], failure["turn_key"],
+                                   completion_id=failure["id"], **details))
+
+        ask = db.execute("""SELECT id, created_at FROM asks
+            WHERE session_id=? AND status='open' AND blocking=1 AND created_at>=?
+            ORDER BY id LIMIT 1""", (thread_id, created_at if message_id else 0)).fetchone()
+        if ask:
+            signals.append(outcome("blocked", ask["created_at"], thread["turn_id"], ask_id=ask["id"]))
+
+        # Use the emitted watchdog alert, since an incident can exist before its
+        # inactivity allowance has elapsed.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='app_agent_stall_alerts'").fetchone():
+            stall = db.execute("""SELECT i.turn_id, a.id AS alert_id, a.created_at AS alerted_at FROM app_agent_stall_incidents i
+                JOIN app_agent_stall_alerts a ON a.incident_id=i.id
+                WHERE i.thread_id=? AND i.classification!='failed_turn'
+                    AND (a.created_at>=? OR (i.resolved_at IS NULL AND i.turn_id=?))
+                ORDER BY alerted_at, a.id LIMIT 1""", (thread_id, created_at, turn_key)).fetchone()
+            if stall:
+                signals.append(outcome("stalled", stall["alerted_at"], stall["turn_id"], alert_id=stall["alert_id"]))
+
+        result = min((signal for signal in signals if signal is not None),
+                     key=lambda signal: signal["completed_at"], default=None)
+        if result is not None and message_id is not None:
+            result["assignment_message_id"] = message_id
+        return result
+
+    def _outcome(self, db, owner, item, deadline, created_at):
+        if item["kind"] == "assignment":
+            return self._assignment_outcome(db, item, created_at, deadline)
         if item["kind"] in {"turn", "message"}:
             turn_id = item["turn_id"]
             if item["kind"] == "message" and not turn_id:
@@ -275,6 +355,12 @@ class EventSubscriptions:
             existing = turn_failure_message(db, subscription["owner_session_id"], outcome["session_id"], outcome["turn_id"])
             if existing is not None:
                 return existing  # The automatic failure report already wakes the creator.
+        if not timeout and len(outcomes) == 1 and outcomes[0].get("assignment_message_id") and outcomes[0]["state"] == "stalled":
+            existing = db.execute("""SELECT message_id FROM app_agent_stall_alerts
+                WHERE id=? AND supervisor_id=? AND message_id IS NOT NULL""",
+                (outcomes[0]["alert_id"], subscription["owner_session_id"])).fetchone()
+            if existing:
+                return existing["message_id"]  # The watchdog already notified this supervisor.
         continuation = subscription["continuation"]
         if user_stops:
             continuation = ("The turns marked termination.origin=user were stopped by the user. "
@@ -286,7 +372,9 @@ class EventSubscriptions:
         body = json.dumps({"event": "subscription_timeout" if timeout else "subscription_matched",
                            "subscription_id": subscription["id"], "mode": subscription["mode"],
                            "target": target, "outcomes": outcomes, "continuation": continuation,
-                           "meaning": "Turn completion is not assignment completion."}, ensure_ascii=True)
+                           "meaning": ("Assignment outcomes identify completion or a condition that needs attention."
+                                       if any(o["kind"] == "assignment" for o in outcomes) else
+                                       "Turn completion is not assignment completion.")}, ensure_ascii=True)
         message, _ = self.store._insert_message(
             db, sender_session_id=subscription["owner_session_id"], recipient_session_id=subscription["owner_session_id"],
             body=body, classification="action_required", thread_id=f"event:{subscription['id']}:{target}",
@@ -323,7 +411,7 @@ class EventSubscriptions:
                 for item in items:
                     if item["state"] != "pending":
                         continue
-                    outcome = self._outcome(db, sub["owner_session_id"], item, sub["deadline"])
+                    outcome = self._outcome(db, sub["owner_session_id"], item, sub["deadline"], sub["created_at"])
                     if outcome is not None:
                         db.execute("""UPDATE event_subscription_items SET state = 'matched', outcome_json = ?
                             WHERE subscription_id = ? AND id = ?""", (json.dumps(outcome), sub["id"], item["id"]))
