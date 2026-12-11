@@ -25,7 +25,7 @@ def resolve_runtime():
     candidates = ([configured] if configured else [shutil.which("kimi"),
         str(Path.home() / ".kimi-code/bin/kimi"),
         str(Path.home() / ".local/bin/kimi"), "/opt/homebrew/bin/kimi", "/usr/local/bin/kimi"])
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         if candidate:
             path = Path(candidate).expanduser()
             if path.is_file() and os.access(path, os.X_OK):
@@ -78,7 +78,8 @@ def _managed(rule):
                 and hook.is_absolute() and hook.name == "agent-coord-hook" and
                 (hook.parts[-3:-1] == ("agent-coord", "scripts")
                  or hook.parts[-2] == "scripts" and "agent-coord" in hook.parts
-                 or hook.parts[-2] == "backend"))
+                 or hook.parts[-4:-1] == ("Contents", "Resources", "backend")
+                 or hook.parts[-2] == "backend" and "payloads" in hook.parts))
 
 
 def _configuration(original, config, command):
@@ -102,7 +103,7 @@ def _configuration(original, config, command):
     if len(candidates) > 256:
         raise CoordinationError("Kimi hook configuration exceeds the supported number of entries.")
     edits, markers = [], []
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         try:
             tomllib.loads(original[:candidate.start()])
         except ValueError:
@@ -115,7 +116,8 @@ def _configuration(original, config, command):
             markers.append(line)
             edits.append((start, pos, ""))
             continue
-        body = re.match(r"(?:(?:[ \t]*(?:#[^\n]*)?\r?\n)|(?:[ \t]*(?:event|command|timeout)[ \t]*=[^\n]*(?:\n|$)))*", original[pos:])
+        next_header = candidates[index + 1].start() if index + 1 < len(candidates) else len(original)
+        body = re.match(r"(?:(?:[ \t]*(?:#[^\n]*)?\r?\n)|(?:[ \t]*(?:event|command|timeout)[ \t]*=[^\n]*(?:\n|$)))*", original[pos:next_header])
         end = pos + body.end()
         try:
             rule = tomllib.loads(original[start:end])["hooks"][0]
@@ -138,7 +140,9 @@ def _configuration(original, config, command):
                 retained.append(source_line[comment.start():])
                 break
         edits.append((start, end, "".join(retained)))
-    if markers not in ([], [START, END]):
+    # Earlier installers could duplicate the opening marker while removing an
+    # adjacent orphan rule. Only the exact reserved marker lines are removed.
+    if markers and not (markers[-1] == END and markers[:-1] and all(marker == START for marker in markers[:-1])):
         raise CoordinationError("Cannot update the Ribbon Field hook block. Repair its markers first.")
     updated = original
     for start, end, replacement in reversed(edits):

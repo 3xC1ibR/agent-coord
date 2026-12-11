@@ -105,6 +105,7 @@ jobs:
           path: |
             build/database-performance.json
             build/runtime-cutover.json
+            build/test-report.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -158,6 +159,8 @@ jobs:
         run: |
           npm ci --prefix demo --ignore-scripts --omit=dev
           demo/node_modules/.bin/playwright install chromium
+      - name: Verify desktop and mobile provider displays
+        run: node scripts/verify_provider_displays.cjs build/ci/provider-displays
       - name: Measure packaged conversations under streaming load
         run: |
           python3 scripts/measure_packaged_conversation_workload.py \
@@ -171,6 +174,7 @@ jobs:
           path: |
             build/ci/generated-conversation-workload.json
             build/ci/native-window-origins.json
+            build/ci/provider-displays
             build/ci/generated-conversation-workload.sample.txt
           retention-days: 30
 

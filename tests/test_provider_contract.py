@@ -33,6 +33,7 @@ class ProviderContract(unittest.TestCase):
         env = {"HOME": str(self.root), "KIMI_CODE_HOME": str(self.root / "kimi"),
                "CODEX_HOME": str(self.root / "codex"), "CLAUDE_CONFIG_DIR": str(self.root / "claude")}
         for guard in (patch.dict(os.environ, env),
+                      patch("agent_coord.kimi_status.FLUSH_WAIT_SECONDS", 0),
                       patch("socket.create_connection", side_effect=AssertionError("Unexpected network connection")),
                       patch("agent_coord.provider_limits._http_json", side_effect=AssertionError("Unexpected HTTP request"))):
             guard.start()

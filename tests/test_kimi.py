@@ -636,6 +636,8 @@ for line in sys.stdin:
         old = CONDITION + shlex.join([sys.executable, str(checkout / "agent-coord-hook")]) + "; fi"
         config.write_text(user_rule + "".join(f'[[hooks]]\nevent = "{event}"\ncommand = {json.dumps(old)}\ntimeout = 10\n'
                                               for event in EVENTS))
+        orphan = config.read_text()[len(user_rule):]
+        config.write_text(config.read_text() + START + "\n" + orphan + END + "\n")
         config.chmod(0o640)
         with patch.dict(os.environ, {"HOME": str(self.root)}), patch("agent_coord.context.cli_path", return_value=checkout / "agent-coord"), patch("agent_coord.kimi_setup.cli_path", return_value=checkout / "agent-coord"):
             receipt = install_cli(str(self.root / "bin"))
@@ -643,6 +645,8 @@ for line in sys.stdin:
             original = config.read_bytes()
             ensure_hooks()
         self.assertEqual(config.read_bytes(), original)
+        self.assertEqual(config.read_text().count(START), 1)
+        self.assertEqual(config.read_text().count(END), 1)
         self.assertEqual(config.stat().st_mode & 0o777, 0o640)
         self.assertTrue(config.read_text().startswith(user_rule))
         rules = read_config(config)[1]["hooks"]
