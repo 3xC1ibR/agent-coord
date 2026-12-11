@@ -11,7 +11,6 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-from http.server import ThreadingHTTPServer
 import urllib.error
 import urllib.request
 
@@ -19,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coor
 from agent_coord.coordination_metrics import CoordinationMetrics, MAX_SNAPSHOT_BYTES
 from agent_coord.desktop_runtime import AdmissionGate
 from agent_coord.store import CoordinationError, CoordinationStore
-from agent_coord.ui import _handler
+from agent_coord.ui import LoopbackHTTPServer, _handler
 
 
 class MetricsServiceTests(unittest.TestCase):
@@ -157,7 +156,7 @@ class MetricsHTTPTests(unittest.TestCase):
         self.refresh = patch.object(self.metrics, "refresh", return_value={"status": {"state": "running"}})
         self.refresh_mock = self.refresh.start()
         self.addCleanup(self.refresh.stop)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(
+        self.server = LoopbackHTTPServer(("127.0.0.1", 0), _handler(
             self.store, None, None, self.sessions, "test-csrf", coordination_metrics=self.metrics))
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()

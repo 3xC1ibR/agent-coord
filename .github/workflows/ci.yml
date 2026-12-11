@@ -97,6 +97,7 @@ jobs:
         if: always() && hashFiles('build/test-report.json') != ''
         run: python3 scripts/report_provider_contract.py build/test-report.json build/provider-contract.json
       - name: Verify database latency and writer admission
+        if: ${{ !cancelled() && hashFiles('build/test-report.json') != '' }}
         run: >-
           python3 scripts/measure_database_contention.py --seconds 15 --writers 6 --check
           --latency-profile ${{ matrix.database_latency_profile }} --output build/database-performance.json

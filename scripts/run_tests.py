@@ -260,18 +260,17 @@ def main(argv=None):
             scheduled = [(index, unit) for index, unit in enumerate(suite) if unit.countTestCases()]
             parallel = [(index, unit) for index, unit in scheduled if not requires_exclusive_execution(unit)]
             exclusive = [(index, unit) for index, unit in scheduled if requires_exclusive_execution(unit)]
-            futures = [pool.submit(worker, index, test_ids(unit), Path(temporary.name))
-                       for index, unit in parallel]
+            # Measure resource-sensitive suites before parallel workers load the host.
             units = []
-            for future in as_completed(futures):
-                units.append({**future.result(), "execution_mode": "parallel"})
-                print(f"{len(units)}/{len(scheduled)} suites finished", flush=True)
-            # Each parallel process has exited before a resource-sensitive suite starts.
-            # Keep the intact module, interpreter/environment audit, and every assertion.
             for index, unit in exclusive:
                 result = worker(index, test_ids(unit), Path(temporary.name))
                 units.append({**result, "execution_mode": "exclusive"})
                 print(f"{len(units)}/{len(scheduled)} suites finished (exclusive)", flush=True)
+            futures = [pool.submit(worker, index, test_ids(unit), Path(temporary.name))
+                       for index, unit in parallel]
+            for future in as_completed(futures):
+                units.append({**future.result(), "execution_mode": "parallel"})
+                print(f"{len(units)}/{len(scheduled)} suites finished", flush=True)
         finally:
             cancelled.set()
             with lock:
