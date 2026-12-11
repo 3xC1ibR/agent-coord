@@ -249,6 +249,15 @@ class ProviderTests(unittest.TestCase):
         self.sessions.send(thread, {"message": "steer", "expectedTurnId": self.sessions.active[thread]})
         self.assertTrue(self.sessions.read(thread)["running"])
 
+    def test_requested_claude_catalog_refresh_probes_after_catalog_is_loaded(self):
+        client = self.sessions.claude
+        initial = self.sessions.models("claude")
+        with patch.object(client, "connection_factory", wraps=client.connection_factory) as probe:
+            self.assertEqual(self.sessions.models("claude"), initial)
+            probe.assert_not_called()
+            self.assertEqual(self.sessions.models("claude", refresh=True), initial)
+            probe.assert_called_once()
+
     def test_claude_context_alias_survives_another_sessions_catalog_refresh(self):
         for advertised, chosen in (("fable", "fable[1m]"), ("fable[1m]", "fable")):
             with self.subTest(advertised=advertised, chosen=chosen):

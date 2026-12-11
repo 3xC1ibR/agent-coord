@@ -1134,7 +1134,8 @@ def _handler(
                     query.get("client", ["codex"])[0], cwd=query.get("cwd", [None])[0],
                     yolo=yolo == "true", permission_mode=query.get("permission_mode", [None])[0]))
             elif route == "models":
-                self._json(HTTPStatus.OK, {"data": browser_sessions.models(query.get("client", ["codex"])[0])})
+                self._json(HTTPStatus.OK, {"data": browser_sessions.models(
+                    query.get("client", ["codex"])[0], refresh=query.get("refresh") == ["true"])})
             elif route == "sessions":
                 self._json(HTTPStatus.OK, {"data": browser_sessions.list_sessions(archived=query.get("archived") == ["true"])})
             elif route == "threads":

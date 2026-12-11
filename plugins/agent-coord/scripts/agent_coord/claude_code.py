@@ -559,11 +559,14 @@ class ClaudeRPC:
             finally:
                 probe.close()
         if method == "model/list":
-            if self.catalog is None:
+            if self.catalog is None or params.get("refresh"):
                 probe = self.connection_factory(self.store, lambda m: None,
                     {"threadId": str(uuid.uuid4()), "cwd": str(self.store.database_path.parent), "probe": True})
                 try:
-                    self._catalog(probe.control("initialize"))
+                    initialized = probe.control("initialize")
+                    if not initialized.get("models"):
+                        raise CoordinationError("Claude Code did not advertise available models. Update Claude Code and try again.")
+                    self._catalog(initialized)
                 finally:
                     probe.close()
             if not self.catalog:
