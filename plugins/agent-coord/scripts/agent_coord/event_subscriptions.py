@@ -253,7 +253,13 @@ class EventSubscriptions:
         if thread["attention"] == "archived":
             signals.append(outcome("archived", thread["updated_at"], thread["turn_id"]))
         elif thread["ended_at"] is not None:
-            signals.append(outcome("closed", thread["ended_at"], thread["turn_id"]))
+            # App conversations remain open when the runtime releases an idle
+            # provider handle. Only archive closes an app conversation.
+            browser_table = db.execute("SELECT 1 FROM sqlite_master WHERE name='browser_sessions'").fetchone()
+            browser_session = browser_table and db.execute(
+                "SELECT 1 FROM browser_sessions WHERE thread_id=?", (thread_id,)).fetchone()
+            if not browser_session:
+                signals.append(outcome("closed", thread["ended_at"], thread["turn_id"]))
 
         message_id = item["assignment_message_id"]
         turn_key = item["turn_id"]

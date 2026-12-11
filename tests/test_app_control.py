@@ -478,6 +478,8 @@ class AppControlTests(unittest.TestCase):
         events = self.sessions.event_subscriptions
         watched = self.coord_cli("subscribe", "--terminal-session", child)
         self.assertEqual(events.process_once(), [])
+        self.store.end_session(child)  # An idle provider handle may be released between turns.
+        self.assertEqual(events.process_once(), [])
         self.store.threads.checkpoint(child, {"phase": "finished", "summary": "Requested result."})
         events.process_once()
         for subscription_id in (receipt["subscription_id"], watched["id"]):
