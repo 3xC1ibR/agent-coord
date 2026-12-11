@@ -21466,7 +21466,8 @@ async function loadModelCatalog(client, { refresh = false, verify = false } = {}
   if (!refresh && catalogs.has(client) && !loading.has(client) && (!verify || !errors.has(client) && Date.now() - (observations.get(client)?.at ?? 0) < MODEL_CATALOG_MAX_AGE))
     return catalogs.get(client);
   if (!loading.has(client)) {
-    loading.set(client, api("models?client=" + encodeURIComponent(client) + (verify || refresh ? "&refresh=true" : "")).then((result) => {
+    const refreshProvider = (verify || refresh) && ["claude", "antigravity"].includes(client);
+    loading.set(client, api("models?client=" + encodeURIComponent(client) + (refreshProvider ? "&refresh=true" : "")).then((result) => {
       catalogs.set(client, result.data);
       errors.delete(client);
       if (Array.isArray(result.data)) observations.set(client, { at: Date.now(), models: result.data });
