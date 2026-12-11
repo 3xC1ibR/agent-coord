@@ -1,7 +1,68 @@
 {
-  "codex": {"can_steer": true, "request_tokens": 132, "quota": {"rateLimits": {"primary": {"usedPercent": 25, "windowDurationMins": 300}}}},
-  "claude": {"can_steer": true, "request_tokens": 132, "quota": {"five_hour": {"utilization": 25}}},
-  "antigravity": {"can_steer": false, "request_tokens": null, "quota": {"groups": [{"buckets": [{"bucketId": "gemini-5h", "remainingFraction": 0.75}]}]}},
-  "muse": {"can_steer": true, "request_tokens": 132, "quota": {"window": {"usedPercent": 25, "windowDurationMins": 300}}},
-  "kimi": {"can_steer": false, "request_tokens": 132, "quota": {"usages": {"limit_5h": {"used_ratio": "0.25"}, "limit_month_total": {"used_ratio": 0}}}}
+  "codex": {
+    "can_steer": true,
+    "request_tokens": 132,
+    "quota": {
+      "rateLimits": {
+        "primary": {
+          "usedPercent": 25,
+          "windowDurationMins": 300
+        }
+      }
+    },
+    "observed_percent": 25
+  },
+  "claude": {
+    "can_steer": true,
+    "request_tokens": 132,
+    "quota": {
+      "five_hour": {
+        "utilization": 25
+      }
+    },
+    "observed_percent": 25
+  },
+  "antigravity": {
+    "can_steer": false,
+    "request_tokens": null,
+    "quota": {
+      "groups": [
+        {
+          "buckets": [
+            {
+              "bucketId": "gemini-5h",
+              "remainingFraction": 0.75
+            }
+          ]
+        }
+      ]
+    },
+    "observed_percent": 25
+  },
+  "muse": {
+    "can_steer": true,
+    "request_tokens": 132,
+    "quota": {
+      "window": {
+        "usedPercent": 25,
+        "windowDurationMins": 300
+      }
+    },
+    "observed_percent": 25
+  },
+  "kimi": {
+    "can_steer": false,
+    "request_tokens": 132,
+    "quota": {
+      "usages": {
+        "limit_5h": {
+          "used_ratio": "0.25"
+        },
+        "limit_month_total": {
+          "used_ratio": 0
+        }
+      }
+    },
+    "observed_percent": 25
+  }
 }

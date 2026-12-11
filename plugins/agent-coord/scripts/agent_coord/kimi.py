@@ -283,11 +283,11 @@ class KimiRPC:
                 self.turns[thread_id] = existing_turn
                 self.turn_events[active_turn_id] = threading.Event()
                 self.journals[thread_id] = PromptJournal.restore(cursor, native_id, cwd, active_request_id)
-                if operation and operation.get("accepted") and self.journals.get(thread_id):
-                    self.compactions[thread_id] = operation
-                    self._watch_compaction(thread_id, active_turn_id)
-                if active_request_id and not (operation or {}).get("accepted"):
+                if active_request_id:
                     self.active_request_ids[thread_id] = active_request_id
+                if operation and operation.get("accepted"):
+                    self.compactions[thread_id] = operation
+                elif active_request_id:
                     connection.bind_pending_request(
                         active_request_id,
                         on_response=lambda outcome, tid=thread_id, t_id=active_turn_id: self._prompt_done(tid, t_id, outcome),
@@ -323,6 +323,9 @@ class KimiRPC:
                 execution = getattr(sessions, "execution", None)
                 if execution is not None:
                     execution.open_restored_waits(thread_id)
+        if active_turn_id and operation and operation.get("accepted"):
+            if not self._settle_compaction(thread_id, active_turn_id):
+                self._watch_compaction(thread_id, active_turn_id)
         return connection
 
     def _capture_usage(self, thread_id):

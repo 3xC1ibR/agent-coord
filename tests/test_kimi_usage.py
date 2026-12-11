@@ -208,6 +208,52 @@ class KimiUsageTests(unittest.TestCase):
         self.journal()
         self.assertEqual(backfill_usage(restarted, "thread")["totals"], {})
 
+    def test_tariff_revision_is_applied_only_to_appended_measured_requests(self):
+        from agent_coord import kimi_accounting
+        self.store.register(session_id="thread", client="kimi", cwd=str(self.root))
+        self.store.usage = self.real_usage
+        request = {**measured("kimi-code/k3"), "time": 1797000000000}
+        path = self.journal(request)
+        original, = backfill_usage(self.store, "thread")["accounting_periods"]
+        with patch.dict(kimi_accounting.RATES, {"k3": (600, 3000, 60, 600)}), patch.object(kimi_accounting, "TARIFF_DATE", "2027-01-01"):
+            self.assertEqual(backfill_usage(self.store, "thread")["accounting_periods"], [original])
+            with path.open("a") as journal:
+                journal.write(json.dumps(request) + "\n")
+            updated, = backfill_usage(self.store, "thread")["accounting_periods"]
+            self.assertEqual(updated["requests"], 2)
+            self.assertAlmostEqual(updated["api_equivalent_usd"], 3 * original["api_equivalent_usd"])
+            self.assertEqual([lot["estimate_basis"]["tariff_date"] for lot in updated["tariff_periods"]],
+                             ["2026-12-11", "2027-01-01"])
+            path.unlink()
+            self.assertEqual(backfill_usage(self.store, "thread")["accounting_periods"], [updated])
+
+    def test_delegated_accounting_verifies_binding_and_separates_children(self):
+        from agent_coord.usage import parse_transcript_usage, UsageParseError
+        path = self.journal(measured(value=95))
+        self.journal(measured(agent="child", value=25), agent="child")
+        options = {"expected_native": "session_native", "expected_cwd": str(self.root)}
+        direct = parse_transcript_usage("kimi", path, **options)
+        self.assertEqual(direct["normalized"]["total_tokens"], 100)
+        inclusive = parse_transcript_usage("kimi", path, scope="including_native_children", **options)
+        self.assertEqual(inclusive["normalized"]["total_tokens"], 130)
+        with self.assertRaises(UsageParseError):
+            parse_transcript_usage("kimi", path, expected_native="unrelated")
+        with self.assertRaises(UsageParseError):
+            parse_transcript_usage("kimi", path, expected_cwd="/different")
+
+    def test_atomic_snapshot_failure_preserves_previous_prices_and_counts(self):
+        self.store.register(session_id="thread", client="kimi", cwd=str(self.root))
+        self.store.usage = self.real_usage
+        path = self.journal(measured("kimi-code/k3"))
+        original = backfill_usage(self.store, "thread")
+        with path.open("a") as stream:
+            stream.write(json.dumps(measured("kimi-code/k3.1-pro")) + "\n")
+        with patch.object(self.real_usage, "replace_snapshots", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                backfill_usage(self.store, "thread")
+        self.assertEqual(self.real_usage.summary("thread")["accounting_periods"], original["accounting_periods"])
+        self.assertEqual(self.real_usage.summary("thread")["totals"], original["totals"])
+
     def test_combined_read_budget_covers_main_and_children(self):
         main = self.journal(measured())
         self.journal(measured(agent="agent-0"), agent="agent-0")

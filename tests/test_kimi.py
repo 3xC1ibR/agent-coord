@@ -211,6 +211,7 @@ class KimiTests(unittest.TestCase):
         config.write_text(standard + '[models.fast]\ncapabilities=["always_thinking"]\n')
         models = self.sessions.models("kimi")
         self.assertEqual([r["defaultReasoningEffort"] for r in models], ["high", "on"])
+        self.assertEqual([r["selectedReasoningEffort"] for r in models], ["max", None])
         self.assertEqual(models[-1]["supportedReasoningEfforts"], [{"reasoningEffort": "on", "description": "on"}])
         config.write_text(standard)
         self.assertEqual([r["id"] for r in self.sessions.cached_models("kimi")], ["custom"])

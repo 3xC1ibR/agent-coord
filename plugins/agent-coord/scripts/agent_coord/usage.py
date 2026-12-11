@@ -154,7 +154,12 @@ def parse_transcript_usage(client: str, transcript_path: str | Path, *, scope="d
         root = kimi_home() / "sessions"
         try:
             canonical = path.absolute()
-            relative = canonical.relative_to(root)
+            if canonical.is_relative_to(root):
+                relative = canonical.relative_to(root)
+            else:
+                configured_root = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code").expanduser().absolute()
+                relative = canonical.relative_to(configured_root / "sessions")
+                canonical = root / relative
             workspace, native, agents, agent, filename = relative.parts
             if agents != "agents" or filename != "wire.jsonl" or canonical.resolve() != canonical:
                 raise ValueError

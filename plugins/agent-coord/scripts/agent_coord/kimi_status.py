@@ -54,6 +54,13 @@ class PromptJournal:
         if (not isinstance(record, dict) or record.get("native_id") != native_id or record.get("cwd") != cwd
                 or not request_id or record.get("request_id") != request_id):
             return None
+        identity, offset = record.get("identity"), record.get("offset")
+        if (type(offset) is not int or offset < 0 or type(record.get("started_ms")) is not int or
+                type(record.get("partial_line")) is not bool or
+                identity is not None and (not isinstance(identity, (list, tuple)) or len(identity) != 2 or
+                not all(type(value) is int for value in identity) or
+                not re.fullmatch(r"[0-9a-f]{64}", str(record.get("anchor_digest"))))):
+            return None
         cursor = cls.__new__(cls)
         cursor.native_id, cursor.cwd = native_id, cwd
         cursor.expected_prompt_id = record.get("expected_prompt_id")
@@ -66,7 +73,10 @@ class PromptJournal:
 
     def _path(self):
         directory, _ = _session_directory(self.native_id, self.cwd, None)
-        return directory / "agents" / "main" / "wire.jsonl"
+        path = directory / "agents" / "main" / "wire.jsonl"
+        if path.resolve() != path:
+            raise ValueError("Kimi journal is outside its mapped main agent directory")
+        return path
 
     def failure(self):
         deadline = time.monotonic() + FLUSH_WAIT_SECONDS

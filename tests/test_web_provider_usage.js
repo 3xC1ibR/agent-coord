@@ -57,3 +57,10 @@ test("Usage opens without navigating away and only its own iframe can close it",
   assert.equal(frame.attributes.src, undefined);
   assert.equal(env.focused, "open-usage");
 });
+
+for (const [provider, fixture] of Object.entries(require("./fixtures/provider_contract/displays.json"))) {
+  test(provider + " quota display uses the shared account reading", () => {
+    assert.equal(usage.remaining(fixture.observed_percent), 75);
+    assert.equal(usage.status({state: "ready", observed_at: 1000}, 1010), "Up to date");
+  });
+}

@@ -221,7 +221,7 @@ def _read_stable_journal(path, agent_id, *, forked=False, max_bytes=_MAX_IMPORT_
             time.sleep(_FLUSH_RETRY_SECONDS)
 
 
-def backfill_usage(store, thread_id, transcript_path=None):
+def backfill_usage(store, thread_id, transcript_path=None, *, _retries=2):
     """Replace canonical native totals at lifecycle boundaries or explicit import.
 
     Callers use lifecycle capture, explicit CLI backfill, or one-time recovery
@@ -297,11 +297,17 @@ def backfill_usage(store, thread_id, transcript_path=None):
                                   scope=scope, coverage="partial", raw=raw))
         with store.database_operation("kimi.accounting"), store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            with store.sharing_transaction(db):
-                kimi_accounting.persist(db, thread_id, native_id, prepared)
-                store.usage.set_baseline(thread_id, provider="kimi", native_id=native_id, totals={})
-                for snapshot in snapshots:
-                    store.usage.replace_snapshots(thread_id, provider="kimi", native_id=native_id, **snapshot)
+            current = kimi_accounting.matches_checkpoint(db, thread_id, native_id, previous)
+            if current:
+                with store.sharing_transaction(db):
+                    kimi_accounting.persist(db, thread_id, native_id, prepared)
+                    store.usage.set_baseline(thread_id, provider="kimi", native_id=native_id, totals={})
+                    for snapshot in snapshots:
+                        store.usage.replace_snapshots(thread_id, provider="kimi", native_id=native_id, **snapshot)
+        if not current:
+            if _retries:
+                return backfill_usage(store, thread_id, transcript_path, _retries=_retries - 1)
+            return store.usage.summary(thread_id, provider="kimi")
         if missing or truncated:
             store.usage.record_unavailable(thread_id, provider="kimi", native_id=native_id,
                 note="Kimi usage is partial: some native-child journals were missing, unsupported, or exceeded the import bounds")

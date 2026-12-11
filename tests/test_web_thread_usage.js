@@ -100,3 +100,13 @@ test("usage-only event batches avoid overview refetches while turn events still 
   events.onmessage({data: JSON.stringify({events: [{method: "turn/completed", params: {}}]})});
   assert.equal(refreshes, 1);
 });
+
+test("priced periods keep the tariff date, substitute basis and missing prices visible", () => {
+  const priced = {model: "kimi-code/kimi-for-coding", api_equivalent_usd: 0.00012,
+    estimate_basis: {tariff_date: "2026-12-11", coverage: "partial", substitute: true}};
+  const unknown = {model: "custom", api_equivalent_usd: null, estimate_basis: {coverage: "unpriced"}};
+  const {estimates} = setup().view({accounting_periods: [priced, unknown]});
+  assert.match(estimates[0][0], /2026-12-11.*substitute tariff.*partial/);
+  assert.equal(estimates[0][1], "$0.00012");
+  assert.equal(estimates[1][1], "Unpriced");
+});

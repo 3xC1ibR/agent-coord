@@ -5,11 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
+from urllib.parse import urlparse
 from unittest.mock import Mock, patch
 
 from provider_contract_replay import NativeReplay, sessions_for
 from agent_coord import provider_limits
 from agent_coord.app_control import AppControlWorker
+from agent_coord.ui import _handler
 from agent_coord.store import CoordinationError, CoordinationStore
 
 DISPLAY = json.loads((Path(__file__).parent / "fixtures/provider_contract/displays.json").read_text())
@@ -206,9 +208,10 @@ class ProviderContract(unittest.TestCase):
         with self.assertRaises(CoordinationError):
             self.sessions.send(self.thread, {**body, "expectedTurnId": "retired-turn"})
         if self.display["can_steer"]:
-            self.assertEqual(self.sessions.send(self.thread, body)["turnId"], self.native.turn)
+            with self.subTest(capability="offered", operation="steer"):
+                self.assertEqual(self.sessions.send(self.thread, body)["turnId"], self.native.turn)
         else:
-            with self.assertRaises(CoordinationError):
+            with self.subTest(capability="unavailable", operation="steer"), self.assertRaises(CoordinationError):
                 self.sessions.send(self.thread, body)
         self.assertEqual(self.sessions.active[self.thread], self.native.turn)
 
@@ -218,13 +221,13 @@ class ProviderContract(unittest.TestCase):
             reply = {"accepted": True, "promptRequestId": rpc.active_request_ids[self.thread]}
             native = self.native.connection
             request = {**body, "requestId": "active-amendment"}
-            with patch.object(native, "request", return_value=reply) as method:
+            with self.subTest(capability="offered", operation="steer"), patch.object(native, "request", return_value=reply) as method:
                 for _ in range(2):
                     self.sessions.submit(self.thread, request)
                 method.assert_called_once()
                 self.assertEqual(method.call_args.args[0], "_ribbon/steer")
             with patch.object(native, "request", return_value={**reply, "accepted": False}):
-                with self.assertRaisesRegex(CoordinationError, "declined"):
+                with self.subTest(capability="declined", operation="steer"), self.assertRaisesRegex(CoordinationError, "declined"):
                     self.sessions.send(self.thread, {**body, "message": "Declined"})
             self.assertEqual(self.sessions.active[self.thread], self.native.turn)
 
@@ -264,7 +267,7 @@ class ProviderContract(unittest.TestCase):
         reader, service = self.quota_service()
         for _ in range(2):
             result = self.receipt("provider-limits", {"client": self.provider}, service)["provider"]
-            self.assertEqual((result["state"], result["windows"][0]["used_percent"], result["plan"]), ("ready", 25, "Fixture plan"))
+            self.assertEqual((result["state"], result["windows"][0]["used_percent"], result["plan"]), ("ready", self.display["observed_percent"], "Fixture plan"))
         reader.assert_called_once_with()
 
     def limits_failure(self):
@@ -277,6 +280,13 @@ class ProviderContract(unittest.TestCase):
         stale = refresh()
         self.assertTrue(stale["stale"])
         self.assertNotIn("private transport detail", json.dumps(stale))
+        self.assertEqual(stale["windows"], prior["windows"])
+        reader.side_effect = provider_limits.QuotaError("Rate limit reached.", retry_after=240)
+        self.now += 121
+        throttled = refresh()
+        self.assertEqual(throttled["next_refresh_at"], self.now + 240)
+        self.assertEqual(throttled["observed_at"], prior["observed_at"])
+        self.now += 240
         self.assertEqual(stale["observed_at"], prior["observed_at"])
         reader.side_effect = provider_limits.QuotaError("Sign in again.", state="sign_in_required")
         self.now += 121
@@ -287,9 +297,11 @@ class ProviderContract(unittest.TestCase):
         summary = self.native.consumption()
         self.assertEqual(summary["totals"].get("total_tokens"), self.display["request_tokens"])
         if self.display["request_tokens"] is None:
-            self.assertEqual(summary["context"]["used_tokens"], 777)
+            with self.subTest(capability="unavailable", operation="request_token_counts"):
+                self.assertEqual(summary["context"]["used_tokens"], 777)
         else:
-            self.assertEqual(summary["totals"]["input_tokens"], 125)
+            with self.subTest(capability="offered", operation="request_token_counts"):
+                self.assertEqual(summary["totals"]["input_tokens"], 125)
 
     def missing_counters(self):
         self.start()
@@ -315,10 +327,11 @@ class ProviderContract(unittest.TestCase):
         source = self.sessions.work_thread(self.thread)
         if self.provider in {"muse", "antigravity", "kimi"}:
             self.assertFalse(source["can_fork"])
-            with self.assertRaises(CoordinationError):
+            with self.subTest(capability="unavailable", operation="fork"), self.assertRaises(CoordinationError):
                 self.sessions.fork_work_thread(self.thread)
         else:
-            self.assertTrue(source["can_fork"])
+            with self.subTest(capability="offered", operation="fork"):
+                self.assertTrue(source["can_fork"])
         self.assertEqual(self.store.usage.summary(self.thread)["totals"].get("total_tokens"), self.display["request_tokens"])
 
         if self.provider == "kimi":
@@ -333,7 +346,7 @@ class ProviderContract(unittest.TestCase):
                     self.assertEqual(params["sessionId"], self.native.native)
                     return {"sessionId": "forked-native"}
                 return original(method, params, **options)
-            with patch.object(connection, "request", side_effect=fork):
+            with self.subTest(capability="offered", operation="fork"), patch.object(connection, "request", side_effect=fork):
                 child = self.sessions.fork_work_thread(self.thread)
             self.assertNotEqual(child["thread_id"], self.thread)
             with self.store.reading(), self.store._connection() as db:
@@ -374,6 +387,13 @@ class ProviderContract(unittest.TestCase):
     def client_display(self):
         self.thread = self.native.create()
         cli = self.receipt("models", {"client": self.provider})
+        http = _handler(self.store, None, str(self.root), self.sessions)
+        handler = object.__new__(http)
+        handler._json = Mock()
+        handler._browser_get(urlparse("/api/browser/models?client=" + self.provider))
+        status, body = handler._json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertEqual(cli["models"], body["data"])
         self.assertEqual(cli["models"], self.sessions.models(self.provider))
         display = self.sessions.read(self.thread)["work_thread"]
         row, = self.sessions.list_work_threads()

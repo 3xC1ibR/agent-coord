@@ -24,7 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .antigravity_setup import provider_directory, resolve_runtime as antigravity_runtime
-from .kimi_config import kimi_home, read_config
+from .kimi_config import kimi_home, read_config, revision
 from .muse_setup import resolve_runtime as muse_runtime
 from .store import CoordinationError
 
@@ -267,7 +267,7 @@ def _kimi_credential(now):
         raise QuotaError("Open Kimi Code and sign in again to refresh the expired credential.", state="sign_in_required")
     # Only the native CLI owns token refresh. A replacement token invalidates
     # the previous account observation even if it reuses the same file.
-    return base, token, str(path)
+    return base, token, str(path), expiry
 
 
 def _run_json(command, *, env, timeout=25):
@@ -439,12 +439,21 @@ class ProviderLimits:
         # Last observed Muse windows. Muse reports nothing between a window
         # reset and its first turn; an unexpired weekly block is still true.
         self.native_kimi = collectors is None
+        self.kimi_observation = None
         self.muse_observed = []
         for key in PROVIDERS.keys() - self.collectors.keys():
             self.cache[key].update(state="unsupported", message="Account limits are not available from this integration yet.")
 
     def snapshot(self):
         with self.lock:
+            if self.kimi_observation and self.cache["kimi"]["observed_at"] is not None:
+                path, config_revision, credential_revision, expiry = self.kimi_observation
+                expired = self.clock() >= expiry
+                if expired or revision(kimi_home() / "config.toml") != config_revision or revision(path) != credential_revision:
+                    self.cache["kimi"].update(windows=[], observed_at=None, plan=None, account=None, next_refresh_at=0,
+                        state="sign_in_required" if expired else "not_loaded",
+                        message="Kimi sign-in expired." if expired else "Refresh to load current Kimi account limits.")
+                    self.kimi_observation = None
             rows = copy.deepcopy(list(self.cache.values()))
         now = self.clock()
         for row in rows:
@@ -477,8 +486,11 @@ class ProviderLimits:
                     if provider not in self.collectors or self.clock() < current["next_refresh_at"]:
                         return self.snapshot()
                 if provider == "kimi" and self.native_kimi:
+                    path = Path(credentials[2])
+                    observed = (path, revision(kimi_home() / "config.toml"), revision(path), credentials[3])
                     result = self._kimi(credentials)
-                    if _kimi_credential(self.clock()) != credentials:
+                    if (_kimi_credential(self.clock()) != credentials or revision(path) != observed[2]
+                            or revision(kimi_home() / "config.toml") != observed[1]):
                         raise QuotaError("Kimi sign-in changed during refresh. Refresh account limits again.", state="unavailable")
                 else:
                     result = self.collectors[provider]()
@@ -490,6 +502,8 @@ class ProviderLimits:
                     current.update(state="ready", message="", observed_at=now,
                                    checked_at=now, next_refresh_at=now + REFRESH_SECONDS)
                     current.update(result)
+                    if provider == "kimi" and self.native_kimi:
+                        self.kimi_observation = observed
             except Exception as exc:
                 # Native transports and credential helpers may include secrets
                 # in errors. Only our fixed messages may reach the UI or logs.
@@ -503,7 +517,7 @@ class ProviderLimits:
         return self.snapshot()
 
     def _kimi(self, credential):
-        base, token, _ = credential
+        base, token = credential[:2]
         headers = {"Authorization": "Bearer " + token}
         windows = kimi_windows(_http_json(base + "/usages", headers=headers))
         try:

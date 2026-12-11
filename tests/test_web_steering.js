@@ -290,3 +290,12 @@ test("a provider without /compact is still rejected before anything is sent", as
   await assert.rejects(c.sendMessage(), /does not offer \/compact/);
   assert.equal(c.$("message").value, "/compact");
 });
+
+for (const [provider, fixture] of Object.entries(require("./fixtures/provider_contract/displays.json"))) {
+  test(provider + " composer label agrees with the active channel", () => {
+    const c = setup();
+    Object.assign(c.state.detail.work_thread, {client: provider, can_steer: fixture.can_steer});
+    c.renderStatus();
+    assert.match(c.$("send").title, fixture.can_steer ? /Steer/i : /Queue/i);
+  });
+}

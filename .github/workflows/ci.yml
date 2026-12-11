@@ -5,6 +5,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      local_version:
+        description: 'Optional local arm64 application version for installation'
+        required: false
+      local_build:
+        description: 'Local application build number, required with local_version'
+        required: false
 
 permissions:
   contents: read
@@ -121,8 +128,14 @@ jobs:
           enable-cache: false
       # Ad hoc signing exercises packaging without release credentials or notarization.
       - name: Build standalone test disk image
+        env:
+          LOCAL_VERSION: ${{ inputs.local_version }}
+          LOCAL_BUILD: ${{ inputs.local_build }}
         run: |
-          python3 desktop/macos/build.py --standalone --arch arm64 \
+          if [[ -n "$LOCAL_VERSION" || -n "$LOCAL_BUILD" ]]; then
+            [[ "$LOCAL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$LOCAL_BUILD" =~ ^[1-9][0-9]*$ ]] || exit 1
+          fi
+          python3 desktop/macos/build.py --standalone --arch arm64 --version "${LOCAL_VERSION:-0.1.0}" --build-number "${LOCAL_BUILD:-1}" \
             --output 'build/ci/Ribbon Field.app' \
             --dmg build/ci/Ribbon-Field-arm64-test.dmg
       # The headless check relocates the app and runs its bundled runtime/backend/CLI.
@@ -160,3 +173,14 @@ jobs:
             build/ci/native-window-origins.json
             build/ci/generated-conversation-workload.sample.txt
           retention-days: 30
+
+      - name: Archive verified application for local Developer ID signing
+        if: inputs.local_version != ''
+        run: ditto -c -k --keepParent 'build/ci/Ribbon Field.app' build/ci/Ribbon-Field-arm64.zip
+      - name: Retain local installation candidate
+        if: inputs.local_version != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-ribbon-field-arm64
+          path: build/ci/Ribbon-Field-arm64.zip
+          retention-days: 3

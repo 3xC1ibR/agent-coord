@@ -503,6 +503,7 @@ class KimiLimitsTests(unittest.TestCase):
                 self.assertIsNone(read()["plan"])
                 self.assertEqual(http.call_count, 2)
                 set_credential("two", 130)
+                self.assertEqual(next(r for r in service.snapshot()["providers"] if r["provider"] == "kimi")["windows"], [])
                 self.assertEqual(read()["state"], "ready")
                 self.assertEqual(http.call_count, 4)
                 now[0] = 130

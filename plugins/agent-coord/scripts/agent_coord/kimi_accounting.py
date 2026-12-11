@@ -46,11 +46,23 @@ def estimate(row):
                 "coverage": "unpriced" if not rates else "partial" if row["missing"] else "measured"}}
 
 
+def matches_checkpoint(db, thread_id, native_id, expected):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kimi_accounting_periods'").fetchone():
+        return not expected
+    actual = dict(db.execute("SELECT agent_id,digest FROM kimi_accounting_periods WHERE thread_id=? AND native_id=?",
+                             (thread_id, native_id)))
+    return actual == {agent: row["digest"] for agent, row in expected.items()}
+
+
 def checkpoints(store, thread_id, native_id):
     with store.reading(), store._connection() as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(kimi_accounting_periods)")}
-        if "end_offset" not in columns:
+        if not columns:
             return {}
+        if "end_offset" not in columns:
+            return {agent: {"digest": value, "start": None, "end": None, "periods": []}
+                    for agent, value in db.execute("SELECT agent_id,digest FROM kimi_accounting_periods WHERE thread_id=? AND native_id=?",
+                                                   (thread_id, native_id))}
         return {agent: {"digest": digest, "start": start, "end": end, "periods": json.loads(data)}
                 for agent, digest, start, end, data in db.execute("""SELECT agent_id,digest,start_offset,end_offset,periods_json
                 FROM kimi_accounting_periods WHERE thread_id=? AND native_id=?""", (thread_id, native_id))}
