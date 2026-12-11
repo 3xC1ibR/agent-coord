@@ -197,8 +197,8 @@ class AppControl:
                 raise CoordinationError("Choose Codex, Claude Code, Google Antigravity, or Kimi Code as the session provider.")
         if operation in {"create", "create-user-thread"}:
             if operation == "create-user-thread":
-                if any(payload.get(key) for key in ("mode", "interactive", "reply_required", "subscribe")):
-                    raise CoordinationError("--user-prompt excludes --mode, --interactive, --reply-required and --subscribe.")
+                if any(payload.get(key) for key in ("mode", "interactive", "reply_required", "subscribe", "subscribe_terminal")):
+                    raise CoordinationError("--user-prompt excludes --mode, --interactive, --reply-required and subscription options.")
                 from .image_inputs import compact_command
                 if compact_command(payload.get("prompt")):
                     raise CoordinationError("Use /compact in an existing idle conversation.")
@@ -223,6 +223,11 @@ class AppControl:
                 payload.pop("reply_required", None)
             if not isinstance(payload.get("subscribe", True), bool):
                 raise CoordinationError("Initial request subscribe must be a boolean.")
+            terminal = payload.get("subscribe_terminal", False)
+            if not isinstance(terminal, bool) or terminal and "subscribe" in payload:
+                raise CoordinationError("Choose either a turn subscription or a terminal assignment subscription.")
+            if not terminal:
+                payload.pop("subscribe_terminal", None)
             # Omitted and explicitly enabled subscriptions share a retry key.
             if payload.get("subscribe", True) or operation == "create-user-thread":
                 payload.pop("subscribe", None)
@@ -535,6 +540,7 @@ class AppControlWorker:
             else:
                 reply_required = payload.pop("reply_required", False)
                 subscribe = payload.pop("subscribe", True)
+                terminal = payload.pop("subscribe_terminal", False)
                 mode = payload.pop("mode", None)
                 payload.pop("interactive", None)
                 # Fail invalid settings before entering the uncertain provider boundary.
@@ -564,7 +570,11 @@ class AppControlWorker:
                     "This initial request does not require a reply to its sender. "
                 )
                 if subscribe:
-                    reporting += "The runtime will notify the creating agent when this request's turn ends. "
+                    reporting += (
+                        "Save a finished checkpoint when the assignment is complete. The runtime will notify the "
+                        "creating agent when the assignment finishes or needs attention. " if terminal else
+                        "The runtime will notify the creating agent when this request's turn ends. "
+                    )
                     if not reply_required:
                         reporting += "No separate completion message is needed. "
                 body = (reporting +
@@ -582,10 +592,16 @@ class AppControlWorker:
                         classification="action_required", reply_required=reply_required,
                         thread_id=f"app-agent-request:{request['request_id']}", body=body,
                         now=self.control.store.clock())
-                    subscription_id = self.subscriptions.create_for_message(db, message) if subscribe else None
+                    subscription_id = None
+                    if terminal:
+                        subscription_id = self.subscriptions.create_for_message(db, message, terminal=True)
+                    elif subscribe:
+                        subscription_id = self.subscriptions.create_for_message(db, message)
                 result = {**self.control.settings(thread_id), "message_id": message["id"],
                           "reply_required": bool(message["reply_required"]), "mode": mode,
                           "subscribe": subscribe, "subscription_id": subscription_id}
+                if terminal:
+                    result["subscribe_terminal"] = True
             self.control.complete(request["request_id"], result=result)
         except Exception as exc:
             self.control.complete(request["request_id"], error=str(exc), uncertain=provider_started)
