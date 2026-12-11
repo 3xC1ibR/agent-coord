@@ -46,16 +46,70 @@ def estimate(row):
                 "coverage": "unpriced" if not rates else "partial" if row["missing"] else "measured"}}
 
 
-def persist(store, thread_id, native_id, journals):
-    prepared = [(j["provenance"]["agent_id"], j["provenance"]["prefix_sha256"],
-                 json.dumps([estimate(r) for r in j["periods"]], separators=(",", ":"))) for j in journals]
-    with store.database_operation("kimi.accounting"), store._connection() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS kimi_accounting_periods (
-            thread_id TEXT NOT NULL, native_id TEXT NOT NULL, agent_id TEXT NOT NULL,
-            digest TEXT NOT NULL, periods_json TEXT NOT NULL, PRIMARY KEY(thread_id,native_id,agent_id))""")
-        db.executemany("""INSERT INTO kimi_accounting_periods VALUES (?,?,?,?,?) ON CONFLICT(thread_id,native_id,agent_id)
-            DO UPDATE SET digest=excluded.digest, periods_json=excluded.periods_json
-            WHERE digest!=excluded.digest""", [(thread_id, native_id, *row) for row in prepared])
+def checkpoints(store, thread_id, native_id):
+    with store.reading(), store._connection() as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(kimi_accounting_periods)")}
+        if "end_offset" not in columns:
+            return {}
+        return {agent: {"digest": digest, "start": start, "end": end, "periods": json.loads(data)}
+                for agent, digest, start, end, data in db.execute("""SELECT agent_id,digest,start_offset,end_offset,periods_json
+                FROM kimi_accounting_periods WHERE thread_id=? AND native_id=?""", (thread_id, native_id))}
+
+
+def price_increment(row, prior):
+    if not prior:
+        return estimate(row)
+    if row["requests"] == prior["requests"] and row["measured"] == prior["measured"] and row["missing"] == prior["missing"]:
+        return prior
+    delta = {**row, "requests": row["requests"] - prior["requests"]}
+    for key in ("measured", "missing"):
+        delta[key] = {k: v - prior[key].get(k, 0) for k, v in row[key].items() if (v != prior[key].get(k, 0) or key == "measured")}
+    increment = estimate(delta)
+    lots = list(prior.get("tariff_periods", [{k: prior[k] for k in ("requests", "measured", "missing",
+                                                                    "estimate_basis", "api_equivalent_usd")}]))
+    lot = {k: increment[k] for k in ("requests", "measured", "missing", "estimate_basis", "api_equivalent_usd")}
+    if lots[-1]["estimate_basis"] == lot["estimate_basis"]:
+        last = lots[-1].copy()
+        last["requests"] += lot["requests"]
+        for key in ("measured", "missing"):
+            last[key] = {k: last[key].get(k, 0) + lot[key].get(k, 0) for k in last[key].keys() | lot[key].keys()}
+        amounts = [n for n in (last["api_equivalent_usd"], lot["api_equivalent_usd"]) if n is not None]
+        last["api_equivalent_usd"] = sum(amounts) if amounts else None
+        lots[-1] = last
+    else:
+        lots.append(lot)
+    amounts = [v["api_equivalent_usd"] for v in lots if v["api_equivalent_usd"] is not None]
+    return {**estimate(row), "api_equivalent_usd": sum(amounts) if amounts else None, "tariff_periods": lots}
+
+
+def prepare(journals, previous):
+    rows = []
+    for journal in journals:
+        provenance = journal["provenance"]
+        agent, digest = provenance["agent_id"], provenance["prefix_sha256"]
+        checkpoint = previous.get(agent, {})
+        if checkpoint.get("digest") == digest:
+            continue
+        periods = {(r["model"], r["day"]): r for r in checkpoint.get("periods", [])} if journal["extends_previous"] else {}
+        priced = [price_increment(r, periods.get((r["model"], r["day"]))) for r in journal["periods"]]
+        rows.append((agent, digest, json.dumps(priced, separators=(",", ":")), provenance["start_offset"], provenance["end_offset"]))
+    return rows
+
+
+def persist(db, thread_id, native_id, rows):
+    if not rows:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS kimi_accounting_periods (
+        thread_id TEXT NOT NULL, native_id TEXT NOT NULL, agent_id TEXT NOT NULL, digest TEXT NOT NULL,
+        periods_json TEXT NOT NULL, start_offset INTEGER, end_offset INTEGER, PRIMARY KEY(thread_id,native_id,agent_id))""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(kimi_accounting_periods)")}
+    if "start_offset" not in columns:
+        db.execute("ALTER TABLE kimi_accounting_periods ADD COLUMN start_offset INTEGER")
+        db.execute("ALTER TABLE kimi_accounting_periods ADD COLUMN end_offset INTEGER")
+    db.executemany("""INSERT INTO kimi_accounting_periods VALUES (?,?,?,?,?,?,?) ON CONFLICT(thread_id,native_id,agent_id)
+        DO UPDATE SET digest=excluded.digest, periods_json=excluded.periods_json,
+        start_offset=excluded.start_offset, end_offset=excluded.end_offset""",
+        [(thread_id, native_id, *row) for row in rows])
 
 
 def read(db, thread_id, scope):

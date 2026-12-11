@@ -85,8 +85,6 @@ def external_sessions(mapped, *, archived=None, native_id=None, allows_workspace
             continue
         matches = []
         for directory, cwd in candidates:
-            if not allows_workspace(cwd):
-                continue
             state_path = directory / "state.json"
             try:
                 state = _state(state_path, revision(state_path))
@@ -97,6 +95,8 @@ def external_sessions(mapped, *, archived=None, native_id=None, allows_workspace
         if len(matches) != 1:
             continue
         state, directory = matches[0]
+        if not allows_workspace(state["cwd"]):
+            continue
         closed = bool(state["archived"])
         if archived is not None and closed != archived:
             continue
@@ -137,6 +137,7 @@ def read_external(row):
     if path.resolve() != path:
         raise CoordinationError("Kimi journal is outside its native session.")
     turns, identifiers, tools = {}, set(), {}
+    step_messages = set()
     turn = None
     with path.open("rb") as journal:
         size = os.fstat(journal.fileno()).st_size
@@ -163,9 +164,14 @@ def read_external(row):
                 turn = turns.setdefault(key, {"id": str(record.get("promptId") or f"turn-{key}"), "status": "inProgress", "items": []})
             if turn is None:
                 continue
-            items = turn["items"]
+            event = record.get("event")
+            if isinstance(event, dict) and type(event.get("turnId")) is int and event["turnId"] in turns:
+                target = turns[event["turnId"]]
+            else:
+                target = turn
+            items = target["items"]
             if kind in {"turn.prompt", "turn.steer"}:
-                identifier = str(record.get("promptId") or offset)
+                identifier = str(record.get("messageId") or record.get("promptId") or offset)
                 text = strip_coordination_preamble(_text(record.get("input")))
                 if text and identifier not in identifiers:
                     items.append({"type": "userMessage", "id": identifier, "content": [{"type": "text", "text": text}]})
@@ -181,6 +187,8 @@ def read_external(row):
                     elif part.get("type") in {"think", "thinking"}:
                         items.append({"id": identifier, "type": "reasoning", "summary": [part.get("think") or part.get("text") or ""]})
                     identifiers.add(identifier)
+                elif typ == "step.end" and event.get("messageId"):
+                    step_messages.add(event["messageId"])
                 elif typ == "tool.call" and event.get("toolCallId") not in tools:
                     identifier = event.get("toolCallId")
                     tool = {"id": identifier, "type": "mcpToolCall", "tool": event.get("name"),
@@ -193,7 +201,7 @@ def read_external(row):
             elif kind == "context.append_message":
                 message = record.get("message") or {}
                 identifier = str(message.get("id") or offset)
-                if message.get("role") == "assistant" and identifier not in identifiers and (message.get("origin") or {}).get("kind") != "hook_result":
+                if message.get("role") == "assistant" and identifier not in identifiers and identifier not in step_messages and (message.get("origin") or {}).get("kind") != "hook_result":
                     text = _text(message.get("content"))
                     if text:
                         items.append({"type": "agentMessage", "id": identifier, "text": text})

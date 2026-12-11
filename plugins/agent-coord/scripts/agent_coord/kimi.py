@@ -103,6 +103,7 @@ class KimiRPC:
         self.turns, self.completed, self.requests, self.settings, self.capabilities = {}, {}, {}, {}, {}
         self.journals = {}
         self.compactions = {}
+        self.settling_compactions = set()
         self.session_config = {}
         self.active_request_ids = {}
         self.turn_events = {}
@@ -494,7 +495,7 @@ class KimiRPC:
             "effort": options.get("effort") or resolved_effort,
         }
 
-    def _connection(self, thread_id, options):
+    def _connection(self, thread_id, options, *, repair=False):
         local = model_catalog(read_config(kimi_home() / "config.toml")[1])
         if local:
             model = options.get("model")
@@ -505,7 +506,7 @@ class KimiRPC:
                     e["reasoningEffort"] for e in selected["supportedReasoningEfforts"]}:
                 raise CoordinationError("Kimi does not offer the selected effort for this model.")
         current = self.connections.get(thread_id)
-        if current and (current.process.poll() is not None or not self._options_match(thread_id, options)):
+        if current and (repair or current.process.poll() is not None or not self._options_match(thread_id, options)):
             self._shutdown(thread_id)
             current = None
         if current:
@@ -530,7 +531,10 @@ class KimiRPC:
             if saved_native:
                 self.native[thread_id] = saved_native
                 caps = self.capabilities[thread_id]
-                if "resume" in caps.get("sessionCapabilities", {}) and (read_history(self.store, thread_id) or {}).get("turns"):
+                mirror = read_history(self.store, thread_id) or {}
+                intact = bool(mirror.get("turns")) and not mirror.get("historyUnavailable") and all(
+                    turn.get("status") in {"completed", "interrupted", "failed"} and turn.get("items") for turn in mirror["turns"])
+                if not repair and "resume" in caps.get("sessionCapabilities", {}) and intact:
                     method = "session/resume"
                 elif caps.get("loadSession"):
                     method = "session/load"
@@ -773,6 +777,8 @@ class KimiRPC:
                 turn["trigger"] = {"kind": "contextCompaction"}
             request_id = str(uuid.uuid4())
             journal = PromptJournal(self.native[thread_id], self.options[thread_id]["cwd"])
+            if self.steering_supported(thread_id):
+                journal.expected_prompt_id = request_id
             with self.lock:
                 self.turns[thread_id] = turn
                 self.turn_events[turn["id"]] = threading.Event()
@@ -906,10 +912,10 @@ class KimiRPC:
         with self.lock:
             if self.turns.get(thread_id) is not turn or self.compactions.get(thread_id) is not prior:
                 return False
-            if prior.get("settled"):
+            if turn_id in self.settling_compactions:
                 return True
             if terminal:
-                operation["settled"] = True
+                self.settling_compactions.add(turn_id)
             self.compactions[thread_id] = operation
             if terminal:
                 detail = {"completed": "Kimi completed context compaction.",
@@ -941,6 +947,7 @@ class KimiRPC:
             self.active_request_ids.pop(thread_id, None)
             self.journals.pop(thread_id, None)
             self.compactions.pop(thread_id, None)
+            self.settling_compactions.discard(turn["id"])
             turn["status"] = status
             for item in turn["items"]:
                 if item.get("status") == "inProgress":

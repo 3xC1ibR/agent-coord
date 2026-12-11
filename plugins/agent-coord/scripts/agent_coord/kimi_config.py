@@ -44,6 +44,8 @@ def model_catalog(config):
     models = config.get("models", {})
     if not isinstance(models, dict) or len(models) > 512:
         raise CoordinationError("Kimi model catalog is invalid or exceeds the supported size.")
+    selection = config.get("thinking")
+    selected = selection.get("effort") if isinstance(selection, dict) else None
     result = []
     for alias, model in models.items():
         if not isinstance(model, dict):
@@ -65,5 +67,6 @@ def model_catalog(config):
         result.append({"id": alias, "model": alias, "displayName": model.get("display_name") or alias,
                        "description": "", "isDefault": alias == config.get("default_model"),
                        "defaultReasoningEffort": default,
+                       "selectedReasoningEffort": selected if selected in efforts else None,
                        "supportedReasoningEfforts": [{"reasoningEffort": e, "description": e} for e in efforts]})
     return result

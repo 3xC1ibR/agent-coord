@@ -28,7 +28,22 @@
     const note = typeof usage?.note === "string" && usage.note ? usage.note
       : known && partial ? "Some usage may be missing from the available records."
       : !known ? "This provider has not supplied consumption totals for this thread." : "";
-    return {summary, rows, contextText, models, note,
+    const prices = new Map();
+    for (const period of usage?.accounting_periods || []) {
+      for (const lot of period.tariff_periods || [period]) {
+        const basis = lot.estimate_basis;
+        if (!basis) continue;
+        const label = [period.model, basis.tariff_date, basis.substitute ? "substitute tariff" : "",
+          basis.coverage === "partial" ? "partial" : ""].filter(Boolean).join(" · ");
+        const priced = Number.isFinite(lot.api_equivalent_usd);
+        const prior = prices.get(label);
+        prices.set(label, priced ? (prior ?? 0) + lot.api_equivalent_usd : prior ?? null);
+      }
+    }
+    const estimates = Array.from(prices, ([label, amount]) => [label,
+      amount === null ? "Unpriced" : new Intl.NumberFormat("en-US", {style: "currency", currency: "USD",
+        minimumFractionDigits: 2, maximumFractionDigits: 6}).format(amount)]);
+    return {summary, rows, contextText, models, estimates, note,
       provider: providers[usage?.provider] || "Provider",
       scope: scopes[usage?.scope] || "Accounting scope unavailable"};
   }
@@ -60,6 +75,7 @@
     };
     if (value.rows.length) panel.append(rows(value.rows));
     if (value.models.length) panel.append(make("h4", "By model"), rows(value.models, "thread-usage-models"));
+    if (value.estimates.length) panel.append(make("h4", "Estimated API equivalent"), rows(value.estimates, "thread-usage-models"));
     if (value.contextText) panel.append(make("h4", "Last reported context"), make("p", value.contextText),
       make("p", "Context measures capacity in use, not total tokens consumed.", "thread-usage-note"));
     if (value.note) panel.append(make("p", value.note, "thread-usage-note"));

@@ -105,3 +105,126 @@
    const conn = app.connect(stream);
    const client = acpClientFromContext(conn.client);
    acpConnection.bind(client);
+--- a/packages/core/src/loop/create-loop.ts
++++ b/packages/core/src/loop/create-loop.ts
+@@ -54,6 +54,7 @@
+   remind(...messages: readonly RemindMessage[]): LoopAck<'prompt.reminded'> | undefined;
+   flushReminders(): void;
+   steer(promptIds: readonly string[]): LoopAck<'prompt.steered'> | undefined;
++  steerActive(turnId: number, message: UserMessage): boolean;
+   sendNow(message: UserMessage): LoopAck<'prompt.notified'> | undefined;
+   sendNow(promptIds: readonly string[]): void;
+   cancel(promptId: string): LoopAck<'prompt.canceled'> | undefined;
+--- a/packages/core/src/loop/loop-actor.ts
++++ b/packages/core/src/loop/loop-actor.ts
+@@ -829,6 +829,23 @@
+     return ack;
+   }
+ 
++  private readonly steeredSteps = new WeakSet<StepState>();
++
++  steerActive(turnId: number, message: UserMessage): boolean {
++    const turn = this.turn;
++    const step = this.step;
++    const id = message.attributes?.promptId;
++    if (!this.open() || !turn || turn.id !== turnId || turn.phase !== 'requesting' ||
++        turn.outcome || !step || step.scope.signal.aborted || step.toolCallStreaming || !id) return false;
++    const entry = normalizeUserMessage(message);
++    this.steeredSteps.add(step);
++    this.record({ type: 'prompt.steered', promptIds: [id], messages: [entry] });
++    this.record({ type: 'message.appended', turnId, step: turn.step, source: 'notify', message: entry });
++    this.abortRequest();
++    this.kick();
++    return true;
++  }
++
+   sendNow(message: UserMessage): LoopAck<'prompt.notified'> | undefined;
+   sendNow(promptIds: readonly string[]): void;
+   sendNow(input: UserMessage | readonly string[]): LoopAck<'prompt.notified'> | undefined | void {
+@@ -1385,6 +1402,10 @@
+       this.record(this.endedStep(turn.id, turn.step, step.outcome, step.llm));
+     }
+     this.step = undefined;
++    if (this.steeredSteps.delete(step)) {
++      this.post({ type: 'step.start', turn });
++      return true;
++    }
+     turn.outcome = step.outcome;
+     turn.phase = 'finished';
+     this.post({ type: 'turn.finish', turn });
+@@ -1500,6 +1521,11 @@
+     if (!this.isCurrentStep(turn, step, 'requesting')) return;
+     step.llm = outcome;
+     if (typeof outcome.requestId === 'string') this.requestId = outcome.requestId;
++    if (this.steeredSteps.has(step) && turn.outcome?.type !== 'aborted') {
++      this.record({ type: 'llm.ended', outcome });
++      this.finishSteeredStep(turn, step);
++      return;
++    }
+     const toolCalls = outcome.type === 'done' ? outcome.message.toolCalls : [];
+     step.calls.push(
+       ...toolCalls.map((toolCall, index) => ({ key: `${turn.id}:${turn.step}:${index}`, toolCall })),
+--- a/packages/agent-core-v2/src/agent/loop/loop.ts
++++ b/packages/agent-core-v2/src/agent/loop/loop.ts
+@@ -313,6 +313,7 @@
+   notifyClient(input: LoopNotifyMessage): Promise<SteerResult>;
+   notify(input: LoopNotifyMessage): LoopSubmitResult;
+   notify(note?: LoopNotify): LoopNotifyHandle;
++  steerActive(expected: string, input: LoopNotifyMessage, permitted: () => boolean): Promise<boolean>;
+   sendNow(input: LoopNotifyMessage): LoopSubmitResult;
+   sendNow(promptIds: readonly string[]): Promise<void>;
+ 
+--- a/packages/agent-core-v2/src/agent/loop/loopService.ts
++++ b/packages/agent-core-v2/src/agent/loop/loopService.ts
+@@ -1083,6 +1083,25 @@
+     };
+   }
+ 
++  async steerActive(expected: string, input: LoopNotifyMessage, permitted: () => boolean): Promise<boolean> {
++    const loop = this.loop;
++    const state = this.snapshot();
++    if (!loop || state.activePromptId !== expected || state.activeTurnId === undefined ||
++        state.paused || !permitted()) return false;
++    const promptMessage: ContextMessage = {
++      role: 'user', id: input.attributes?.promptId, content: [...input.content], origin: { kind: 'user' },
++    };
++    const ctx: PromptSubmitContext = { promptMessage, isSteer: true, hookParts: [], block: false };
++    await this.hooks.onBeforeSubmitPrompt.run(ctx);
++    if (ctx.block) return false;
++    await this.materializeDaemonRefs(promptMessage);
++    if (this.loop !== loop || this.snapshot().activePromptId !== expected || !permitted()) return false;
++    return loop.steerActive(state.activeTurnId, {
++      ...input, attributes: { ...input.attributes, expectedTurn: state.activeTurnId },
++      content: [...ctx.hookParts, ...gateImageFormatParts(promptMessage.content, this.getModelProviderType())],
++    });
++  }
++
+   sendNow(input: LoopNotifyMessage): LoopSubmitResult;
+   sendNow(promptIds: readonly string[]): Promise<void>;
+   sendNow(input: LoopNotifyMessage | readonly string[]): LoopSubmitResult | Promise<void> {
+--- a/packages/agent-core-v2/src/agent/loop/journal.ts
++++ b/packages/agent-core-v2/src/agent/loop/journal.ts
+@@ -27,7 +27,7 @@
+ import type { AssistantMessage, Message, UserMessage } from '@moonshot-ai/core/llm/message';
+ 
+ import { contextFromHistoryEntry, historyFromContext } from './history';
+-import { TurnPrompt } from './turnOps';
++import { TurnPrompt, TurnSteer } from './turnOps';
+ import type {
+   LoopEmitted,
+   LoopInput,
+@@ -576,6 +576,14 @@
+       this.appendContextMessage(entry);
+       return;
+     }
++    if (event.source === 'notify' && event.message.role === 'user' &&
++        event.message.attributes?.expectedTurn === event.turnId) {
++      const messageId = event.message.attributes.promptId;
++      const data = { agentId: this.agentId, input: event.message.content, origin: origin(event.message),
++        turnId: event.turnId, messageId, promptIds: messageId ? [messageId] : [] };
++      if (this.dispatcher) void this.dispatcher.dispatch(new TurnSteer(data));
++      else this.write({ type: 'turn.steer', ...data });
++    }
+     this.appendContextMessage(event.message);
+     if (event.source !== 'notify') return;
+     const notifyIndex = this.notify.findIndex((entry) => entryKey(entry) === entryKey(event.message));

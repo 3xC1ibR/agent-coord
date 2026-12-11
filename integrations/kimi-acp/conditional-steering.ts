@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
-  getLiveSessionById, IAgentLifecycleService, IAgentLoopService, MAIN_AGENT_ID, type Scope,
+  getLiveSessionById, IAgentLifecycleService, IAgentLoopService, INTERACTION_TAG_SESSION_ID,
+  interactions, MAIN_AGENT_ID, type Scope,
 } from '@moonshot-ai/agent-core-v2';
 import { acpBlocksToContentParts } from './convert';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
@@ -26,29 +27,32 @@ export function parseSteering(value: unknown): SteeringRequest {
 }
 
 export function conditionalSteering(core: Scope) {
-  const receipts = new Map<string, { digest: string; promptRequestId: string; accepted: boolean }>();
-  return (request: SteeringRequest) => {
+  type Result = { accepted: boolean; promptRequestId: string };
+  const receipts = new Map<string, { digest: string; result: Promise<Result>; settled: boolean }>();
+  return async (request: SteeringRequest): Promise<Result> => {
     const key = JSON.stringify([request.sessionId, request.requestId]);
     const digest = createHash('sha256').update(JSON.stringify([request.expectedRequestId, request.input])).digest('hex');
     const receipt = receipts.get(key);
     if (receipt) {
       if (receipt.digest !== digest) throw RequestError.invalidParams(undefined, 'Steering request identity conflict.');
-      return { accepted: receipt.accepted, promptRequestId: receipt.promptRequestId };
+      return receipt.result;
     }
+    const promptRequestId = request.expectedRequestId;
     const session = getLiveSessionById(core.accessor, request.sessionId);
     const actor = session?.accessor.get(IAgentLifecycleService).handleOf(MAIN_AGENT_ID);
     const loop = actor?.accessor.get(IAgentLoopService);
-    const state = loop?.snapshot();
-    if (!loop || state?.state !== 'running' || state.activePromptId !== request.expectedRequestId ||
-        state.paused || state.hasPendingRequests || loop.promptHandle(request.requestId)) {
-      return { accepted: false, promptRequestId: request.expectedRequestId };
+    const permitted = () => !interactions.findOne({ resolved: false, tags: { [INTERACTION_TAG_SESSION_ID]: request.sessionId } });
+    if (!loop || loop.promptHandle(request.requestId) || !permitted()) return { accepted: false, promptRequestId };
+    if (receipts.size >= 1024) {
+      const oldest = [...receipts].find(([, entry]) => entry.settled);
+      if (!oldest) return { accepted: false, promptRequestId };
+      receipts.delete(oldest[0]);
     }
-    // No await between the comparison and submission. Both address the one live agent loop.
-    loop.sendNow({ role: 'user', content: acpBlocksToContentParts(request.input),
-      attributes: { promptId: request.requestId, origin: { kind: 'user' } } });
-    const result = { accepted: true, promptRequestId: request.expectedRequestId };
-    receipts.set(key, { digest, ...result });
-    if (receipts.size > 1024) receipts.delete(receipts.keys().next().value!);
-    return result;
+    const result = loop.steerActive(promptRequestId, { role: 'user', content: acpBlocksToContentParts(request.input),
+      attributes: { promptId: request.requestId, origin: { kind: 'user' } } }, permitted)
+      .then(accepted => ({ accepted, promptRequestId }));
+    const entry = { digest, result, settled: false };
+    receipts.set(key, entry);
+    try { return await result; } finally { entry.settled = true; }
   };
 }

@@ -150,7 +150,7 @@ class ProviderContract(unittest.TestCase):
         self.start()
         if self.provider == "kimi":
             # Arm the submission cursor before a journal is created.
-            self.native.journal([{"type": event, "agentId": "main", "source": "automatic", "time": 10**15}
+            self.native.journal([{"type": event, "agentId": "main", "source": "auto", "time": 10**15}
                 for event in ("full_compaction.begin", "context.apply_compaction", "full_compaction.complete")])
         elif self.provider == "claude":
             self.native.connection.callback({"type": "system", "subtype": "compact_boundary", "uuid": "boundary",
@@ -211,6 +211,22 @@ class ProviderContract(unittest.TestCase):
             with self.assertRaises(CoordinationError):
                 self.sessions.send(self.thread, body)
         self.assertEqual(self.sessions.active[self.thread], self.native.turn)
+
+        if self.provider == "kimi":
+            rpc = self.sessions.kimi
+            rpc.capabilities[self.thread]["_meta"] = {"ribbon-field/conditional-steer": 1}
+            reply = {"accepted": True, "promptRequestId": rpc.active_request_ids[self.thread]}
+            native = self.native.connection
+            request = {**body, "requestId": "active-amendment"}
+            with patch.object(native, "request", return_value=reply) as method:
+                for _ in range(2):
+                    self.sessions.submit(self.thread, request)
+                method.assert_called_once()
+                self.assertEqual(method.call_args.args[0], "_ribbon/steer")
+            with patch.object(native, "request", return_value={**reply, "accepted": False}):
+                with self.assertRaisesRegex(CoordinationError, "declined"):
+                    self.sessions.send(self.thread, {**body, "message": "Declined"})
+            self.assertEqual(self.sessions.active[self.thread], self.native.turn)
 
     def queued_input(self):
         self.start()
@@ -304,6 +320,26 @@ class ProviderContract(unittest.TestCase):
         else:
             self.assertTrue(source["can_fork"])
         self.assertEqual(self.store.usage.summary(self.thread)["totals"].get("total_tokens"), self.display["request_tokens"])
+
+        if self.provider == "kimi":
+            rpc = self.sessions.kimi
+            rpc.capabilities[self.thread]["sessionCapabilities"]["fork"] = {}
+            rpc._persist_session_state(self.thread)
+            self.assertTrue(self.sessions.work_thread(self.thread)["can_fork"])
+            connection = self.native.connection
+            original = connection.request
+            def fork(method, params, **options):
+                if method == "session/fork":
+                    self.assertEqual(params["sessionId"], self.native.native)
+                    return {"sessionId": "forked-native"}
+                return original(method, params, **options)
+            with patch.object(connection, "request", side_effect=fork):
+                child = self.sessions.fork_work_thread(self.thread)
+            self.assertNotEqual(child["thread_id"], self.thread)
+            with self.store.reading(), self.store._connection() as db:
+                self.assertEqual(db.execute("SELECT native_id FROM kimi_sessions WHERE thread_id=?",
+                                           (child["thread_id"],)).fetchone()[0], "forked-native")
+            self.assertTrue(self.sessions.kimi.supports_fork(self.thread))
 
     def economics(self):
         self.accounting()

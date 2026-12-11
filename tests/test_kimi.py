@@ -347,7 +347,7 @@ class KimiTests(unittest.TestCase):
         one.future.set_result({"stopReason": "end_turn"})
         self.sessions.update(thread, {"yolo": True, "effort": "max"})
         two = self.start(thread)
-        self.assertTrue(one.closed)
+        self.assertIs(two, one)
         self.assertEqual(two.native_id, one.native_id)
         self.assertEqual((two.effort, two.mode), ("max", "yolo"))
         two.future.set_exception(CoordinationError("Account quota exhausted"))

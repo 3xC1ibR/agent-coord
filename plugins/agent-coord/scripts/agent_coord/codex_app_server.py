@@ -3261,32 +3261,59 @@ class BrowserSessions:
     def _adopt_kimi(self, external):
         thread_id, native_id, cwd = external["thread_id"], external["native_id"], external["cwd"]
         from .kimi_config import kimi_home
+        import fcntl
+        import socket
         owner = kimi_home() / "locks/sessions" / (native_id + ".lock")
-        if owner.exists():
-            raise BrowserBusyError("The native Kimi session has an execution owner.")
-        history = read_kimi_external(external)
-        if any(turn.get("status") == "inProgress" for turn in history["turns"]):
-            raise BrowserBusyError("The native Kimi session has an unsettled turn.")
-        with self.store._connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM kimi_sessions WHERE native_id=?", (native_id,)).fetchone():
-                raise BrowserBusyError("The native Kimi session already has an execution owner.")
-            db.execute("INSERT INTO kimi_sessions(thread_id,native_id,cwd) VALUES(?,?,?)", (thread_id, native_id, cwd))
-        try:
-            self.kimi._connection(thread_id, self.kimi._options({"cwd": cwd}))
+        reservations = self.store.database_path.parent / "providers/kimi/adoptions"
+        reservations.mkdir(parents=True, exist_ok=True)
+        with (reservations / native_id).open("ab") as reservation:
+            try:
+                fcntl.flock(reservation, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise BrowserBusyError("A coordinator is already adopting the native Kimi session.") from None
             if owner.exists():
-                raise BrowserBusyError("A native Kimi process acquired the session during adoption.")
-            self.store.register(session_id=thread_id, client="kimi", cwd=cwd, name=external["title"])
-            now = self.store.clock()
+                raise BrowserBusyError("The native Kimi session has an execution owner.")
+            history = read_kimi_external(external)
+            if any(turn.get("status") == "inProgress" for turn in history["turns"]):
+                raise BrowserBusyError("The native Kimi session has an unsettled turn.")
             with self.store._connection() as db:
-                db.execute("""INSERT INTO browser_sessions(thread_id,cwd,name,client,created_at,updated_at)
-                    VALUES(?,?,?,'kimi',?,?)""", (thread_id, cwd, external["title"], now, now))
-        except Exception:
-            self.kimi._shutdown(thread_id)
-            with self.store._connection() as db:
-                db.execute("DELETE FROM kimi_sessions WHERE thread_id=? AND native_id=?", (thread_id, native_id))
-            raise
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT thread_id,cwd FROM kimi_sessions WHERE native_id=?", (native_id,)).fetchone()
+                if row and (row["thread_id"] != thread_id or row["cwd"] != cwd or
+                            db.execute("SELECT 1 FROM browser_sessions WHERE thread_id=?", (thread_id,)).fetchone()):
+                    raise BrowserBusyError("The native Kimi session already has an execution owner.")
+                db.execute("INSERT OR IGNORE INTO kimi_sessions(thread_id,native_id,cwd) VALUES(?,?,?)", (thread_id, native_id, cwd))
+            try:
+                connection = self.kimi._connection(thread_id, self.kimi._options({"cwd": cwd}), repair=True)
+                if owner.exists():
+                    with owner.open("rb") as source:
+                        holder = json.loads(source.read(8192))
+                    pid = getattr(connection.process, "pid", None)
+                    if not pid or holder.get("pid") != pid or holder.get("hostname") != socket.gethostname():
+                        raise BrowserBusyError("A native Kimi process acquired the session during adoption.")
+                # Re-read after native load to include appends made up to ownership transfer.
+                native = read_kimi_external(external)
+                if any(turn.get("status") == "inProgress" for turn in native["turns"]):
+                    raise BrowserBusyError("The native Kimi session changed during adoption.")
+                history = native if native["turns"] else self.kimi._history(thread_id)
+                plan = self.store.transcripts.prepare_turns_write(thread_id, history)
+                now = self.store.clock()
+                with self.store._connection() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    with self.store.sharing_transaction(db):
+                        self.store.register(session_id=thread_id, client="kimi", cwd=cwd, name=external["title"])
+                    model, effort = self.kimi.settings[thread_id]
+                    db.execute("""INSERT INTO browser_sessions(thread_id,cwd,name,client,model,effort,created_at,updated_at)
+                        VALUES(?,?,?,'kimi',?,?,?,?)""", (thread_id, cwd, external["title"], model, effort, now, now))
+                    self.store.transcripts.commit_turns_index(db, plan)
+            except Exception:
+                self.kimi._shutdown(thread_id)
+                with self.store._connection() as db:
+                    db.execute("DELETE FROM kimi_sessions WHERE thread_id=? AND native_id=?", (thread_id, native_id))
+                raise
+            self.store.transcripts.finalize_turns_commit(plan)
         with self.lock:
+            self.histories[thread_id] = copy.deepcopy(history)
             self.loaded.add(thread_id)
             self.loaded_clients[thread_id] = "kimi"
         self._publish("browser/changed", {"threadId": thread_id})
@@ -3381,7 +3408,7 @@ class BrowserSessions:
             if source["status"] in {"running", "needs input"}:
                 raise BrowserBusyError("Wait for the running turn and pending input to finish before forking.")
             if not source["can_fork"]:
-                raise CoordinationError("Fork requires an open, idle Codex or Claude app thread, or a saved Codex terminal thread.")
+                raise CoordinationError("This thread does not offer an idle native fork.")
             # Read without resuming or taking ownership of the source. Also check
             # native state, which may have advanced since our last notification.
             original = self._read_thread(thread_id)

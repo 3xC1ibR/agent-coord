@@ -13,7 +13,7 @@ import re
 import os
 import time
 
-from .kimi_usage import WIRE_VERSIONS, _session_directory
+from .kimi_usage import MissingJournal, WIRE_VERSIONS, _session_directory
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_LINE = 8 * 1024 * 1024
@@ -24,6 +24,7 @@ FLUSH_POLL_SECONDS = 0.005
 class PromptJournal:
     def __init__(self, native_id, cwd):
         self.native_id, self.cwd = native_id, cwd
+        self.expected_prompt_id = None
         self.started_ms = int(time.time() * 1000)
         self.path, self.identity, self.offset = None, None, 0
         self.anchor_digest, self.partial_line = None, False
@@ -43,7 +44,7 @@ class PromptJournal:
             pass
 
     def snapshot(self, request_id):
-        return {"request_id": request_id, "native_id": self.native_id, "cwd": self.cwd,
+        return {"request_id": request_id, "expected_prompt_id": self.expected_prompt_id, "native_id": self.native_id, "cwd": self.cwd,
                 "started_ms": self.started_ms, "path": str(self.path) if self.path else None,
                 "identity": self.identity, "offset": self.offset, "anchor_digest": self.anchor_digest,
                 "partial_line": self.partial_line}
@@ -55,6 +56,7 @@ class PromptJournal:
             return None
         cursor = cls.__new__(cls)
         cursor.native_id, cursor.cwd = native_id, cwd
+        cursor.expected_prompt_id = record.get("expected_prompt_id")
         cursor.started_ms = record["started_ms"]
         cursor.path = Path(record["path"]) if record.get("path") else None
         cursor.identity = tuple(record["identity"]) if record.get("identity") else None
@@ -138,7 +140,7 @@ class PromptJournal:
                             operation[key] = record[key]
                 elif kind in {"full_compaction.complete", "full_compaction.cancel"} and "phase" in operation:
                     operation["phase"] = "completed" if kind.endswith(".complete") else "cancelled"
-        except FileNotFoundError:
+        except (FileNotFoundError, MissingJournal):
             pass
         except (OSError, ValueError, TypeError):
             if operation.get("phase"):
@@ -153,6 +155,8 @@ class PromptJournal:
                 fresh = (self.identity is not None
                          or (isinstance(record.get("time"), (int, float)) and record["time"] >= self.started_ms))
                 kind = record.get("type")
+                if self.expected_prompt_id and record.get("promptId") not in (None, self.expected_prompt_id):
+                    continue
                 if kind == "turn.prompt":
                     if not fresh:
                         continue

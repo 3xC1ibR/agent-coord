@@ -251,5 +251,6 @@ def external_kimi_threads(store, allows_workspace, *, archived=None, native_id=N
     with store.reading(), store._connection() as db:
         mapped = set()
         if has_table(db, "kimi_sessions"):
-            mapped.update(row[0] for row in db.execute("SELECT native_id FROM kimi_sessions"))
+            mapped.update(row[0] for row in db.execute("""SELECT native_id FROM kimi_sessions k WHERE
+                k.thread_id != 'kimi-native-' || k.native_id OR EXISTS (SELECT 1 FROM browser_sessions b WHERE b.thread_id=k.thread_id)"""))
     return external_sessions(mapped, archived=archived, native_id=native_id, allows_workspace=allows_workspace)

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import selectors
 import subprocess
 import sys
 import tarfile
@@ -39,7 +40,8 @@ def build(directory, archive):
         subprocess.run(["git", "apply", str(SOURCE / "conditional-steering.patch")], cwd=tree, check=True)
         acp = tree / "packages/acp-server"
         shutil.copy2(SOURCE / "conditional-steering.ts", acp / "src")
-        shutil.copy2(SOURCE / "ribbon-field-acp.ts", acp)
+        for name in ("ribbon-field-acp.ts", "verify-steering.ts"):
+            shutil.copy2(SOURCE / name, acp)
         shutil.copytree(SOURCE / "toolchain", tree / "build-tools")
         subprocess.run(["npm", "ci", "--no-fund", "--no-audit"], cwd=tree / "build-tools", check=True)
         binaries = tree / "build-tools/node_modules/.bin"
@@ -64,7 +66,8 @@ def verify(root):
             {"id": 2, "method": "_ribbon/steer", "params": {"sessionId": "absent", "requestId": "input-2",
              "expectedRequestId": "input-1", "input": [{"type": "text", "text": "check"}]}},
         ]
-        import selectors
+        fixture = command(root)[:-1] + [str(root / "packages/acp-server/verify-steering.ts")]
+        subprocess.run(fixture, cwd=root, env=environment, check=True, timeout=60)
         with subprocess.Popen(command(root), cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             try:
                 with selectors.DefaultSelector() as selector:

@@ -2035,8 +2035,7 @@ function renderStatus() {
   if ($("dispatch-direct-label")) $("dispatch-direct-label").hidden = !dispatcher;
   const recipient = state.agentTreeController?.recipient();
   const activeClient = work?.client || thread?.client;
-  // Antigravity steers only on runtimes that support it (agy acp 1.5+), as the
-  // server reports per thread. Kimi always queues behind the running turn.
+  // ACP channels advertise conditional steering independently for each thread.
   const steerable = ["codex", "claude", "muse"].includes(activeClient) || Boolean((work || thread)?.can_steer);
   const composerLabel = recipient ? "Message " + recipient : dispatcher ? "Send a request" : activeClient === "muse" ? "Message Muse" : activeClient === "kimi" ? "Message Kimi" : activeClient === "antigravity" ? "Message Antigravity" : activeClient === "claude" ? "Message Claude" : "Message Codex";
   if ($("agent-recipient")) {

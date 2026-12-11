@@ -138,7 +138,8 @@ def _claude_usage(path: Path) -> dict[str, Any]:
     return {"normalized": normalized, "client": client_usage}
 
 
-def parse_transcript_usage(client: str, transcript_path: str | Path) -> dict[str, Any]:
+def parse_transcript_usage(client: str, transcript_path: str | Path, *, scope="direct",
+                           expected_cwd=None, expected_native=None) -> dict[str, Any]:
     path = Path(transcript_path).expanduser()
     if not path.is_file():
         raise UsageParseError(f"Transcript does not exist: {path}")
@@ -148,7 +149,7 @@ def parse_transcript_usage(client: str, transcript_path: str | Path) -> dict[str
         return _claude_usage(path)
     if client == "kimi":
         from .kimi_config import kimi_home
-        from .kimi_usage import read_journal
+        from .kimi_usage import read_journal, _child_journals, _sum_totals, _MAX_IMPORT_BYTES
         from .kimi_accounting import estimate
         root = kimi_home() / "sessions"
         try:
@@ -161,14 +162,42 @@ def parse_transcript_usage(client: str, transcript_path: str | Path) -> dict[str
             if state_path.is_symlink() or state_path.stat().st_size > 1024 * 1024:
                 raise ValueError
             state = json.loads(state_path.read_text())
-            if state.get("id") != native or not isinstance(state.get("cwd"), str):
+            if (state.get("version", 2) != 2 or state.get("id") != native or not isinstance(state.get("cwd"), str)
+                    or expected_native is not None and native != expected_native
+                    or expected_cwd is not None and state["cwd"] != expected_cwd):
                 raise ValueError
-            journal = read_journal(canonical, agent, forked=bool(state.get("forkedFrom")))
+            if scope not in {"direct", "including_native_children"} or scope != "direct" and agent != "main":
+                raise ValueError
+            forked = bool(state.get("forkedFrom"))
+            journal = read_journal(canonical, agent, forked=forked)
+            journals = [journal]
+            missing = 0
+            if scope == "including_native_children":
+                paths, truncated = _child_journals(state_path.parent)
+                missing = int(truncated)
+                remaining = _MAX_IMPORT_BYTES - journal["provenance"]["size_bytes"]
+                for child in paths:
+                    try:
+                        if child.resolve() != child:
+                            raise ValueError
+                        result = read_journal(child, child.parent.name, forked=forked,
+                                              fork_time=journal["boundary_time"], max_bytes=remaining)
+                        journals.append(result)
+                        remaining -= result["provenance"]["size_bytes"]
+                    except (OSError, ValueError):
+                        missing += 1
         except (OSError, ValueError, AttributeError):
             raise UsageParseError("Kimi transcript does not identify a supported native journal.") from None
-        return {"normalized": journal["totals"], "client": {"records": journal["records"]},
-                "accounting_version": 1, "scope": "direct", "models": journal["models"],
-                "periods": [estimate(row) for row in journal["periods"]]}
+        by_model = {}
+        for result in journals:
+            for bucket in result["models"]:
+                by_model.setdefault(bucket["model"], []).append(bucket["totals"])
+        return {"normalized": _sum_totals([result["totals"] for result in journals]),
+                "client": {"records": sum(result["records"] for result in journals), "missing_children": missing},
+                "accounting_version": 1, "scope": scope,
+                "models": [{"model": model, "totals": _sum_totals(entries)} for model, entries in sorted(by_model.items())],
+                "periods": [{**estimate(row), "agent_id": result["provenance"]["agent_id"]}
+                            for result in journals for row in result["periods"]]}
     raise UsageParseError(f"Unsupported delegated client: {client}")
 
 
@@ -221,7 +250,8 @@ def capture_delegation_usage(
     capture_event: str,
     model: str | None,
 ) -> dict[str, Any]:
-    parsed = parse_transcript_usage(delegation["client"], transcript_path)
+    parsed = parse_transcript_usage(delegation["client"], transcript_path, expected_cwd=delegation["cwd"],
+                                    expected_native=delegation.get("native_session_id"))
     captured_at = datetime.fromtimestamp(store.clock(), tz=timezone.utc).isoformat()
     usage = {
         "schema_version": USAGE_SCHEMA_VERSION,

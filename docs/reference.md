@@ -1253,17 +1253,26 @@ executable path if the app cannot discover it. `KIMI_CODE_HOME` is honored, so
 login and the app must use the same data directory. Ribbon Field reuses Kimi's
 own authentication and configuration; model discovery never starts login.
 
-Select **Kimi Code** in the Model picker. Models and their thinking choices come
-from Kimi's ACP configuration, including K3 when configured and available to
-your account. Text, thinking, tools, images, approvals, and multiple-choice
-questions appear in the existing conversation UI. Default permissions select
-Kimi's manual approval mode; YOLO selects its native `yolo` mode. Kimi executes
-its tools with native permissions, not an OS sandbox. Follow-ups queue while a
-turn runs. Stop cancels and closes that conversation's process; the next message
-resumes its native session. Display history is available without starting Kimi.
-Native sessions keep their original workspace, so use a new conversation to
-change directories. Importing terminal sessions, forking, and steering are not
-exposed in this first integration.
+Select **Kimi Code** in the Model picker. Ribbon Field reads configured aliases,
+supported thinking levels and defaults from Kimi's local model catalog. Default
+uses native manual approval. **Ask When Needed** selects `yolo`; **Never Ask**
+selects `auto`. A previously saved YOLO selection retains its effective mode.
+The Usage page and `thread provider-limits --client kimi` show the managed
+account's reported windows. An expired credential requires Kimi sign-in.
+
+Ribbon Field can read native wire 1.5 history without starting an agent. Resume
+an idle external session to adopt it in its original workspace. Fork is
+available when the source is idle and its owner advertises native fork support.
+Manual and automatic compaction settle from native journal evidence.
+
+On a development installation with Kimi Code CLI 2.7.3, install the compatible
+execution owner using `python3 scripts/install_kimi_acp.py`. The installer
+requires npm, Git, and Python with tarfile data filtering. It verifies the
+pinned source checksum, installs locked dependencies in the user's application
+support directory, and runs a scripted-model steering check before activation.
+Prompts, steering, questions and cancellation share one native engine. Updating
+the terminal CLI invalidates the owner registration. Stock ACP continues to
+offer queued follow-ups on active turns.
 
 When a Kimi conversation starts, Ribbon Field maintains a marked hook block in
 `~/.kimi-code/config.toml` (or `$KIMI_CODE_HOME/config.toml`), preserving other
