@@ -19438,9 +19438,8 @@ function renderQueuedMessages() {
     batchList = node("details", null, "queued-batch");
     batchList.open = expanded || batch.some((item) => item.state === "paused");
     batchList.append(node("summary", batch.length === 1 ? "1 batched message" : batch.length + " batched messages"));
-    area.append(batchList);
   }
-  for (const item of [...batch, ...pending]) {
+  for (const item of [...pending, ...batch]) {
     const row = node("div", null, "queued-message");
     const message = node("p", item.message);
     row.append(message);
@@ -19477,6 +19476,7 @@ function renderQueuedMessages() {
         if (!draft || draft.focused) input.focus();
         if (draft) input.setSelectionRange(draft.start, draft.end);
       };
+      if (batchList.parentNode !== area) area.append(batchList);
       const controls = node("div", null, "queued-batch-actions");
       const edit = node("button", "Edit", "quiet");
       edit.type = "button";
@@ -19489,7 +19489,7 @@ function renderQueuedMessages() {
       if (editing.has(item.id)) editItem(editing.get(item.id));
     } else {
       row.append(cancel);
-      area.insertBefore(row, batchList || null);
+      area.append(row);
     }
   }
   if (items.some((item) => item.state === "paused")) {

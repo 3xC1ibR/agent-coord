@@ -2310,9 +2310,8 @@ function renderQueuedMessages() {
     batchList = node("details", null, "queued-batch");
     batchList.open = expanded || batch.some(item => item.state === "paused");
     batchList.append(node("summary", batch.length === 1 ? "1 batched message" : batch.length + " batched messages"));
-    area.append(batchList);
   }
-  for (const item of [...batch, ...pending]) {
+  for (const item of [...pending, ...batch]) {
     const row = node("div", null, "queued-message");
     const message = node("p", item.message);
     row.append(message);
@@ -2323,6 +2322,7 @@ function renderQueuedMessages() {
     cancel.setAttribute("aria-label", "Remove queued message: " + (item.message.slice(0, 80) || "Attached images"));
     cancel.onclick = () => change({action: "cancel", id: item.id});
     if (item.batch) {
+      if (batchList.parentNode !== area) area.append(batchList);
       const controls = node("div", null, "queued-batch-actions");
       const edit = node("button", "Edit", "quiet"); edit.type = "button";
       edit.disabled = cancel.disabled;
@@ -2349,7 +2349,7 @@ function renderQueuedMessages() {
       if (editing.has(item.id)) editItem(editing.get(item.id));
     } else {
       row.append(cancel);
-      area.insertBefore(row, batchList || null);
+      area.append(row);
     }
   }
   if (items.some(item => item.state === "paused")) {
