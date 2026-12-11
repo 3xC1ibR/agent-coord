@@ -1078,7 +1078,7 @@ class AntigravityRPC:
         thread_id = params.get("threadId")
         if method == "model/list":
             with self.catalog_lock:
-                if self.catalog is None:
+                if self.catalog is None or params.get("refresh"):
                     root = provider_directory(self.store)
                     root.mkdir(parents=True, exist_ok=True)
                     self.catalog = self._probe(str(root), lambda probe, session: model_catalog(session))

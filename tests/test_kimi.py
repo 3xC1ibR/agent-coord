@@ -386,6 +386,21 @@ class KimiTests(unittest.TestCase):
             self.sessions.send(thread, {"message": "/cd other"})
         self.assertEqual(self.sessions.read(thread)["session"]["cwd"], str(self.root))
 
+    def test_replacing_removed_model_reloads_existing_native_conversation_without_prompt(self):
+        thread = self.create(model="k3", effort="low")
+        original_native_id = self.sessions.kimi.native[thread]
+        config = self.root / "kimi/config.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text('default_model="fast"\n[models.fast]\n')
+        record = self.sessions.update(thread, {"model": "fast"})
+        reopened = self.sessions.kimi.connections[thread]
+        self.assertEqual(record["model"], "fast")
+        self.assertEqual(reopened.native_id, original_native_id)
+        calls = [method for method, _ in reopened.calls]
+        self.assertTrue({"session/load", "session/resume"} & set(calls))
+        self.assertNotIn("session/new", calls)
+        self.assertNotIn("session/prompt", calls)
+
     def test_failed_settings_never_replace_native_history(self):
         thread = self.create()
         original = self.sessions.kimi.native[thread]

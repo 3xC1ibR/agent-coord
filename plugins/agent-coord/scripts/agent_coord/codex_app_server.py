@@ -3474,10 +3474,13 @@ class BrowserSessions:
             self._publish("browser/changed", {"threadId": child_id})
             return self.work_thread(child_id)
 
-    def models(self, client: str = "codex") -> list[dict]:
+    def models(self, client: str = "codex", *, refresh=False) -> list[dict]:
         models, cursor = [], None
+        params = {"limit": 100}
+        if refresh and client in {"claude", "antigravity"}:
+            params["refresh"] = True
         while True:
-            result = self._provider(client).request("model/list", {"limit": 100, **({"cursor": cursor} if cursor else {})})
+            result = self._provider(client).request("model/list", {**params, **({"cursor": cursor} if cursor else {})})
             models.extend(result["data"])
             cursor = result.get("nextCursor")
             if not cursor:
