@@ -11653,6 +11653,73 @@ function createTransientNotice(element, view, onDismiss = () => {
   };
 }
 if (typeof module !== "undefined") module.exports = createTransientNotice;
+function createErrorAlertReporter({ send, context = () => ({}), now = Date.now, interval = 6e4, limit = 64 }) {
+  const reported = /* @__PURE__ */ new Map();
+  const NOISE = /^Script error\.?$|ResizeObserver loop/;
+  const text = (value, length) => String(value ?? "").slice(0, length);
+  function submit(source, alert) {
+    try {
+      const message = text(alert.message, 1e3).trim();
+      if (!message || NOISE.test(message)) return false;
+      const key = [source, alert.error_class, message.replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\d+/gi, "#")].join("|").slice(0, 400);
+      const at = now(), last = reported.get(key);
+      if (last !== void 0 && at - last < interval) return false;
+      reported.delete(key);
+      if (reported.size >= limit) reported.delete(reported.keys().next().value);
+      reported.set(key, at);
+      const { threadId = null, page = "" } = context() || {};
+      const details = Object.fromEntries(Object.entries({ page: text(page, 200), ...alert.details }).filter(([, value]) => value !== void 0 && value !== null && value !== ""));
+      Promise.resolve(send({
+        source,
+        message,
+        error_class: text(alert.error_class || "Error", 80),
+        route: text(alert.route || page, 200),
+        http_status: Number.isInteger(alert.http_status) ? alert.http_status : null,
+        thread_id: typeof threadId === "string" && threadId ? threadId : null,
+        details
+      })).catch(() => {
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const failure = (error, source) => {
+    if (!error || error.alertRecorded || error.status === 401 || error.status === 403) return false;
+    return submit(source, {
+      message: error.message || String(error),
+      error_class: error.name,
+      route: error.path ? "/api/browser/" + error.path : "",
+      http_status: error.status,
+      details: { code: error.code, stack: text(error.stack, 1500) }
+    });
+  };
+  return {
+    // An error banner or dialog error the user saw.
+    toast: (error) => failure(error, "client_toast"),
+    // A window "error" event: an exception no handler caught.
+    exception(event) {
+      if (!event || !event.message) return false;
+      return submit("client_exception", {
+        message: event.message,
+        error_class: event.error?.name || "Error",
+        details: {
+          file: text(event.filename, 200).split("/").pop().split("?")[0],
+          line: event.lineno,
+          column: event.colno,
+          stack: text(event.error?.stack, 1500)
+        }
+      });
+    },
+    // A window "unhandledrejection" event. A cancelled request is not a failure.
+    rejection(event) {
+      const reason = event?.reason;
+      if (reason == null || reason.name === "AbortError") return false;
+      return failure(typeof reason === "object" ? reason : { message: String(reason), name: "UnhandledRejection" }, "client_exception");
+    }
+  };
+}
+if (typeof module !== "undefined") module.exports = createErrorAlertReporter;
 function createThreadActions(doc, win) {
   let activeMenu = null;
   const notices = /* @__PURE__ */ new Map(), flights = /* @__PURE__ */ new Set();
@@ -16901,8 +16968,25 @@ function node(tag, text, className) {
   if (className) el.className = className;
   return el;
 }
+const errorAlerts = createErrorAlertReporter({
+  context: () => ({ threadId: state.selected, page: location.pathname }),
+  send: (alert) => state.config?.token && fetch(base + "diagnostics/errors", {
+    method: "POST",
+    cache: "no-store",
+    keepalive: true,
+    headers: { "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token },
+    body: JSON.stringify(alert)
+  })
+});
+window.addEventListener("error", (event) => {
+  errorAlerts.exception(event);
+});
+window.addEventListener("unhandledrejection", (event) => {
+  errorAlerts.rejection(event);
+});
 const errorNotice = createTransientNotice($("error"), window);
 function showError(error) {
+  errorAlerts.toast(error);
   const message = error.message || String(error), dialogError = document.querySelector("dialog[open] .dialog-error");
   if (dialogError) {
     dialogError.hidden = false;
@@ -16991,7 +17075,10 @@ async function api(path, body, requestOptions = {}) {
           continue;
         }
       }
-      if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"), { status: response.status, code: result.code });
+      if (!response.ok) throw Object.assign(
+        new Error(result.error || "Request failed"),
+        { status: response.status, code: result.code, path, alertRecorded: response.headers?.get("X-Agent-Coord-Alert-Recorded") === "1" }
+      );
       annotate(result, response);
       if (entity && "text" in entity) Object.assign(entity, {
         tag: response.headers?.get("ETag") || null,

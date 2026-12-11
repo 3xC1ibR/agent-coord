@@ -19,6 +19,7 @@ import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import functools
 from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .codex_app_server import BrowserBusyError, BrowserSessions
 from .submission_receipts import SubmissionUncertainError
+from .ui_error_alerts import UiErrorAlertLedger, client_report as report_client_alert, list_alerts
 from .image_inputs import MAX_MESSAGE_BODY_BYTES
 from .managed_pty import read_delegation_output
 from .navigation import NavigationStore
@@ -517,6 +519,7 @@ def _handler(
     speech = Speech(store.database_path)
     jev = JevSettings(store.database_path)
     broadcaster = notification_broadcaster or _NotificationBroadcaster(store, browser_sessions)
+    error_alerts = UiErrorAlertLedger(store)
     provider_limits = provider_limits or (ProviderLimits(browser_sessions) if browser_sessions is not None else None)
     coordination_metrics = coordination_metrics or (CoordinationMetrics(store.database_path, browser_sessions.cwd)
                                                     if browser_sessions is not None else None)
@@ -572,7 +575,7 @@ def _handler(
             self._send(HTTPStatus.OK, content_type + "; charset=utf-8", body, cache_control=policy)
 
         def _send(self, status: HTTPStatus, content_type: str, body: bytes, *, cookie: str | None = None,
-                  entity_tag: str | None = None, cache_control: str = "no-store") -> None:
+                  entity_tag: str | None = None, cache_control: str = "no-store", alert_recorded: bool = False) -> None:
             operation = getattr(self, "_metric_operation", None)
             if operation:
                 processing_ms = (time.monotonic() - self._metric_started) * 1000
@@ -601,6 +604,9 @@ def _handler(
                     self.send_header("ETag", entity_tag)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
+                if alert_recorded:
+                    # The interface reports only the alerts no response recorded.
+                    self.send_header("X-Agent-Coord-Alert-Recorded", "1")
                 if cookie:
                     self.send_header("Set-Cookie", cookie)
                 path = getattr(self, "path", "")
@@ -767,7 +773,7 @@ def _handler(
             if parsed.path in {"/settings.js", "/settings.css", "/jev.js", "/jev.css", "/thread-usage.js", "/context-lifecycle.js", "/context-lifecycle.css"}:
                 self._static_asset(parsed)
                 return
-            if parsed.path in {"/reviews.js", "/reviews.css", "/sidecars.js", "/sidecars.css", "/asks.js", "/asks.css", "/transient-notice.js", "/send-work.js", "/send-work.css", "/dispatcher-workspace.js", "/dispatcher-workspace.css", "/dispatch.js", "/dispatch.css", "/thread-actions.js", "/view-drops.js", "/speech.js", "/speech.css", "/agent-messages.js", "/agent-messages.css", "/thread-mentions.js", "/thread-mentions.css", "/conversation-search.js", "/conversation-search.css"}:
+            if parsed.path in {"/reviews.js", "/reviews.css", "/sidecars.js", "/sidecars.css", "/asks.js", "/asks.css", "/transient-notice.js", "/error-alerts.js", "/send-work.js", "/send-work.css", "/dispatcher-workspace.js", "/dispatcher-workspace.css", "/dispatch.js", "/dispatch.css", "/thread-actions.js", "/view-drops.js", "/speech.js", "/speech.css", "/agent-messages.js", "/agent-messages.css", "/thread-mentions.js", "/thread-mentions.css", "/conversation-search.js", "/conversation-search.css"}:
                 self._static_asset(parsed)
                 return
             if parsed.path in {"/dist/app.js", "/dist/app.css", "/dist/app.js.map", "/dist/app.css.map", "/tokens.css"}:
@@ -797,9 +803,9 @@ def _handler(
                 except BrowserBusyError as exc:
                     status = (HTTPStatus.SERVICE_UNAVAILABLE if "Runtime maintenance is pausing new work" in str(exc)
                               else HTTPStatus.CONFLICT)
-                    self._json(status, {"error": str(exc)})
+                    self._json(status, {"error": str(exc)}, error=exc)
                 except CoordinationError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, error=exc)
                 except sqlite3.OperationalError as exc:
                     self._database_busy(exc)
                 return
@@ -818,11 +824,7 @@ def _handler(
                         sort_by=requested_sort,
                     )
                 except CoordinationError as exc:
-                    self._send(
-                        HTTPStatus.BAD_REQUEST,
-                        "application/json; charset=utf-8",
-                        json.dumps({"error": str(exc)}).encode(),
-                    )
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, error=exc)
                     return
                 self._send(
                     HTTPStatus.OK,
@@ -918,8 +920,27 @@ def _handler(
                 return {**payload, "turn": externalize_turn(payload["turn"], thread_id)}
             return externalize_detail(payload, thread_id)
 
-        def _json(self, status: HTTPStatus, payload: Any) -> None:
-            self._send(status, "application/json; charset=utf-8", json.dumps(payload).encode())
+        def _json(self, status: HTTPStatus, payload: Any, *, error: BaseException | None = None) -> None:
+            recorded = (int(status) >= 400 and isinstance(payload, dict)
+                        and self._record_alert(status, payload.get("error"), error))
+            self._send(status, "application/json; charset=utf-8", json.dumps(payload).encode(), alert_recorded=recorded)
+
+        def _record_alert(self, status: HTTPStatus, message: Any, error: BaseException | None = None) -> bool:
+            """Keep an error the interface is about to show. Never raises."""
+            try:
+                path = urlparse(getattr(self, "path", "")).path
+                # Pairing and change-token gates are refusals, not failures; other
+                # agents' external work requests are not interface alerts.
+                if (int(status) in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN)
+                        or not (path.startswith("/api/browser/") or path == "/api/snapshot")
+                        or path == "/api/browser/diagnostics/errors" or self._external_work_path(path)):
+                    return False
+                return error_alerts.report(
+                    source="server_api", route=path, http_method=getattr(self, "command", None), http_status=int(status),
+                    error_class=type(error).__name__ if error is not None else f"HTTP{int(status)}",
+                    message=message if isinstance(message, str) and message else HTTPStatus(int(status)).phrase)
+            except Exception:  # noqa: BLE001 -- recording must never break the response.
+                return False
 
         def _database_busy(self, error: sqlite3.OperationalError) -> None:
             if "locked" not in str(error).lower() and "busy" not in str(error).lower():
@@ -929,7 +950,7 @@ def _handler(
             message = "Ribbon Field is busy. " + (
                 "Check the conversation before sending again." if self.command == "POST"
                 else "Try again shortly.")
-            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": message})
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": message}, error=error)
 
         def _valid_host(self) -> bool:
             return self._local_request() or self._remote_request()
@@ -987,6 +1008,14 @@ def _handler(
             elif route == "performance":
                 from .database_writer import performance_snapshot
                 self._json(HTTPStatus.OK, performance_snapshot(browser_sessions))
+            elif route == "diagnostics/errors":
+                severity = query.get("severity", ["all"])[0]
+                limit = query.get("limit", ["50"])[0]
+                if not limit.isdigit():
+                    raise CoordinationError("Limit must be a whole number.")
+                error_alerts.flush(timeout=1)
+                self._json(HTTPStatus.OK, list_alerts(
+                    store, untriaged=query.get("untriaged", ["0"])[0] in {"1", "true"}, severity=severity, limit=int(limit)))
             elif route == "workspace-projects":
                 self._json(HTTPStatus.OK, {"data": store.threads.workspace_projects.list()})
             elif route == "desktop-projects":
@@ -1410,6 +1439,7 @@ def _handler(
                 finally:
                     # Recording a visit or refreshing metrics leaves every thread card intact.
                     if urlparse(self.path).path not in {"/api/browser/activity/events",
+                                                        "/api/browser/diagnostics/errors",
                                                         "/api/browser/provider-usage/refresh",
                                                         "/api/browser/coordination-metrics/refresh"}:
                         browser_sessions.inventory_changed()
@@ -1458,6 +1488,9 @@ def _handler(
                     raise ValueError("Expected a JSON object.")
                 if route == ["api", "browser", "integrations", "stoic"] and self.command == "PATCH":
                     self._integration_response(body)
+                    return
+                if route == ["api", "browser", "diagnostics", "errors"]:
+                    self._json(HTTPStatus.ACCEPTED, report_client_alert(error_alerts, body))
                     return
                 if route[:3] == ["api", "browser", "activity"]:
                     from .activity_api import record_browser_events, create_activity_review
@@ -1914,17 +1947,35 @@ def _handler(
                     return
                 self._json(HTTPStatus.OK, result)
             except SubmissionUncertainError as exc:
-                self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "submission_uncertain"})
+                self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "submission_uncertain"}, error=exc)
             except BrowserBusyError as exc:
-                self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                self._json(HTTPStatus.CONFLICT, {"error": str(exc)}, error=exc)
             except sqlite3.OperationalError as exc:
                 self._database_busy(exc)
             except (CoordinationError, ValueError, OSError) as exc:
-                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, error=exc)
 
         def log_message(self, _format: str, *args: Any) -> None:
             return
 
+    def recording_unhandled(method):
+        # A request that ends in an unhandled exception closes its connection, and
+        # the interface can report only that the connection failed. Keep the cause.
+        @functools.wraps(method)
+        def handle(self):
+            try:
+                return method(self)
+            except (ConnectionError, TimeoutError):
+                raise  # The client went away; there is no alert to keep.
+            except Exception as exc:
+                self._record_alert(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc) or type(exc).__name__, exc)
+                raise
+        return handle
+
+    # PATCH delegates to POST, which records for both.
+    for name in ("do_GET", "do_POST"):
+        setattr(Handler, name, recording_unhandled(getattr(Handler, name)))
+    Handler.error_alerts = error_alerts
     return Handler
 
 
@@ -1977,6 +2028,10 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
                 mailbox.put(None)
             self._idle_workers.clear()
         try:
+            error_alerts = getattr(self.RequestHandlerClass, "error_alerts", None)
+            if error_alerts is not None:
+                # Accepted alerts are written before the sessions and store close.
+                error_alerts.close()
             if self.notification_broadcaster is not None:
                 self.notification_broadcaster.close()
             if self.stoic_integration is not None:

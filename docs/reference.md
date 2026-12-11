@@ -231,6 +231,7 @@ agent-coord inbox --wait
 agent-coord inbox --wait --timeout 120
 agent-coord reply --message-id <message-id> --request-id <stable-key> 'Tests passed.'
 agent-coord message-metrics
+agent-coord diagnostics errors --untriaged
 agent-coord end-work
 ```
 
@@ -332,6 +333,49 @@ paths, not an inferred idle/busy classification. Run
 `python3 scripts/measure_message_delivery.py --check --output build/message-delivery.json`
 for a deterministic mixed delivery/failure workload and receipt-only model-call
 count. Database contention remains subject to the existing performance gate.
+
+### Interface error alerts
+
+Ribbon Field keeps each distinct error alert its interface shows in the
+`ui_error_alerts` table, so an alert that was on screen for ten seconds can be
+inspected afterwards. Three sources feed the ledger:
+
+- `server_api`: an error response of `/api/browser/*` or `/api/snapshot`, and a
+  request that ended in an unhandled exception. Access refusals (`401`, `403`)
+  and other agents' external work requests are not recorded.
+- `client_toast`: an error banner or dialog error the web interface showed for a
+  failure no response recorded, such as a lost connection.
+- `client_exception`: an uncaught exception or unhandled promise rejection in
+  the web interface.
+
+A recorded response carries `X-Agent-Coord-Alert-Recorded: 1`, and the interface
+does not report it a second time. Alerts are identified by a fingerprint of the
+source, the request path template, the error class and the message template
+(identifiers, numbers and paths removed), so repetitions advance one row's
+`occurrence_count` and `last_seen_at`. Each alert has a severity:
+
+| Severity | Meaning |
+| --- | --- |
+| `defect` | A runtime, provider, filesystem or interface failure that needs repair. Unrecognized errors are defects. |
+| `validation` | Input the user can correct, or a request for something that does not exist. |
+| `busy` | Contention, runtime maintenance, or a device that lost its connection. |
+
+```bash
+agent-coord diagnostics errors
+agent-coord diagnostics errors --untriaged --severity defect --limit 20
+agent-coord diagnostics errors --ack <fingerprint> --note 'Repaired in <revision>.'
+agent-coord diagnostics errors --ack <fingerprint> --note 'Expected input prompt.' --reclassify validation
+```
+
+The command prints JSON. `--ack` accepts a unique prefix of six or more
+characters and records the caller, the time and the note. An acknowledged alert
+becomes untriaged again when it recurs. `--reclassify` sets the severity that
+fingerprint keeps on later occurrences, which is how a misclassified alert is
+corrected. The ledger keeps at most 1,000 alerts and removes those not seen for
+30 days; acknowledged alerts leave first. Recording runs after the response, on a
+background writer limited to one transaction each half second, and a recording
+failure never changes a response. Authenticated `GET /api/browser/diagnostics/errors`
+(`untriaged`, `severity`, `limit`) returns the same listing.
 
 ### Supervision, roles and succession
 

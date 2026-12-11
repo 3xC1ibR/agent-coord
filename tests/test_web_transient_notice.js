@@ -65,8 +65,9 @@ test("manual dismissal clears timers so an old deadline cannot hide a new popup"
 test("global errors expire without repeated background errors extending their lifetime", () => {
   const h = fixture(); let dialogError = null;
   const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+  const reported = [];
   const context = vm.createContext({createTransientNotice, window: h.view, $: () => h.element,
-    document: {querySelector: () => dialogError}});
+    errorAlerts: {toast: error => reported.push(error.message)}, document: {querySelector: () => dialogError}});
   vm.runInContext(source.slice(source.indexOf("const errorNotice ="), source.indexOf("async function api(")), context);
   context.showError(new Error("Offline")); h.advance(9000); context.showError(new Error("Offline"));
   h.advance(1000); assert.equal(h.element.hidden, true);
@@ -75,4 +76,6 @@ test("global errors expire without repeated background errors extending their li
   dialogError = {hidden: true}; context.showError(new Error("Choose a folder")); h.advance(20000);
   assert.equal(dialogError.hidden, false); assert.equal(dialogError.textContent, "Choose a folder");
   assert.equal(h.element.hidden, true);
+  // Every alert shown, in the banner or in a dialog, is offered to the alert ledger.
+  assert.deepEqual(reported, ["Offline", "Offline", "Different error", "Choose a folder"]);
 });

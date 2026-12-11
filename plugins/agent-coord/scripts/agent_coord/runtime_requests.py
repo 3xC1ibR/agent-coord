@@ -520,6 +520,7 @@ register_operation("session_control.poll-markers", _poll_markers)
 
 def _read_only_cli(arguments):
     return (arguments.command in {"activity", "status", "list", "conflicts"}
+            or arguments.command == "diagnostics" and arguments.ack is None
             or arguments.command == "thread" and (
                 arguments.thread_command in {"list", "show", "metadata", "close-status"}
                 or arguments.thread_command == "usage" and not arguments.backfill))

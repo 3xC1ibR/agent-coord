@@ -106,8 +106,17 @@ const base = "/api/browser/";
 const sessionPath = id => "sessions/" + encodeURIComponent(id);
 const threadPath = id => "threads/" + encodeURIComponent(id);
 function node(tag, text, className) { const el = document.createElement(tag); if (text != null) el.textContent = text; if (className) el.className = className; return el; }
+// The reporter posts directly: a failed report must never reach showError.
+const errorAlerts = createErrorAlertReporter({
+  context: () => ({threadId: state.selected, page: location.pathname}),
+  send: alert => state.config?.token && fetch(base + "diagnostics/errors", {method: "POST", cache: "no-store", keepalive: true,
+    headers: {"Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token}, body: JSON.stringify(alert)}),
+});
+window.addEventListener("error", event => { errorAlerts.exception(event); });
+window.addEventListener("unhandledrejection", event => { errorAlerts.rejection(event); });
 const errorNotice = createTransientNotice($("error"), window);
 function showError(error) {
+  errorAlerts.toast(error);
   const message = error.message || String(error), dialogError = document.querySelector("dialog[open] .dialog-error");
   if (dialogError) { dialogError.hidden = false; dialogError.textContent = message; }
   else {
@@ -216,7 +225,8 @@ async function api(path, body, requestOptions = {}) {
           continue;
         }
       }
-      if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"), {status: response.status, code: result.code});
+      if (!response.ok) throw Object.assign(new Error(result.error || "Request failed"),
+        {status: response.status, code: result.code, path, alertRecorded: response.headers?.get("X-Agent-Coord-Alert-Recorded") === "1"});
       annotate(result, response);
       if (entity && "text" in entity) Object.assign(entity, {tag: response.headers?.get("ETag") || null, text, unmodified: false,
         metadataChanged: false, metadata: responseMetadata(result)});

@@ -943,10 +943,12 @@ class CoordinationStore:
 
     def _initialize(self) -> None:
         from .transcript_store import ensure_schema as ensure_transcript_schema
+        from .ui_error_alerts import ensure_schema as ensure_ui_error_alert_schema
         with self._connection() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA synchronous = NORMAL")
             ensure_transcript_schema(connection)
+            ensure_ui_error_alert_schema(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (

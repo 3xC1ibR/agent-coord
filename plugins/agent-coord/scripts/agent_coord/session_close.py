@@ -98,6 +98,32 @@ def _is_terminal_codex(pid: int) -> bool:
                 and not {"app-server", "exec", "exec-server", "review"}.intersection(command[1:]))
 
 
+ROLLOUT_MISSING = "no rollout found for thread id"
+
+
+def rollout_is_archived(thread_id) -> bool:
+    """Whether Codex holds this thread's rollout under ``archived_sessions/``.
+
+    Codex archives a thread by moving its rollout there. A request that then
+    looks for the rollout among the open sessions reports that none exists.
+    """
+    try:
+        identity = str(uuid.UUID(thread_id))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "archived_sessions"
+    try:
+        return any(next(root.glob(f"**/*-{identity}{suffix}"), None) is not None
+                   for suffix in (_PLAIN_ROLLOUT, _COMPRESSED_ROLLOUT))
+    except OSError:
+        return False
+
+
+def archived_rollout_reported_missing(error: BaseException, thread_id) -> bool:
+    """A Codex failure that names no rollout although the archived one exists."""
+    return ROLLOUT_MISSING in str(error).lower() and rollout_is_archived(thread_id)
+
+
 def _transcript(session: dict) -> tuple[Path, dict]:
     error = "Cannot safely stop this session from the UI. Exit it in its terminal, then close this thread."
     if session["client"] != "codex":

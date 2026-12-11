@@ -79,6 +79,79 @@ class RuntimeSchemaTests(unittest.TestCase):
             finally:
                 os.close(owner)
 
+    def unanswering_discovery(self, database, process):
+        """Record a runtime whose control endpoint refuses every connection."""
+        import json
+        import socket
+        with closing(socket.socket()) as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        record = runtime.runtime_directory(database) / "discovery.json"
+        record.write_text(json.dumps({"database": str(Path(database).resolve()), "instance": "occupied-owner",
+                                      "pid": process, "control_url": f"http://127.0.0.1:{port}/",
+                                      "control_token": "token"}))
+        record.chmod(0o600)
+
+    def open_in_child(self, database):
+        import subprocess
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); from agent_coord.store import CoordinationStore; "
+                  "store = CoordinationStore(sys.argv[2]); reading = store.reading(); reading.__enter__(); "
+                  "print(store.get_session('saved')['session_id'])")
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("AGENT_COORD_", "RIBBON_")) and key != "CODEX_THREAD_ID"}
+        return subprocess.run([sys.executable, "-c", script, str(Path(runtime.__file__).resolve().parents[1]), str(database)],
+                              capture_output=True, text=True, timeout=60, env=environment)
+
+    def test_child_process_opens_the_store_while_the_live_owner_cannot_answer_discovery(self):
+        # A job supervisor starts while its runtime is occupied by the request
+        # that launched it. The runtime has added tables since initialization.
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "state.sqlite3"
+            original = CoordinationStore(database)
+            original.register(session_id="saved", client="codex", cwd=temporary)
+            original.close_idle_connections()
+            directory = runtime.runtime_directory(database)
+            owner = runtime.lock_file(directory / "owner.lock")
+            try:
+                with closing(sqlite3.connect(database)) as db:
+                    db.execute("CREATE TABLE optional_runtime_records (id INTEGER PRIMARY KEY)")
+                self.assertFalse(runtime.schema_initialized(database, runtime.schema_fingerprint()))
+                self.unanswering_discovery(database, os.getpid())
+                completed = self.open_in_child(database)
+                self.assertEqual((completed.returncode, completed.stdout.strip()), (0, "saved"), completed.stderr)
+                with patch.object(CoordinationStore, "_initialize", side_effect=AssertionError("Repeated live migration")):
+                    reopened = CoordinationStore(database)
+                    with reopened.reading():
+                        self.assertEqual(reopened.get_session("saved")["session_id"], "saved")
+            finally:
+                os.close(owner)
+
+    def test_held_lock_without_a_live_recorded_runtime_still_requires_the_migration(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "state.sqlite3"
+            original = CoordinationStore(database)
+            original.register(session_id="saved", client="codex", cwd=temporary)
+            original.close_idle_connections()
+            directory = runtime.runtime_directory(database)
+            exited = subprocess.Popen([sys.executable, "-c", "pass"])
+            exited.wait()
+            owner = runtime.lock_file(directory / "owner.lock")
+            try:
+                with closing(sqlite3.connect(database)) as db:
+                    db.execute("CREATE TABLE optional_runtime_records (id INTEGER PRIMARY KEY)")
+                for process in (exited.pid, 0, "not-a-process"):
+                    with self.subTest(process=process):
+                        self.unanswering_discovery(database, process)
+                        self.assertFalse(runtime._recorded_owner_alive(directory))
+                        completed = self.open_in_child(database)
+                        self.assertNotEqual(completed.returncode, 0)
+                        self.assertIn("Database initialization is owned by the running Ribbon Field runtime.", completed.stderr)
+                (directory / "discovery.json").unlink()
+                self.assertFalse(runtime._recorded_owner_alive(directory))
+            finally:
+                os.close(owner)
+
     def test_finite_standalone_writer_does_not_hide_a_required_migration(self):
         with tempfile.TemporaryDirectory() as temporary:
             database = Path(temporary) / "state.sqlite3"

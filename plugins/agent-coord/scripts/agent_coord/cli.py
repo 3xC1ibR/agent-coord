@@ -569,6 +569,21 @@ def _parser() -> argparse.ArgumentParser:
     metrics = subcommands.add_parser("message-metrics", help="Inspect bounded, content-free delivery measurements.")
     metrics.add_argument("--session-id", help="Recipient session; defaults to the current caller.")
 
+    diagnostics = subcommands.add_parser("diagnostics", help="Inspect recorded Ribbon Field diagnostics.")
+    diagnostic_commands = diagnostics.add_subparsers(dest="diagnostics_command", required=True)
+    errors = diagnostic_commands.add_parser(
+        "errors", help="List or acknowledge the error alerts the interface showed.",
+        description="Each distinct interface error alert is kept once, with a count of its occurrences. "
+                    "An acknowledged alert becomes untriaged again when it recurs.")
+    errors.add_argument("--untriaged", action="store_true",
+                        help="Only alerts never acknowledged, or seen again since their acknowledgement.")
+    errors.add_argument("--severity", choices=["defect", "validation", "busy", "all"], default="all")
+    errors.add_argument("--limit", type=int, default=50)
+    errors.add_argument("--ack", metavar="FINGERPRINT", help="Acknowledge one alert; a unique prefix of 6 or more characters is accepted.")
+    errors.add_argument("--note", help="The triage outcome recorded with --ack.")
+    errors.add_argument("--reclassify", choices=["defect", "validation", "busy"],
+                        help="With --ack, the severity this fingerprint keeps on later occurrences.")
+
     acknowledge = subcommands.add_parser("ack", help="Obsolete compatibility command; receipts are automatic.")
     acknowledge.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
     acknowledge_target = acknowledge.add_mutually_exclusive_group(required=True)
@@ -1161,6 +1176,17 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
     if command == "message-metrics":
         from .message_delivery import MessageDelivery
         return MessageDelivery(store).metrics(arguments.session_id)
+    if command == "diagnostics":
+        from . import ui_error_alerts
+        if arguments.ack is None:
+            if arguments.note is not None or arguments.reclassify is not None:
+                raise CoordinationError("--note and --reclassify apply to --ack.")
+            return ui_error_alerts.list_alerts(store, untriaged=arguments.untriaged, severity=arguments.severity,
+                                               limit=arguments.limit)
+        if arguments.note is None:
+            raise CoordinationError("Supply --note with the triage outcome.")
+        return ui_error_alerts.acknowledge(store, arguments.ack, note=arguments.note, triaged_by=caller_session(),
+                                           severity=arguments.reclassify)
     if command == "message":
         from .message_delivery import MessageDelivery
         return MessageDelivery(store).read(arguments.session_id, arguments.message_id,

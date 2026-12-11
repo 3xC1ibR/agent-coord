@@ -311,6 +311,18 @@ def schema_initialized(database, fingerprint, *, check_cookie=True):
         return False
 
 
+def _recorded_owner_alive(directory):
+    """Whether the runtime process named by the discovery record still exists."""
+    try:
+        process = read_json(directory / "discovery.json").get("pid")
+        if type(process) is not int or process <= 0:
+            return False
+        os.kill(process, 0)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return True
+
+
 @contextmanager
 def schema_access(database, *, read_only=False):
     """Run migrations once; current-schema readers never take the schema lock."""
@@ -340,6 +352,11 @@ def schema_access(database, *, read_only=False):
     if not live_owner and not owns_database(database) and not owner_available(directory):
         try:
             live_owner = discover(database, timeout=.1) is not None
+        except RuntimeOwnerUnavailableError:
+            # The ownership lock is held and the recorded endpoint did not answer
+            # within this startup deadline: a runtime occupied by the request that
+            # launched this process, or a loaded host. Its live process is the owner.
+            live_owner = _recorded_owner_alive(directory)
         except (OSError, RuntimeError, ValueError):
             live_owner = False
     if previous and previous["fingerprint"] == fingerprint and schema_initialized(database, fingerprint, check_cookie=not (live_owner or read_only)):

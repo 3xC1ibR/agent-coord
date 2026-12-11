@@ -55,7 +55,8 @@ from .image_inputs import compact_command, message_images
 from .navigation import NavigationStore, window_id
 from .organization import OrganizationStore, app_agent_creators, describe_creators
 from . import notification_policy
-from .session_close import is_external_codex_session, stop_terminal_session, verify_terminal_handoff
+from .session_close import (archived_rollout_reported_missing, is_external_codex_session, stop_terminal_session,
+                            verify_terminal_handoff)
 from .session_defaults import session_defaults
 from .workspaces import (
     matches_any_workspace,
@@ -2282,6 +2283,54 @@ class BrowserSessions:
                     raise
                 time.sleep(delay)
 
+    def _archive_provider_thread(self, thread_id: str) -> None:
+        """Archive the provider's thread; an archive Codex already made is success."""
+        try:
+            self._rpc(thread_id).request("thread/archive", {"threadId": thread_id})
+        except CoordinationError as exc:
+            # An interrupted close, or an archive made outside Ribbon Field,
+            # leaves the rollout archived while this runtime's record is open.
+            if not archived_rollout_reported_missing(exc, thread_id):
+                raise
+
+    def _resume_provider_thread(self, rpc, thread_id: str, record: dict) -> dict:
+        """Resume the provider's thread, restoring a rollout Codex holds archived."""
+        parameters = {"threadId": thread_id, "excludeTurns": True, **self._options(record)}
+        try:
+            return rpc.request("thread/resume", parameters)
+        except CoordinationError as exc:
+            if not archived_rollout_reported_missing(exc, thread_id):
+                raise
+        # Every caller resumes a conversation this runtime records as open, so
+        # restoring the rollout is the whole reconciliation: both records then agree.
+        rpc.request("thread/unarchive", {"threadId": thread_id})
+        return rpc.request("thread/resume", parameters)
+
+    def _query_provider_thread(self, rpc, thread_id: str, *, include_turns: bool) -> dict:
+        """Read the provider's thread, restoring a rollout Codex holds archived.
+
+        A conversation this runtime records as closed is archived again after
+        the read, so the two records continue to agree.
+        """
+        try:
+            return self._query_thread(rpc, thread_id, include_turns=include_turns)
+        except CoordinationError as exc:
+            if not archived_rollout_reported_missing(exc, thread_id):
+                raise
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT archived FROM browser_sessions WHERE thread_id = ?", (thread_id,)).fetchone()
+        rpc.request("thread/unarchive", {"threadId": thread_id})
+        try:
+            return self._query_thread(rpc, thread_id, include_turns=include_turns)
+        finally:
+            if row is not None and row["archived"]:
+                try:
+                    rpc.request("thread/archive", {"threadId": thread_id})
+                except CoordinationError:
+                    logging.getLogger(__name__).warning(
+                        "Codex did not archive closed conversation %s again after its history was read.", thread_id,
+                        exc_info=True)
+
     def _stored_thread(self, thread_id: str) -> dict:
         # Some Codex builds cannot list turns for a loaded paginated thread,
         # but can read its persisted history on a connection that never resumes it.
@@ -2291,7 +2340,7 @@ class BrowserSessions:
             if self.history_rpc is None:
                 self.history_rpc = self.rpc_factory(self.store, lambda event: None)
             try:
-                return self._query_thread(self.history_rpc, thread_id, include_turns=True)
+                return self._query_provider_thread(self.history_rpc, thread_id, include_turns=True)
             except CoordinationError:
                 self.history_rpc.close()
                 self.history_rpc = None
@@ -2333,12 +2382,12 @@ class BrowserSessions:
         with self.lock:
             revision = self.history_revisions.get(thread_id, 0)
         try:
-            thread = self._query_thread(provider, thread_id, include_turns=True)
+            thread = self._query_provider_thread(provider, thread_id, include_turns=True)
         except CoordinationError as exc:
             if "list_turns is not supported" not in str(exc):
                 raise
             # Failure is local to this read, not a server-wide capability switch.
-            thread = self._query_thread(self._rpc(thread_id), thread_id, include_turns=False)
+            thread = self._query_provider_thread(self._rpc(thread_id), thread_id, include_turns=False)
             try:
                 stored = self._stored_thread(thread_id)
             except CoordinationError:
@@ -3136,7 +3185,7 @@ class BrowserSessions:
                 if not record["archived"]:
                     # Codex archives the rollout and unloads this thread; the
                     # shared app-server stays available to other conversations.
-                    self._rpc(thread_id).request("thread/archive", {"threadId": thread_id})
+                    self._archive_provider_thread(thread_id)
                     with self.store._connection() as db:
                         db.execute("UPDATE browser_sessions SET archived = 1 WHERE thread_id = ?", (thread_id,))
                 with self.lock:
@@ -3213,7 +3262,7 @@ class BrowserSessions:
                     raise BrowserBusyError("The external conversation is still running or its execution state is unknown.")
                 verify_terminal_handoff(previous, minimum_idle_seconds=self.store.stale_after_seconds)
             record = {"thread_id": thread_id, "cwd": thread["cwd"], "name": thread["title"]}
-            result = self.rpc.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **self._options(record)})
+            result = self._resume_provider_thread(self.rpc, thread_id, record)
             try:
                 if recovering:
                     process = getattr(self.rpc, "process", None)
@@ -3777,7 +3826,7 @@ class BrowserSessions:
             with self.store._connection() as db:
                 db.execute("UPDATE browser_sessions SET archived = 0 WHERE thread_id = ?", (thread_id,))
         if thread_id not in self.loaded:
-            result = self._rpc(thread_id).request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **self._options(record)})
+            result = self._resume_provider_thread(self._rpc(thread_id), thread_id, record)
             self._capture_settings(thread_id, result)
             self.store.register(session_id=thread_id, client=record["client"], cwd=record["cwd"], name=record["name"])
             with self.lock:
@@ -5134,7 +5183,10 @@ class BrowserSessions:
                 if archived != bool(record["archived"]):
                     if archived:
                         self.queue.pause(thread_id, "The thread closed. Reopen it to resume queued messages.")
-                    self._rpc(thread_id).request("thread/archive" if archived else "thread/unarchive", {"threadId": thread_id})
+                    if archived:
+                        self._archive_provider_thread(thread_id)
+                    else:
+                        self._rpc(thread_id).request("thread/unarchive", {"threadId": thread_id})
                     with self.store._connection() as connection:
                         connection.execute("UPDATE browser_sessions SET archived = ? WHERE thread_id = ?", (int(archived), thread_id))
                     if archived:

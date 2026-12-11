@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
+
+import test_codex_app_server
+from agent_coord import session_close
+from agent_coord.store import CoordinationError
+
+ROLLOUT_MISSING = "no rollout found for thread id "
+
+
+class ArchivedRolloutDiscoveryTests(unittest.TestCase):
+    def test_plain_and_compressed_archived_rollouts_are_found_only_under_archived_sessions(self):
+        plain, compressed, open_only, absent = (str(uuid.uuid4()) for _ in range(4))
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"CODEX_HOME": home}):
+            archived = Path(home, "archived_sessions", "2026", "12", "11")
+            archived.mkdir(parents=True)
+            (archived / f"rollout-2026-12-11T01-02-03-{plain}.jsonl").write_text("{}\n")
+            (archived / f"rollout-2026-12-11T01-02-03-{compressed}.jsonl.zst").write_bytes(b"\x28\xb5\x2f\xfd")
+            sessions = Path(home, "sessions", "2026", "12", "11")
+            sessions.mkdir(parents=True)
+            (sessions / f"rollout-2026-12-11T01-02-03-{open_only}.jsonl").write_text("{}\n")
+            self.assertTrue(session_close.rollout_is_archived(plain))
+            self.assertTrue(session_close.rollout_is_archived(compressed))
+            self.assertFalse(session_close.rollout_is_archived(open_only))
+            self.assertFalse(session_close.rollout_is_archived(absent))
+            # Only a native identifier is searched for; a pattern is never built from other text.
+            for invalid in ("*", "thread-1", "", None, 7):
+                self.assertFalse(session_close.rollout_is_archived(invalid))
+            missing = CoordinationError(f"Failed to resume: No rollout found for thread id {plain}")
+            self.assertTrue(session_close.archived_rollout_reported_missing(missing, plain))
+            self.assertFalse(session_close.archived_rollout_reported_missing(missing, absent))
+            self.assertFalse(session_close.archived_rollout_reported_missing(CoordinationError("Provider unavailable."), plain))
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"CODEX_HOME": home}):
+            self.assertFalse(session_close.rollout_is_archived(plain))
+
+
+class ArchivedRolloutRecoveryTests(unittest.TestCase):
+    setUp = test_codex_app_server.BrowserSessionTests.setUp
+    create = test_codex_app_server.BrowserSessionTests.create
+
+    def archived_by_codex(self, thread_id, *, held=True):
+        """Codex holds the rollout archived: open-session requests report none until it is restored."""
+        state = {"archived": True}
+        original = self.sessions.rpc.request
+        def request(method, params=None):
+            if (params or {}).get("threadId") == thread_id:
+                if method == "thread/unarchive":
+                    self.sessions.rpc.calls.append((method, params))
+                    state["archived"] = False
+                    return {}
+                if state["archived"] and method in {"thread/archive", "thread/resume", "thread/read"}:
+                    self.sessions.rpc.calls.append((method, params))
+                    raise CoordinationError(ROLLOUT_MISSING + thread_id)
+                if method == "thread/archive":
+                    state["archived"] = True
+            return original(method, params)
+        self.enterContext(patch.object(self.sessions.rpc, "request", side_effect=request))
+        self.enterContext(patch.object(session_close, "rollout_is_archived",
+                                       side_effect=lambda identity: held and identity == thread_id and state["archived"]))
+        return state
+
+    def methods(self, thread_id, since=0):
+        return [method for method, params in self.sessions.rpc.calls[since:]
+                if params.get("threadId") == thread_id and method.startswith("thread/")]
+
+    def record_archived(self, thread_id):
+        with self.store.reading(), self.store._connection() as db:
+            return db.execute("SELECT archived FROM browser_sessions WHERE thread_id = ?", (thread_id,)).fetchone()[0]
+
+    def test_close_completes_when_codex_already_archived_the_rollout(self):
+        thread_id = self.create()
+        self.archived_by_codex(thread_id)
+        closed = self.sessions.close_work_thread(thread_id)
+        self.assertEqual(closed["attention"], "archived")
+        self.assertEqual(self.record_archived(thread_id), 1)
+        self.assertNotIn(thread_id, self.sessions.loaded)
+        self.assertEqual(self.methods(thread_id).count("thread/archive"), 1)
+        # The reconciled record makes a repeated close a no-op.
+        self.sessions.close_work_thread(thread_id)
+        self.assertEqual(self.methods(thread_id).count("thread/archive"), 1)
+
+    def test_archiving_from_session_settings_completes_when_codex_already_archived_the_rollout(self):
+        thread_id = self.create()
+        self.archived_by_codex(thread_id)
+        record = self.sessions.update(thread_id, {"archived": True})
+        self.assertTrue(record["archived"])
+        self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "archived")
+        self.assertEqual(self.store.get_session(thread_id)["presence"], "offline")
+
+    def test_archive_failure_without_an_archived_rollout_keeps_the_thread_open(self):
+        thread_id = self.create()
+        self.archived_by_codex(thread_id, held=False)
+        for close in (lambda: self.sessions.close_work_thread(thread_id),
+                      lambda: self.sessions.update(thread_id, {"archived": True})):
+            with self.assertRaisesRegex(CoordinationError, ROLLOUT_MISSING):
+                close()
+            self.assertEqual(self.record_archived(thread_id), 0)
+            self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "now")
+
+    def test_resume_restores_a_rollout_codex_archived_and_retries_once(self):
+        thread_id = self.create()
+        self.sessions.rpc.fast_turn = True
+        self.sessions.send(thread_id, {"message": "Earlier work."})
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
+        self.sessions.loaded.discard(thread_id)
+        state = self.archived_by_codex(thread_id)
+        since = len(self.sessions.rpc.calls)
+        self.sessions.send(thread_id, {"message": "Continue."})
+        self.assertEqual(self.methods(thread_id, since)[:3], ["thread/resume", "thread/unarchive", "thread/resume"])
+        self.assertFalse(state["archived"])
+        self.assertEqual(self.record_archived(thread_id), 0)
+        self.assertIn(thread_id, self.sessions.loaded)
+        self.assertEqual(len(self.sessions.rpc.threads[thread_id]["turns"]), 2)
+
+    def test_resume_failure_without_an_archived_rollout_is_reported_unchanged(self):
+        thread_id = self.create()
+        self.sessions.loaded.discard(thread_id)
+        self.archived_by_codex(thread_id, held=False)
+        since = len(self.sessions.rpc.calls)
+        with self.assertRaisesRegex(CoordinationError, ROLLOUT_MISSING):
+            self.sessions.send(thread_id, {"message": "Continue."})
+        self.assertEqual(self.methods(thread_id, since), ["thread/resume"])
+        self.assertNotIn(thread_id, self.sessions.loaded)
+
+    def test_resume_is_retried_only_once(self):
+        thread_id = self.create()
+        self.sessions.loaded.discard(thread_id)
+        original = self.sessions.rpc.request
+        def request(method, params=None):
+            if method == "thread/resume":
+                self.sessions.rpc.calls.append((method, params))
+                raise CoordinationError(ROLLOUT_MISSING + thread_id)
+            return original(method, params)
+        with patch.object(self.sessions.rpc, "request", side_effect=request), \
+                patch.object(session_close, "rollout_is_archived", return_value=True):
+            with self.assertRaisesRegex(CoordinationError, ROLLOUT_MISSING):
+                self.sessions.send(thread_id, {"message": "Continue."})
+        self.assertEqual(self.methods(thread_id), ["thread/resume", "thread/unarchive", "thread/resume"])
+
+    def test_history_read_restores_the_rollout_of_an_open_conversation(self):
+        thread_id = self.create()
+        self.sessions.rpc.fast_turn = True
+        self.sessions.send(thread_id, {"message": "Earlier work."})
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
+        state = self.archived_by_codex(thread_id)
+        since = len(self.sessions.rpc.calls)
+        thread = self.sessions._read_thread(thread_id)
+        self.assertEqual(len(thread["turns"]), 1)
+        self.assertEqual(self.methods(thread_id, since), ["thread/read", "thread/unarchive", "thread/read"])
+        self.assertFalse(state["archived"])
+
+    def test_stored_history_read_restores_the_rollout_on_the_history_connection(self):
+        thread_id = self.create()
+        self.sessions.rpc.fast_turn = True
+        self.sessions.send(thread_id, {"message": "Earlier work."})
+        history = test_codex_app_server.FakeCodex(self.store, lambda event: None)
+        history.threads = self.sessions.rpc.threads
+        self.sessions.history_rpc = history
+        archived, original = [True], history.request
+        def request(method, params=None):
+            if method == "thread/unarchive":
+                archived[0] = False
+            elif archived[0] and method == "thread/read":
+                history.calls.append((method, params))
+                raise CoordinationError(ROLLOUT_MISSING + thread_id)
+            return original(method, params)
+        with patch.object(history, "request", side_effect=request), \
+                patch.object(session_close, "rollout_is_archived", return_value=True):
+            self.assertEqual(len(self.sessions._stored_thread(thread_id)["turns"]), 1)
+        self.assertEqual([method for method, _ in history.calls], ["thread/read", "thread/unarchive", "thread/read"])
+        self.assertIs(self.sessions.history_rpc, history)
+
+    def test_history_read_leaves_a_closed_conversation_archived(self):
+        thread_id = self.create()
+        self.sessions.rpc.fast_turn = True
+        self.sessions.send(thread_id, {"message": "Earlier work."})
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
+        self.sessions.close_work_thread(thread_id)
+        self.assertEqual(self.record_archived(thread_id), 1)
+        state = self.archived_by_codex(thread_id)
+        since = len(self.sessions.rpc.calls)
+        thread = self.sessions._read_thread(thread_id)
+        self.assertEqual(len(thread["turns"]), 1)
+        self.assertEqual(self.methods(thread_id, since), ["thread/read", "thread/unarchive", "thread/read", "thread/archive"])
+        self.assertTrue(state["archived"])
+        self.assertEqual(self.record_archived(thread_id), 1)
+
+    def test_history_read_failure_without_an_archived_rollout_is_reported_unchanged(self):
+        thread_id = self.create()
+        self.archived_by_codex(thread_id, held=False)
+        since = len(self.sessions.rpc.calls)
+        with self.assertRaisesRegex(CoordinationError, ROLLOUT_MISSING):
+            self.sessions._read_thread(thread_id)
+        self.assertEqual(self.methods(thread_id, since), ["thread/read"])
+
+
+if __name__ == "__main__":
+    unittest.main()
