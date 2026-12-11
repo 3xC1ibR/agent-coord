@@ -2290,8 +2290,8 @@ function renderQueuedMessages() {
   const sameThread = area.dataset.queueThread === id;
   const expanded = sameThread && area.querySelector("details")?.open;
   const editing = new Map(sameThread ? [...area.querySelectorAll("textarea[data-queue-item]")]
-    .map(input => [input.dataset.queueItem, {value: input.value, focused: input === input.ownerDocument.activeElement,
-      start: input.selectionStart, end: input.selectionEnd}]) : []);
+    .map(input => [input.dataset.queueItem, {value: input.value, original: input.dataset.queueOriginal,
+      focused: input === input.ownerDocument.activeElement, start: input.selectionStart, end: input.selectionEnd}]) : []);
   area.dataset.queueSignature = signature;
   area.dataset.queueThread = id || "";
   area.hidden = !items.length;
@@ -2330,13 +2330,17 @@ function renderQueuedMessages() {
       function editItem(draft) {
         const input = node("textarea"); input.value = draft?.value ?? item.message; input.rows = 3;
         input.dataset.queueItem = item.id;
+        input.dataset.queueOriginal = item.message;
         input.setAttribute("aria-label", "Queued message");
         const save = node("button", "Save", "quiet"); save.type = "button";
         const discard = node("button", "Cancel", "quiet"); discard.type = "button";
         input.oninput = () => { save.disabled = cancel.disabled || !input.value.trim(); };
         input.oninput();
-        save.onclick = () => change({action: "edit", id: item.id, message: input.value});
         discard.onclick = () => { input.replaceWith(message); controls.replaceChildren(edit, cancel); edit.focus(); };
+        save.onclick = () => {
+          if (input.value.trim() === item.message) discard.onclick();
+          else change({action: "edit", id: item.id, message: input.value});
+        };
         message.replaceWith(input);
         controls.replaceChildren(save, discard);
         if (!draft || draft.focused) input.focus();
@@ -2346,7 +2350,8 @@ function renderQueuedMessages() {
       controls.append(edit, cancel);
       row.append(controls);
       batchList.append(row);
-      if (editing.has(item.id)) editItem(editing.get(item.id));
+      const draft = editing.get(item.id);
+      if (draft?.original === item.message) editItem(draft);
     } else {
       row.append(cancel);
       area.append(row);

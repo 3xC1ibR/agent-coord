@@ -19417,6 +19417,7 @@ function renderQueuedMessages() {
   const expanded = sameThread && area.querySelector("details")?.open;
   const editing = new Map(sameThread ? [...area.querySelectorAll("textarea[data-queue-item]")].map((input) => [input.dataset.queueItem, {
     value: input.value,
+    original: input.dataset.queueOriginal,
     focused: input === input.ownerDocument.activeElement,
     start: input.selectionStart,
     end: input.selectionEnd
@@ -19451,11 +19452,12 @@ function renderQueuedMessages() {
     cancel.setAttribute("aria-label", "Remove queued message: " + (item.message.slice(0, 80) || "Attached images"));
     cancel.onclick = () => change({ action: "cancel", id: item.id });
     if (item.batch) {
-      let editItem = function(draft) {
+      let editItem = function(draft2) {
         const input = node("textarea");
-        input.value = draft?.value ?? item.message;
+        input.value = draft2?.value ?? item.message;
         input.rows = 3;
         input.dataset.queueItem = item.id;
+        input.dataset.queueOriginal = item.message;
         input.setAttribute("aria-label", "Queued message");
         const save = node("button", "Save", "quiet");
         save.type = "button";
@@ -19465,16 +19467,19 @@ function renderQueuedMessages() {
           save.disabled = cancel.disabled || !input.value.trim();
         };
         input.oninput();
-        save.onclick = () => change({ action: "edit", id: item.id, message: input.value });
         discard.onclick = () => {
           input.replaceWith(message);
           controls.replaceChildren(edit, cancel);
           edit.focus();
         };
+        save.onclick = () => {
+          if (input.value.trim() === item.message) discard.onclick();
+          else change({ action: "edit", id: item.id, message: input.value });
+        };
         message.replaceWith(input);
         controls.replaceChildren(save, discard);
-        if (!draft || draft.focused) input.focus();
-        if (draft) input.setSelectionRange(draft.start, draft.end);
+        if (!draft2 || draft2.focused) input.focus();
+        if (draft2) input.setSelectionRange(draft2.start, draft2.end);
       };
       if (batchList.parentNode !== area) area.append(batchList);
       const controls = node("div", null, "queued-batch-actions");
@@ -19486,7 +19491,8 @@ function renderQueuedMessages() {
       controls.append(edit, cancel);
       row.append(controls);
       batchList.append(row);
-      if (editing.has(item.id)) editItem(editing.get(item.id));
+      const draft = editing.get(item.id);
+      if (draft?.original === item.message) editItem(draft);
     } else {
       row.append(cancel);
       area.append(row);
