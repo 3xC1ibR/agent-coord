@@ -11,7 +11,7 @@ import tempfile
 import threading
 
 from .context import cli_path, installed_command
-from .kimi_config import kimi_home, read_config, tomllib
+from .kimi_config import kimi_home, read_config, revision, tomllib
 from .store import CoordinationError
 
 START = "# BEGIN RIBBON FIELD KIMI HOOKS"
@@ -32,6 +32,27 @@ def resolve_runtime():
                 return str(path.absolute())
     raise CoordinationError("Kimi Code CLI is unavailable. " + INSTALL +
                             " Set AGENT_COORD_KIMI_BIN to its executable if needed.")
+
+
+def acp_command():
+    runtime = Path(resolve_runtime())
+    base = Path.home() / ".local/share/agent-coord/kimi-acp"
+    try:
+        with (base / "installed.json").open() as source:
+            info = json.loads(source.read(8192))
+        root = Path(info["engine"])
+        if (info["cli"] == list(revision(runtime)) and info["version"] == "2.7.3"
+                and root.parent.parent == base and root.name == "engine"
+                and re.fullmatch("[a-f0-9]{64}", root.parent.name)):
+            node = root / "build-tools/node_modules/node/bin/node"
+            entry = root / "packages/acp-server/ribbon-field-acp.ts"
+            if node.is_file() and entry.is_file():
+                return [str(node), "--import", (root / "node_modules/tsx/dist/loader.mjs").as_uri(),
+                        "--import", (root / "build/register-raw-text-loader.mjs").as_uri(), str(entry)], {
+                    "TSX_TSCONFIG_PATH": str(root / "tsconfig.base.json")}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return [str(runtime), "acp"], {}
 
 
 EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolUse")

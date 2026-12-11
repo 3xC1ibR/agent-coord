@@ -29,7 +29,7 @@ from .acp import (
 )
 from .native_prompt import NativePromptState
 from .context import client_environment, coordination_bootstrap
-from .kimi_setup import ensure_hooks, resolve_runtime
+from .kimi_setup import acp_command, ensure_hooks, resolve_runtime
 from .kimi_config import kimi_home, model_catalog, read_config, revision
 from .kimi_usage import backfill_usage
 from .kimi_status import PromptJournal
@@ -43,13 +43,15 @@ class KimiConnection(ACPConnection):
     sign_in = "Run kimi login on this machine, then try again."
 
     def __init__(self, store, callback, options, *, command=None):
+        owner_environment = {}
         if command is None:
-            command = [resolve_runtime(), "acp"]
+            command, owner_environment = acp_command()
         if options.get("threadId"):
             ensure_hooks()
         removed = {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AGENT_COORD_DELEGATION_ID", "AGENT_COORD_ZELLIJ_WAKE"}
         env = {k: v for k, v in os.environ.items() if k not in removed and not k.startswith("ZELLIJ")}
         env = client_environment(env, store.database_path, "kimi", session_id=options.get("threadId"))
+        env.update(owner_environment)
         super().__init__(
             callback,
             command=command,
@@ -101,6 +103,7 @@ class KimiRPC:
         self.turns, self.completed, self.requests, self.settings, self.capabilities = {}, {}, {}, {}, {}
         self.journals = {}
         self.compactions = {}
+        self.session_config = {}
         self.active_request_ids = {}
         self.turn_events = {}
         self._replay_collectors = {}
@@ -120,6 +123,10 @@ class KimiRPC:
             for column in ("channel", "native_session_id", "turn_id", "request_id", "options_json", "pending_approvals_json"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE kimi_sessions ADD COLUMN {column} TEXT")
+
+            self.saved_fork_support = {row[0] for row in db.execute("""SELECT thread_id FROM kimi_sessions
+                WHERE json_valid(options_json) AND
+                json_type(options_json, '$._capabilities.sessionCapabilities.fork') = 'object'""")}
 
     def _emit(self, method, thread_id, **params):
         self.on_event({"method": method, "params": {"threadId": thread_id, **params}})
@@ -437,6 +444,41 @@ class KimiRPC:
             raise CoordinationError(f"Kimi did not apply the selected {category}.")
         return result
 
+    def apply_settings(self, thread_id, previous, selected):
+        if thread_id in self.turns or any(r["thread"] == thread_id for r in self.requests.values()):
+            raise ProviderCommandRejected("Settle the active Kimi turn or decision before changing settings.")
+        previous, selected = self._options(previous), self._options(selected)
+        if previous == selected:
+            return
+        connection = self._connection(thread_id, previous)
+        session = self.session_config.get(thread_id)
+        if session is None:
+            # A retained transport can have effective values without the native option descriptions.
+            self._shutdown(thread_id)
+            connection = self._connection(thread_id, previous)
+            session = self.session_config[thread_id]
+        native = self.native[thread_id]
+        prior_model, prior_effort = current_settings(session)
+        try:
+            if selected["model"] and selected["model"] != prior_model:
+                session = self._select(connection, native, session, "model", selected["model"])
+            if selected["effort"] and current_settings(session)[1] != selected["effort"]:
+                option = config_option(session, "thought_level") or config_option(session, "thinking")
+                session = self._select(connection, native, session, option.get("id", "thinking"), selected["effort"])
+            if selected["permission_mode"] != acp_current_mode(session):
+                session = self._select(connection, native, session, "mode", selected["permission_mode"])
+        except Exception:
+            # A provider may have accepted the model before denying its effort. Reopen the
+            # same native session with the saved selection before it accepts another prompt.
+            self._shutdown(thread_id)
+            self._connection(thread_id, {**previous, "model": prior_model, "effort": prior_effort})
+            raise
+        self.options[thread_id] = selected
+        self.session_config[thread_id] = session
+        self.settings[thread_id] = current_settings(session)
+        self.effective_permissions[thread_id] = acp_current_mode(session)
+        self._persist_session_state(thread_id)
+
     def _options_match(self, thread_id, options) -> bool:
         saved = self.options.get(thread_id)
         if saved is None:
@@ -533,6 +575,7 @@ class KimiRPC:
             if acp_current_mode(session) != mode:
                 raise CoordinationError("Kimi did not apply the selected permission mode; no turn was started.")
             self.effective_permissions[thread_id] = mode
+            self.session_config[thread_id] = session
             self.settings[thread_id] = current_settings(session)
             self.options[thread_id] = dict(options)
             self._persist_session_state(thread_id)
@@ -595,16 +638,22 @@ class KimiRPC:
 
     def cached_models(self):
         path = kimi_home() / "config.toml"
-        if path.is_file():
-            return model_catalog(read_config(path)[1]) or None
-        return None
+        with self.catalog_lock:
+            local = model_catalog(read_config(path)[1])
+            if local:
+                return local
+            if self.catalog_revision and self.catalog_revision[0] == revision(path):
+                return copy.deepcopy(self.catalog)
+            return None
 
     def steering_supported(self, thread_id):
         capabilities = self.capabilities.get(thread_id, {})
         return capabilities.get("_meta", {}).get("ribbon-field/conditional-steer") == 1
 
     def supports_fork(self, thread_id):
-        return "fork" in self.capabilities.get(thread_id, {}).get("sessionCapabilities", {})
+        if thread_id in self.capabilities:
+            return "fork" in self.capabilities[thread_id].get("sessionCapabilities", {})
+        return thread_id in self.saved_fork_support
 
     def _fork(self, thread_id, params):
         connection = self._connection(thread_id, self._options(params))
@@ -668,10 +717,23 @@ class KimiRPC:
                 request_id = self.active_request_ids[thread_id]
             # The negotiated owner compares the original ACP request identity
             # atomically with steering. It may never fall through to submit.
+            receipt = str(uuid.uuid5(uuid.NAMESPACE_URL, thread_id + "/steer/" + (params.get("requestId") or str(uuid.uuid4()))))
+            blocks = []
+            for part in params["input"]:
+                if part["type"] == "image":
+                    header, data = part["url"].split(",", 1)
+                    blocks.append({"type": "image", "mimeType": header[5:].split(";")[0], "data": data})
+                else:
+                    blocks.append(part)
             result = channel.request("_ribbon/steer", {"sessionId": native, "expectedRequestId": request_id,
-                "input": params["input"], "requestId": params.get("requestId") or str(uuid.uuid4())})
+                "input": blocks, "requestId": receipt})
             if result.get("accepted") is not True or result.get("promptRequestId") != request_id:
                 raise ProviderCommandRejected("Kimi declined steering on the selected turn.")
+            item = {"type": "userMessage", "id": receipt, "content": params["input"]}
+            with self.lock:
+                if not any(prior["id"] == receipt for prior in current["items"]):
+                    current["items"].append(item)
+            self._emit("item/completed", thread_id, turnId=current["id"], item=item)
             return {"turnId": current["id"]}
         if method == "turn/steer":
             raise CoordinationError("Kimi does not support steering here. Queue the message or stop the turn first.")
@@ -726,7 +788,10 @@ class KimiRPC:
                 use_on_response = accepts_keyword(connection.submit, "on_response")
                 if use_on_response:
                     submit_kwargs["on_response"] = lambda outcome, tid=thread_id, t_id=turn["id"]: self._prompt_done(tid, t_id, outcome)
-                future = connection.submit("session/prompt", {"sessionId": self.native[thread_id], "prompt": prompt}, **submit_kwargs)
+                payload = {"sessionId": self.native[thread_id], "prompt": prompt}
+                if self.steering_supported(thread_id):
+                    payload["_meta"] = {"ribbon-field/prompt-id": request_id}
+                future = connection.submit("session/prompt", payload, **submit_kwargs)
                 if not use_on_response:
                     future.add_done_callback(lambda result: self._prompt_done(thread_id, turn["id"], result))
             except Exception as exc:
@@ -841,6 +906,10 @@ class KimiRPC:
         with self.lock:
             if self.turns.get(thread_id) is not turn or self.compactions.get(thread_id) is not prior:
                 return False
+            if prior.get("settled"):
+                return True
+            if terminal:
+                operation["settled"] = True
             self.compactions[thread_id] = operation
             if terminal:
                 detail = {"completed": "Kimi completed context compaction.",
@@ -1063,6 +1132,7 @@ class KimiRPC:
 
     def _shutdown(self, thread_id):
         self.generations.pop(thread_id, None)
+        self.session_config.pop(thread_id, None)
         connection = self.connections.pop(thread_id, None)
         handover = transport_handover_active(self.store)
         if connection:

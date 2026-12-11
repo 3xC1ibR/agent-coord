@@ -20,22 +20,23 @@ function composer(client, thread = {}) {
   return {c, calls};
 }
 
-for (const client of ["antigravity", "kimi"]) test(`sending during a ${client} turn queues instead of issuing unsupported steering`, async () => {
+const contract = require("./fixtures/provider_contract/displays.json");
+for (const client of Object.keys(contract).filter(key => !contract[key].can_steer)) test(`sending during a ${client} turn queues instead of issuing unsupported steering`, async () => {
   const {c, calls} = composer(client);
   await c.sendMessage();
   assert.equal(calls[0].path, "sessions/one/queue");
   assert.equal(calls[0].body.expectedTurnId, undefined);
 });
 
-for (const client of ["codex", "claude", "muse"]) test(`sending during a ${client} turn steers the expected turn`, async () => {
+for (const client of Object.keys(contract).filter(key => contract[key].can_steer)) test(`sending during a ${client} turn steers the expected turn`, async () => {
   const {c, calls} = composer(client);
   await c.sendMessage();
   assert.equal(calls[0].path, "sessions/one/messages");
   assert.equal(calls[0].body.expectedTurnId, "turn");
 });
 
-test("sending during a steerable Antigravity turn steers the expected turn", async () => {
-  const {c, calls} = composer("antigravity", {can_steer: true});
+for (const client of ["kimi", "antigravity"]) test(`sending on a steerable ${client} channel addresses the active turn`, async () => {
+  const {c, calls} = composer(client, {can_steer: true});
   await c.sendMessage();
   assert.equal(calls[0].path, "sessions/one/messages");
   assert.equal(calls[0].body.expectedTurnId, "turn");

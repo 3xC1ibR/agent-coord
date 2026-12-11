@@ -3605,6 +3605,9 @@ class BrowserSessions:
                                         record["client"], model)
         if validate_only:
             return record
+        if record["client"] == "kimi":
+            desired = {**record, "permission_mode": mode, "model": model, "effort": effort, "yolo": yolo}
+            self.kimi.apply_settings(thread_id, self._options(record), self._options(desired))
         with self.store._connection() as db:
             db.execute("UPDATE browser_sessions SET model = ?, effort = ?, yolo = ?, service_tier = ?, permission_mode = ?, updated_at = ? WHERE thread_id = ?",
                        (model, effort, int(yolo), tier, mode, time.time(), thread_id))
@@ -4691,7 +4694,7 @@ class BrowserSessions:
                 result = self.send(thread_id, body, accepted_input=accepted_input)
             except BrowserTurnChangedError as rejected:
                 expected_turn = rejected.attempted_turn_id or body.get("expectedTurnId")
-                if not expected_turn:
+                if not expected_turn or (body.get("expectedTurnId") and self._record(thread_id)["client"] == "kimi"):
                     raise
                 try:
                     self.read(thread_id)
@@ -4941,6 +4944,8 @@ class BrowserSessions:
             if dispatch_context:
                 inputs.insert(0, {"type": "text", "text": dispatch_context["text"]})
             params = {"threadId": thread_id, "input": inputs}
+            if record["client"] == "kimi" and body.get("requestId"):
+                params["requestId"] = body["requestId"]
             if accepted_input is not None:
                 if turn_id:
                     self._load_history_unlocked(thread_id)

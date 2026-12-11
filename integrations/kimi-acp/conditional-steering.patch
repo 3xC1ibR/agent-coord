@@ -1,0 +1,107 @@
+--- a/packages/acp-server/src/session.ts
++++ b/packages/acp-server/src/session.ts
+@@ -347,7 +347,7 @@
+     }
+   }
+ 
+-  async prompt(blocks: readonly ContentBlock[]): Promise<PromptResponse> {
++  async prompt(blocks: readonly ContentBlock[], promptId?: string): Promise<PromptResponse> {
+     const text = leadingText(blocks);
+     if (text !== undefined) {
+       const commands = this.resolveCommands();
+@@ -367,7 +367,7 @@
+     if (content === undefined) {
+       return { stopReason: 'cancelled' };
+     }
+-    return this.driveTurn(content);
++    return this.driveTurn(content, promptId);
+   }
+ 
+   private async preparePromptContent(
+@@ -459,9 +459,9 @@
+     }
+   }
+ 
+-  private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
++  private driveTurn(input: readonly ContentPart[], promptId?: string): Promise<PromptResponse> {
+     this.assertNoActiveTurn();
+-    return this.driveLaunch(this.agent.prompt({ input }));
++    return this.driveLaunch(this.agent.prompt({ input, promptId }));
+   }
+ 
+   private driveLaunch(launch: Promise<PromptLaunchResult>): Promise<PromptResponse> {
+--- a/packages/acp-server/src/server.ts
++++ b/packages/acp-server/src/server.ts
+@@ -55,6 +55,8 @@
+ import { AcpSession } from './session';
+ import { negotiateVersion } from './version';
+ 
++import { parseSteering, type conditionalSteering } from './conditional-steering';
++
+ const SESSION_NOT_FOUND_CODE = 40404;
+ 
+ function isSessionNotFound(error: unknown): boolean {
+@@ -133,6 +135,7 @@
+     const negotiated = negotiateVersion(params.protocolVersion);
+ 
+     const agentCapabilities: AgentCapabilities = {
++      _meta: { 'ribbon-field/conditional-steer': 1 },
+       loadSession: true,
+       promptCapabilities: {
+         image: true,
+@@ -288,7 +291,8 @@
+       throw RequestError.invalidParams(undefined, `Unknown sessionId: ${params.sessionId}`);
+     }
+     if (signal === undefined) {
+-      return acpSession.prompt(params.prompt);
++      return acpSession.prompt(params.prompt, typeof params._meta?.['ribbon-field/prompt-id'] === 'string'
++        ? params._meta['ribbon-field/prompt-id'] : undefined);
+     }
+     const onAbort = (): void => {
+       try {
+@@ -303,7 +307,8 @@
+     signal.addEventListener('abort', onAbort, { once: true });
+     try {
+       if (signal.aborted) onAbort();
+-      return await acpSession.prompt(params.prompt);
++      return await acpSession.prompt(params.prompt, typeof params._meta?.['ribbon-field/prompt-id'] === 'string'
++        ? params._meta['ribbon-field/prompt-id'] : undefined);
+     } finally {
+       signal.removeEventListener('abort', onAbort);
+     }
+@@ -499,7 +504,7 @@
+   return { sessionId, modelId };
+ }
+ 
+-export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer>): AgentApp {
++export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer>, steer: ReturnType<typeof conditionalSteering>): AgentApp {
+   return agent({ name: 'kimi-code-acp' })
+     .onRequest(methods.agent.initialize, async (ctx) => (await getServer()).initialize(ctx.params))
+     .onRequest(methods.agent.authenticate, async (ctx) => (await getServer()).authenticate(ctx.params))
+@@ -525,6 +530,7 @@
+     .onNotification(methods.agent.session.cancel, async (ctx) =>
+       (await getServer()).cancel(ctx.params),
+     )
++    .onRequest('_ribbon/steer', parseSteering, async (ctx) => steer(ctx.params))
+     .onRequest(SET_SESSION_MODEL_METHOD, parseSetSessionModelParams, async (ctx) =>
+       (await getServer()).setSessionModel(ctx.params),
+     );
+--- a/packages/acp-server/src/start.ts
++++ b/packages/acp-server/src/start.ts
+@@ -22,6 +22,7 @@
+ import type { Klient } from '@moonshot-ai/klient';
+ import { createKlient } from '@moonshot-ai/klient/memory';
+ 
++import { conditionalSteering } from './conditional-steering';
+ import { acpClientFromContext } from './acp-client';
+ import { IAcpConnection } from './acp-fs';
+ import './acp-terminal';
+@@ -81,7 +82,7 @@
+     resolveServer = resolve;
+   });
+   void serverReady.catch(() => {});
+-  const app = createAcpAgentApp(() => serverReady);
++  const app = createAcpAgentApp(() => serverReady, conditionalSteering(core));
+   const conn = app.connect(stream);
+   const client = acpClientFromContext(conn.client);
+   acpConnection.bind(client);

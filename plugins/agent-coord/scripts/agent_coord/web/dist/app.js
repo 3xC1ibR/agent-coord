@@ -19081,7 +19081,7 @@ function renderStatus() {
   if ($("dispatch-direct-label")) $("dispatch-direct-label").hidden = !dispatcher;
   const recipient = state.agentTreeController?.recipient();
   const activeClient = work?.client || thread?.client;
-  const steerable = ["codex", "claude", "muse"].includes(activeClient) || activeClient === "antigravity" && Boolean((work || thread)?.can_steer);
+  const steerable = ["codex", "claude", "muse"].includes(activeClient) || Boolean((work || thread)?.can_steer);
   const composerLabel = recipient ? "Message " + recipient : dispatcher ? "Send a request" : activeClient === "muse" ? "Message Muse" : activeClient === "kimi" ? "Message Kimi" : activeClient === "antigravity" ? "Message Antigravity" : activeClient === "claude" ? "Message Claude" : "Message Codex";
   if ($("agent-recipient")) {
     $("agent-recipient").hidden = !recipient;
@@ -22092,7 +22092,7 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
   const knownThread = state.detail?.work_thread || state.sessions?.find((s) => s.thread_id === state.selected);
   const activeClient = knownThread?.client;
   if (reviewing) mode = "steer";
-  else if (state.detail?.running && ["antigravity", "kimi"].includes(activeClient) && !(activeClient === "antigravity" && knownThread?.can_steer)) mode = "queue";
+  else if (state.detail?.running && ["antigravity", "kimi"].includes(activeClient) && !knownThread?.can_steer) mode = "queue";
   const detail = state.detail;
   const dispatcher = !!knownThread?.dispatcher;
   const id = state.selected, text = $("message").value;
