@@ -125,7 +125,7 @@ class TurnWatchdog:
         # Preserve immediate recovery after silence and publish tool transitions
         # between samples. Text deltas need at most one activity update per second.
         activity = self.activity_snapshot(state)
-        previous = state["published_activity"]
+        previous = state.get("published_activity")
         if (previous is None or activity["provider_output_at"] - previous["provider_output_at"] >= 1
                 or any(activity[field] != previous[field] for field in ("background_commands", "tool_active", "job_active"))):
             state["published_activity"] = activity
@@ -146,11 +146,11 @@ class TurnWatchdog:
 
     @staticmethod
     def activity_snapshot(state):
-        background = state["background_commands"] if state["waiting_since"] is None else 0
-        return {"turn_id": state["turn_id"], "provider_output_at": state["provider_output_at"],
+        background = state.get("background_commands", 0) if state.get("waiting_since") is None else 0
+        return {"turn_id": state["turn_id"], "provider_output_at": state.get("provider_output_at"),
                 "background_commands": background,
-                "tool_active": bool(state["tools"] or background or state["tool_cpu"]),
-                "job_active": state["job_active"]}
+                "tool_active": bool(state.get("tools") or background or state.get("tool_cpu")),
+                "job_active": bool(state.get("job_active"))}
 
     @staticmethod
     def _snapshot(state, now):

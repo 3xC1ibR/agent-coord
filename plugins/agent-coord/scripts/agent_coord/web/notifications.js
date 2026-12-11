@@ -96,6 +96,10 @@ class TurnNotifications {
     const source = event?.notification_source;
     if (source?.kind === "role") return "Role · " + source.name;
     if (source?.kind === "pinned") return "Pinned";
+    // Attention rows already carry the saved thread role and placement.
+    if (event?.role?.name) return "Role · " + event.role.name;
+    if (event?.pinned && !(event.supervisor_thread_id || event.parent ||
+        (event.forked_from || event.forked_from_thread_id) && !event.supervised_by_user)) return "Pinned";
     return "";
   }
 

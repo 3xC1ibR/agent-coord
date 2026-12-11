@@ -13,6 +13,7 @@ body.settings-page { display: block; height: auto; min-height: 100dvh; backgroun
 .settings-section input:disabled, .settings-section select:disabled { opacity: .65; }
 #launch-metrics-settings label, #standing-notifications-setting:not([hidden]) { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); cursor: pointer; }
 #launch-metrics-enabled, #standing-notifications { flex: 0 0 auto; width: var(--icon-md); height: var(--icon-md); min-height: 0; padding: 0; margin: 0; }
+#standing-notifications { align-self: center; }
 .settings-actions, .settings-section footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .settings-actions small { flex-basis: 100%; color: var(--muted); line-height: var(--leading-relaxed); }
 .settings-section button { min-height: var(--control-md); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }

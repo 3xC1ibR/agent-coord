@@ -2908,9 +2908,6 @@ class BrowserSessions:
                           can_handle_response=thread["status"] != "needs input")
         thread.update(wake_fields(wake_pause))
         thread["turn_health"] = health
-        source = notification_policy.standing_source(thread)
-        if source:
-            thread["notification_source"] = source
         policy_thread = {**thread, **response, "automatic_turn": False} if response is not thread else thread
         policy = notification_policy.decide(policy_thread, waiting=bool(waiting) or blocked_on_ask or blocked_wake, owners=owners,
                                             provider_input=bool(waiting))

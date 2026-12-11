@@ -3995,6 +3995,8 @@ class TurnNotifications {
     const source = event?.notification_source;
     if (source?.kind === "role") return "Role · " + source.name;
     if (source?.kind === "pinned") return "Pinned";
+    if (event?.role?.name) return "Role · " + event.role.name;
+    if (event?.pinned && !(event.supervisor_thread_id || event.parent || (event.forked_from || event.forked_from_thread_id) && !event.supervised_by_user)) return "Pinned";
     return "";
   }
   async deliver(event) {
@@ -19359,7 +19361,9 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   const transport = state.transport?.status() || "connected";
   const connection = state.selected && globalThis.TurnWork?.activity(null, null, now, transport);
   const show = (text) => {
-    element.hidden = !(visible || connection) || mobile;
+    const hidden = !(visible || connection) || mobile;
+    if (element.hidden !== hidden) $("composer-tooltip").hidePopover?.();
+    element.hidden = hidden;
     state.mobileChat?.elapsed?.(visible && mobile ? text : "");
     state.mobileChat?.connection?.(mobile ? connection : "");
   };
@@ -21739,7 +21743,8 @@ function showComposerTooltip() {
   const tooltip = $("composer-tooltip");
   tooltip.textContent = $("composer-hint").textContent;
   tooltip.showPopover();
-  const rect = $("composer").getBoundingClientRect();
+  const elapsed = $("turn-elapsed");
+  const rect = (elapsed.hidden ? $("composer") : elapsed).getBoundingClientRect();
   const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
   tooltip.style.left = Math.max(gap, Math.min(rect.left, innerWidth - tooltip.offsetWidth - gap)) + "px";
   tooltip.style.top = Math.max(gap, rect.top - tooltip.offsetHeight - gap) + "px";

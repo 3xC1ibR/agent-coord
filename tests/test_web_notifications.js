@@ -384,5 +384,8 @@ test("role and pinned notification titles respect the presentation preference", 
   assert.deepEqual(f.shared.shown.map(notice => notice.title),
     ["Role · Release coordinator · Turn finished", "Pinned · Turn finished", "agent-coord · Turn finished"]);
   assert.equal(TurnNotifications.sourceLabel({notification_source: role}, false), "");
+  assert.equal(TurnNotifications.sourceLabel({pinned: true, role: {name: "Release coordinator"}}), "Role · Release coordinator");
+  assert.equal(TurnNotifications.sourceLabel({pinned: true, supervisor_thread_id: "parent"}), "");
+  assert.equal(TurnNotifications.sourceLabel({pinned: true}), "Pinned");
   f.client.destroy();
 });
