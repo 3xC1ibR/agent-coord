@@ -226,8 +226,11 @@ class AutoCompactionTests(AutoCompactionCase):
                 self.assertLogs("agent_coord.browser_persistence", level="WARNING"):
             self.finish_compaction(status="failed")
             self.wait_for(lambda: self.sessions.queue.list(self.thread) == [], "queued work after a retried completion")
-        self.assertEqual(calls, [{"compacted": True}, {"compacted": True}])
-        self.assertTrue(any(any("After a retry" in part.get("text", "") for part in prompt) for prompt in self.prompts()))
+        # Other writers can legitimately force additional database retries.
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertTrue(all(options == {"compacted": True} for options in calls), calls)
+        self.assertEqual(sum(any("After a retry" in part.get("text", "") for part in prompt)
+                             for prompt in self.prompts()), 1)
         self.assertEqual(len(self.compactions()), 1)
 
     def test_pending_close_is_not_superseded(self):

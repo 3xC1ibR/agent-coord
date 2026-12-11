@@ -199,15 +199,12 @@ class LedgerTests(unittest.TestCase):
             self.assertTrue(self.ledger.report(source="server_api", route="/", error_class="Error", message="Lost failure"))
             self.assertTrue(self.ledger.flush())
         self.assertEqual(alerts.list_alerts(self.store)["alerts"], [])
-        release = threading.Event()
-        with patch.object(self.ledger, "_write", side_effect=lambda batch: release.wait(5)), \
-                patch.object(alerts, "MAXIMUM_PENDING_FINGERPRINTS", 2):
+        # Admit all four distinct fingerprints before the writer can drain a batch.
+        with patch.object(alerts, "MAXIMUM_PENDING_FINGERPRINTS", 2), self.ledger._condition:
             accepted = [self.ledger.report(source="server_api", route="/", error_class="Error", message=name + " failure")
                         for name in ("Alpha", "Beta", "Gamma", "Delta")]
-            release.set()
-            self.assertTrue(self.ledger.flush())
-        self.assertIn(False, accepted)
-        self.assertTrue(accepted[0])
+        self.assertEqual(accepted, [True, True, False, False])
+        self.assertTrue(self.ledger.flush())
 
     def test_close_writes_accepted_alerts_at_once_and_refuses_later_ones(self):
         ledger = alerts.UiErrorAlertLedger(self.store, clock=self.clock, write_interval=30)
