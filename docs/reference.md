@@ -2117,7 +2117,16 @@ agent-coord job start --wake-self --timeout 600 \
 agent-coord job start --wake-self \
   --continue 'Inspect the workflow result and report it.' -- \
   gh run watch <run-id> --repo <owner/repo> --exit-status
+# Watch an assignment across conversation turns.
+agent-coord subscribe --terminal-session <worker-session-id>
+agent-coord thread create --subscribe-terminal --name "Worker" "Complete the assignment."
+
 ```
+An assignment subscription reports a finished checkpoint, archive or closure,
+failed turn, watchdog stall, or open blocking ask. A regular successful turn
+leaves it pending. Use a finished checkpoint to record successful assignment
+completion. A timeout still bounds the wait when supplied.
+
 
 Subscriptions default to `--mode all`. `--mode any` resumes once when the first
 target finishes; `--mode each` emits one event for each target. Targets are

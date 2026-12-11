@@ -147,6 +147,8 @@ def _parser() -> argparse.ArgumentParser:
     subscribe = subcommands.add_parser("subscribe", help="Resume this conversation when watched turns or jobs finish.")
     subscribe.add_argument("--session-id", help="Subscriber; defaults to the current caller.")
     subscribe.add_argument("--session", dest="watched_sessions", action="append", default=[], help="Watch this session's current or most recent turn; repeat for several agents.")
+    subscribe.add_argument("--terminal-session", action="append", default=[], metavar="SESSION",
+                           help="Watch for assignment completion, closure, failure, stall, or a blocking ask.")
     subscribe.add_argument("--turn", action="append", default=[], metavar="SESSION:TURN", help="Watch an exact turn; repeat for several turns.")
     subscribe.add_argument("--job", action="append", default=[], help="Watch an owned managed job; repeat for several jobs.")
     subscribe.add_argument("--mode", choices=["each", "any", "all"], default="all", help="Wake for each target, the first target, or all targets (default all).")
@@ -262,7 +264,7 @@ def _parser() -> argparse.ArgumentParser:
     create_agent.add_argument("--name", required=True)
     create_agent.add_argument("--client", choices=["codex", "claude", "antigravity", "kimi", "muse"], default="codex")
     create_agent.add_argument("--user-prompt", action="store_true",
-                              help="Start a top-level conversation with the literal prompt. Excludes --mode, --reply-required, --interactive and --subscribe.")
+                              help="Start a top-level conversation with the literal prompt. Excludes --mode, --reply-required, --interactive and subscription options.")
     create_agent.add_argument("--mode", choices=["orchestration"],
                               help="Record orchestration intent for this creation (default: unspecified).")
     create_agent.add_argument("--workspace-project", dest="workspace_project_id", help="Top-level Project ID, name or root; cwd can be chosen independently.")
@@ -274,7 +276,10 @@ def _parser() -> argparse.ArgumentParser:
     create_agent.add_argument("--interactive", action="store_true", help="Bind public progress to the creating controller before the initial request wakes.")
     create_agent.add_argument("--quiet", action="store_true",
                               help="Create the thread quiet: notify and request attention only for failures, stalls and requests that need the user.")
-    create_agent.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=None,
+    creation_subscription = create_agent.add_mutually_exclusive_group()
+    creation_subscription.add_argument("--subscribe-terminal", action="store_true",
+                                       help="Resume the creator when the assignment finishes or needs attention.")
+    creation_subscription.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=None,
                               help="Resume the creator when the initial request's turn ends (enabled for agent assignments).")
     create_agent.add_argument("prompt", help="Exact initial user request; use - to read stdin.")
     settings = thread_commands.add_parser("settings", help="Inspect app settings or queue an idle settings change.")
@@ -876,7 +881,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                     raise CoordinationError("Use --turn SESSION_ID:TURN_ID.")
                 turns.append({"session_id": session_id, "turn_id": turn_id})
             return subscriptions.create(arguments.session_id, sessions=arguments.watched_sessions,
-                                        turns=turns, jobs=arguments.job, mode=arguments.mode,
+                                        turns=turns, jobs=arguments.job, terminal_sessions=arguments.terminal_session, mode=arguments.mode,
                                         continuation=arguments.continuation, timeout=arguments.timeout,
                                         subscription_id=arguments.subscription_id)
         if arguments.subscription_command == "list":
@@ -981,6 +986,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                                    quiet=arguments.quiet)
                     if arguments.user_prompt:
                         operation = "create-user-thread"
+                    if arguments.subscribe_terminal:
+                        payload["subscribe_terminal"] = True
                     if arguments.subscribe is not None:
                         payload["subscribe"] = arguments.subscribe
                     payload.update({key: getattr(arguments, key) for key in ("model", "effort", "mode", "workspace_project_id") if getattr(arguments, key) is not None})

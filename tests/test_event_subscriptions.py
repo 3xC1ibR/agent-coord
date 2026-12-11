@@ -97,6 +97,75 @@ class EventSubscriptionsTests(unittest.TestCase):
         restarted.process_once()
         self.assertEqual(len(self.messages()), 1)
 
+    def test_assignment_waits_through_successful_turns_and_stale_checkpoint(self):
+        self.store.threads.checkpoint("a", {"phase": "finished", "summary": "Previous assignment."})
+        self.finish("a", "a1")
+        self.now += 1
+        self.turn("a", "a2")
+        watched = self.events.create("owner", terminal_sessions=["a"], subscription_id="assignment")
+        self.finish("a", "a2")
+        self.assertEqual(self.events.process_once(), [])
+        self.now += 1
+        self.turn("a", "a3")
+        self.assertEqual(self.events.create("owner", terminal_sessions=["a"], subscription_id="assignment"), watched)
+        self.store.threads.checkpoint("a", {"phase": "finished", "summary": "Current assignment."})
+        self.finish("a", "a3")
+        restarted = EventSubscriptions(self.store)
+        restarted.process_once()
+        self.assertEqual(restarted.process_once(), [])
+        outcome = restarted.get("owner", watched["id"])["items"][0]["outcome"]
+        self.assertEqual((outcome["kind"], outcome["state"], outcome["turn_id"]),
+                         ("assignment", "finished", "a3"))
+        self.assertEqual(outcome["checkpoint"]["summary"], "Current assignment.")
+
+    def test_assignment_reports_failure_archive_and_blocking_ask(self):
+        from agent_coord.asks import AskStore
+        ask_store = AskStore(self.store)
+        failed = self.events.create("owner", terminal_sessions=["a"], subscription_id="failed")
+        archived = self.events.create("owner", terminal_sessions=["b"], subscription_id="archived")
+        self.store.register(session_id="worker", client="codex", cwd=str(self.root))
+        blocked = self.events.create("owner", terminal_sessions=["worker"], subscription_id="blocked")
+        ask_store.create("worker", "Review the schedule", blocking=False, context="Proceed with the current schedule.")
+        self.assertEqual(self.events.process_once(), [])
+        self.finish("a", "a1", status="failed")
+        self.store.threads.update("b", attention="archived")
+        ask = ask_store.create("worker", "Approve the change", blocking=True)
+        self.assertEqual(len(self.events.process_once()), 3)
+        for record, state in ((failed, "failed"), (archived, "archived"), (blocked, "blocked")):
+            with self.subTest(state=state):
+                outcome = self.events.get("owner", record["id"])["items"][0]["outcome"]
+                self.assertEqual(outcome["state"], state)
+                if state == "blocked":
+                    self.assertEqual(outcome["ask_id"], ask["id"])
+
+    def test_assignment_matches_closed_session_without_a_turn(self):
+        self.store.register(session_id="worker", client="codex", cwd=str(self.root))
+        watched = self.events.create("owner", terminal_sessions=["worker"])
+        self.store.end_session("worker")
+        self.assertEqual(len(self.events.process_once()), 1)
+        outcome = self.events.get("owner", watched["id"])["items"][0]["outcome"]
+        self.assertEqual(outcome["state"], "closed")
+        self.assertIsNone(outcome["turn_id"])
+
+    def test_assignment_waits_for_a_watchdog_alert(self):
+        from agent_coord.stall_notifications import initialize
+        watched = self.events.create("owner", terminal_sessions=["a"])
+        with self.store._connection() as db:
+            initialize(db)
+            incident = db.execute("""INSERT INTO app_agent_stall_incidents
+                (thread_id, turn_id, progress_at, classification, detail, created_at, next_alert_at)
+                VALUES ('a', 'a1', ?, 'waiting_for_approval', 'Approval pending', ?, ?)""",
+                (self.now, self.now, self.now + 600)).lastrowid
+        self.assertEqual(self.events.process_once(), [])
+        self.now += 600
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO app_agent_stall_alerts
+                (incident_id, sequence, created_at, user_escalated, body_json) VALUES (?, 1, ?, 1, '{}')""",
+                (incident, self.now))
+        self.assertEqual(len(self.events.process_once()), 1)
+        outcome = self.events.get("owner", watched["id"])["items"][0]["outcome"]
+        self.assertEqual(outcome["state"], "stalled")
+
     def test_all_counts_terminal_failure_and_interruption(self):
         subscription = self.events.create("owner", sessions=["a", "b"])
         self.finish("a", status="failed")
