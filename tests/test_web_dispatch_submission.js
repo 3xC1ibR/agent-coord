@@ -31,6 +31,60 @@ function setup() {
   return {c, values, calls, warnings, delays, errors};
 }
 
+function withModelObservation(c, {client = "codex", model = "retired-model", catalog} = {}) {
+  c.state.detail.session = {client, model};
+  c.state.detail.work_thread.dispatcher = false;
+  if (catalog) c.state.modelCatalogObservations = new Map([[client, {at: Date.now(), models: catalog}]]);
+  vm.runInContext(source.slice(source.indexOf("const MODEL_CATALOG_MAX_AGE"), source.indexOf("function renderModelAvailability")), c);
+}
+
+test("a removed saved model keeps the draft and prevents a provider submission", async () => {
+  const {c, calls} = setup();
+  withModelObservation(c, {catalog: [{model: "current-model", isDefault: true}]});
+  assert.equal(c.unavailableSavedModel().recommended.model, "current-model");
+  await c.sendMessage();
+  assert.equal(calls.length, 0);
+  assert.equal(c.$("message").value, "Review the navigation");
+  c.state.detail.session.model = "current-model";
+  await c.sendMessage();
+  assert.equal(calls.length, 1);
+});
+
+test("a long-open composer rechecks a stale catalog before starting a turn", async () => {
+  const {c, calls} = setup();
+  withModelObservation(c, {catalog: [{model: "retired-model"}]});
+  const observation = c.state.modelCatalogObservations.get("codex");
+  observation.at -= 301000;
+  let catalogReads = 0;
+  c.loadModelCatalog = async () => {
+    catalogReads++;
+    observation.models = [{model: "current-model", isDefault: true}];
+    observation.at = Date.now();
+  };
+  await c.sendMessage();
+  assert.equal(catalogReads, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(c.$("message").value, "Review the navigation");
+});
+
+test("catalog errors, empty results, stale results, and available aliases do not establish retirement", () => {
+  const {c} = setup();
+  withModelObservation(c, {client: "claude", model: "exact-version[1m]",
+    catalog: [{model: "family-alias", resolvedModel: "exact-version"}]});
+  assert.equal(c.unavailableSavedModel(), null);
+  c.state.detail.session.model = "older-version";
+  assert.equal(c.unavailableSavedModel().recommended, undefined);
+  c.state.modelErrors = new Map([["claude", "Network unavailable"]]);
+  assert.equal(c.unavailableSavedModel(), null);
+  c.state.modelErrors.clear();
+  const observation = c.state.modelCatalogObservations.get("claude");
+  observation.at -= 301000;
+  assert.equal(c.unavailableSavedModel(), null);
+  observation.at = Date.now();
+  observation.models.length = 0;
+  assert.equal(c.unavailableSavedModel(), null);
+});
+
 test("ordinary conversation retry retains its request ID across provider and window changes", async () => {
   const {c, calls, values} = setup();
   c.state.detail.work_thread.dispatcher = false;

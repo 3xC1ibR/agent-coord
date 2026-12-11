@@ -457,6 +457,13 @@ class KimiRPC:
         previous, selected = self._options(previous), self._options(selected)
         if previous == selected:
             return
+        catalog = self.cached_models()
+        if (catalog and selected.get("model") != previous.get("model") and previous.get("model")
+                and all(entry["model"] != previous["model"] for entry in catalog)):
+            # A retired model cannot initialize the existing native session.
+            # Reload that same session with the validated replacement.
+            self._connection(thread_id, selected, repair=True)
+            return
         connection = self._connection(thread_id, previous)
         session = self.session_config.get(thread_id)
         if session is None:
