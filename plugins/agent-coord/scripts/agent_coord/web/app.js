@@ -3,6 +3,14 @@ const $ = id => document.getElementById(id);
 const MAX_CACHED_CONVERSATIONS = 64;
 globalThis.agentCoordEventsConnected = false;
 const state = {config: null, sessions: [], organization: {repositories: [], projects: []}, selected: null, detail: null, drafts: new Map(), closing: new Set(), pinning: new Set(), updatingThreads: new Set(), groupExpansion: new Map(), phaseScroll: new Map(), commandFeedback: new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: ""};
+state.transport = TurnWork.browserTransport(() => {
+  if (!state.mobileChat) return;
+  renderTurnElapsed();
+  if (state.sessions.length) renderList();
+});
+TurnWork.connectionStatus = state.transport.status;
+window.addEventListener("offline", state.transport.refresh);
+window.addEventListener("online", state.transport.refresh);
 const persistentConversationCache = (() => {
   const DRAFT_KEY = "agent-coord.drafts.v1";
   // Snapshots here may address saved images by route. Earlier clients render
@@ -187,6 +195,7 @@ async function api(path, body, requestOptions = {}) {
       if (path === "activity/events" && state.config?.interactionContinuity && !options.keepalive && globalThis.navigator?.locks) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
+      if (address === base + path && ![502, 503, 504].includes(response.status)) state.transport?.received();
       noteRuntimeClock(response);
       progress?.();
       if (response.status === 401 && location.protocol === "https:") location.reload();
@@ -233,6 +242,8 @@ async function api(path, body, requestOptions = {}) {
       else if (entity) Object.assign(entity, {tag: response.headers?.get("ETag") || null, value: result});
       return result;
     } catch (error) {
+      if (address === base + path && !options.signal?.aborted && error.name !== "AbortError" &&
+          (!response || [502, 503, 504].includes(response.status))) state.transport?.failed();
       // A remote connection can briefly return a proxy page or an incomplete
       // body. Retry a safe read once; writes may already have been accepted.
       if (!read || attempt || options.signal?.aborted || error.name === "AbortError"
@@ -709,7 +720,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     title.append(node("span", thread.title));
     const failed = status !== "running" && (thread.response_state === "failed" || thread.turn_completion?.status === "failed");
     const stateLabel = failed ? "Failed" : (inAttention && status !== "running" && !acknowledged ? reason.label : statusLabel).replace(/^✓\s*/, "");
-    title.append(node("span", stateLabel, status === "running" ? "sr-only" : "card-state " + (failed ? "failed" : needsInput ? "waiting" : status)));
+    title.append(node("span", stateLabel, status === "running" && statusLabel === "Working" ? "sr-only" : "card-state " + (failed ? "failed" : needsInput ? "waiting" : status)));
     const progress = thread.checkpoint?.summary || thread.original_request || "Ready for your first message.";
     // The name identifies the conversation; this saved update describes its latest work.
     const outcome = status === "running" ? "" : thread.turn_completion?.status === "failed" ? "Failed: " :
@@ -726,6 +737,8 @@ function threadCard(thread, compact = false, inAttention = false) {
       meta.append(folder);
     }
     if (thread.attention === "later") meta.append(node("span", "Later", "placement-label"));
+    const source = inAttention && globalThis.TurnNotifications?.sourceLabel(thread, state.config?.notificationPreferences?.distinguish_standing);
+    if (source) meta.append(node("span", source, "placement-label"));
     if (snoozeLabel(thread)) meta.append(node("span", snoozeLabel(thread), "placement-label"));
     if (thread.unread && !thread.unread_result && !inAttention) meta.append(node("span", "New checkpoint", "unread-mark"));
     const activityAt = threadGrouping.activityAt(thread);
@@ -817,6 +830,9 @@ function threadCard(thread, compact = false, inAttention = false) {
   return button;
 }
 function threadMenuItems(thread, {inbox = false} = {}) {
+  thread = {...thread};
+  const revision = state.navigationRevision;
+  const selection = state.selected;
   const items = [
     {label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread))},
     {label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread))},
@@ -841,7 +857,9 @@ function threadMenuItems(thread, {inbox = false} = {}) {
     // Phone rows keep one options control; Close lives here instead of beside it.
     items.push({label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
-  return items;
+  return items.map(({run, ...item}) => ({...item, run: () => {
+    if (state.selected === selection && state.navigationRevision === revision) return run();
+  }}));
 }
 function appAgentIndicator(thread) {
   const creator = thread.created_by || state.sessions.find(t => t.thread_id === thread.created_by_thread_id);
@@ -919,7 +937,8 @@ function renderList() {
   const threadsStamp = threads.map(t => [t.thread_id, t.updated_at, t.title, t.status, t.work_phase,
     t.response_state, t.unread_result, t.unread, t.needs_attention, t.attention, t.attention_reason,
     t.snoozed, t.snoozed_until, t.pinned, t.quiet, t.project_id, t.domain, t.supervisor_thread_id,
-    t.handled_checkpoint_id, t.handled_completion_id, t.checkpoint?.id, t.checkpoint?.summary, t.turn_completion?.id].join(":")).join(";");
+    t.handled_checkpoint_id, t.handled_completion_id, t.checkpoint?.id, t.checkpoint?.summary, t.turn_completion?.id,
+    threadGrouping.status(t).label].join(":")).join(";");
   const signature = [
     state.overviewLayout?.mode || "list",
     state.inventoryRevision || 0,
@@ -969,7 +988,7 @@ function renderList() {
     const key = group + ":" + thread.thread_id;
     const revision = [thread.updated_at, thread.title, thread.status, thread.response_state, thread.unread_result,
       thread.needs_attention, thread.snoozed_until, thread.pinned, thread.quiet, state.selected === thread.thread_id,
-      state.agentTreeController?.childCount(thread.thread_id) || 0].join("|");
+      state.agentTreeController?.childCount(thread.thread_id) || 0, threadGrouping.status(thread).label].join("|");
     const previous = priorSidebar.get(key);
     const card = previous?.revision === revision ? previous : {revision, node: agentThreadCard(thread, agentTree, true)};
     state.sidebarCards.set(key, card);
@@ -1039,7 +1058,8 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
-      placement: $("view").value, revision: state.listSignature, agentTree: state.agentTreeController?.tree, emptyState: overviewEmptyState,
+      placement: $("view").value, revision: state.listSignature,
+      distinguishNotifications: state.config?.notificationPreferences?.distinguish_standing, agentTree: state.agentTreeController?.tree, emptyState: overviewEmptyState,
       agentRevision: state.agentTreeController?.revision, foldFamilies: !!state.mobileChat?.matches});
   }
   host.hidden = !atlas;
@@ -1336,6 +1356,7 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   const previousTab = state.threadTabs?.selected;
   state.projectScratchpad?.hideTab();
   state.navigationRevision = (state.navigationRevision || 0) + 1;
+  state.threadActions?.closeMenu?.();
   state.mobileChat?.close();
   if (id === "new-session") return newSession();
   if ((!tabId || tabId === id) && !state.paneMode && !state.conversationWindow) {
@@ -2079,6 +2100,7 @@ function renderStatus() {
   $("stop").hidden = !running;
   $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) ? "Stop and close" : "Close thread";
   const headerWork = headerThread(), headerDraftWork = headerThread({draft: true});
+  state.headerTarget = headerDraftWork ? {thread: {...headerDraftWork}, revision: state.navigationRevision} : null;
   $("close-thread").disabled = !headerWork || state.closing.has(state.selected);
   renderCloseWhenDone();
   $("fork-thread").hidden = !["codex", "claude"].includes(activeClient);
@@ -2209,10 +2231,18 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
   // A phone states work beneath the conversation title; the timer joins that
   // status instead of repeating "Working" beneath the transcript.
   const mobile = Boolean(state.mobileChat?.matches);
+  const transport = state.transport?.status() || "connected";
+  const connection = state.selected && globalThis.TurnWork?.activity(null, null, now, transport);
   const show = text => {
-    element.hidden = !visible || mobile;
+    element.hidden = !(visible || connection) || mobile;
     state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+    state.mobileChat?.connection?.(mobile ? connection : "");
   };
+  if (connection) {
+    element.textContent = element.title = connection;
+    show(connection);
+    return;
+  }
   if (!visible) { element.textContent = ""; show(""); return; }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
     element.textContent = "Provider reconnecting…";
@@ -2229,9 +2259,11 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
   const timerKey = (work.browser_session ? currentId : work.turn_id) || null, shown = state.turnElapsedShown;
   if (timerKey && shown?.key === timerKey && seconds < shown.seconds && shown.seconds - seconds <= TURN_ELAPSED_SKEW_SECONDS) seconds = shown.seconds;
   state.turnElapsedShown = {key: timerKey, seconds};
-  const health = work.turn_health;
-  const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
-  element.textContent = (background ? "Waiting for background command" : turn?.retryObserved ? "Elapsed" : "Working") + " · " + elapsedDuration(seconds);
+  const activity = globalThis.TurnWork?.activity(work, currentId, now) || "";
+  const background = turn?.backgroundCommandCount > 0 ||
+    (work.turn_health?.turn_id === currentId && work.turn_health?.background_commands > 0);
+  const label = background ? "Waiting for background command" : activity || (turn?.retryObserved ? "Elapsed" : "Working");
+  element.textContent = label.startsWith("No provider output") ? label : label + " · " + elapsedDuration(seconds);
   show(element.textContent);
   const excluded = Math.floor(waited);
   element.title = turn?.retryObserved ? "Elapsed turn time includes provider retries and may include computer sleep; it is not continuous execution time."
@@ -3370,11 +3402,41 @@ function scheduleTimelineRender({userMessage = false} = {}) {
   if (userMessage) Promise.resolve().then(paint);
   else render.timer = setTimeout(paint, 50);
 }
+let listPaintFrame;
+function requestListPaint() {
+  if (listPaintFrame !== undefined || document.hidden) return;
+  listPaintFrame = requestAnimationFrame(() => {
+    listPaintFrame = undefined;
+    renderList();
+  });
+}
 function applyEvent(event) {
+  if (event.method === "browser/notificationPreferences") {
+    state.config.notificationPreferences = event.params;
+    state.listSignature = "";
+    renderList();
+    return;
+  }
   if (event.method === "browser/schedules") { state.schedules?.refresh().catch(showError); return; }
   if (event.method === "coordination/messageSent") { state.agentTreeController?.message(event.params); return; }
   if (event.method === "thread/closedWhenDone") { threadClosedWhenDone(event.params.threadId).catch(showError); return; }
   const cached = state.conversations?.get(event.params.threadId);
+  if (event.turnActivity) {
+    const id = event.params.threadId, next = event.turnActivity;
+    const current = state.detail?.work_thread?.thread_id === id ? state.detail : null;
+    const targets = new Set([current?.work_thread, cached?.detail?.work_thread,
+      state.sessions.find(thread => thread.thread_id === id), state.viewThreads?.find(thread => thread.thread_id === id)]);
+    for (const thread of targets) {
+      if (thread && (thread.turn_health?.turn_id === next.turn_id || thread.turn_id === next.turn_id ||
+          thread === current?.work_thread && current.activeTurn === next.turn_id) &&
+          (thread.turn_health?.provider_output_at ?? 0) <= next.provider_output_at) {
+        const previous = globalThis.TurnWork?.activity(thread, next.turn_id);
+        thread.turn_health = {...thread.turn_health, ...next};
+        if (previous && previous !== globalThis.TurnWork?.activity(thread, next.turn_id)) requestListPaint();
+      }
+    }
+    if (current) renderTurnElapsed();
+  }
   if (event.method === "browser/messageAccepted") {
     const id = event.params.threadId;
     // Unopened conversations restore receipts on their next read. An evicted
@@ -3557,6 +3619,7 @@ function connect() {
   }
   events.onopen = () => {
     globalThis.agentCoordEventsConnected = true;
+    state.transport?.received();
     resetConversationRecovery();
     for (const entry of state.conversations?.values() || []) entry.revision++;
     $("connection").replaceChildren(node("span", "Connected locally", "sr-only"));
@@ -3567,13 +3630,15 @@ function connect() {
   };
   events.onerror = () => {
     globalThis.agentCoordEventsConnected = false;
-    $("connection").textContent = "Reconnecting…";
+    state.transport?.failed();
+    $("connection").textContent = state.transport?.status() === "offline" ? "Network offline" : "Reconnecting…";
     $("connection").title = "Reconnecting…";
     $("connection").dataset.state = "reconnecting";
   };
   let resumeCursor;
   let previousApprovals = new Map();
   events.onmessage = message => {
+    state.transport?.received();
     const batch = JSON.parse(message.data);
     resumeCursor = {eventCursor: batch.seq, completionCursor: batch.completionSeq};
     Object.assign(state.config, resumeCursor);
@@ -3981,8 +4046,37 @@ function headerThread({draft = false} = {}) {
   if (!work || work.thread_id !== state.selected) return null;
   return draft || work.thread_id !== "new-session" ? work : null;
 }
-function onHeaderThread(fn, options) {
-  return () => { const thread = headerThread(options); return thread ? fn(thread) : undefined; };
+function headerTargetCurrent(target) {
+  return target && target.revision === state.navigationRevision &&
+    target.thread.thread_id === state.selected && target.thread.thread_id === state.detail?.work_thread?.thread_id;
+}
+function onHeaderThread(fn, {draft = false} = {}) {
+  return () => {
+    const target = state.headerActivation || state.headerPointerActivation || state.headerTarget;
+    if (headerTargetCurrent(target) && (draft || target.thread.thread_id !== "new-session")) return fn(target.thread);
+  };
+}
+function guardHeaderGesture(event) {
+  const button = event.target.closest("button");
+  const header = button?.matches(".thread-menu-action, #thread-actions, #mobile-chat-actions, #desktop-new-window");
+  if (!header && !button?.matches(".card-more, .tl-options")) return;
+  if (event.type === "pointerdown") {
+    state.threadGesture = {button, target: state.headerTarget, selection: state.selected, revision: state.navigationRevision};
+    return;
+  }
+  const gesture = state.threadGesture;
+  state.threadGesture = null;
+  if (event.detail <= 0 || gesture?.button !== button) return;
+  if (gesture.selection !== state.selected || gesture.revision !== state.navigationRevision ||
+      header && !headerTargetCurrent(gesture.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  if (header) {
+    state.headerPointerActivation = gesture.target;
+    queueMicrotask(() => { state.headerPointerActivation = null; });
+  }
 }
 function composerDraftId(id = state.selected) {
   return id === "new-session" ? state.newSessionDraft?.draftId || id : id;
@@ -4335,12 +4429,23 @@ function setChatExpanded(expanded) {
 $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contains("chat-expanded"));
 // Desktop lists the header's thread actions in one menu so they remain
 // available in compact and expanded layouts; the mobile sheet shows them inline.
-function headerMenuItems() {
+function headerMenuItems(target) {
   return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter(button => !button.hidden)
-    .map(button => ({label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent, title: button.title, disabled: button.disabled, run: () => button.click()}));
+    .map(button => ({label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent,
+      title: button.title, disabled: button.disabled, run: () => {
+        if (!headerTargetCurrent(target)) return;
+        state.headerActivation = target;
+        try { button.click(); }
+        finally { state.headerActivation = null; }
+      }}));
 }
-$("thread-actions").onclick = event => state.threadActions.showMenu($("thread-actions"),
-  state.detail?.work_thread?.title || "Thread", headerMenuItems(), event);
+$("thread-actions").onclick = event => {
+  const target = state.headerPointerActivation || state.headerTarget;
+  if (headerTargetCurrent(target)) state.threadActions.showMenu($("thread-actions"),
+    target.thread.title || "Thread", headerMenuItems(target), event);
+};
+document.addEventListener("pointerdown", guardHeaderGesture, true);
+document.addEventListener("click", guardHeaderGesture, true);
 $("composer-more").onclick = event => {
   if (state.mobileChat?.matches && !state.mobileChat.docked) { event.preventDefault(); state.mobileChat.open("actions"); }
 };
@@ -5096,8 +5201,7 @@ $("message").addEventListener("input", () => prewarmConversation({typed: true}))
 $("message").addEventListener("pointerdown", () => prewarmConversation());
 $("queue").onclick = () => action(() => sendMessage("queue"));
 $("stop").onclick = () => action(async () => { await api(sessionPath(state.selected) + "/interrupt", {}); }, $("stop"));
-async function toggleCloseWhenDone() {
-  const id = state.selected;
+async function toggleCloseWhenDone(id = state.selected) {
   if (!id || !state.detail || state.closeWhenDoneSaving?.has(id)) return;
   state.closeWhenDoneSaving ||= new Set(); state.closeWhenDoneSaving.add(id);
   const request = state.detail.close_when_done;
@@ -5123,7 +5227,7 @@ async function threadClosedWhenDone(id) {
   renderList();
   refreshList().catch(showError);
 }
-$("close-when-done").onclick = () => action(onHeaderThread(() => toggleCloseWhenDone()));
+$("close-when-done").onclick = () => action(onHeaderThread(thread => toggleCloseWhenDone(thread.thread_id)));
 async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess = () => {}) {
   const id = thread?.thread_id || state.selected;
   if (!id || !thread || state.closing.has(id) || state.confirmingCloses?.has(id)) return;
@@ -5304,7 +5408,7 @@ $("link-form").onsubmit = event => { event.preventDefault(); action(async () => 
 $("resume-browser").onclick = () => action(async () => {
   await api(threadPath(state.selected) + "/resume", {}); await refreshDetail(); await refreshList();
 }, $("resume-browser"));
-$("fork-thread").onclick = () => action(onHeaderThread(() => forkThread()));
+$("fork-thread").onclick = () => action(onHeaderThread(thread => forkThread(undefined, thread.thread_id)));
 async function forkThread(onSuccess = () => {}, source = state.selected) {
   const selected = state.selected;
   if (state.forking) return;
@@ -5664,6 +5768,7 @@ async function boot() {
   const Notifications = state.config.remote ? PhoneNotifications : TurnNotifications;
   notifications = new Notifications({
     button: $("notifications"),
+    distinguish: () => state.config.notificationPreferences?.distinguish_standing !== false,
     api,
     claim: async completion_id => (await api("notifications/claim", {completion_id})).claimed,
     claimApproval: async request_key => (await api("notifications/claim", {request_key})).claimed,
@@ -5910,7 +6015,14 @@ async function boot() {
   if (state.config.remote) await notifications.ready();
   // Checkpoints written by terminal agents arrive through SSE when connected;
   // fall back to 5-second background reconciliation only while SSE is disconnected.
-  const metadataTimer = setInterval(() => { if (!globalThis.agentCoordEventsConnected) refreshBackgroundView(); }, 5000);
+  let activityLabels = "";
+  const metadataTimer = setInterval(() => {
+    if (!globalThis.agentCoordEventsConnected) refreshBackgroundView();
+    if (document.hidden) return;
+    const labels = state.sessions.filter(thread => ["running", "working"].includes(thread.status) || thread.response_state === "working")
+      .map(thread => thread.thread_id + ":" + threadGrouping.status(thread).label).join("|");
+    if (labels !== activityLabels) { activityLabels = labels; requestListPaint(); }
+  }, 5000);
   window.addEventListener("pagehide", () => clearInterval(metadataTimer), {once: true});
   window.addEventListener("pagehide", () => savedViews.remember());
 }

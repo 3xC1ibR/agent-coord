@@ -134,7 +134,13 @@ test("card menu exposes fork and group actions for the card rather than the sele
   await items.find(item => item.label === "Fork").run();
   await items.find(item => item.label === "Add to group").run();
   assert.equal(forked, "card");
-  assert.equal(organized, card);
+  assert.equal(organized.thread_id, card.thread_id);
+  assert.notEqual(organized, card);
+  c.state.selected = "later-selection";
+  forked = null;
+  await items.find(item => item.label === "Fork").run();
+  assert.equal(forked, null);
+  c.state.selected = "another";
   assert.equal(c.state.selected, "another");
   assert.deepEqual(c.selected, []);
   card.project_id = "existing";

@@ -84,3 +84,36 @@ test("a retained draft does not disable an ordinary conversation's actions", () 
   c.renderStatus();
   for (const id of [...HEADER_ACTIONS, "organize-thread"]) assert.equal(c.$(id).disabled, false, id);
 });
+
+test("a menu target cannot act after navigation even if the same conversation returns", () => {
+  const c = setup();
+  c.renderStatus();
+  const target = c.state.headerTarget;
+  c.state.detail = conversation("two");
+  c.state.selected = "two";
+  c.state.navigationRevision = 1;
+  c.renderStatus();
+  c.state.headerActivation = target;
+  assert.deepEqual(clickAll(c), []);
+  c.state.selected = "one";
+  c.state.detail = conversation("one");
+  c.state.navigationRevision = 2;
+  c.renderStatus();
+  assert.deepEqual(clickAll(c), []);
+});
+
+test("a header pointer gesture that spans navigation cannot activate the new selection", () => {
+  const c = setup();
+  c.renderStatus();
+  const button = c.$("quiet-thread");
+  button.matches = () => true;
+  const event = {target: {closest: () => button}, detail: 1,
+    preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }};
+  c.guardHeaderGesture({...event, type: "pointerdown"});
+  c.state.selected = "two";
+  c.state.detail = conversation("two");
+  c.state.navigationRevision = 1;
+  c.renderStatus();
+  c.guardHeaderGesture({...event, type: "click", stopImmediatePropagation: () => { event.stopped = true; }});
+  assert.equal(event.stopped, true);
+});

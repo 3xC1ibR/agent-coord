@@ -1,8 +1,8 @@
 "use strict";
 
 class TurnNotifications {
-  constructor({button, claim, claimApproval, claimSnooze, selected, openThread, onError}, env = globalThis) {
-    Object.assign(this, {button, claim, claimApproval, claimSnooze, selected, openThread, onError, env});
+  constructor({button, claim, claimApproval, claimSnooze, selected, openThread, onError, distinguish = () => true}, env = globalThis) {
+    Object.assign(this, {button, claim, claimApproval, claimSnooze, selected, openThread, onError, distinguish, env});
     this.owner = env.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
     this.memory = new Map();
     this.queue = Promise.resolve();
@@ -91,6 +91,14 @@ class TurnNotifications {
     return this.queue;
   }
 
+  static sourceLabel(event, enabled = true) {
+    if (!enabled) return "";
+    const source = event?.notification_source;
+    if (source?.kind === "role") return "Role · " + source.name;
+    if (source?.kind === "pinned") return "Pinned";
+    return "";
+  }
+
   async deliver(event) {
     if (this.closed || !this.enabled() || !["completed", "failed", "approval", "question", "snooze", "stalled"].includes(event.status)) return;
     // The server claim is atomic across tabs and persists across reconnects.
@@ -102,7 +110,8 @@ class TurnNotifications {
     if (!await (approval ? this.claimApproval(event.request_key) : snooze ? this.claimSnooze(event.id) : this.claim(event.id))) return;
     if (this.closed || !this.enabled() || quiet || this.viewing(event.thread_id)) return;
     const label = stalled ? (event.label || (event.classification === "waiting_for_approval" ? "Approval still waiting" : "Agent needs progress review")) : event.status === "question" ? "Answer needed" : approval ? (event.client === "muse" ? "Muse Code" : event.client === "kimi" ? "Kimi" : event.client === "antigravity" ? "Antigravity" : event.client === "claude" ? "Claude" : "Codex") + " is requesting approval" : snooze ? "Reminder" : event.status === "failed" ? "Turn failed" : "Turn finished";
-    const notification = new this.env.Notification(`${event.project_name || event.repository_name || "Ribbon Field"} · ${label}`, {
+    const group = TurnNotifications.sourceLabel(event, this.distinguish()) || event.project_name || event.repository_name || "Ribbon Field";
+    const notification = new this.env.Notification(`${group} · ${label}`, {
       body: stalled ? `${event.title}. ${event.body}` : event.title, data: {thread_id: event.thread_id}, tag: approval ? "agent-coord-approval-" + event.request_key : (snooze ? "agent-coord-snooze-" : "agent-coord-turn-") + event.id,
     });
     notification.onclick = async () => {

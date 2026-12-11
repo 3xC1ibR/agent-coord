@@ -1568,11 +1568,16 @@ class CoordinationStore:
             # insertion, even when a busy recipient consumes it before a wake
             # tick. Provider archival and Stop/failure state remain independent.
             # Re-reading, acknowledging or retrying delivery never repeats this.
-            connection.execute("""UPDATE work_threads
+            reopened = connection.execute("""UPDATE work_threads
                 SET attention = 'now', snoozed_until = NULL, updated_at = ?
                 WHERE thread_id = ? AND attention = 'archived'
-                AND EXISTS (SELECT 1 FROM browser_sessions WHERE thread_id = ?)""",
-                (now, recipient_session_id, recipient_session_id))
+                AND EXISTS (SELECT 1 FROM browser_sessions WHERE thread_id = ?)
+                RETURNING pinned, quiet""",
+                (now, recipient_session_id, recipient_session_id)).fetchone()
+            if reopened is not None:
+                before = {"attention": "archived", "pinned": bool(reopened["pinned"]), "quiet": bool(reopened["quiet"])}
+                self.threads.record_state_change(connection, recipient_session_id, before,
+                    origin=("system", "runtime", sender_session_id), reason="action_required_message")
         if classification == "closure":
             # Closure suppresses every older pending instruction in
             # this conversation before any wake or hook can observe it.

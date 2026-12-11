@@ -229,6 +229,9 @@ class WebPush:
         payload = {"title": group + " · " + label if thread else "Ribbon Field", "body": title or label,
                    "tag": "agent-coord-" + hashlib.sha256(event.encode()).hexdigest()[:24],
                    "url": "/#" + quote(thread, safe="") if thread else "/"}
+        if context.get("notification_source"):
+            payload["notification_source"] = context["notification_source"]
+            payload["notification_label"] = label
         db.execute("INSERT OR IGNORE INTO outbox (device,event,payload,expires,next_attempt) VALUES (?,?,?,?,?)",
                    (device, event, json.dumps(payload), expires, self.clock()))
 
@@ -245,8 +248,8 @@ class WebPush:
         approvals = [event for event in self.sessions.approval_notifications(include_claimed=True)
                      if event["status"] != "stalled"]
         stalls = stall_notifications.notifications(self.store, include_claimed=True, cwd=self.sessions.cwd)
-        if hasattr(self.sessions, "label_app_agents"):
-            stalls = self.sessions.label_app_agents(stalls)
+        if hasattr(self.sessions, "label_notifications"):
+            stalls = self.sessions.label_notifications(stalls)
         snoozes = self.sessions.snooze_notifications(include_claimed=True)
         active_approvals = {"approval:" + item["request_key"] for item in approvals}
         active_snoozes = {"snooze:" + str(item["id"]) for item in snoozes}
@@ -348,7 +351,16 @@ class WebPush:
             private = self._keys(db)[0]
             try:
                 subscription = self.validate_subscription(json.loads(row["subscription"]))
-                status, retry_after = self.transport.send(subscription, json.loads(row["payload"]), private,
+                payload = json.loads(row["payload"])
+                source = payload.pop("notification_source", None)
+                label = payload.pop("notification_label", None)
+                if source and label:
+                    from .notification_policy import preferences
+                    if preferences(self.store)["distinguish_standing"]:
+                        prefix = ("Role · " + source["name"][:160]) if source["kind"] == "role" else "Pinned"
+                        payload["title"] = prefix + " · " + label
+                        payload["notification_source"] = source
+                status, retry_after = self.transport.send(subscription, payload, private,
                                                           row["origin"], max(1, int(row["expires"] - self.clock())))
             except Exception:
                 # Endpoint URLs and key material must never reach UI or logs.

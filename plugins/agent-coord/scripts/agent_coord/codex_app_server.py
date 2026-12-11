@@ -1096,8 +1096,7 @@ class BrowserSessions:
                              if t.get("id") == turn_id), {})
                 if self.active.get(thread_id) != turn_id or turn.get("status") in {"completed", "failed", "interrupted"}:
                     return
-            if hasattr(self, "watchdog"):
-                self.watchdog.observe(method, params)
+            activity = self.watchdog.observe(method, params) if hasattr(self, "watchdog") else None
             pending_delivery = getattr(self, 'delivery_inflight', {}).get(thread_id)
             if pending_delivery:
                 incoming_turn = params.get('turnId') or params.get('turn', {}).get('id')
@@ -1212,7 +1211,7 @@ class BrowserSessions:
                 for identity in disconnected:
                     self.execution.capture(identity, state="unknown", source="provider_disconnect",
                                            turn_id=disconnected_turns.get(identity))
-            self._publish(method, public)
+            self._publish(method, public, **({"turnActivity": activity} if activity else {}))
             if not review_stage and (method == "turn/completed" or (method == "item/completed" and params.get("item", {}).get("type") == "agentMessage")):
                 self._queue_public_output(method, params)
             if (
@@ -2458,7 +2457,7 @@ class BrowserSessions:
                            if event["attention"] != "archived" and self.allows_thread(event["thread_id"], cwd=event["cwd"])
                            and not (event["snoozed_until"] and event["snoozed_until"] > self.store.clock())
                            and self.completion_notification_allowed(event["id"])]
-        self.label_app_agents(batch["events"])
+        self.label_notifications(batch["events"])
         return batch
 
     def completion_notification_allowed(self, completion_id: int) -> bool:
@@ -2509,8 +2508,9 @@ class BrowserSessions:
         return self.completion_notification_allowed(completion_id) and self.store.threads.claim_notification(completion_id)
 
     def snooze_notifications(self, *, include_claimed: bool = False) -> list[dict]:
-        return [event for event in self.store.threads.snooze_notifications(include_claimed=include_claimed)
-                if self.allows_thread(event["thread_id"], cwd=event["cwd"])]
+        return notification_policy.label_standing(self.store,
+            [event for event in self.store.threads.snooze_notifications(include_claimed=include_claimed)
+             if self.allows_thread(event["thread_id"], cwd=event["cwd"])])
 
     def claim_snooze_notification(self, notification_id: int) -> bool:
         if type(notification_id) is not int or notification_id <= 0:
@@ -2591,7 +2591,7 @@ class BrowserSessions:
                                       "project_name": thread["project_name"], "repository_name": thread["repository_name"]})
         from .stall_notifications import notifications as stall_notifications
         notifications.extend(stall_notifications(self.store, include_claimed=include_claimed, cwd=self.cwd))
-        return self.label_app_agents(notifications)
+        return self.label_notifications(notifications)
 
     def claim_approval_notification(self, key: str) -> bool:
         """Atomically claim a live approval across tabs without answering it."""
@@ -2743,13 +2743,13 @@ class BrowserSessions:
                     result[tid] = row["title"] if row else "another agent"
         return result
 
-    def label_app_agents(self, events: list[dict]) -> list[dict]:
+    def label_notifications(self, events: list[dict]) -> list[dict]:
         """Name an app agent's supervisor in its alert title."""
         supervisors = self.app_agent_supervisors(event.get("thread_id") for event in events)
         for event in events:
             if event.get("thread_id") in supervisors and "title" in event:
                 event["title"] = f"{event['title']} · App agent of {supervisors[event['thread_id']]}"
-        return events
+        return notification_policy.label_standing(self.store, events)
 
     def _thread_runtime_state(self, thread_id):
         with self.lock:
@@ -2908,6 +2908,9 @@ class BrowserSessions:
                           can_handle_response=thread["status"] != "needs input")
         thread.update(wake_fields(wake_pause))
         thread["turn_health"] = health
+        source = notification_policy.standing_source(thread)
+        if source:
+            thread["notification_source"] = source
         policy_thread = {**thread, **response, "automatic_turn": False} if response is not thread else thread
         policy = notification_policy.decide(policy_thread, waiting=bool(waiting) or blocked_on_ask or blocked_wake, owners=owners,
                                             provider_input=bool(waiting))

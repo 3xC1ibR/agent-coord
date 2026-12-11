@@ -86,7 +86,34 @@
     return group;
   }
 
-  const TurnWork = {finished, isMessage, groupable, itemText, counts, presentation, toolSummary, workSummary, workGroup};
+  function activity(thread, turnId = thread?.turn_id, now = Date.now() / 1000, transport = "connected") {
+    if (transport === "offline") return "Network offline";
+    if (transport === "reconnecting") return "Reconnecting to Ribbon Field…";
+    const health = thread?.turn_health;
+    if (!turnId || health?.turn_id !== turnId) return "";
+    if (health.background_commands > 0) return "Waiting for background command";
+    if (health.tool_active) return "Running a tool";
+    if (health.job_active) return "Running a job";
+    if (Number.isFinite(health.provider_output_at)) {
+      const minutes = Math.floor((now - health.provider_output_at) / 60);
+      if (minutes >= 3) return `No provider output for ${minutes}m`;
+    }
+    return "";
+  }
+
+  function browserTransport(onChange, online = () => globalThis.navigator?.onLine !== false) {
+    let failures = 0, reported = null;
+    const status = () => !online() ? "offline" : failures >= 2 ? "reconnecting" : "connected";
+    function refresh() {
+      const next = status();
+      if (next !== reported) { reported = next; onChange(next); }
+    }
+    return {status, refresh,
+      failed() { failures = Math.min(2, failures + 1); refresh(); },
+      received() { failures = 0; refresh(); }};
+  }
+
+  const TurnWork = {activity, browserTransport, finished, isMessage, groupable, itemText, counts, presentation, toolSummary, workSummary, workGroup};
   globalThis.TurnWork = TurnWork;
   if (typeof module !== "undefined") module.exports = TurnWork;
 })();

@@ -1069,6 +1069,15 @@ class BrowserHTTPTests(unittest.TestCase):
                 self.assertEqual(raw_get("/dist/app.js")[0], 404)
                 self.assertEqual(raw_get("/dist/../index.html")[0], 404)
 
+    def test_notification_presentation_preference_persists_and_validates_input(self):
+        config = "/api/browser/config"
+        preferences = "/api/browser/notifications/preferences"
+        self.assertTrue(self.request(config)[1]["notificationPreferences"]["distinguish_standing"])
+        self.assertEqual(self.request(preferences, {"distinguish_standing": "false"})[0], 400)
+        self.assertEqual(self.request(preferences, {"distinguish_standing": False}),
+                         (200, {"distinguish_standing": False}))
+        self.assertFalse(self.request(config)[1]["notificationPreferences"]["distinguish_standing"])
+
     def test_thread_state_changes_over_http_are_recorded_as_the_users(self):
         status, created = self.request("/api/browser/sessions", {"name": "Audited"})
         self.assertEqual(status, 201)
@@ -1079,7 +1088,7 @@ class BrowserHTTPTests(unittest.TestCase):
             rows = [dict(row) for row in db.execute(
                 "SELECT actor, source, details_json FROM activity_events WHERE kind='thread_state_changed' AND thread_id=?"
                 " ORDER BY sequence", (thread,))]
-        self.assertEqual([(row["actor"], row["source"]) for row in rows], [("human", "app")] * 3)
+        self.assertEqual([(row["actor"], row["source"]) for row in rows], [("human", "browser_ui")] * 3)
         self.assertEqual([sorted(json.loads(row["details_json"])["changes"]) for row in rows],
                          [["quiet"], ["pinned"], ["attention"]])
 

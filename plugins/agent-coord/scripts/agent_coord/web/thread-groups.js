@@ -82,7 +82,7 @@ const threadGrouping = (() => {
     if (thread.attention === "archived") return {key: "idle", label: "Closed"};
     if (thread.status === "stalled") return {key: "waiting", label: "Stalled"};
     if (thread.response_state === "working" || thread.status === "running" && thread.response_state !== "input")
-      return {key: "running", label: "Working"};
+      return {key: "running", label: globalThis.TurnWork?.activity(thread, thread.turn_id, undefined, globalThis.TurnWork.connectionStatus?.()) || "Working"};
     const acknowledged = acknowledgedRequest(thread);
     if (thread.snooze_due && (acknowledged || !["input", "action", "failed"].includes(thread.response_state)))
       return {key: "idle", label: "Reminder"};

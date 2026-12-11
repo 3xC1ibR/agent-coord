@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coor
 
 from agent_coord.codex_app_server import BrowserSessions
 from agent_coord.hook import handle
+from agent_coord import notification_policy, workspace_roles
 from agent_coord.remote_access import RemoteAccess
 from agent_coord.store import CoordinationError, CoordinationStore
 from agent_coord.web_push import WebPush, PushTransport, validate_subscription
@@ -98,6 +99,27 @@ class WebPushTests(unittest.TestCase):
         self.push.tick()
         self.assertEqual(len(self.transport.sent), 2)
         self.assertEqual(self.push.path.stat().st_mode & 0o777, 0o600)
+
+    def test_standing_labels_use_role_then_pin_and_follow_persisted_preference(self):
+        self.push.subscribe(self.device, subscription())
+        thread, _ = self.approval()
+        self.store.threads.update(thread, pinned=True)
+        self.assertTrue(notification_policy.preferences(self.store)["distinguish_standing"])
+        self.assertEqual(self.sessions.approval_notifications()[0]["notification_source"], {"kind": "pinned"})
+        workspace_roles.create_role(self.store, workspace=self.temp.name, name="Release coordinator", requester_kind="session", requester_session=thread)
+        self.assertEqual(self.sessions.approval_notifications()[0]["notification_source"],
+                         {"kind": "role", "name": "Release coordinator"})
+        self.transport.response = (503, "60")
+        self.push.tick()
+        self.assertEqual(self.transport.sent[-1]["payload"]["title"], "Role · Release coordinator · Codex is requesting approval")
+        notification_policy.configure_preferences(self.store, {"distinguish_standing": False})
+        reopened = CoordinationStore(self.store.database_path)
+        self.assertFalse(notification_policy.preferences(reopened)["distinguish_standing"])
+        self.transport.response = (201, None)
+        self.now += 65
+        self.push.tick()
+        self.assertEqual(self.transport.sent[-1]["payload"]["title"], "Ribbon Field · Codex is requesting approval")
+        self.assertNotIn("notification_source", self.transport.sent[-1]["payload"])
 
     def test_retry_survives_restart_and_resubscribe_without_replay(self):
         self.push.subscribe(self.device, subscription())

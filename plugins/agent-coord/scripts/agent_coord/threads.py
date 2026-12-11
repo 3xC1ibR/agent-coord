@@ -5,9 +5,7 @@ import contextvars
 import json
 import logging
 import math
-import sqlite3
 import uuid
-import warnings
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -638,7 +636,7 @@ class ThreadStore:
         """Record changed attention, pinned and quiet fields in the caller's transaction.
 
         ``origin`` is (actor, source, requester session); it defaults to the
-        current change origin. A recording failure never undoes the change.
+        current change origin. The audit record and the change commit together.
         """
         after = self.audited_state(db, thread_id) if before is not None else None
         changes = {field: {"before": before[field], "after": after[field]}
@@ -651,10 +649,7 @@ class ThreadStore:
             details["reason"] = reason
         if requester is not None:
             details["requester_session_id"] = requester
-        try:
-            self.activity.record(STATE_CHANGE_KIND, thread_id, actor=actor, source=source, details=details, connection=db)
-        except (CoordinationError, sqlite3.Error):
-            warnings.warn("Thread state activity was not recorded; the change was saved.", RuntimeWarning, stacklevel=2)
+        self.activity.record(STATE_CHANGE_KIND, thread_id, actor=actor, source=source, details=details, connection=db)
 
     def _can_auto_handle(self, db, thread_id: str) -> bool:
         """True only when no sticky blocker (ask, failure, stall, user action, or review/blocked classification) holds."""

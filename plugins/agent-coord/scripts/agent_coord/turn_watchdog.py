@@ -7,6 +7,7 @@ terminating a tool, releasing a lease, or manufacturing a completion.
 from __future__ import annotations
 
 from functools import lru_cache
+import json
 import logging
 import threading
 import time
@@ -57,6 +58,7 @@ class TurnWatchdog:
         return {"turn_id": turn_id, "progress": self.clock(), "probe": None,
                 "progress_at": self.store.clock(),
                 "state": "healthy", "detail": None, "tools": set(), "transcripts": None,
+                "provider_output_at": self.store.clock(), "published_activity": None, "job_active": False,
                 "tool_cpu": None, "classification": None, "waiting_since": None, "background_commands": 0,
                 "alert_pending": False, "next_alert_at": None, "saved_progress": None}
 
@@ -67,6 +69,7 @@ class TurnWatchdog:
             defaults = self._new(state["turn_id"])
             # Compatible handovers run on the same boot and share the monotonic clock.
             defaults["progress_at"] -= max(0, defaults["progress"] - state["progress"])
+            defaults["provider_output_at"] = state.get("progress_at", defaults["progress_at"])
             for name, value in defaults.items():
                 state.setdefault(name, value)
 
@@ -96,11 +99,15 @@ class TurnWatchdog:
                 self.observed[tid] = self._new(turn_id)
             return
         state = self.observed.get(tid)
-        if not state or turn_id != state["turn_id"] or not method.startswith("item/"):
+        if not state or params.get("outputRefresh"):
             return
-        if method.endswith(("/requestApproval", "/requestUserInput")):
-            return  # The retained request records its exact received_at timestamp.
+        if turn_id != state["turn_id"] and not (turn_id is None and method.endswith("/heartbeat")):
+            return
         item = params.get("item") or {}
+        if item.get("type") != "userMessage":
+            state["provider_output_at"] = self.store.clock()
+        if not method.startswith("item/") or method.endswith(("/requestApproval", "/requestUserInput")):
+            return self._published_activity(state)
         if "backgroundCommandCount" in params:
             state["background_commands"] = params["backgroundCommandCount"]
         if item.get("type") == "userMessage":
@@ -112,6 +119,18 @@ class TurnWatchdog:
                 state["tools"].add(item["id"])
         if state["waiting_since"] is None:
             self._progress(tid, state, self.clock(), self.store.clock())
+        return self._published_activity(state)
+
+    def _published_activity(self, state):
+        # Preserve immediate recovery after silence and publish tool transitions
+        # between samples. Text deltas need at most one activity update per second.
+        activity = self.activity_snapshot(state)
+        previous = state["published_activity"]
+        if (previous is None or activity["provider_output_at"] - previous["provider_output_at"] >= 1
+                or any(activity[field] != previous[field] for field in ("background_commands", "tool_active", "job_active"))):
+            state["published_activity"] = activity
+            return activity
+        return None
 
     def _progress(self, tid, state, observed, wall):
         had_alert = state["alert_pending"] or state["next_alert_at"] is not None
@@ -126,11 +145,17 @@ class TurnWatchdog:
             self.sessions._publish("browser/changed", {"threadId": tid})
 
     @staticmethod
-    def _snapshot(state, now):
-        background = state.get("background_commands", 0) if state.get("waiting_since") is None else 0
-        return {"turn_id": state["turn_id"], "state": state["state"],
-                "quiet_seconds": max(0, int(now - state["progress"])),
+    def activity_snapshot(state):
+        background = state["background_commands"] if state["waiting_since"] is None else 0
+        return {"turn_id": state["turn_id"], "provider_output_at": state["provider_output_at"],
                 "background_commands": background,
+                "tool_active": bool(state["tools"] or background or state["tool_cpu"]),
+                "job_active": state["job_active"]}
+
+    @staticmethod
+    def _snapshot(state, now):
+        return {**TurnWatchdog.activity_snapshot(state), "state": state["state"],
+                "quiet_seconds": max(0, int(now - state["progress"])),
                 "detail": state["detail"], "classification": state["classification"]}
 
     def snapshot(self, tid):
@@ -236,7 +261,7 @@ class TurnWatchdog:
                          detail=previous["detail"], next_alert_at=previous["next_alert_at"])
         if last_evidence is not None:
             state.update(progress=self.clock() - max(0, wall - last_evidence), progress_at=min(wall, last_evidence),
-                         saved_progress=saved)
+                         saved_progress=saved, provider_output_at=min(wall, last_evidence))
         if state["classification"] == "waiting_for_approval":
             state["waiting_since"] = state["progress"]
         return state
@@ -444,6 +469,14 @@ class TurnWatchdog:
         # after a provider completion. Do not rely on tool age as turn liveness.
         with self.store.reading(), self.store._connection() as db:
             candidates.update(r[0] for r in db.execute("SELECT session_id FROM sessions WHERE turn_active = 1") if r[0] in loaded)
+            if candidates and db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone():
+                from .jobs import HEARTBEAT_STALE_SECONDS
+                active_job_owners = {row[0] for row in db.execute("""SELECT DISTINCT j.owner_session_id
+                    FROM json_each(?) ids JOIN jobs j ON j.owner_session_id=ids.value
+                    WHERE j.state='running' AND j.child_pid IS NOT NULL AND j.heartbeat_at >= ?""",
+                    (json.dumps(sorted(candidates)), self.store.clock() - HEARTBEAT_STALE_SECONDS))}
+            else:
+                active_job_owners = set()
         @lru_cache(maxsize=1)
         def processes():
             connections = s.claude.connections.copy()
@@ -459,6 +492,12 @@ class TurnWatchdog:
                 continue  # Stop, send, and other user operations take priority.
             try:
                 self._check(tid, processes)
+                with s.lock:
+                    state = self.observed.get(tid)
+                    job_active = tid in active_job_owners
+                    if state and state["job_active"] != job_active:
+                        state["job_active"] = job_active
+                        s._publish("browser/changed", {"threadId": tid})
             except Exception:
                 logging.getLogger(__name__).exception("Turn watchdog failed for %s", tid)
             finally:

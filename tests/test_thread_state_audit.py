@@ -97,11 +97,11 @@ class ThreadStateAuditTests(unittest.TestCase):
         self.store.threads.user_message("one")
         self.assertEqual(len(self.changes()), 4)
 
-    def test_a_recording_failure_keeps_the_change(self):
+    def test_an_audit_failure_rolls_back_the_change(self):
         with patch.object(self.store.threads.activity, "record", side_effect=CoordinationError("unavailable")):
-            with self.assertWarns(RuntimeWarning):
+            with self.assertRaisesRegex(CoordinationError, "unavailable"):
                 self.store.threads.update("one", quiet=True)
-        self.assertTrue(self.store.threads.get("one")["quiet"])
+        self.assertFalse(self.store.threads.get("one")["quiet"])
 
     def test_paused_activity_recording_records_no_change(self):
         self.store.threads.activity.configure(False)
@@ -137,6 +137,18 @@ class AttributedRequesterTests(unittest.TestCase):
         (send,) = self.changes(ordinary)
         self.assertEqual((send["actor"], send["details"]["reason"]), ("human", "quiet_message"))
         self.assertEqual(send["details"]["changes"], {"quiet": {"before": False, "after": True}})
+
+    def test_routing_action_required_work_audits_an_automatic_reopen_once(self):
+        sender = self.sessions.create({"name": "Coordinator"})["session"]["thread_id"]
+        target = self.sessions.create({"name": "Assigned work"})["session"]["thread_id"]
+        self.store.threads.update(target, attention="archived", quiet=True, pinned=True)
+        for _ in range(2):
+            self.store.send_message(sender_session_id=sender, recipient_session_id=target, body="Review the pending work.")
+        archived, reopened = self.changes(target)
+        self.assertEqual(archived["details"]["changes"]["attention"]["after"], "archived")
+        self.assertEqual(reopened["source"], "runtime")
+        self.assertEqual(reopened["details"], {"changes": {"attention": {"before": "archived", "after": "now"}},
+            "reason": "action_required_message", "requester_session_id": sender})
 
     def test_app_agent_requests_are_attributed_to_their_sender(self):
         worker = object.__new__(AppControlWorker)

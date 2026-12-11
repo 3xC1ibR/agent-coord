@@ -55,6 +55,7 @@ from .skill_catalog import skill_catalog
 from .session_defaults import session_defaults
 from .speech import Speech, spoken_text
 from .jev_settings import JevSettings
+from . import notification_policy
 from .provider_limits import ProviderLimits
 from .coordination_metrics import CoordinationMetrics
 from . import external_work_control, launch_metrics
@@ -1004,7 +1005,8 @@ def _handler(
                                           "conversationSnapshotControls": True,
                                           "compositeOpen": True,
                                           "ordinaryTransferReceipts": bool(getattr(self.server, "transfer_receiver", None)),
-                                          "completionCursor": store.threads.completion_cursor()})
+                                          "completionCursor": store.threads.completion_cursor(),
+                                          "notificationPreferences": notification_policy.preferences(store)})
             elif route == "performance":
                 from .database_writer import performance_snapshot
                 self._json(HTTPStatus.OK, performance_snapshot(browser_sessions))
@@ -1801,6 +1803,11 @@ def _handler(
                     browser_sessions._publish("browser/changed", {"threadId": result["session_id"]})
                     self._json(HTTPStatus.OK, result)
                     return
+                if route == ["api", "browser", "notifications", "preferences"]:
+                    result = notification_policy.configure_preferences(store, body)
+                    browser_sessions._publish("browser/notificationPreferences", result)
+                    self._json(HTTPStatus.OK, result)
+                    return
                 if route == ["api", "browser", "notifications", "claim"]:
                     if set(body) == {"completion_id"}:
                         claimed = browser_sessions.claim_notification(body["completion_id"])
@@ -1817,8 +1824,9 @@ def _handler(
                         raise CoordinationError("Choose a work thread.")
                     thread_id = unquote(route[3])
                     if len(route) == 4:
-                        result = browser_sessions.update_work_thread(
-                            thread_id, body, prefer_minimal=self.headers.get("Prefer") == "return=minimal")
+                        with change_origin("human", "browser_ui"):
+                            result = browser_sessions.update_work_thread(
+                                thread_id, body, prefer_minimal=self.headers.get("Prefer") == "return=minimal")
                     elif route[4] == "sidecars":
                         browser_sessions.work_thread(thread_id, history=False)
                         from .app_control import AppControl

@@ -3,6 +3,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const TurnWork = require("../plugins/agent-coord/scripts/agent_coord/web/turn-work.js");
 const grouping = require("../plugins/agent-coord/scripts/agent_coord/web/thread-groups.js");
 const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
 
@@ -189,6 +190,31 @@ test("the active turn names its background command wait and clears it on tool co
     c.renderTurnElapsed(1800000010);
     assert.equal(c.$("turn-elapsed").textContent, label + " · 10s");
   }
+});
+
+test("live conversation status reports provider silence, tools and transport recovery", () => {
+  const started = 1800000000;
+  const c = waitingSetup(started);
+  c.TurnWork = TurnWork;
+  const work = c.state.detail.work_thread;
+  work.turn_health = {turn_id: "current", provider_output_at: started};
+  c.renderTurnElapsed(started + 179);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 2m 59s");
+  c.renderTurnElapsed(started + 180);
+  assert.equal(c.$("turn-elapsed").textContent, "No provider output for 3m");
+  c.requestListPaint = () => {};
+  c.applyEvent({method: "turn/heartbeat", params: {threadId: "one", turnId: "current"},
+    turnActivity: {turn_id: "current", provider_output_at: started + 180, tool_active: true}});
+  c.renderTurnElapsed(started + 180);
+  assert.equal(c.$("turn-elapsed").textContent, "Running a tool · 3m 0s");
+  c.state.transport = {status: () => "offline"};
+  c.renderTurnElapsed(started + 181);
+  assert.equal(c.$("turn-elapsed").textContent, "Network offline");
+  c.state.transport.status = () => "connected";
+  c.applyEvent({method: "turn/heartbeat", params: {threadId: "one", turnId: "current"},
+    turnActivity: {turn_id: "current", provider_output_at: started + 181, tool_active: false}});
+  c.renderTurnElapsed(started + 181);
+  assert.equal(c.$("turn-elapsed").textContent, "Working · 3m 1s");
 });
 
 test("an overnight request wait is excluded from the Working timer", () => {
@@ -393,6 +419,7 @@ test("fork action prevents duplicate requests and does not steal changed selecti
   };
   c.select = async id => { c.navigated = id; };
   vm.runInContext(source.slice(source.indexOf('$("fork-thread").onclick'), source.indexOf("async function boot(")), c);
+  c.renderStatus();
   const pending = c.$("fork-thread").onclick();
   await c.$("fork-thread").onclick();
   assert.equal(requests, 1);
@@ -402,6 +429,7 @@ test("fork action prevents duplicate requests and does not steal changed selecti
   assert.equal(c.navigated, undefined);
   assert.equal(c.state.forking, false);
   c.state.selected = "one";
+  c.renderStatus();
   const next = c.$("fork-thread").onclick();
   resolve({thread_id: "fork-two"});
   await next;
@@ -481,12 +509,19 @@ test("the header menu lists visible thread actions and runs the original control
   ];
   buttons.unshift({textContent: "↗", hidden: false, disabled: false, getAttribute: () => "Open thread in new window", click() {}});
   for (const button of buttons) button.getAttribute ||= () => null;
-  const c = {document: {querySelectorAll: selector => selector === ".session-actions .thread-menu-action, #desktop-new-window" ? buttons : []}};
-  vm.createContext(c);
+  const c = setup();
+  c.document = {querySelectorAll: selector => selector === ".session-actions .thread-menu-action, #desktop-new-window" ? buttons : []};
+  c.renderStatus();
   vm.runInContext(source.slice(source.indexOf("function headerMenuItems("), source.indexOf('$("thread-actions").onclick')), c);
-  const items = c.headerMenuItems();
+  const items = c.headerMenuItems(c.state.headerTarget);
   assert.equal(JSON.stringify(items.map(item => [item.label, item.disabled])), JSON.stringify([["Open thread in new window", false], ["Fork", true], ["Close thread", false]]));
   assert.equal(items[1].title, "Copy");
+  items[2].run();
+  assert.equal(buttons[3].clicks, 1);
+  c.state.selected = "two";
+  c.state.detail.work_thread.thread_id = "two";
+  c.state.navigationRevision = 1;
+  c.renderStatus();
   items[2].run();
   assert.equal(buttons[3].clicks, 1);
 });

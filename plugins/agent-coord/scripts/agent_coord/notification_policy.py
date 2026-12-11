@@ -10,6 +10,10 @@ AUTOMATIC_ORIGINS = {"schedule", "coordination", "dispatch", "compaction"}
 
 
 def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS notification_preferences (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        distinguish_standing INTEGER NOT NULL CHECK (distinguish_standing IN (0, 1))
+    )""")
     # A side table keeps older running hooks compatible with the new runtime.
     db.execute("""CREATE TABLE IF NOT EXISTS turn_notification_context (
         thread_id TEXT NOT NULL, turn_key TEXT NOT NULL,
@@ -22,6 +26,59 @@ def initialize(db):
                   "prior_checkpoint_id", "prior_checkpoint_current"):
         if field not in columns:
             db.execute(f"ALTER TABLE turn_notification_context ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
+
+
+def preferences(store):
+    with store.reading(), store._connection() as db:
+        row = db.execute("SELECT distinguish_standing FROM notification_preferences WHERE id = 1").fetchone()
+    return {"distinguish_standing": row is None or bool(row[0])}
+
+
+def configure_preferences(store, body):
+    from .store import CoordinationError
+    if set(body) != {"distinguish_standing"} or type(body["distinguish_standing"]) is not bool:
+        raise CoordinationError("Choose whether to distinguish role and pinned notifications.")
+    with store.database_operation("notifications.configure", priority="foreground"), store._connection() as db:
+        db.execute("""INSERT INTO notification_preferences (id, distinguish_standing) VALUES (1, ?)
+            ON CONFLICT (id) DO UPDATE SET distinguish_standing=excluded.distinguish_standing""",
+            (body["distinguish_standing"],))
+    return body
+
+
+def standing_source(thread):
+    if thread.get("role"):
+        return {"kind": "role", "name": thread["role"]["name"]}
+    if thread.get("pinned") and not (thread.get("supervisor_thread_id") or thread.get("parent")
+                                     or thread.get("forked_from") and not thread.get("supervised_by_user")):
+        return {"kind": "pinned"}
+    return None
+
+
+def label_standing(store, events):
+    """Attach presentation metadata only to workspace-scoped notification records."""
+    thread_ids = {event["thread_id"] for event in events if event.get("thread_id")}
+    if not thread_ids:
+        return events
+    from . import supervision
+    with store.reading(), store._connection() as db:
+        related = supervision.relations(db)
+        rows = db.execute("""SELECT t.thread_id, t.pinned, t.forked_from_thread_id,
+            EXISTS(SELECT 1 FROM delegations d WHERE d.child_session_id=t.thread_id) AS delegated
+            FROM json_each(?) ids JOIN work_threads t ON t.thread_id=ids.value
+            WHERE t.pinned""", (json.dumps(sorted(thread_ids)),)).fetchall()
+        sources = {}
+        for row in rows:
+            tid = row["thread_id"]
+            creator = app_agent_creators(db, tid).get(tid) if tid not in related["overrides"] else None
+            sources[tid] = standing_source({"pinned": True, "parent": row["delegated"],
+                "forked_from": row["forked_from_thread_id"], **supervision.display_fields(tid, creator, related)})
+        for event in events:
+            tid = event.get("thread_id")
+            role = related["roles"].get(tid)
+            source = standing_source({"role": role}) if role else sources.get(tid)
+            if source:
+                event["notification_source"] = source
+    return events
 
 
 def preserve_response(db, thread, turn_key):

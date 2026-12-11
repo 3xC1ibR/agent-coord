@@ -1292,7 +1292,7 @@ const threadGrouping = /* @__PURE__ */ (() => {
     if (thread.attention === "archived") return { key: "idle", label: "Closed" };
     if (thread.status === "stalled") return { key: "waiting", label: "Stalled" };
     if (thread.response_state === "working" || thread.status === "running" && thread.response_state !== "input")
-      return { key: "running", label: "Working" };
+      return { key: "running", label: globalThis.TurnWork?.activity(thread, thread.turn_id, void 0, globalThis.TurnWork.connectionStatus?.()) || "Working" };
     const acknowledged = acknowledgedRequest(thread);
     if (thread.snooze_due && (acknowledged || !["input", "action", "failed"].includes(thread.response_state)))
       return { key: "idle", label: "Reminder" };
@@ -3681,13 +3681,17 @@ const WorkingSet = (() => {
         disclosure = toggle;
       }
       const summary = el("span", "tl-summary");
-      if (label) summary.append(el("span", "tl-label", label));
+      const source2 = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
+      const activity = active ? grouping.status(t).label : "";
+      const statusLabel = activity && activity !== "Working" ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
+      const summaryLabel = [source2, statusLabel].filter(Boolean).join(" · ");
+      if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const shown2 = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
       if (shown2) summary.append(el("span", "tl-text", shown2));
-      if (label || shown2) summary.title = [label, shown2].filter(Boolean).join(": ");
+      if (summaryLabel || shown2) summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
       main.append(...[head, disclosure, summary].filter(Boolean));
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
@@ -3890,8 +3894,8 @@ const threadOrganization = /* @__PURE__ */ (() => {
 })();
 if (typeof module !== "undefined") module.exports = threadOrganization;
 class TurnNotifications {
-  constructor({ button, claim, claimApproval, claimSnooze, selected, openThread, onError }, env = globalThis) {
-    Object.assign(this, { button, claim, claimApproval, claimSnooze, selected, openThread, onError, env });
+  constructor({ button, claim, claimApproval, claimSnooze, selected, openThread, onError, distinguish = () => true }, env = globalThis) {
+    Object.assign(this, { button, claim, claimApproval, claimSnooze, selected, openThread, onError, distinguish, env });
     this.owner = env.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
     this.memory = /* @__PURE__ */ new Map();
     this.queue = Promise.resolve();
@@ -3986,6 +3990,13 @@ class TurnNotifications {
     });
     return this.queue;
   }
+  static sourceLabel(event, enabled = true) {
+    if (!enabled) return "";
+    const source = event?.notification_source;
+    if (source?.kind === "role") return "Role · " + source.name;
+    if (source?.kind === "pinned") return "Pinned";
+    return "";
+  }
   async deliver(event) {
     if (this.closed || !this.enabled() || !["completed", "failed", "approval", "question", "snooze", "stalled"].includes(event.status)) return;
     const quiet = this.viewing(event.thread_id);
@@ -3995,7 +4006,8 @@ class TurnNotifications {
     if (!await (approval ? this.claimApproval(event.request_key) : snooze ? this.claimSnooze(event.id) : this.claim(event.id))) return;
     if (this.closed || !this.enabled() || quiet || this.viewing(event.thread_id)) return;
     const label = stalled ? event.label || (event.classification === "waiting_for_approval" ? "Approval still waiting" : "Agent needs progress review") : event.status === "question" ? "Answer needed" : approval ? (event.client === "muse" ? "Muse Code" : event.client === "kimi" ? "Kimi" : event.client === "antigravity" ? "Antigravity" : event.client === "claude" ? "Claude" : "Codex") + " is requesting approval" : snooze ? "Reminder" : event.status === "failed" ? "Turn failed" : "Turn finished";
-    const notification = new this.env.Notification(`${event.project_name || event.repository_name || "Ribbon Field"} · ${label}`, {
+    const group = TurnNotifications.sourceLabel(event, this.distinguish()) || event.project_name || event.repository_name || "Ribbon Field";
+    const notification = new this.env.Notification(`${group} · ${label}`, {
       body: stalled ? `${event.title}. ${event.body}` : event.title,
       data: { thread_id: event.thread_id },
       tag: approval ? "agent-coord-approval-" + event.request_key : (snooze ? "agent-coord-snooze-" : "agent-coord-turn-") + event.id
@@ -5143,7 +5155,44 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     group.append(workSummary(make, turn, workCounts));
     return group;
   }
-  const TurnWork2 = { finished, isMessage, groupable, itemText: itemText2, counts, presentation, toolSummary, workSummary, workGroup };
+  function activity(thread, turnId = thread?.turn_id, now = Date.now() / 1e3, transport = "connected") {
+    if (transport === "offline") return "Network offline";
+    if (transport === "reconnecting") return "Reconnecting to Ribbon Field…";
+    const health = thread?.turn_health;
+    if (!turnId || health?.turn_id !== turnId) return "";
+    if (health.background_commands > 0) return "Waiting for background command";
+    if (health.tool_active) return "Running a tool";
+    if (health.job_active) return "Running a job";
+    if (Number.isFinite(health.provider_output_at)) {
+      const minutes = Math.floor((now - health.provider_output_at) / 60);
+      if (minutes >= 3) return `No provider output for ${minutes}m`;
+    }
+    return "";
+  }
+  function browserTransport(onChange, online = () => globalThis.navigator?.onLine !== false) {
+    let failures = 0, reported = null;
+    const status = () => !online() ? "offline" : failures >= 2 ? "reconnecting" : "connected";
+    function refresh() {
+      const next = status();
+      if (next !== reported) {
+        reported = next;
+        onChange(next);
+      }
+    }
+    return {
+      status,
+      refresh,
+      failed() {
+        failures = Math.min(2, failures + 1);
+        refresh();
+      },
+      received() {
+        failures = 0;
+        refresh();
+      }
+    };
+  }
+  const TurnWork2 = { activity, browserTransport, finished, isMessage, groupable, itemText: itemText2, counts, presentation, toolSummary, workSummary, workGroup };
   globalThis.TurnWork = TurnWork2;
   if (typeof module !== "undefined") module.exports = TurnWork2;
 })();
@@ -9782,13 +9831,18 @@ class MobileChat {
     this.elapsedText = text || "";
     this.paintStatus();
   }
+  connection(text) {
+    if ((this.connectionText || "") === (text || "")) return;
+    this.connectionText = text || "";
+    this.paintStatus();
+  }
   paintStatus() {
     const status = this.$("mobile-chat-status");
     if (!status || this.statusKey === void 0) return;
-    const label = this.statusKey === "running" && this.elapsedText ? this.elapsedText : this.statusLabel;
+    const label = this.connectionText || (this.statusKey === "running" && this.elapsedText ? this.elapsedText : this.statusLabel);
     status.setAttribute("aria-label", label);
     status.title = label;
-    status.dataset.status = this.statusKey;
+    status.dataset.status = this.connectionText ? "input" : this.statusKey;
   }
 }
 if (typeof module !== "undefined" && module.exports) module.exports = { MobileChat };
@@ -16828,6 +16882,25 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         };
       }
     }
+    if (config.notificationPreferences) {
+      const distinguish = $2("standing-notifications");
+      let saved = config.notificationPreferences.distinguish_standing;
+      distinguish.checked = saved;
+      distinguish.disabled = false;
+      $2("standing-notifications-setting").hidden = false;
+      distinguish.onchange = async () => {
+        distinguish.disabled = true;
+        try {
+          const preferences = await api2("notifications/preferences", { distinguish_standing: distinguish.checked });
+          saved = preferences.distinguish_standing;
+        } catch (error) {
+          report(error);
+        } finally {
+          distinguish.checked = saved;
+          distinguish.disabled = false;
+        }
+      };
+    }
     const nativePhone = config.remote && window.parent.document.querySelector("#native-notification-style");
     if (nativePhone) {
       $2("notifications").hidden = true;
@@ -16883,6 +16956,14 @@ const $ = (id) => document.getElementById(id);
 const MAX_CACHED_CONVERSATIONS = 64;
 globalThis.agentCoordEventsConnected = false;
 const state = { config: null, sessions: [], organization: { repositories: [], projects: [] }, selected: null, detail: null, drafts: /* @__PURE__ */ new Map(), closing: /* @__PURE__ */ new Set(), pinning: /* @__PURE__ */ new Set(), updatingThreads: /* @__PURE__ */ new Set(), groupExpansion: /* @__PURE__ */ new Map(), phaseScroll: /* @__PURE__ */ new Map(), commandFeedback: /* @__PURE__ */ new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: "" };
+state.transport = TurnWork.browserTransport(() => {
+  if (!state.mobileChat) return;
+  renderTurnElapsed();
+  if (state.sessions.length) renderList();
+});
+TurnWork.connectionStatus = state.transport.status;
+window.addEventListener("offline", state.transport.refresh);
+window.addEventListener("online", state.transport.refresh);
 const persistentConversationCache = (() => {
   const DRAFT_KEY = "agent-coord.drafts.v1";
   const DB_NAME = "agent-coord-conversation-snapshots", STORE = "snapshots";
@@ -17071,6 +17152,7 @@ async function api(path, body, requestOptions = {}) {
       if (path === "activity/events" && state.config?.interactionContinuity && !options.keepalive && globalThis.navigator?.locks) {
         response = await navigator.locks.request("ribbon-field-activity-write", () => fetch(address, options));
       } else response = await fetch(address, options);
+      if (address === base + path && ![502, 503, 504].includes(response.status)) state.transport?.received();
       noteRuntimeClock(response);
       progress?.();
       if (response.status === 401 && location.protocol === "https:") location.reload();
@@ -17117,6 +17199,7 @@ async function api(path, body, requestOptions = {}) {
       else if (entity) Object.assign(entity, { tag: response.headers?.get("ETag") || null, value: result });
       return result;
     } catch (error) {
+      if (address === base + path && !options.signal?.aborted && error.name !== "AbortError" && (!response || [502, 503, 504].includes(response.status))) state.transport?.failed();
       if (!read || attempt || options.signal?.aborted || error.name === "AbortError" || response?.status === 401 || response && !unreadable && ![502, 503, 504].includes(response.status)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -17640,7 +17723,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     title.append(node("span", thread.title));
     const failed = status !== "running" && (thread.response_state === "failed" || thread.turn_completion?.status === "failed");
     const stateLabel = failed ? "Failed" : (inAttention && status !== "running" && !acknowledged ? reason.label : statusLabel).replace(/^✓\s*/, "");
-    title.append(node("span", stateLabel, status === "running" ? "sr-only" : "card-state " + (failed ? "failed" : needsInput ? "waiting" : status)));
+    title.append(node("span", stateLabel, status === "running" && statusLabel === "Working" ? "sr-only" : "card-state " + (failed ? "failed" : needsInput ? "waiting" : status)));
     const progress = thread.checkpoint?.summary || thread.original_request || "Ready for your first message.";
     const outcome = status === "running" ? "" : thread.turn_completion?.status === "failed" ? "Failed: " : thread.turn_completion?.status === "interrupted" ? "Stopped: " : thread.work_phase === "finished" ? "Completed: " : "";
     const summary = outcome + progress;
@@ -17661,6 +17744,8 @@ function threadCard(thread, compact = false, inAttention = false) {
       meta.append(folder);
     }
     if (thread.attention === "later") meta.append(node("span", "Later", "placement-label"));
+    const source = inAttention && globalThis.TurnNotifications?.sourceLabel(thread, state.config?.notificationPreferences?.distinguish_standing);
+    if (source) meta.append(node("span", source, "placement-label"));
     if (snoozeLabel(thread)) meta.append(node("span", snoozeLabel(thread), "placement-label"));
     if (thread.unread && !thread.unread_result && !inAttention) meta.append(node("span", "New checkpoint", "unread-mark"));
     const activityAt = threadGrouping.activityAt(thread);
@@ -17771,6 +17856,9 @@ function threadCard(thread, compact = false, inAttention = false) {
   return button;
 }
 function threadMenuItems(thread, { inbox = false } = {}) {
+  thread = { ...thread };
+  const revision = state.navigationRevision;
+  const selection = state.selected;
   const items = [
     { label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread)) },
     { label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread)) },
@@ -17796,7 +17884,9 @@ function threadMenuItems(thread, { inbox = false } = {}) {
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     items.push({ label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
   }
-  return items;
+  return items.map(({ run, ...item }) => ({ ...item, run: () => {
+    if (state.selected === selection && state.navigationRevision === revision) return run();
+  } }));
 }
 function appAgentIndicator(thread) {
   const creator = thread.created_by || state.sessions.find((t) => t.thread_id === thread.created_by_thread_id);
@@ -17897,7 +17987,8 @@ function renderList() {
     t.handled_completion_id,
     t.checkpoint?.id,
     t.checkpoint?.summary,
-    t.turn_completion?.id
+    t.turn_completion?.id,
+    threadGrouping.status(t).label
   ].join(":")).join(";");
   const signature = [
     state.overviewLayout?.mode || "list",
@@ -17960,7 +18051,8 @@ function renderList() {
       thread.pinned,
       thread.quiet,
       state.selected === thread.thread_id,
-      state.agentTreeController?.childCount(thread.thread_id) || 0
+      state.agentTreeController?.childCount(thread.thread_id) || 0,
+      threadGrouping.status(thread).label
     ].join("|");
     const previous = priorSidebar.get(key);
     const card = previous?.revision === revision ? previous : { revision, node: agentThreadCard(thread, agentTree, true) };
@@ -18038,6 +18130,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : void 0,
       placement: $("view").value,
       revision: state.listSignature,
+      distinguishNotifications: state.config?.notificationPreferences?.distinguish_standing,
       agentTree: state.agentTreeController?.tree,
       emptyState: overviewEmptyState,
       agentRevision: state.agentTreeController?.revision,
@@ -18362,6 +18455,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   const previousTab = state.threadTabs?.selected;
   state.projectScratchpad?.hideTab();
   state.navigationRevision = (state.navigationRevision || 0) + 1;
+  state.threadActions?.closeMenu?.();
   state.mobileChat?.close();
   if (id === "new-session") return newSession();
   if ((!tabId || tabId === id) && !state.paneMode && !state.conversationWindow) {
@@ -19150,6 +19244,7 @@ function renderStatus() {
   $("stop").hidden = !running;
   $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) ? "Stop and close" : "Close thread";
   const headerWork = headerThread(), headerDraftWork = headerThread({ draft: true });
+  state.headerTarget = headerDraftWork ? { thread: { ...headerDraftWork }, revision: state.navigationRevision } : null;
   $("close-thread").disabled = !headerWork || state.closing.has(state.selected);
   renderCloseWhenDone();
   $("fork-thread").hidden = !["codex", "claude"].includes(activeClient);
@@ -19261,10 +19356,18 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   const element = $("turn-elapsed"), detail = state.detail;
   const { visible, work, turn, currentId, started } = turnElapsedTiming(detail);
   const mobile = Boolean(state.mobileChat?.matches);
+  const transport = state.transport?.status() || "connected";
+  const connection = state.selected && globalThis.TurnWork?.activity(null, null, now, transport);
   const show = (text) => {
-    element.hidden = !visible || mobile;
+    element.hidden = !(visible || connection) || mobile;
     state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+    state.mobileChat?.connection?.(mobile ? connection : "");
   };
+  if (connection) {
+    element.textContent = element.title = connection;
+    show(connection);
+    return;
+  }
   if (!visible) {
     element.textContent = "";
     show("");
@@ -19284,9 +19387,10 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   const timerKey = (work.browser_session ? currentId : work.turn_id) || null, shown = state.turnElapsedShown;
   if (timerKey && shown?.key === timerKey && seconds < shown.seconds && shown.seconds - seconds <= TURN_ELAPSED_SKEW_SECONDS) seconds = shown.seconds;
   state.turnElapsedShown = { key: timerKey, seconds };
-  const health = work.turn_health;
-  const background = (turn?.backgroundCommandCount ?? (health && health.turn_id === currentId ? health.background_commands : 0)) > 0;
-  element.textContent = (background ? "Waiting for background command" : turn?.retryObserved ? "Elapsed" : "Working") + " · " + elapsedDuration(seconds);
+  const activity = globalThis.TurnWork?.activity(work, currentId, now) || "";
+  const background = turn?.backgroundCommandCount > 0 || work.turn_health?.turn_id === currentId && work.turn_health?.background_commands > 0;
+  const label = background ? "Waiting for background command" : activity || (turn?.retryObserved ? "Elapsed" : "Working");
+  element.textContent = label.startsWith("No provider output") ? label : label + " · " + elapsedDuration(seconds);
   show(element.textContent);
   const excluded = Math.floor(waited);
   element.title = turn?.retryObserved ? "Elapsed turn time includes provider retries and may include computer sleep; it is not continuous execution time." : !work.browser_session ? "Time since the current turn started, including time waiting for input" : "Active working time in the current turn, excluding time waiting for your input" + (excluded >= 1 ? " (" + elapsedDuration(excluded) + " excluded)" : "");
@@ -20474,7 +20578,21 @@ function scheduleTimelineRender({ userMessage = false } = {}) {
   if (userMessage) Promise.resolve().then(paint);
   else render.timer = setTimeout(paint, 50);
 }
+let listPaintFrame;
+function requestListPaint() {
+  if (listPaintFrame !== void 0 || document.hidden) return;
+  listPaintFrame = requestAnimationFrame(() => {
+    listPaintFrame = void 0;
+    renderList();
+  });
+}
 function applyEvent(event) {
+  if (event.method === "browser/notificationPreferences") {
+    state.config.notificationPreferences = event.params;
+    state.listSignature = "";
+    renderList();
+    return;
+  }
   if (event.method === "browser/schedules") {
     state.schedules?.refresh().catch(showError);
     return;
@@ -20488,6 +20606,24 @@ function applyEvent(event) {
     return;
   }
   const cached = state.conversations?.get(event.params.threadId);
+  if (event.turnActivity) {
+    const id = event.params.threadId, next = event.turnActivity;
+    const current = state.detail?.work_thread?.thread_id === id ? state.detail : null;
+    const targets = /* @__PURE__ */ new Set([
+      current?.work_thread,
+      cached?.detail?.work_thread,
+      state.sessions.find((thread) => thread.thread_id === id),
+      state.viewThreads?.find((thread) => thread.thread_id === id)
+    ]);
+    for (const thread of targets) {
+      if (thread && (thread.turn_health?.turn_id === next.turn_id || thread.turn_id === next.turn_id || thread === current?.work_thread && current.activeTurn === next.turn_id) && (thread.turn_health?.provider_output_at ?? 0) <= next.provider_output_at) {
+        const previous = globalThis.TurnWork?.activity(thread, next.turn_id);
+        thread.turn_health = { ...thread.turn_health, ...next };
+        if (previous && previous !== globalThis.TurnWork?.activity(thread, next.turn_id)) requestListPaint();
+      }
+    }
+    if (current) renderTurnElapsed();
+  }
   if (event.method === "browser/messageAccepted") {
     const id = event.params.threadId;
     if (!cached && state.selected !== id && !state.outgoing?.list(id).length) return;
@@ -20687,6 +20823,7 @@ function connect() {
   }
   events.onopen = () => {
     globalThis.agentCoordEventsConnected = true;
+    state.transport?.received();
     resetConversationRecovery();
     for (const entry of state.conversations?.values() || []) entry.revision++;
     $("connection").replaceChildren(node("span", "Connected locally", "sr-only"));
@@ -20697,13 +20834,15 @@ function connect() {
   };
   events.onerror = () => {
     globalThis.agentCoordEventsConnected = false;
-    $("connection").textContent = "Reconnecting…";
+    state.transport?.failed();
+    $("connection").textContent = state.transport?.status() === "offline" ? "Network offline" : "Reconnecting…";
     $("connection").title = "Reconnecting…";
     $("connection").dataset.state = "reconnecting";
   };
   let resumeCursor;
   let previousApprovals = /* @__PURE__ */ new Map();
   events.onmessage = (message) => {
+    state.transport?.received();
     const batch = JSON.parse(message.data);
     resumeCursor = { eventCursor: batch.seq, completionCursor: batch.completionSeq };
     Object.assign(state.config, resumeCursor);
@@ -21118,11 +21257,37 @@ function headerThread({ draft = false } = {}) {
   if (!work || work.thread_id !== state.selected) return null;
   return draft || work.thread_id !== "new-session" ? work : null;
 }
-function onHeaderThread(fn, options) {
+function headerTargetCurrent(target) {
+  return target && target.revision === state.navigationRevision && target.thread.thread_id === state.selected && target.thread.thread_id === state.detail?.work_thread?.thread_id;
+}
+function onHeaderThread(fn, { draft = false } = {}) {
   return () => {
-    const thread = headerThread(options);
-    return thread ? fn(thread) : void 0;
+    const target = state.headerActivation || state.headerPointerActivation || state.headerTarget;
+    if (headerTargetCurrent(target) && (draft || target.thread.thread_id !== "new-session")) return fn(target.thread);
   };
+}
+function guardHeaderGesture(event) {
+  const button = event.target.closest("button");
+  const header = button?.matches(".thread-menu-action, #thread-actions, #mobile-chat-actions, #desktop-new-window");
+  if (!header && !button?.matches(".card-more, .tl-options")) return;
+  if (event.type === "pointerdown") {
+    state.threadGesture = { button, target: state.headerTarget, selection: state.selected, revision: state.navigationRevision };
+    return;
+  }
+  const gesture = state.threadGesture;
+  state.threadGesture = null;
+  if (event.detail <= 0 || gesture?.button !== button) return;
+  if (gesture.selection !== state.selected || gesture.revision !== state.navigationRevision || header && !headerTargetCurrent(gesture.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  if (header) {
+    state.headerPointerActivation = gesture.target;
+    queueMicrotask(() => {
+      state.headerPointerActivation = null;
+    });
+  }
 }
 function composerDraftId(id = state.selected) {
   return id === "new-session" ? state.newSessionDraft?.draftId || id : id;
@@ -21522,15 +21687,33 @@ function setChatExpanded(expanded) {
   button.title = expanded ? label + " (Esc)" : label;
 }
 $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contains("chat-expanded"));
-function headerMenuItems() {
-  return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter((button) => !button.hidden).map((button) => ({ label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent, title: button.title, disabled: button.disabled, run: () => button.click() }));
+function headerMenuItems(target) {
+  return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter((button) => !button.hidden).map((button) => ({
+    label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent,
+    title: button.title,
+    disabled: button.disabled,
+    run: () => {
+      if (!headerTargetCurrent(target)) return;
+      state.headerActivation = target;
+      try {
+        button.click();
+      } finally {
+        state.headerActivation = null;
+      }
+    }
+  }));
 }
-$("thread-actions").onclick = (event) => state.threadActions.showMenu(
-  $("thread-actions"),
-  state.detail?.work_thread?.title || "Thread",
-  headerMenuItems(),
-  event
-);
+$("thread-actions").onclick = (event) => {
+  const target = state.headerPointerActivation || state.headerTarget;
+  if (headerTargetCurrent(target)) state.threadActions.showMenu(
+    $("thread-actions"),
+    target.thread.title || "Thread",
+    headerMenuItems(target),
+    event
+  );
+};
+document.addEventListener("pointerdown", guardHeaderGesture, true);
+document.addEventListener("click", guardHeaderGesture, true);
 $("composer-more").onclick = (event) => {
   if (state.mobileChat?.matches && !state.mobileChat.docked) {
     event.preventDefault();
@@ -22385,8 +22568,7 @@ $("queue").onclick = () => action(() => sendMessage("queue"));
 $("stop").onclick = () => action(async () => {
   await api(sessionPath(state.selected) + "/interrupt", {});
 }, $("stop"));
-async function toggleCloseWhenDone() {
-  const id = state.selected;
+async function toggleCloseWhenDone(id = state.selected) {
   if (!id || !state.detail || state.closeWhenDoneSaving?.has(id)) return;
   state.closeWhenDoneSaving ||= /* @__PURE__ */ new Set();
   state.closeWhenDoneSaving.add(id);
@@ -22415,7 +22597,7 @@ async function threadClosedWhenDone(id) {
   renderList();
   refreshList().catch(showError);
 }
-$("close-when-done").onclick = () => action(onHeaderThread(() => toggleCloseWhenDone()));
+$("close-when-done").onclick = () => action(onHeaderThread((thread) => toggleCloseWhenDone(thread.thread_id)));
 async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess = () => {
 }) {
   const id = thread?.thread_id || state.selected;
@@ -22636,7 +22818,7 @@ $("resume-browser").onclick = () => action(async () => {
   await refreshDetail();
   await refreshList();
 }, $("resume-browser"));
-$("fork-thread").onclick = () => action(onHeaderThread(() => forkThread()));
+$("fork-thread").onclick = () => action(onHeaderThread((thread) => forkThread(void 0, thread.thread_id)));
 async function forkThread(onSuccess = () => {
 }, source = state.selected) {
   const selected = state.selected;
@@ -23063,6 +23245,7 @@ async function boot() {
   const Notifications = state.config.remote ? PhoneNotifications : TurnNotifications;
   notifications = new Notifications({
     button: $("notifications"),
+    distinguish: () => state.config.notificationPreferences?.distinguish_standing !== false,
     api,
     claim: async (completion_id) => (await api("notifications/claim", { completion_id })).claimed,
     claimApproval: async (request_key) => (await api("notifications/claim", { request_key })).claimed,
@@ -23408,8 +23591,15 @@ async function boot() {
   await historyNavigation.ready(navigation);
   window.agentCoordDesktop?.navigationReady();
   if (state.config.remote) await notifications.ready();
+  let activityLabels = "";
   const metadataTimer = setInterval(() => {
     if (!globalThis.agentCoordEventsConnected) refreshBackgroundView();
+    if (document.hidden) return;
+    const labels = state.sessions.filter((thread) => ["running", "working"].includes(thread.status) || thread.response_state === "working").map((thread) => thread.thread_id + ":" + threadGrouping.status(thread).label).join("|");
+    if (labels !== activityLabels) {
+      activityLabels = labels;
+      requestListPaint();
+    }
   }, 5e3);
   window.addEventListener("pagehide", () => clearInterval(metadataTimer), { once: true });
   window.addEventListener("pagehide", () => savedViews.remember());

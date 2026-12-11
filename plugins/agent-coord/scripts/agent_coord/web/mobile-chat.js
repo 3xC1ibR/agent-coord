@@ -168,13 +168,19 @@ class MobileChat {
     this.paintStatus();
   }
 
+  connection(text) {
+    if ((this.connectionText || "") === (text || "")) return;
+    this.connectionText = text || "";
+    this.paintStatus();
+  }
+
   paintStatus() {
     const status = this.$("mobile-chat-status");
     if (!status || this.statusKey === undefined) return;
-    const label = this.statusKey === "running" && this.elapsedText ? this.elapsedText : this.statusLabel;
+    const label = this.connectionText || (this.statusKey === "running" && this.elapsedText ? this.elapsedText : this.statusLabel);
     status.setAttribute("aria-label", label);
     status.title = label;
-    status.dataset.status = this.statusKey;
+    status.dataset.status = this.connectionText ? "input" : this.statusKey;
   }
 }
 

@@ -263,6 +263,26 @@ class TurnWatchdogTests(unittest.TestCase):
                 self.tick(301)
         self.assertEqual(len(self.nudges(child)), 1)
 
+    def test_activity_tracks_exact_turn_provider_output_and_tool_lifecycle(self):
+        thread = self.child()
+        turn_id = self.turn(thread)["id"]
+        started = self.watchdog.snapshot(thread)["provider_output_at"]
+        self.now = 180
+        self.progress(thread, turn_id="previous-turn")
+        self.assertEqual(self.watchdog.snapshot(thread)["provider_output_at"], started)
+        self.progress(thread, item={"id": "command", "type": "commandExecution", "status": "inProgress"})
+        self.assertTrue(self.watchdog.snapshot(thread)["tool_active"])
+        self.now = 390
+        self.assertTrue(self.watchdog.snapshot(thread)["tool_active"])
+        self.sessions._event({"method": "item/completed", "params": {"threadId": thread, "turnId": turn_id,
+            "item": {"id": "command", "type": "commandExecution", "status": "completed"}}})
+        event = self.sessions.events[-1]
+        self.assertEqual(event["turnActivity"]["provider_output_at"], self.epoch + 390)
+        self.assertFalse(event["turnActivity"]["tool_active"])
+        self.now += 30
+        activity = self.watchdog.observe("turn/heartbeat", {"threadId": thread, "turnId": turn_id})
+        self.assertEqual(activity["provider_output_at"], self.epoch + 420)
+
     def test_streaming_reasoning_counts_as_progress_without_new_tools(self):
         child = self.child()
         self.now = 290

@@ -604,7 +604,12 @@ const WorkingSet = (() => {
       }
       const summary = el("span", "tl-summary");
       // The reason leads the summary, so it is read immediately after the title.
-      if (label) summary.append(el("span", "tl-label", label));
+      const source = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
+      const activity = active ? grouping.status(t).label : "";
+      const statusLabel = activity && activity !== "Working"
+        ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
+      const summaryLabel = [source, statusLabel].filter(Boolean).join(" · ");
+      if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       // An automatic title is often the opening request; repeating it adds nothing.
@@ -612,7 +617,7 @@ const WorkingSet = (() => {
       const shown = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
       if (shown) summary.append(el("span", "tl-text", shown));
       // A wide row clamps the reason and summary to one line; the tooltip keeps the full text.
-      if (label || shown) summary.title = [label, shown].filter(Boolean).join(": ");
+      if (summaryLabel || shown) summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
       main.append(...[head, disclosure, summary].filter(Boolean));
       // The title cell gains a relationship line: a family's disclosure or the app agent's supervisor.
       li.classList.toggle("tl-related", !!(disclosure || supervisor));

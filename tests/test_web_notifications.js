@@ -372,3 +372,17 @@ test("all incident descriptions and queued ages pass through with shared Setting
   assert.deepEqual(workspace.opened, ["thread-one"]);
   settings.client.destroy(); workspace.client.destroy();
 });
+
+test("role and pinned notification titles respect the presentation preference", async () => {
+  const f = fixture();
+  await f.button.onclick();
+  const role = {kind: "role", name: "Release coordinator"};
+  const pinned = {kind: "pinned"};
+  await f.client.receive([completion(71, {notification_source: role}), completion(72, {notification_source: pinned})]);
+  f.client.distinguish = () => false;
+  await f.client.receive([completion(73, {notification_source: role})]);
+  assert.deepEqual(f.shared.shown.map(notice => notice.title),
+    ["Role · Release coordinator · Turn finished", "Pinned · Turn finished", "agent-coord · Turn finished"]);
+  assert.equal(TurnNotifications.sourceLabel({notification_source: role}, false), "");
+  f.client.destroy();
+});

@@ -145,6 +145,24 @@
         };
       }
     }
+    if (config.notificationPreferences) {
+      const distinguish = $("standing-notifications");
+      let saved = config.notificationPreferences.distinguish_standing;
+      distinguish.checked = saved;
+      distinguish.disabled = false;
+      $("standing-notifications-setting").hidden = false;
+      distinguish.onchange = async () => {
+        distinguish.disabled = true;
+        try {
+          const preferences = await api("notifications/preferences", {distinguish_standing: distinguish.checked});
+          saved = preferences.distinguish_standing;
+        } catch (error) { report(error); }
+        finally {
+          distinguish.checked = saved;
+          distinguish.disabled = false;
+        }
+      };
+    }
     // The iPhone wrapper already owns APNs permission and device registration.
     const nativePhone = config.remote && window.parent.document.querySelector("#native-notification-style");
     if (nativePhone) {
