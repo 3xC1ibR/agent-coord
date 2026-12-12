@@ -493,6 +493,47 @@ class BrowserHTTPTests(unittest.TestCase):
                 self.assertEqual(get("/app.js")[1], "no-store")
                 self.assertEqual(get("/api/browser/config" + script[script.index("?"):])[1], "no-store")
 
+    def test_frontend_asset_version_matches_document_and_updates_existing_and_reconnected_streams(self):
+        from agent_coord import ui
+        asset_roots = []
+        for revision in ("first", "second"):
+            root = self.root / revision
+            root.mkdir()
+            (root / "index.html").write_bytes(b'<meta name="frontend-asset-version" content="">'
+                                              b'<script src="/app.js"></script>')
+            (root / "app.js").write_text(revision, encoding="utf-8")
+            asset_roots.append(root)
+
+        def get_version():
+            status, config = self.request("/api/browser/config")
+            self.assertEqual(status, 200)
+            version = config["frontendAssetVersion"]
+            with urllib.request.urlopen(self.url + "/", timeout=4) as response:
+                self.assertIn(f'name="frontend-asset-version" content="{version}"'.encode(), response.read())
+            return version
+
+        def next_batch(stream):
+            for line in iter(stream.readline, b""):
+                if line.startswith(b"data: "):
+                    return json.loads(line[6:])
+            self.fail("The event stream closed before delivering a batch.")
+
+        events_url = self.url + "/api/browser/events"
+        with patch.object(ui, "_WEB_ROOT", asset_roots[0]):
+            first = get_version()
+            with urllib.request.urlopen(events_url, timeout=4) as stream:
+                self.assertEqual(next_batch(stream)["frontendAssetVersion"], first)
+                with patch.object(ui, "_WEB_ROOT", asset_roots[1]):
+                    second = get_version()
+                    self.assertNotEqual(second, first)
+                    for _ in range(3):
+                        batch_version = next_batch(stream).get("frontendAssetVersion")
+                        if batch_version:
+                            break
+                    self.assertEqual(batch_version, second)
+                    with urllib.request.urlopen(events_url, timeout=4) as reconnected:
+                        self.assertEqual(next_batch(reconnected)["frontendAssetVersion"], second)
+
     def test_every_workspace_script_and_stylesheet_can_be_reused_on_a_new_document(self):
         with urllib.request.urlopen(self.url + "/", timeout=3) as response:
             paths = re.findall(rb'(?:src|href)="(/[^"?]+\.(?:js|css)(?:\?[^"]*)?)"', response.read())

@@ -11863,6 +11863,45 @@ function createTransientNotice(element, view, onDismiss = () => {
   };
 }
 if (typeof module !== "undefined") module.exports = createTransientNotice;
+function createFrontendRefresh({ loadedVersion, storage, busy, showPrompt, reload }) {
+  let pendingVersion = null;
+  let reloading = false;
+  function updatePrompt() {
+    if (pendingVersion) showPrompt(true, busy());
+  }
+  function requestReload(version, automatic) {
+    try {
+      const key = "ribbon.frontendReload:" + version;
+      const session = storage();
+      if (automatic && session.getItem(key)) return false;
+      session.setItem(key, "attempted");
+    } catch {
+      if (automatic) return false;
+    }
+    reloading = true;
+    reload();
+    return true;
+  }
+  return {
+    observe(version) {
+      if (!loadedVersion || !version || reloading) return;
+      if (version === loadedVersion) {
+        if (pendingVersion) showPrompt(false, false);
+        pendingVersion = null;
+        return;
+      }
+      if (!pendingVersion && !busy() && requestReload(version, true)) return;
+      pendingVersion = version;
+      updatePrompt();
+    },
+    updatePrompt,
+    reloadWhenReady() {
+      if (!pendingVersion || reloading || busy()) return false;
+      return requestReload(pendingVersion, false);
+    }
+  };
+}
+if (typeof module !== "undefined") module.exports = { createFrontendRefresh };
 function createErrorAlertReporter({ send, context = () => ({}), now = Date.now, interval = 6e4, limit = 64 }) {
   const reported = /* @__PURE__ */ new Map();
   const NOISE = /^Script error\.?$|ResizeObserver loop/;
@@ -13495,7 +13534,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       return element;
     }
     /* Run one change to an ask from its row: one at a time, and a failure keeps the row and what was typed. */
-    async attempt(ask, record, work) {
+    async attempt(ask, record, work, { keepsInput = true } = {}) {
       if (this.pending.has(ask.id)) return null;
       this.pending.add(ask.id);
       for (const control of record.controls) control.disabled = true;
@@ -13504,7 +13543,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         return await work();
       } catch (error) {
         for (const control of record.controls) control.disabled = false;
-        record.error.textContent = (error?.message || String(error)).replace(/[.\s]*$/, ".") + " Your input is kept.";
+        record.error.textContent = (error?.message || String(error)).replace(/[.\s]*$/, ".") + (keepsInput ? " Your input is kept." : "");
         record.error.hidden = false;
         return null;
       } finally {
@@ -13523,6 +13562,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       navigate,
       close,
       copyText,
+      reopenEnabled = false,
       clock = () => Date.now(),
       compose,
       threadInfo,
@@ -13543,7 +13583,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         threadInfo,
         messageSent,
         storage,
-        requestId
+        requestId,
+        reopenEnabled
       });
       this.replyRecords = false;
       this.replies = this.loadReplies();
@@ -13700,6 +13741,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       return this.resolved.filter((ask) => (!project.value || (ask.project_label || "") === project.value) && (!kind.value || ask.kind === kind.value) && (cutoff == null || new Date(ask.resolved_at).getTime() >= cutoff));
     }
     render() {
+      const openRevisions = new Map(this.open.map((ask) => [ask.id, ask.updated_at]));
+      this.resolved = this.resolved.filter((ask) => !(openRevisions.get(ask.id) > ask.updated_at));
       if (!this.visible) return;
       const { elements } = this, counts = this.counts();
       elements.sections.hidden = this.legacy;
@@ -13789,8 +13832,39 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         return;
       }
       const section = this.node("section", "", "ask-group");
-      for (const ask of items) section.append(this.buildResolvedRow(ask));
+      for (const ask of items) {
+        const row = this.buildResolvedRow(ask);
+        row.append(...this.reopenControls(ask));
+        section.append(row);
+      }
       elements.list.append(section);
+    }
+    reopenControls(ask) {
+      if (!this.reopenEnabled || ask.resolution !== "dismissed") return [];
+      const error = this.node("p", "", "ask-row-error");
+      error.setAttribute("role", "alert");
+      error.hidden = true;
+      const button = this.button("Reopen", () => this.reopen(ask, { controls: [button], error }), "quiet");
+      button.setAttribute("aria-label", "Reopen: " + splitQuestion(ask.question).title);
+      return [button, error];
+    }
+    async reopen(ask, record) {
+      const saved = await this.attempt(
+        ask,
+        record,
+        () => this.api("asks/" + encodeURIComponent(ask.id) + "/reopen", {}),
+        { keepsInput: false }
+      );
+      if (!saved) {
+        if (record.error.isConnected === false && record.error.textContent) this.fail(record.error.textContent);
+        return;
+      }
+      ++this.sequence;
+      this.resolved = this.resolved.filter((item) => item.id !== ask.id);
+      this.open = [...this.open.filter((item) => item.id !== ask.id), { ...ask, ...saved, snoozed: false }];
+      this.render();
+      if (this.visible) this.tabs.get(this.section)?.tab.focus?.();
+      await this.refresh();
     }
     async resolve(ask, body, record) {
       const saved = await this.submit(ask, record, "asks/" + encodeURIComponent(ask.id), body);
@@ -14053,7 +14127,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const { history: history2 } = this;
       if (!history2) return;
       const log = this.resolvedAsks(), now = this.clock();
-      const signature = this.thread + "|" + log.map((ask) => ask.id + ":" + ask.resolution + ":" + ask.resolved_at).join(",");
+      const signature = this.thread + "|" + this.source.reopenEnabled + "|" + log.map((ask) => ask.id + ":" + ask.resolution + ":" + ask.resolved_at).join(",");
       if (signature === this.historySignature) return;
       this.historySignature = signature;
       history2.hidden = !log.length;
@@ -14078,6 +14152,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           line.append(this.node("span", label, "ask-label"), this.node("span", text));
           item.append(line);
         }
+        item.append(...this.source.reopenControls(ask));
         return item;
       });
       history2.replaceChildren(this.node("h3", copy.thread.history), ...items);
@@ -14097,6 +14172,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       clock,
       kinds,
       replyRecords,
+      reopenEnabled,
       openComposer,
       threadInfo,
       messageSent,
@@ -14125,6 +14201,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         threadInfo,
         messageSent,
         storage,
+        reopenEnabled,
         ...requestId ? { requestId } : {},
         ...clock ? { clock } : {}
       });
@@ -14195,6 +14272,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const config = await this.api("config");
         this.viewer.setLegacy(!config.askKinds);
         this.viewer.replyRecords = config.askReplies === true;
+        this.viewer.reopenEnabled = config.askReopen === true;
       } catch (error) {
         this.onError?.(error);
       }
@@ -20993,6 +21071,8 @@ function connect() {
     const batch = JSON.parse(message.data);
     resumeCursor = { eventCursor: batch.seq, completionCursor: batch.completionSeq };
     Object.assign(state.config, resumeCursor);
+    state.frontendRefresh?.observe(batch.frontendAssetVersion);
+    state.frontendRefresh?.updatePrompt();
     const changedThreads = /* @__PURE__ */ new Set();
     if (Array.isArray(batch.approvals)) {
       const current = /* @__PURE__ */ new Map();
@@ -23250,6 +23330,28 @@ async function boot() {
     history.replaceState(history.state, "", clean.pathname + clean.search + clean.hash);
   }
   state.config = await api("config");
+  if (state.config.remote && !state.paneMode) {
+    const banner = $("frontend-update"), reloadButton = $("frontend-reload");
+    const documentBusy = (doc) => doc.querySelector('dialog[open], [data-recording="true"]') || doc.getElementById("message")?.value;
+    state.frontendRefresh = createFrontendRefresh({
+      loadedVersion: document.querySelector('meta[name="frontend-asset-version"]')?.content,
+      storage: () => window.sessionStorage,
+      busy: () => Boolean(documentBusy(document) || state.sending?.size || [...state.drafts.values()].some(Boolean) || [...state.projectDrafts?.values() || []].some((draft) => draft.text) || [...state.attachments?.drafts.values() || []].some((items) => items.length) || [...window.agentCoordPanes?.records.values() || []].some(({ frame, initialDraft }) => frame?.contentDocument && documentBusy(frame.contentDocument) || initialDraft?.text || initialDraft?.images?.length)),
+      showPrompt: (visible, blocked) => {
+        banner.hidden = !visible;
+        reloadButton.disabled = blocked;
+        const status = $("frontend-update-status");
+        const message = blocked ? "Update ready. Finish your current work to reload." : "Update ready.";
+        if (status.textContent !== message) status.textContent = message;
+      },
+      reload: () => location.reload()
+    });
+    reloadButton.onclick = () => state.frontendRefresh.reloadWhenReady();
+    for (const event of ["input", "close"]) {
+      document.addEventListener(event, () => state.frontendRefresh.updatePrompt(), true);
+    }
+    state.frontendRefresh.observe(state.config.frontendAssetVersion);
+  }
   if (state.config.interactionContinuity === true) {
     state.updateSubmissions = new UpdateSubmissionChanges({
       load: (id, after, signal) => api("update-submissions?thread=" + encodeURIComponent(id) + "&after=" + after, void 0, { signal }),
@@ -23540,6 +23642,7 @@ async function boot() {
     onError: showError,
     kinds: Boolean(state.config.askKinds),
     replyRecords: state.config.askReplies === true,
+    reopenEnabled: state.config.askReopen === true,
     storage: askStorage,
     threadInfo: askThread,
     // A reply sent from an ask is a message in its conversation; show it there at once.

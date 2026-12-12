@@ -628,6 +628,30 @@ class AskStore:
             saved = db.execute("SELECT * FROM asks WHERE id = ?", (ask_id,)).fetchone()
         return _record(saved)
 
+    def reopen(self, ask_id: Any) -> dict[str, Any]:
+        """Return a dismissed ask to the queue and leave a note in its owning thread."""
+        _positive_id(ask_id, "Ask ID must be a positive integer.")
+        now = self.store.clock()
+        with self.store.database_operation("ask_reopen", priority="foreground"), self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM asks WHERE id = ?", (ask_id,)).fetchone()
+            if row is None:
+                raise CoordinationError(f"Unknown ask: {ask_id}.")
+            if row["status"] != "resolved" or row["resolution"] != DISMISSED:
+                outcome = row["resolution"] or row["status"]
+                raise CoordinationError(f"Only dismissed asks can be reopened. Ask {ask_id} is {outcome}.")
+            owner = row["session_id"]
+            self.store._insert_message(
+                db, sender_session_id=owner, recipient_session_id=owner,
+                body=f"The user reopened your {row['kind']} ask #{ask_id}. It is open and waiting for a resolution.\n\n"
+                     f"Ask: {row['question']}",
+                classification="informational", thread_id=f"{THREAD_PREFIX}{ask_id}", reply_required=False, now=now)
+            db.execute("""UPDATE asks SET status = 'open', resolution = NULL, answer = NULL, note = NULL,
+                answer_message_id = NULL, resolved_at = NULL, answered_at = NULL, snoozed_until = NULL,
+                values_json = NULL, notification_claimed_at = NULL, updated_at = ? WHERE id = ?""", (now, ask_id))
+            saved = db.execute("SELECT * FROM asks WHERE id = ?", (ask_id,)).fetchone()
+        return _record(saved)
+
     def answer(self, ask_id: Any, *, answer: Any = None, option: Any = None) -> dict[str, Any]:
         """Answer a decision; the form used before kinds existed."""
         if (answer is None) == (option is None):

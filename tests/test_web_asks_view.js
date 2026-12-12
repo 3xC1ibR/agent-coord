@@ -32,7 +32,7 @@ const resolvedItems = [
     note: null, answer: null, resolved_at: "2026-11-01T18:00:00+00:00", project_label: null},
 ];
 
-function setup(open, {resolved = resolvedItems, respond, legacy = false, storage, replyRecords = false, threadInfo} = {}) {
+function setup(open, {resolved = resolvedItems, respond, legacy = false, storage, replyRecords = false, threadInfo, reopenEnabled} = {}) {
   const calls = [], opened = [], navigated = [], copied = [];
   const state = {open, resolved, closed: 0, sent: [], composed: [], composable: true, requests: 0};
   const document = makeDocument(["asks-title", "asks-summary", "close-asks", "asks-sections", "asks-filters",
@@ -46,7 +46,7 @@ function setup(open, {resolved = resolvedItems, respond, legacy = false, storage
   };
   const view = new AsksView({document, api, clock: () => NOW, openThread: id => opened.push(id),
     navigate: url => navigated.push(url), close: () => { state.closed += 1; },
-    copyText: async text => { copied.push(text); }, storage, threadInfo,
+    copyText: async text => { copied.push(text); }, storage, threadInfo, reopenEnabled,
     messageSent: thread => state.sent.push(thread), requestId: () => "request-" + (state.requests += 1),
     compose: async (thread, text) => { state.composed.push([thread, text]); return state.composable; }});
   view.replyRecords = replyRecords;
@@ -469,6 +469,40 @@ test("the resolved section is a filterable log of outcomes and notes", async () 
   $("asks-filter-project").value = ""; $("asks-filter-kind").value = ""; $("asks-filter-since").value = "2026-11-05";
   $("asks-filter-since").onchange();
   assert.deepEqual(rows().map(node => node.dataset.id), ["11", "12"]);
+});
+
+test("only dismissed asks offer Reopen when the backend supports it", async () => {
+  const unsupported = setup([]);
+  await unsupported.view.select("resolved");
+  assert.equal(unsupported.control(unsupported.row(13), "Reopen"), undefined);
+
+  const fixture = setup([], {reopenEnabled: true, respond: () => {
+    const saved = {...resolvedItems[2], status: "open", resolution: null, resolved_at: null, snoozed: false};
+    fixture.state.open = [saved];
+    fixture.state.resolved = resolvedItems.slice(0, 2);
+    return saved;
+  }});
+  await fixture.view.select("resolved");
+  assert.equal(fixture.control(fixture.row(11), "Reopen"), undefined);
+  assert.equal(fixture.control(fixture.row(12), "Reopen"), undefined);
+  await fixture.control(fixture.row(13), "Reopen").onclick();
+  assert.deepEqual(fixture.posts(), [{path: "asks/13/reopen", body: {}}]);
+  assert.equal(fixture.row(13), undefined);
+  assert.equal(fixture.view.counts().open, 1);
+  await fixture.view.select("open");
+  assert.ok(fixture.row(13));
+});
+
+test("a rejected reopen leaves the dismissed ask and an actionable control", async () => {
+  const {view, row, control} = setup([], {reopenEnabled: true, respond: () => {
+    throw new Error("Ribbon Field is busy. Try again.");
+  }});
+  await view.select("resolved");
+  const button = control(row(13), "Reopen");
+  await button.onclick();
+  assert.equal(button.disabled, false);
+  assert.equal(row(13).byClass("ask-row-error")[0].textContent, "Ribbon Field is busy. Try again.");
+  assert.equal(row(13).byClass("ask-row-error")[0].hidden, false);
 });
 
 test("a newly resolved ask joins the loaded log, and an empty log says so", async () => {

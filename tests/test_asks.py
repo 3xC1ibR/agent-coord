@@ -82,6 +82,78 @@ class AskStoreTests(unittest.TestCase):
         for status in ("resolved", "answered"):
             self.assertEqual([a["id"] for a in self.store.asks.list(status=status, session_id="asker")], [ask["id"], free["id"]])
 
+    def test_reopen_dismissed_decision_preserves_ask_and_message_history(self):
+        asks = self.store.asks
+        ask = asks.create("asker", "Which format?", blocking=True, options=["CSV", "JSON"])
+        ask_id = ask["id"]
+        asks.reply(ask_id, "I am checking.")
+        asks.snooze(ask_id, self.now + 3600)
+        dismissed = asks.resolve(ask_id, "dismissed", note="Use the default for now.")
+        self.now += 1
+        reopened = asks.reopen(ask_id)
+        self.assertEqual(reopened, asks.get(ask_id))
+        self.assertEqual(reopened["status"], "open")
+        self.assertEqual(reopened["options"], ask["options"])
+        self.assertEqual(reopened["created_at"], ask["created_at"])
+        self.assertNotEqual(reopened["updated_at"], dismissed["updated_at"])
+        self.assertEqual(reopened["reply_text"], "I am checking.")
+        for field in ("resolution", "answer", "note", "values", "answer_message_id",
+                      "resolved_at", "answered_at", "snoozed_until"):
+            self.assertIsNone(reopened[field], field)
+        messages = self.store.inbox("asker", mark_delivered=False)
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["id"], dismissed["answer_message_id"])
+        self.assertIn("Use the default for now.", messages[0]["body"])
+        self.assertEqual(messages[1]["thread_id"], f"ask:{ask_id}")
+        self.assertEqual(messages[1]["classification"], "informational")
+        self.assertFalse(messages[1]["reply_required"])
+        self.assertIn("reopened your decision ask", messages[1]["body"])
+        self.assertEqual(asks.answer(ask_id, option="CSV")["answer"], "CSV")
+
+    def test_reopen_rejects_other_outcomes_without_changing_them(self):
+        asks = self.store.asks
+        for outcome in ("open", "answered", "granted", "declined", "withdrawn"):
+            with self.subTest(outcome=outcome):
+                fields = dict(kind="request", unblocks="Public data access.") if outcome in {"granted", "declined"} else {}
+                ask = asks.create("asker", f"Test {outcome}?", blocking=True, **fields)
+                ask_id = ask["id"]
+                if outcome == "answered":
+                    ask = asks.answer(ask_id, answer="Yes")
+                elif outcome == "withdrawn":
+                    ask = asks.withdraw(ask_id, "asker")
+                elif outcome != "open":
+                    ask = asks.resolve(ask_id, outcome)
+                with self.assertRaisesRegex(CoordinationError, f"Only dismissed.*is {outcome}"):
+                    asks.reopen(ask_id)
+                self.assertEqual(asks.get(ask_id), ask)
+
+    def test_concurrent_reopen_commits_one_notice(self):
+        asks = self.store.asks
+        ask = asks.create("asker", "Which format?", blocking=True)
+        ask_id = ask["id"]
+        asks.resolve(ask_id, "dismissed")
+        from concurrent.futures import ThreadPoolExecutor
+        barrier = threading.Barrier(2)
+
+        def reopen():
+            barrier.wait(timeout=5)
+            try:
+                return asks.reopen(ask_id)["status"]
+            except CoordinationError as error:
+                return str(error)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: reopen(), range(2)))
+        self.assertCountEqual(results, ["open", f"Only dismissed asks can be reopened. Ask {ask_id} is open."])
+        self.assertEqual(len(self.store.inbox("asker", mark_delivered=False)), 2)
+
+    def test_cli_reopens_a_dismissed_ask_without_a_caller(self):
+        ask_id = self.store.asks.create("asker", "Which format?", blocking=True)["id"]
+        self.store.asks.resolve(ask_id, "dismissed")
+        with patch.dict(os.environ, {}, clear=True):
+            result = cli_run(_parser().parse_args(["--db", str(self.store.database_path), "ask", "--reopen", str(ask_id)]))
+        self.assertEqual(result["status"], "open")
+
     def test_withdraw_and_supersede_are_owner_only(self):
         ask = self.store.asks.create("asker", "Which?", blocking=True)
         with self.assertRaisesRegex(CoordinationError, "not yours"):
@@ -286,7 +358,9 @@ class AskAttentionTests(unittest.TestCase):
         def get(path):
             with urllib.request.urlopen(base + path) as response:
                 return json.load(response)
-        token = get("/api/browser/config")["token"]
+        config = get("/api/browser/config")
+        self.assertTrue(config["askReopen"])
+        token = config["token"]
         def post(path, body, auth=token):
             request = urllib.request.Request(base + path, data=json.dumps(body).encode(),
                                              headers={"Content-Type": "application/json", "X-Agent-Coord-Token": auth})
@@ -306,6 +380,31 @@ class AskAttentionTests(unittest.TestCase):
             free = post("/api/browser/asks/" + str(blocking["id"]), {"answer": "Use staging"})
             self.assertEqual(free["answer"], "Use staging")
             self.assertEqual(get("/api/browser/asks")["data"], [])
+            request = self.store.asks.create(self.thread, "Provide access", kind="request", blocking=True,
+                                             unblocks="Import public data.")
+            request_key = f"ask:{request['id']}"
+            self.assertTrue(self.sessions.claim_approval_notification(request_key))
+            route = f"/api/browser/asks/{request['id']}"
+            post(route, {"resolution": "dismissed"})
+            self.assertIsNone(self.thread_view(inventory=False)["open_ask"])
+            for path, body in ((route + "/reopen", {"answer": "unexpected"}),
+                               (f"/api/browser/asks/{later['id']}/reopen", {})):
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    post(path, body)
+                self.assertEqual(rejected.exception.code, 400)
+                rejected.exception.close()
+            reopened = post(route + "/reopen", {})
+            self.assertEqual((reopened["id"], reopened["status"]), (request["id"], "open"))
+            self.assertIsNone(reopened["resolution"])
+            self.assertFalse(reopened["notification_claimed"])
+            self.assertEqual(get(route)["status"], "open")
+            self.assertEqual(self.thread_view(inventory=False)["open_ask"]["id"], request["id"])
+            self.assertTrue(self.sessions.claim_approval_notification(request_key))
+            self.assertEqual(self.store.inbox(self.thread, mark_delivered=False)[-1]["classification"], "informational")
+            with self.assertRaises(urllib.error.HTTPError) as duplicate:
+                post(route + "/reopen", {})
+            self.assertEqual(duplicate.exception.code, 400)
+            duplicate.exception.close()
             for body, path in (({"answer": "x", "option": "A"}, str(blocking["id"])), ({"answer": "x"}, "nope"),
                                ({"answer": "x"}, str(blocking["id"]))):
                 with self.assertRaises(urllib.error.HTTPError) as rejected:

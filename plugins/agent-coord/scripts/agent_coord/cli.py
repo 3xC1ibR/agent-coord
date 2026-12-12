@@ -497,6 +497,7 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--wait", type=float, nargs="?", const=0.0, metavar="SECONDS",
                      help="Block a blocking ask until it is resolved; omit SECONDS to wait indefinitely.")
     ask.add_argument("--withdraw", type=int, metavar="ASK_ID", help="Withdraw your own open ask instead of creating one.")
+    ask.add_argument("--reopen", type=int, metavar="ASK_ID", help="Reopen a dismissed ask, as the user.")
     ask.add_argument("--show", type=int, metavar="ASK_ID", help="Show one ask with its derived states. Read-only.")
     ask.add_argument("--list", action="store_true", dest="list_asks", help="List your open asks instead of creating one.")
     ask.add_argument("--all-sessions", action="store_true",
@@ -803,7 +804,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             identity = caller_session()
             settings_read = (command == "thread" and arguments.thread_command == "settings"
                              and all(getattr(arguments, key) is None for key in ("model", "effort", "yolo")))
-            if not identity and command != "ui" and not settings_read and not ask_inspection(arguments):
+            if not identity and command != "ui" and not settings_read and not ask_without_identity(arguments):
                 flag = "--" + field.replace("_", "-")
                 raise CoordinationError(f"No caller session. Pass {flag}, or set AGENT_COORD_SESSION_ID (Codex also supports CODEX_THREAD_ID).")
             setattr(arguments, field, identity)
@@ -1314,21 +1315,23 @@ ASK_CREATION_FLAGS = {
 }
 
 
-def ask_inspection(arguments):
-    """True for the read-only ask modes that need no caller session."""
+def ask_without_identity(arguments):
+    """True for ask operations that do not act on behalf of a calling session."""
     return arguments.command == "ask" and (
-        arguments.metrics or arguments.show is not None or (arguments.list_asks and arguments.all_sessions))
+        arguments.reopen is not None or arguments.metrics or arguments.show is not None
+        or (arguments.list_asks and arguments.all_sessions))
 
 
 def run_ask(store, arguments):
-    """File, wait on, withdraw, show, list, or measure asks to the user."""
+    """File, wait on, reopen, withdraw, show, list, or measure asks to the user."""
     from .asks import timestamp
     session_id = arguments.from_session
     modes = [name for name, chosen in (("--withdraw", arguments.withdraw is not None), ("--list", arguments.list_asks),
+                                       ("--reopen", arguments.reopen is not None),
                                        ("--show", arguments.show is not None), ("--metrics", arguments.metrics),
                                        ("a question", arguments.question is not None)) if chosen]
     if len(modes) != 1:
-        raise CoordinationError("Use exactly one of a question, --withdraw, --show, --list, or --metrics.")
+        raise CoordinationError("Use exactly one of a question, --withdraw, --reopen, --show, --list, or --metrics.")
     if arguments.question is None:
         stray = [flag for name, flag in ASK_CREATION_FLAGS.items() if getattr(arguments, name) is not None]
         if stray:
@@ -1347,6 +1350,8 @@ def run_ask(store, arguments):
     if arguments.list_asks:
         return store.asks.overview(status=arguments.status or "open", since=since,
                                    session_id=None if arguments.all_sessions else session_id)
+    if arguments.reopen is not None:
+        return store.asks.reopen(arguments.reopen)
     if arguments.withdraw is not None:
         return store.asks.withdraw(arguments.withdraw, session_id)
     if arguments.blocking is None:

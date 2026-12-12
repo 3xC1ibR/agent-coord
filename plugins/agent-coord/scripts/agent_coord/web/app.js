@@ -3664,6 +3664,8 @@ function connect() {
     const batch = JSON.parse(message.data);
     resumeCursor = {eventCursor: batch.seq, completionCursor: batch.completionSeq};
     Object.assign(state.config, resumeCursor);
+    state.frontendRefresh?.observe(batch.frontendAssetVersion);
+    state.frontendRefresh?.updatePrompt();
     // Approvals are a snapshot of unclaimed requests. Batches between polls
     // omit the field, and each poll can repeat the same unanswered requests.
     const changedThreads = new Set();
@@ -5674,6 +5676,35 @@ async function boot() {
     history.replaceState(history.state, "", clean.pathname + clean.search + clean.hash);
   }
   state.config = await api("config");
+  if (state.config.remote && !state.paneMode) {
+    const banner = $("frontend-update"), reloadButton = $("frontend-reload");
+    const documentBusy = doc => doc.querySelector('dialog[open], [data-recording="true"]') ||
+      doc.getElementById("message")?.value;
+    state.frontendRefresh = createFrontendRefresh({
+      loadedVersion: document.querySelector('meta[name="frontend-asset-version"]')?.content,
+      storage: () => window.sessionStorage,
+      busy: () => Boolean(documentBusy(document) || state.sending?.size ||
+        [...state.drafts.values()].some(Boolean) ||
+        [...(state.projectDrafts?.values() || [])].some(draft => draft.text) ||
+        [...(state.attachments?.drafts.values() || [])].some(items => items.length) ||
+        [...(window.agentCoordPanes?.records.values() || [])].some(({frame, initialDraft}) =>
+          frame?.contentDocument && documentBusy(frame.contentDocument) ||
+          initialDraft?.text || initialDraft?.images?.length)),
+      showPrompt: (visible, blocked) => {
+        banner.hidden = !visible;
+        reloadButton.disabled = blocked;
+        const status = $("frontend-update-status");
+        const message = blocked ? "Update ready. Finish your current work to reload." : "Update ready.";
+        if (status.textContent !== message) status.textContent = message;
+      },
+      reload: () => location.reload(),
+    });
+    reloadButton.onclick = () => state.frontendRefresh.reloadWhenReady();
+    for (const event of ["input", "close"]) {
+      document.addEventListener(event, () => state.frontendRefresh.updatePrompt(), true);
+    }
+    state.frontendRefresh.observe(state.config.frontendAssetVersion);
+  }
   if (state.config.interactionContinuity === true) {
     state.updateSubmissions = new UpdateSubmissionChanges({
       load: (id, after, signal) => api("update-submissions?thread=" + encodeURIComponent(id) +
@@ -5888,7 +5919,8 @@ async function boot() {
   const askThread = id => state.sessions?.find(thread => thread.thread_id === id)
     || (state.selected === id ? state.detail?.work_thread : state.conversations?.get(id)?.detail?.work_thread);
   state.asks = new AsksUI({document, api, navigate: url => window.agentCoordNavigate(url), onError: showError,
-    kinds: Boolean(state.config.askKinds), replyRecords: state.config.askReplies === true, storage: askStorage,
+    kinds: Boolean(state.config.askKinds), replyRecords: state.config.askReplies === true,
+    reopenEnabled: state.config.askReopen === true, storage: askStorage,
     threadInfo: askThread,
     // A reply sent from an ask is a message in its conversation; show it there at once.
     messageSent: id => { if (id === state.selected) scheduleDetail(); },

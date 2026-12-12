@@ -74,14 +74,17 @@ def _asset_digest(path, file_identity):
     return hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii")
 
 
-def _workspace_html():
+def _workspace_document(web_root):
     def versioned(match):
-        path = _WEB_ROOT / match[1].decode("ascii")
+        path = web_root / match[1].decode("ascii")
         stat = path.stat()
         digest = _asset_digest(path, (stat.st_ino, stat.st_ctime_ns, stat.st_size))
         return match[0][:-1] + b"?v=" + digest + b'"'
 
-    return _WORKSPACE_ASSET.sub(versioned, (_WEB_ROOT / "index.html").read_bytes())
+    document = _WORKSPACE_ASSET.sub(versioned, (web_root / "index.html").read_bytes())
+    version = hashlib.sha256(document).hexdigest()
+    return document.replace(b'name="frontend-asset-version" content=""',
+                            f'name="frontend-asset-version" content="{version}"'.encode("ascii"), 1), version
 
 
 _MAX_BODY_BYTES = 128 * 1024
@@ -748,7 +751,7 @@ def _handler(
                     self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Remote access is unavailable."})
                 return
             if parsed.path == "/":
-                self._send(HTTPStatus.OK, "text/html; charset=utf-8", _workspace_html())
+                self._send(HTTPStatus.OK, "text/html; charset=utf-8", _workspace_document(_WEB_ROOT)[0])
                 return
             if parsed.path == "/settings":
                 self._send(HTTPStatus.OK, "text/html; charset=utf-8", (_WEB_ROOT / "settings.html").read_bytes())
@@ -845,6 +848,7 @@ def _handler(
                 send_sequence, _ = message_sends(store)
             seen_gen, initial_snap = broadcaster.subscribe()
             first_pass = initial_snap is not None
+            web_root = None
             try:
                 while not browser_sessions.closed:
                     batch = browser_sessions.events_after(sequence, timeout=1)
@@ -883,6 +887,10 @@ def _handler(
                         batch["events"].extend(changes)
                         batch["snoozes"] = snap["snoozes"]
                         batch["approvals"] = snap["approvals"]
+                    # The desktop can attach a new asset root without restarting this stream.
+                    if web_root != _WEB_ROOT:
+                        web_root = _WEB_ROOT
+                        batch["frontendAssetVersion"] = _workspace_document(web_root)[1]
                     self._event_batch(batch, image_references)
             finally:
                 broadcaster.unsubscribe()
@@ -998,10 +1006,12 @@ def _handler(
                                           "scheduleWindows": True,
                                           # The asks view checks this before offering kinds, notes, snooze and the log.
                                           "askKinds": True,
+                                          "askReopen": True,
                                           # Records the user's reply to an open ask, for the mark every device shows.
                                           "askReplies": True,
                                           "remote": self._remote_request(),
                                           "eventCursor": event_cursor,
+                                          "frontendAssetVersion": _workspace_document(_WEB_ROOT)[1],
                                           "conversationSnapshotControls": True,
                                           "compositeOpen": True,
                                           "ordinaryTransferReceipts": bool(getattr(self.server, "transfer_receiver", None)),
@@ -1776,7 +1786,7 @@ def _handler(
                     self._json(HTTPStatus.CREATED, repository)
                     return
                 if route[:3] == ["api", "browser", "asks"]:
-                    if len(route) not in (4, 5) or (len(route) == 5 and route[4] not in {"snooze", "reply"}):
+                    if len(route) not in (4, 5) or (len(route) == 5 and route[4] not in {"snooze", "reply", "reopen"}):
                         raise CoordinationError("Choose an ask to resolve.")
                     try:
                         ask_id = int(route[3])
@@ -1786,6 +1796,10 @@ def _handler(
                         if set(body) != {"text"}:
                             raise CoordinationError("Record a reply to an ask with text.")
                         result = store.asks.reply(ask_id, body["text"])
+                    elif len(route) == 5 and route[4] == "reopen":
+                        if body:
+                            raise CoordinationError("Reopen an ask with an empty object.")
+                        result = store.asks.reopen(ask_id)
                     elif len(route) == 5:
                         if set(body) != {"until"}:
                             raise CoordinationError("Snooze an ask with until: a future time, or null to show it again.")

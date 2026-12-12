@@ -670,7 +670,7 @@
       return element;
     }
     /* Run one change to an ask from its row: one at a time, and a failure keeps the row and what was typed. */
-    async attempt(ask, record, work) {
+    async attempt(ask, record, work, {keepsInput = true} = {}) {
       if (this.pending.has(ask.id)) return null;
       this.pending.add(ask.id);
       for (const control of record.controls) control.disabled = true;
@@ -679,7 +679,7 @@
         return await work();
       } catch (error) {
         for (const control of record.controls) control.disabled = false;
-        record.error.textContent = (error?.message || String(error)).replace(/[.\s]*$/, ".") + " Your input is kept.";
+        record.error.textContent = (error?.message || String(error)).replace(/[.\s]*$/, ".") + (keepsInput ? " Your input is kept." : "");
         record.error.hidden = false;
         return null;
       } finally { this.pending.delete(ask.id); }
@@ -688,11 +688,11 @@
   }
 
   class AsksView extends AskRows {
-    constructor({document, api, openThread, navigate, close, copyText, clock = () => Date.now(),
+    constructor({document, api, openThread, navigate, close, copyText, reopenEnabled = false, clock = () => Date.now(),
                  compose, threadInfo, messageSent, storage, requestId = () => globalThis.crypto.randomUUID()}) {
       super();
       Object.assign(this, {document, api, openThread, navigate, close, copyText, clock,
-        compose, threadInfo, messageSent, storage, requestId});
+        compose, threadInfo, messageSent, storage, requestId, reopenEnabled});
       // A backend that records replies says so in its configuration; until then this browser keeps the mark.
       this.replyRecords = false;
       this.replies = this.loadReplies();
@@ -843,6 +843,9 @@
         && (cutoff == null || new Date(ask.resolved_at).getTime() >= cutoff));
     }
     render() {
+      // An open record from another device can supersede an older cached resolution.
+      const openRevisions = new Map(this.open.map(ask => [ask.id, ask.updated_at]));
+      this.resolved = this.resolved.filter(ask => !(openRevisions.get(ask.id) > ask.updated_at));
       if (!this.visible) return;
       const {elements} = this, counts = this.counts();
       elements.sections.hidden = this.legacy;
@@ -925,8 +928,35 @@
         return;
       }
       const section = this.node("section", "", "ask-group");
-      for (const ask of items) section.append(this.buildResolvedRow(ask));
+      for (const ask of items) {
+        const row = this.buildResolvedRow(ask);
+        row.append(...this.reopenControls(ask));
+        section.append(row);
+      }
       elements.list.append(section);
+    }
+    reopenControls(ask) {
+      if (!this.reopenEnabled || ask.resolution !== "dismissed") return [];
+      const error = this.node("p", "", "ask-row-error");
+      error.setAttribute("role", "alert");
+      error.hidden = true;
+      const button = this.button("Reopen", () => this.reopen(ask, {controls: [button], error}), "quiet");
+      button.setAttribute("aria-label", "Reopen: " + splitQuestion(ask.question).title);
+      return [button, error];
+    }
+    async reopen(ask, record) {
+      const saved = await this.attempt(ask, record,
+        () => this.api("asks/" + encodeURIComponent(ask.id) + "/reopen", {}), {keepsInput: false});
+      if (!saved) {
+        if (record.error.isConnected === false && record.error.textContent) this.fail(record.error.textContent);
+        return;
+      }
+      ++this.sequence;
+      this.resolved = this.resolved.filter(item => item.id !== ask.id);
+      this.open = [...this.open.filter(item => item.id !== ask.id), {...ask, ...saved, snoozed: false}];
+      this.render();
+      if (this.visible) this.tabs.get(this.section)?.tab.focus?.();
+      await this.refresh();
     }
     async resolve(ask, body, record) {
       const saved = await this.submit(ask, record, "asks/" + encodeURIComponent(ask.id), body);
@@ -1177,7 +1207,7 @@
       const {history} = this;
       if (!history) return;
       const log = this.resolvedAsks(), now = this.clock();
-      const signature = this.thread + "|" + log.map(ask => ask.id + ":" + ask.resolution + ":" + ask.resolved_at).join(",");
+      const signature = this.thread + "|" + this.source.reopenEnabled + "|" + log.map(ask => ask.id + ":" + ask.resolution + ":" + ask.resolved_at).join(",");
       if (signature === this.historySignature) return;
       this.historySignature = signature;
       history.hidden = !log.length;
@@ -1196,6 +1226,7 @@
           line.append(this.node("span", label, "ask-label"), this.node("span", text));
           item.append(line);
         }
+        item.append(...this.source.reopenControls(ask));
         return item;
       });
       history.replaceChildren(this.node("h3", copy.thread.history), ...items);
@@ -1208,7 +1239,7 @@
   /* Workspace entry: the sidebar count, the dialog, the refresh cycle while it is open, the count
      on the navigation toggle, and the open conversation's strip. */
   class AsksUI {
-    constructor({document, api, view = globalThis, navigate, onError, copyText, clock, kinds, replyRecords,
+    constructor({document, api, view = globalThis, navigate, onError, copyText, clock, kinds, replyRecords, reopenEnabled,
                  openComposer, threadInfo, messageSent, storage, requestId}) {
       Object.assign(this, {document, api, view, navigate, onError, openComposer});
       const $ = id => document.getElementById(id);
@@ -1226,7 +1257,7 @@
         openThread: id => this.follow("agentcoord://thread/" + encodeURIComponent(id)),
         navigate: url => this.follow(url), close: () => this.dialog.close(),
         copyText: copyText || (text => view.navigator.clipboard.writeText(text)),
-        compose: (thread, text) => this.compose(thread, text), threadInfo, messageSent, storage,
+        compose: (thread, text) => this.compose(thread, text), threadInfo, messageSent, storage, reopenEnabled,
         ...(requestId ? {requestId} : {}), ...(clock ? {clock} : {})});
       this.viewer.replyRecords = replyRecords === true;
       // The workspace already knows whether its backend predates kinds; opening the view asks again.
@@ -1282,6 +1313,7 @@
         const config = await this.api("config");
         this.viewer.setLegacy(!config.askKinds);
         this.viewer.replyRecords = config.askReplies === true;
+        this.viewer.reopenEnabled = config.askReopen === true;
       } catch (error) { this.onError?.(error); }
       await this.refresh();
     }

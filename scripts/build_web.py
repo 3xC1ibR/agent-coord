@@ -94,6 +94,7 @@ WORKSPACE_JS_FILES: tuple[str, ...] = (
     "agent-messages.js",
     "conversation-search.js",
     "transient-notice.js",
+    "frontend-refresh.js",
     "error-alerts.js",
     "thread-actions.js",
     "sidecars.js",
