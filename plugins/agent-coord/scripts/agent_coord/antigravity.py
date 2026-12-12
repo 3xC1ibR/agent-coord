@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -137,46 +138,56 @@ class _ProcessScratchDirectory:
             shutil.rmtree(self.path, ignore_errors=True)
 
 
+@contextmanager
+def _edit_profile_config(path):
+    """Merge owned fields under a per-file lock and publish changes atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (path.parent / f".agent-coord-{path.stem}.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        original = path.read_bytes() if path.exists() else None
+        try:
+            config = json.loads(original) if original is not None else {}
+        except ValueError as exc:
+            raise CoordinationError(f"Cannot parse Antigravity {path.stem} at {path}. Repair that JSON before starting.") from exc
+        if not isinstance(config, dict):
+            raise CoordinationError(f"Antigravity {path.stem} must be a JSON object: {path}")
+        before = copy.deepcopy(config)
+        yield config
+        if config == before:
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+                temporary = Path(output.name)
+                output.write(json.dumps(config, indent=2) + "\n")
+            if (path.read_bytes() if path.exists() else None) != original:
+                raise CoordinationError(f"Antigravity {path.stem} changed during setup. Try again.")
+            os.replace(temporary, path)
+        finally:
+            if temporary:
+                temporary.unlink(missing_ok=True)
+
+
 def ensure_coordination_hooks(profile):
     """Install only our entry in the ACP private profile; preserve user hooks."""
-    import fcntl
     from .hook import ANTIGRAVITY_WRITE_TOOLS
 
     hook = cli_path().with_name("agent-coord-hook")
     if not hook.is_file():
         raise CoordinationError(f"Antigravity coordination hook is missing: {hook}. Reinstall or rebuild Ribbon Field.")
     path = profile / "config/hooks.json"
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # Separate locks cover concurrent app processes as well as threads.
-    with (path.parent / ".agent-coord-hooks.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        original = path.read_text(encoding="utf-8") if path.exists() else ""
-        try:
-            config = json.loads(original) if original else {}
-        except ValueError as exc:
-            raise CoordinationError(f"Cannot parse Antigravity hooks at {path}; repair that JSON before starting.") from exc
-        if not isinstance(config, dict):
-            raise CoordinationError(f"Antigravity hooks must be a JSON object: {path}")
+    with _edit_profile_config(path) as config:
         config["ribbon-field-coordination"] = {"PreToolUse": [{
             "matcher": "|".join(sorted(ANTIGRAVITY_WRITE_TOOLS | {"schedule"})),
             "hooks": [{"type": "command", "timeout": 10,
                 "command": shlex.join(["env", "AGENT_COORD_CLIENT=antigravity", sys.executable, str(hook)])}],
         }]}
-        updated = json.dumps(config, indent=2) + "\n"
-        if updated == original:
-            return path
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
-                temporary = Path(output.name)
-                output.write(updated)
-            temporary.chmod(0o600)
-            if (path.read_text(encoding="utf-8") if path.exists() else "") != original:
-                raise CoordinationError("Antigravity hooks changed during setup. Try again.")
-            os.replace(temporary, path)
-        finally:
-            if temporary:
-                temporary.unlink(missing_ok=True)
     return path
 
 
@@ -196,7 +207,12 @@ class AntigravityConnection(ACPConnection):
         if options.get("threadId"):
             ensure_coordination_hooks(profile)
         acp.chmod(0o700)
-        (acp / "settings.json").write_text('{"auth":{"type":"oauth-personal"}}\n', encoding="utf-8")
+        settings_path = acp / "settings.json"
+        with _edit_profile_config(settings_path) as settings:
+            auth = settings.setdefault("auth", {})
+            if not isinstance(auth, dict):
+                raise CoordinationError(f"Antigravity auth must be a JSON object in {settings_path}")
+            auth["type"] = "oauth-personal"
         skip_permissions = options.get("permission_mode") == "yolo"
         if command is None:
             runtime = options.get("runtime") or resolve_runtime(store)

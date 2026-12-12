@@ -1050,6 +1050,14 @@ is signed out, run `agy` once in a terminal to sign in. CLI and runtime updates
 take effect when an idle conversation next connects. A running turn keeps its
 current process.
 
+To allow the `agy` CLI to use personal AI credits after plan quota runs out,
+set `"useG1Credits": true` in its `~/.gemini/antigravity-cli/settings.json`.
+For Ribbon Field, set the same field in
+`providers/antigravity/profile/antigravity-acp/settings.json` beside the
+Agent Coord database. Ribbon Field maintains `auth.type` there and preserves
+the other settings across connections. Each profile has its own opt-in.
+See [Google's CLI credit settings](https://antigravity.google/docs/cli-credits/).
+
 The managed installer downloads a pinned Google release (1.5.2) and verifies the
 archive's SHA-256 and file sizes before publishing the executable and its
 matching helper. It supports macOS, Linux, and Windows on x64 and ARM64. For a

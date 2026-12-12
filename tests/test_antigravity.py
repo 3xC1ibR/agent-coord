@@ -1025,6 +1025,32 @@ for line in sys.stdin:
             ensure_coordination_hooks(profile)
         self.assertEqual(path.read_text(), "not-json")
 
+    def test_connections_preserve_private_settings_and_initialize_personal_auth(self):
+        path = provider_directory(self.store) / "profile/antigravity-acp/settings.json"
+        self.connection("").close()
+        self.assertEqual(json.loads(path.read_bytes()), {"auth": {"type": "oauth-personal"}})
+        for credits in (False, True):
+            with self.subTest(credits=credits):
+                settings = {"useG1Credits": credits, "model": "custom", "auth": {"extra": 1}}
+                path.write_text(json.dumps(settings))
+                self.connection("").close()
+                settings["auth"]["type"] = "oauth-personal"
+                self.assertEqual(json.loads(path.read_bytes()), settings)
+                original = json.dumps(settings).encode()
+                path.write_bytes(original)
+                self.connection("").close()
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_connection_rejects_invalid_settings_without_overwriting_them(self):
+        path = provider_directory(self.store) / "profile/antigravity-acp/settings.json"
+        path.parent.mkdir(parents=True)
+        for original in (b"", b"bad json", b"[]", b'{"auth":null}'):
+            with self.subTest(original=original):
+                path.write_bytes(original)
+                with self.assertRaisesRegex(CoordinationError, "Antigravity"):
+                    self.connection("")
+                self.assertEqual(path.read_bytes(), original)
+
     def test_provider_startup_refreshes_existing_profile_without_spawning_acp(self):
         path = provider_directory(self.store) / "profile/config/hooks.json"
         path.parent.mkdir(parents=True)
