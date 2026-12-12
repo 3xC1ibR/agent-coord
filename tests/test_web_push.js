@@ -113,6 +113,60 @@ test('disabling removes server subscription before browser subscription', async 
   assert.equal(f.phone.testButton.hidden, true);
 });
 
+test('a push service that is still starting degrades without an error or a server change', async () => {
+  const f = fixture(), errors = [];
+  f.phone.onError = error => errors.push(error);
+  const starting = Object.assign(new Error('Push service initialization failed'), {name: 'InvalidStateError', code: 11});
+  const read = f.env.navigator.serviceWorker.ready.then(registration => registration.pushManager);
+  const manager = await read, original = manager.getSubscription;
+  let failures = 2;
+  manager.getSubscription = async () => { if (failures-- > 0) throw starting; return original(); };
+  await f.phone.start();
+  assert.deepEqual(errors, []);
+  assert.equal(f.phone.subscriptionUnknown, true);
+  assert.equal(f.button.textContent, 'Enable phone notifications');
+  assert.equal(f.button.disabled, false);
+  assert.match(f.phone.message.textContent, /still starting/);
+  assert.equal(f.calls.includes('push/unsubscribe'), false, 'an unread subscription is not treated as revoked');
+  // Returning to the app reads again; the second failure stays quiet, the third read succeeds.
+  f.documentListeners.get('visibilitychange')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.phone.subscriptionUnknown, true);
+  f.pageListeners.get('pageshow')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.phone.subscriptionUnknown, false);
+  assert.equal(f.phone.message.textContent, '');
+  assert.deepEqual(errors, []);
+});
+
+test('a server-enabled device keeps its subscription record while the push service starts', async () => {
+  const f = fixture();
+  await f.phone.start();
+  await f.phone.toggle();
+  const manager = (await f.env.navigator.serviceWorker.ready).pushManager;
+  manager.getSubscription = async () => { throw Object.assign(new Error('Push service initialization failed'), {code: 11}); };
+  f.calls.length = 0;
+  await f.phone.start();
+  assert.equal(f.calls.includes('push/unsubscribe'), false);
+  assert.equal(f.button.textContent, 'Phone notifications on');
+});
+
+test('reads of a starting push service are bounded, and other failures still surface', async () => {
+  const f = fixture();
+  const manager = (await f.env.navigator.serviceWorker.ready).pushManager;
+  let reads = 0;
+  manager.getSubscription = async () => { reads++; throw Object.assign(new Error('Push service initialization failed'), {name: 'InvalidStateError'}); };
+  await f.phone.start();
+  for (let index = 0; index < 10; index++) {
+    f.documentListeners.get('visibilitychange')();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(reads, PhoneNotifications.SUBSCRIPTION_READS);
+  manager.getSubscription = async () => { throw new TypeError('Unexpected failure'); };
+  await assert.rejects(f.phone.start(), /Unexpected failure/);
+  assert.match(f.phone.message.textContent, /Could not set up notifications/);
+});
+
 test('unsupported iPhone tab explains Home Screen installation', async () => {
   const f = fixture();
   delete f.env.PushManager;

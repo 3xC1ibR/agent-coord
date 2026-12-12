@@ -9,6 +9,9 @@ class PhoneNotifications {
     this.busy = false;
     this.info = {};
     this.subscription = null;
+    // WebKit can refuse to read the subscription while its push service starts.
+    this.subscriptionUnknown = false;
+    this.subscriptionReads = 0;
     this.navigationReady = false;
     this.pendingThread = null;
     this.receivedDestinations = new Set();
@@ -44,6 +47,9 @@ class PhoneNotifications {
     if (listen) env.navigator.serviceWorker?.addEventListener("message", this.messageHandler);
     this.recoverHandler = () => {
       if (this.navigationReady && !env.document.hidden) this.recoverDestination();
+      // Returning to the app is the next occasion to read the subscription again.
+      if (this.subscriptionUnknown && !env.document.hidden && this.subscriptionReads < PhoneNotifications.SUBSCRIPTION_READS)
+        this.start().catch(() => {});
     };
     this.hideHandler = event => { if (!event.persisted) this.destroy(); };
     if (listen) {
@@ -95,7 +101,17 @@ class PhoneNotifications {
       if (this.info.available) {
         await this.env.navigator.serviceWorker.register("/push-worker.js", {scope: "/", updateViaCache: "none"});
         this.registration = await this.env.navigator.serviceWorker.ready;
-        this.subscription = await this.registration.pushManager.getSubscription();
+        this.subscriptionUnknown = false;
+        try {
+          this.subscriptionReads++;
+          this.subscription = await this.registration.pushManager.getSubscription();
+        } catch (error) {
+          if (!PhoneNotifications.pushServiceStarting(error)) throw error;
+          // The subscription is unread, not absent: the server's record stays.
+          this.subscriptionUnknown = true;
+          this.render();
+          return;
+        }
         // Permission revocation should also remove the server's subscription.
         if (this.info.enabled && (this.env.Notification.permission !== "granted" || !this.subscription)) {
           this.info = await this.api("push/unsubscribe", {});
@@ -109,8 +125,14 @@ class PhoneNotifications {
     }
   }
 
+  // Safari reports "Push service initialization failed" as InvalidStateError (code 11)
+  // while its push service starts. A later read succeeds.
+  static pushServiceStarting(error) {
+    return error?.name === "InvalidStateError" || error?.code === 11;
+  }
+
   render() {
-    const enabled = !!this.info.enabled && !!this.subscription;
+    const enabled = !!this.info.enabled && (!!this.subscription || this.subscriptionUnknown);
     const denied = this.env.Notification?.permission === "denied";
     this.button.disabled = this.busy || !this.info.available || (denied && !this.info.enabled);
     this.button.textContent = enabled ? "Phone notifications on" : denied ? "Phone notifications blocked" : "Enable phone notifications";
@@ -118,7 +140,8 @@ class PhoneNotifications {
     this.button.title = enabled ? "Turn off background alerts on this device." : "Get background alerts for finished turns, failures, approvals, and reminders.";
     this.testButton.hidden = !enabled;
     this.testButton.disabled = this.busy;
-    this.message.textContent = this.info.error || (denied ? "Allow Ribbon Field notifications in iPhone Settings, then reload." : "");
+    this.message.textContent = this.info.error || (denied ? "Allow Ribbon Field notifications in iPhone Settings, then reload." :
+      this.subscriptionUnknown ? "Notifications are still starting on this device. Reopen Ribbon Field to check again." : "");
   }
 
   async toggle() {
@@ -175,6 +198,9 @@ class PhoneNotifications {
     this.env.removeEventListener("pagehide", this.hideHandler);
   }
 }
+
+// Reads attempted per page before waiting for a reload.
+PhoneNotifications.SUBSCRIPTION_READS = 4;
 
 if (typeof module !== "undefined" && module.exports) module.exports = PhoneNotifications;
 else globalThis.PhoneNotifications = PhoneNotifications;
