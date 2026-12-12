@@ -113,6 +113,17 @@ class Cases(unittest.TestCase):
         self.assertTrue(any(e[1] == "error" and "ResourceWarning" in e[2]
                             for e in report["events"]))
 
+    def test_default_discovery_does_not_write_bytecode(self):
+        self.write("test_bytecode.py", """import sys
+import unittest
+class Cases(unittest.TestCase):
+    def test_bytecode_disabled(self):
+        self.assertTrue(sys.flags.dont_write_bytecode)
+""")
+        report = self.run_cases(1)
+        self.assertTrue(report["successful"])
+        self.assertEqual(list(self.tests.rglob("*.pyc")), [])
+
     def test_interpreter_flags_match_in_workers(self):
         self.write("test_flags.py", '''import unittest, sys
 class Cases(unittest.TestCase):

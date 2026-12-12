@@ -321,4 +321,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Use the same interpreter flags for discovery and each worker. This keeps
+    # clean worktrees from writing test and plug-in bytecode during discovery.
+    if not sys.flags.dont_write_bytecode:
+        os.execv(sys.executable, [sys.executable, "-B", *sys.orig_argv[1:]])
     raise SystemExit(main())
