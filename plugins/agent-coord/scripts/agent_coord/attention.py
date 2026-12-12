@@ -9,6 +9,7 @@ from .history_persistence import read_history
 
 import http.client
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -26,6 +27,10 @@ TIMEOUT = 10
 LEASE_SECONDS = 45
 RETRY_DELAYS = (10, 60, 300)
 TAIL_BYTES = 2 * 1024 * 1024
+SCAN_INTERVAL_SECONDS = 5
+# Distinct scan failures one worker records before it stays silent.
+REPORTED_FAILURES = 16
+_LOGGER = logging.getLogger(__name__)
 
 QUESTION = {
     "type": "choice",
@@ -403,6 +408,7 @@ class AttentionClassifier:
         self.classify_fn = classify_fn
         self.stopped = threading.Event()
         self.wakeup = threading.Event()
+        self.reported_failures: set[str] = set()
         self.worker = None
         if start:
             self.worker = threading.Thread(target=self._run, name="jev-attention", daemon=True)
@@ -424,7 +430,9 @@ class AttentionClassifier:
                 self.config = load_config(self.store.database_path)
                 if not self.config:
                     return
-            completion = thread["turn_completion"]
+            # A session that another client owns, such as an external Kimi
+            # session, is listed without a coordination turn to classify.
+            completion = thread.get("turn_completion")
             if (thread.get("prior_response") or not completion or completion["status"] != "completed" or not thread["unhandled_response"]
                     or thread["response_state"] == "working"):
                 continue
@@ -450,7 +458,14 @@ class AttentionClassifier:
             except (sqlite3.Error, OSError, ValueError):
                 # A transient local read failure must not take down the UI.
                 pass
-            self.wakeup.wait(5)
+            except Exception as exc:
+                # A defect in one scan must not end classification for the life of
+                # the runtime. Each distinct failure is recorded once.
+                failure = type(exc).__name__ + ": " + str(exc)[:200]
+                if failure not in self.reported_failures and len(self.reported_failures) < REPORTED_FAILURES:
+                    self.reported_failures.add(failure)
+                    _LOGGER.exception("Response classification scan failed; the worker continues.")
+            self.wakeup.wait(SCAN_INTERVAL_SECONDS)
 
     def close(self):
         self.stopped.set()

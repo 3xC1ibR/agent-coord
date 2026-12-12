@@ -440,6 +440,50 @@ class JevAttentionTests(unittest.TestCase):
                 worker.close()
             self.assertFalse(worker.worker.is_alive())
 
+    def test_session_owned_by_another_client_is_passed_over(self):
+        self.finish()
+        # The shape kimi_history.external_sessions lists: no coordination turn or receipt.
+        external = {"thread_id": "kimi:native", "client": "kimi", "cwd": str(self.root), "project_cwd": str(self.root),
+                    "title": "Kimi session", "status": "saved", "browser_session": False, "attention": "now",
+                    "needs_attention": False, "snoozed": False, "created_at": 1.0, "updated_at": 2.0,
+                    "can_read_history": True, "can_resume": True, "can_fork": False, "can_steer": False,
+                    "response_state": "idle", "native_id": "native"}
+        with patch("agent_coord.codex_app_server.external_kimi_threads", return_value=[external]):
+            self.assertIn("kimi:native", {thread["thread_id"] for thread in self.sessions.list_work_threads()})
+            self.worker.scan()
+        self.assertEqual(self.thread()["attention_reason"], "update")
+        self.request.assert_called_once()
+
+    def test_background_worker_survives_an_unexpected_scan_failure_and_records_it_once(self):
+        self.finish()
+        published = threading.Event()
+        original = self.sessions._publish
+        def publish(method, params):
+            original(method, params)
+            if method == "thread/classified":
+                published.set()
+        scans = []
+        def scan(worker):
+            scans.append(None)
+            if len(scans) <= 2:
+                raise KeyError("turn_completion")
+            return AttentionClassifier.scan(worker)
+        with patch.object(self.sessions, "_publish", side_effect=publish), \
+                patch("agent_coord.attention.SCAN_INTERVAL_SECONDS", .01), \
+                self.assertLogs("agent_coord.attention", level="ERROR") as logged:
+            worker = AttentionClassifier(self.sessions, config={"api_key_file": "unused"}, classify_fn=self.request, start=False)
+            worker.scan = lambda: scan(worker)
+            worker.worker = threading.Thread(target=worker._run, name="jev-attention", daemon=True)
+            worker.worker.start()
+            try:
+                self.assertTrue(published.wait(3))
+                self.assertEqual(self.thread()["response_state"], "update")
+            finally:
+                worker.close()
+        self.assertFalse(worker.worker.is_alive())
+        self.assertEqual(len(logged.records), 1)
+        self.assertGreaterEqual(len(scans), 3)
+
     def test_terminal_context_is_bounded_to_current_reply_and_excludes_setup(self):
         item = self.finish()
         item.update(thread_id=str(uuid.uuid4()), turn_started_at=10, turn_completion={"completed_at": 20})
