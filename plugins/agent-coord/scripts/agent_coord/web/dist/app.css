@@ -1642,7 +1642,7 @@ main:has(> .conversation:not([hidden])) > .workspace-bar {
   min-width: 0;
   flex: 1 1 var(--panel-md);
 }
-#fork-origin {
+#thread-origin {
   margin: var(--space-0-5) 0 0;
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
@@ -13840,6 +13840,9 @@ body.project-scratchpad-active > main > .views-bar {
 }
 .agent-tree-card:hover {
   border-color: var(--muted);
+}
+.agent-tree-card.agent-tree-subagent {
+  border-style: dashed;
 }
 .agent-tree-card.selected {
   border-color: var(--accent);

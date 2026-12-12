@@ -836,3 +836,25 @@ test("closed history visibility is remembered per family and excludes stale atte
   panel.update([thread("root")], "root", "root");
   assert.equal(panel.closedToggle.hidden, true);
 });
+test("a provider's own subagent joins its parent's family as a read-only member, counted apart from app agents", () => {
+  const native = (state, extra = {}) => ({browser_session: false, supervisor_thread_id: "root",
+    native_subagent: {provider: "codex", name: "Faraday", role: "explorer", state, exited: state === "finished", parent_thread_id: "root"}, ...extra});
+  const records = [thread("root"), thread("agent", "root"),
+    thread("working", null, native("working", {status: "running", response_state: "working"})),
+    thread("finished", null, native("finished", {attention: "archived"})),
+    // An external conversation that is not a subagent is never a member of a family.
+    thread("terminal", null, {browser_session: false, supervisor_thread_id: "root"})];
+  const tree = Tree.graph(records);
+  assert.equal(tree.relationships.get("working"), "subagent");
+  assert.equal(tree.relationships.get("agent"), "agent");
+  assert.deepEqual(tree.openDescendants("root").sort(), ["agent", "working"]);
+  assert.deepEqual(tree.visibleFamily("root", "root").sort(), ["agent", "root", "working"]);
+  assert.deepEqual(tree.visibleFamily("root", "root", true).sort(), ["agent", "finished", "root", "working"]);
+  const model = Tree.breadcrumb(tree, "root", "working");
+  assert.equal(model.familyLabel, "1 agent · 1 subagent");
+  assert.deepEqual(model.family.filter(member => member.subagent).map(member => member.id), ["working"]);
+  const grouping = require("../plugins/agent-coord/scripts/agent_coord/web/thread-groups.js");
+  assert.equal(grouping.familyLabel([]), "0 agents");
+  assert.equal(grouping.familyLabel([records[2], records[3]]), "2 subagents");
+  assert.equal(grouping.familyLabel([records[1]]), "1 agent");
+});

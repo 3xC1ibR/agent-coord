@@ -2,6 +2,7 @@
 
 // A full card-and-connector tree. It navigates conversations; it never starts,
 // stops, or reparents an agent. Solid lines show supervision; dotted lines show forks.
+// A provider's own subagent is a dashed card: it can be read, never addressed.
 const AgentTree = (() => {
   const grouping = typeof module !== "undefined" ? require("./thread-groups.js") : threadGrouping;
   const CARD_W = 232, CARD_H = 152, ROW_GAP = 24, INDENT = 28, COLUMN_GAP = 32;
@@ -19,7 +20,7 @@ const AgentTree = (() => {
         : (t.creation_mode === "orchestration" ? t.created_by_thread_id : t.parent?.session_id) || source;
       if (parent && parent !== t.thread_id && nodes.has(parent)) {
         parents.set(t.thread_id, parent);
-        relationships.set(t.thread_id, parent === source ? "fork" : "agent");
+        relationships.set(t.thread_id, t.native_subagent ? "subagent" : parent === source ? "fork" : "agent");
       }
     }
     // Break corrupt historical cycles deterministically, retaining every node.
@@ -44,9 +45,10 @@ const AgentTree = (() => {
       }
       return result;
     }
+    // An external conversation is listed only when it is a provider subagent of this family.
+    const member = id => nodes.get(id).browser_session !== false || !!nodes.get(id).native_subagent;
     function openDescendants(id) {
-      return family(id).filter(child => child !== id && nodes.get(child).browser_session !== false &&
-        nodes.get(child).attention !== "archived");
+      return family(id).filter(child => child !== id && member(child) && nodes.get(child).attention !== "archived");
     }
     function visibleFamily(id, selected, showClosed = false) {
       const ids = family(id), retained = new Set([id, ...openDescendants(id)]);
@@ -55,9 +57,9 @@ const AgentTree = (() => {
         retained.add(next);
         if (next === id) break;
       }
-      return ids.filter(child => retained.has(child) || showClosed && nodes.get(child).browser_session !== false);
+      return ids.filter(child => retained.has(child) || showClosed && member(child));
     }
-    return {nodes, parents, children, relationships, root, family, openDescendants, visibleFamily};
+    return {nodes, parents, children, relationships, root, family, openDescendants, visibleFamily, member};
   }
   function layout(tree, root, collapsed = new Set(), compact = new Set()) {
     if (!tree.nodes.has(root)) return {nodes: [], edges: [], width: 0, height: 0};
@@ -224,10 +226,9 @@ const AgentTree = (() => {
       for (const id of family) if (this.tree.relationships.has(id))
         this.visibleTree.relationships.set(id, this.tree.relationships.get(id));
       const needs = family.filter(id => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
-      const count = this.tree.openDescendants(this.root).length;
-      this.summary.textContent = count + (count === 1 ? " agent" : " agents");
+      this.summary.textContent = grouping.familyLabel(this.tree.openDescendants(this.root).map(id => this.tree.nodes.get(id)));
       const loadedClosed = this.tree.family(this.root).filter(id => id !== this.root &&
-        this.tree.nodes.get(id).browser_session !== false && this.tree.nodes.get(id).attention === "archived").length;
+        this.tree.member(id) && this.tree.nodes.get(id).attention === "archived").length;
       const closedCount = Math.max(loadedClosed, this.closedCount || 0);
       this.closedToggle.hidden = !closedCount;
       this.closedToggle.textContent = (this.view.showClosed ? "Hide closed" : "Show closed") + " (" + closedCount + ")";
@@ -337,13 +338,19 @@ const AgentTree = (() => {
       card.tabIndex = selected || !this.cardEls.has(this.selected) && id === this.root ? 0 : -1;
       const source = this.tree.relationships.get(id) === "fork" ? this.tree.nodes.get(this.tree.parents.get(id)) : null;
       card.setAttribute("aria-selected", String(selected));
-      card.setAttribute("aria-label", (t.title || "Agent") + ": " + value.label +
+      const subagent = !!t.native_subagent;
+      card.classList.toggle("agent-tree-subagent", subagent);
+      card.setAttribute("aria-label", (t.title || "Agent") + ": " + (subagent ? "Subagent. " : "") + value.label +
         (source ? ". Forked from " + (source.title || "Untitled agent") : ""));
       if (kids.length) card.setAttribute("aria-expanded", String(!this.view.collapsed.has(id)));
       else card.removeAttribute("aria-expanded");
       const summary = (!t.checkpoint_stale && t.checkpoint?.next_actor === "user" && t.checkpoint.next_action)
-        || t.checkpoint?.summary || t.original_request || "No update yet.";
-      const model = t.model || t.session?.model || t.client || "Agent";
+        || t.checkpoint?.summary || t.original_request
+        // A subagent reports to its parent, so its card points to its transcript.
+        || (!t.native_subagent ? "No update yet." : t.native_subagent.state === "working"
+          ? "Working for its parent conversation." : "Finished. Open it to read its transcript.");
+      const model = subagent ? ["Subagent", t.native_subagent.role || t.native_subagent.name].filter(Boolean).join(" · ")
+        : t.model || t.session?.model || t.client || "Agent";
       const footer = [duration(t), !t.browser_session ? "Read only" : "", t.unread_result ? "Unread reply" : ""].filter(Boolean).join(" · ");
       const opened = value.key === "closed" && this.view.opened.has(id) && id !== this.root;
       const signature = JSON.stringify([t.title, model, value, summary, footer, kids.length, this.view.collapsed.has(id), opened]);
@@ -374,13 +381,14 @@ const AgentTree = (() => {
     renderCompact(card, id, t, kids) {
       const title = t.title || "Untitled agent";
       card.classList.toggle("selected", false); card.dataset.status = "closed";
+      card.classList.toggle("agent-tree-subagent", !!t.native_subagent);
       card.tabIndex = -1;
       card.setAttribute("aria-selected", "false");
       // aria-expanded keeps its tree meaning (the children); the label says how to open the card.
-      card.setAttribute("aria-label", title + ": Closed. Press Enter to show its card.");
+      card.setAttribute("aria-label", title + (t.native_subagent ? ": Subagent. Closed." : ": Closed.") + " Press Enter to show its card.");
       if (kids.length) card.setAttribute("aria-expanded", String(!this.view.collapsed.has(id)));
       else card.removeAttribute("aria-expanded");
-      card.title = title + " · Closed";
+      card.title = title + (t.native_subagent ? " · Subagent" : "") + " · Closed";
       const signature = JSON.stringify(["compact", t.client, title]);
       if (signature === card.dataset.content) return;
       card.dataset.content = signature;
@@ -509,6 +517,7 @@ const AgentTree = (() => {
         title: node.title || "Untitled agent",
         status: st,
         relationship: resolvedTree.relationships.get(id) || "root",
+        subagent: !!node.native_subagent,
         depth: depths.get(id) || 0,
         selected: id === activeId,
       };
@@ -516,6 +525,7 @@ const AgentTree = (() => {
     return {
       visible: openDescendantCount > 0 || activeId !== root,
       openDescendantCount,
+      familyLabel: grouping.familyLabel(resolvedTree.openDescendants(root).map(id => resolvedTree.nodes.get(id))),
       rootId: root,
       selectedId: activeId,
       ids: chain,
@@ -581,8 +591,7 @@ const AgentTree = (() => {
         dot.setAttribute("aria-hidden", "true");
         const caret = el("span", "agent-breadcrumb-caret", "▾");
         caret.setAttribute("aria-hidden", "true");
-        const count = model.openDescendantCount;
-        const summaryLabel = model.path.length === 1 ? count + (count === 1 ? " agent" : " agents") : step.title;
+        const summaryLabel = model.path.length === 1 ? model.familyLabel : step.title;
         summary.append(dot, el("span", "agent-breadcrumb-label", summaryLabel), caret);
         const list = el("div", "agent-breadcrumb-list");
         list.setAttribute("role", "menu");
@@ -602,7 +611,7 @@ const AgentTree = (() => {
           option.append(
             mDot,
             el("span", "agent-breadcrumb-label", member.title),
-            el("span", "agent-breadcrumb-state", member.status.label)
+            el("span", "agent-breadcrumb-state", (member.subagent ? "Subagent · " : "") + member.status.label)
           );
           option.onclick = () => {
             menu.open = false;

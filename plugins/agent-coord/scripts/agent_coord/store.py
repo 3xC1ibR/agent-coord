@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import logging
 import os
 import posixpath
 import re
@@ -944,11 +945,13 @@ class CoordinationStore:
     def _initialize(self) -> None:
         from .transcript_store import ensure_schema as ensure_transcript_schema
         from .ui_error_alerts import ensure_schema as ensure_ui_error_alert_schema
+        from .native_subagent_index import ensure_schema as ensure_native_subagent_schema
         with self._connection() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA synchronous = NORMAL")
             ensure_transcript_schema(connection)
             ensure_ui_error_alert_schema(connection)
+            ensure_native_subagent_schema(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -1647,6 +1650,7 @@ class CoordinationStore:
         # Hooks from nested repositories may refresh identity, but must not
         # silently move that ownership. end_work permits a new registration base.
         with self._connection() as connection:
+            first = connection.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone() is None
             connection.execute(
                 """
                 INSERT INTO sessions (
@@ -1664,6 +1668,14 @@ class CoordinationStore:
                 (session_id, client, repository, name, now, now),
             )
         self.threads.ensure(session_id, project_cwd=project_cwd, creation_title=creation_title)
+        if first and client == "codex":
+            # A Codex subagent registers under its own thread. Record the
+            # thread that spawned it, so it does not stand at the top level.
+            try:
+                from .native_subagent_index import NativeSubagentIndex
+                NativeSubagentIndex(self).reconcile_registration(session_id)
+            except Exception:
+                logging.getLogger(__name__).warning("Could not look up the spawning Codex thread.", exc_info=True)
         from .launch_metrics import registered
         registered(self)
         return self.get_session(session_id)

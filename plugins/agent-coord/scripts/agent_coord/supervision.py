@@ -173,7 +173,8 @@ def relations(db) -> dict:
     if _exists(db, "workspace_roles"):
         roles = {row[0]: {"role_id": row[1], "name": row[2]} for row in db.execute(
             "SELECT holder_session_id, role_id, name FROM workspace_roles WHERE holder_session_id IS NOT NULL")}
-    return {"overrides": overrides(db), "roles": roles}
+    from .native_subagent_index import records as native_subagents
+    return {"overrides": overrides(db), "roles": roles, "native": native_subagents(db)}
 
 
 def display_fields(thread_id, created_by, related) -> dict:
@@ -183,7 +184,12 @@ def display_fields(thread_id, created_by, related) -> dict:
         supervisor = explicit[thread_id]
     else:
         supervisor = created_by["thread_id"] if created_by and created_by.get("mode") == "orchestration" else None
-    return {"supervisor_thread_id": supervisor,
+    # A provider-native subagent stands under the thread that spawned it.
+    from .native_subagent_index import display as native_display
+    native = native_display((related.get("native") or {}).get(thread_id))
+    if native is not None and thread_id not in explicit:
+        supervisor = native["parent_thread_id"]
+    return {"supervisor_thread_id": supervisor, "native_subagent": native,
             "supervised_by_user": thread_id in explicit and explicit[thread_id] is None,
             "role": related["roles"].get(thread_id)}
 

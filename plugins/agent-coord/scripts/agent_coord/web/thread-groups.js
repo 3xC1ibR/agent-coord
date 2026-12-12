@@ -115,7 +115,13 @@ const threadGrouping = (() => {
       closed: threads.filter(thread => thread.attention === "archived").sort(stable),
     };
   }
-  return {awaitsUser, acknowledgedRequest, groupThreads, status, phase, phaseLabel, reason, attentionOrder, activityAt, cardAge};
+  // An app agent can be addressed; a provider's own subagent cannot. They are counted apart.
+  function familyLabel(threads) {
+    const subagents = threads.filter(thread => thread?.native_subagent).length, agents = threads.length - subagents;
+    const count = (number, noun) => number + " " + noun + (number === 1 ? "" : "s");
+    return [agents || !subagents ? count(agents, "agent") : "", subagents ? count(subagents, "subagent") : ""].filter(Boolean).join(" · ");
+  }
+  return {awaitsUser, acknowledgedRequest, groupThreads, status, phase, phaseLabel, reason, attentionOrder, activityAt, cardAge, familyLabel};
 })();
 
 if (typeof module !== "undefined") module.exports = threadGrouping;

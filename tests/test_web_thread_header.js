@@ -384,13 +384,30 @@ test("fork availability follows backend eligibility and live activity", () => {
   assert.equal(c.$("fork-thread").hidden, true);
 });
 
+test("a subagent's header names the conversation it reports to and never offers to stop it", async () => {
+  const c = setup();
+  Object.assign(c.state.detail.work_thread, {browser_session: false, status: "running", response_state: "working",
+    native_subagent: {provider: "codex", name: "Faraday", role: "explorer", state: "working", exited: false, parent_thread_id: "parent"}});
+  c.state.sessions = [{thread_id: "parent", title: "Lead conversation"}];
+  c.renderTitle();
+  assert.equal(c.$("thread-origin").hidden, false);
+  assert.equal(c.$("thread-origin").children[0], "Subagent of ");
+  assert.equal(c.$("thread-origin").children[1].textContent, "Lead conversation");
+  assert.equal(c.$("thread-origin").children[1].href, "#parent");
+  assert.equal(c.$("thread-origin").children[2], " · Read only");
+  // The parent may be outside the loaded list.
+  c.state.sessions = [];
+  c.renderTitle();
+  assert.equal(c.$("thread-origin").children[1].textContent, "its parent conversation");
+});
+
 test("fork origin is a navigable text link and clears on thread changes", async () => {
   const c = setup();
   c.state.detail.work_thread.forked_from = {thread_id: "parent", title: "<Original>"};
   c.renderTitle();
-  assert.equal(c.$("fork-origin").hidden, false);
-  assert.equal(c.$("fork-origin").children[0], "Forked from ");
-  const link = c.$("fork-origin").children[1];
+  assert.equal(c.$("thread-origin").hidden, false);
+  assert.equal(c.$("thread-origin").children[0], "Forked from ");
+  const link = c.$("thread-origin").children[1];
   assert.equal(link.textContent, "<Original>");
   assert.equal(link.href, "#parent");
   c.action = fn => fn();
@@ -399,11 +416,11 @@ test("fork origin is a navigable text link and clears on thread changes", async 
   assert.equal(c.navigated, "parent");
   c.state.detail.work_thread.forked_from.title = "Renamed source";
   c.renderTitle();
-  assert.equal(c.$("fork-origin").children[1].textContent, "Renamed source");
+  assert.equal(c.$("thread-origin").children[1].textContent, "Renamed source");
   c.state.detail = null;
   c.renderTitle();
-  assert.equal(c.$("fork-origin").hidden, true);
-  assert.equal(c.$("fork-origin").children.length, 0);
+  assert.equal(c.$("thread-origin").hidden, true);
+  assert.equal(c.$("thread-origin").children.length, 0);
 });
 
 test("fork action prevents duplicate requests and does not steal changed selection", async () => {

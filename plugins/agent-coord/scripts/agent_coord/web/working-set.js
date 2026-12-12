@@ -579,11 +579,13 @@ const WorkingSet = (() => {
       const supervisor = !agent && data.parents?.has(t.thread_id) ? data.byId.get(data.parents.get(t.thread_id)) : null;
       const open = button(t.title, "tl-open", () => onOpen?.(t.thread_id));
       open.dataset.thread = t.thread_id; open.dataset.action = "open";
-      open.title = supervisor ? t.title + " · App agent of " + supervisor.title : t.title;
+      // A provider's own subagent is named apart from an app agent, which can be addressed.
+      const subagent = !!t.native_subagent, relation = subagent ? "Subagent of " : "App agent of ";
+      open.title = supervisor ? t.title + " · " + relation + supervisor.title : t.title;
       const main = el("span", "tl-main"), head = el("span", "tl-head");
       let disclosure = null;
       head.append(open);
-      if (supervisor) head.append(el("span", "tl-supervisor", "App agent of " + supervisor.title));
+      if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
         // Only what escalates needs the user; agents' questions are for their supervisor.
         const working = descendants.filter(running).length, waiting = descendants.filter(c => escalates(c) && requestOf(c) !== "failed").length;
@@ -597,7 +599,7 @@ const WorkingSet = (() => {
         });
         toggle.dataset.thread = t.thread_id; toggle.dataset.action = "agents";
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
-        toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
+        toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
         if (working) toggle.append(" · " + working + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
         if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
@@ -610,7 +612,8 @@ const WorkingSet = (() => {
       const activity = active ? grouping.status(t).label : "";
       const statusLabel = activity && activity !== "Working"
         ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
-      const summaryLabel = [source, statusLabel].filter(Boolean).join(" · ");
+      // Beneath its parent a subagent has no relationship line, so its summary names it.
+      const summaryLabel = [subagent && !supervisor && "Subagent", source, statusLabel].filter(Boolean).join(" · ");
       if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
@@ -624,7 +627,8 @@ const WorkingSet = (() => {
       // The title cell gains a relationship line: a family's disclosure or the app agent's supervisor.
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
-      li.append(el("span", "tl-phase", grouping.phaseLabel(t)));
+      // A provider's own subagent keeps no work phase.
+      li.append(el("span", "tl-phase", subagent ? "" : grouping.phaseLabel(t)));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1000).toLocaleString();
       li.append(stamp);

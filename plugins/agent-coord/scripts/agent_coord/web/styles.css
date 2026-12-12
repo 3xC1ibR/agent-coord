@@ -267,7 +267,7 @@ main:has(> .conversation:not([hidden])) > .workspace-bar { min-height: var(--hit
 .conversation-content { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
 .conversation-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-2) var(--space-6); border-bottom: 1px solid var(--line); }
 .conversation-heading { min-width: 0; flex: 1 1 var(--panel-md); }
-#fork-origin { margin: var(--space-0-5) 0 0; font-size: var(--text-sm); line-height: var(--leading-snug); overflow-wrap: anywhere; }
+#thread-origin { margin: var(--space-0-5) 0 0; font-size: var(--text-sm); line-height: var(--leading-snug); overflow-wrap: anywhere; }
 .turn-elapsed { flex-shrink: 0; padding: 0 var(--space-7) var(--space-3); color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .conversation-head h1, .title-editor input { font-family: var(--font-sans); font-size: var(--text-xl); font-weight: 600; letter-spacing: normal; line-height: var(--chat-title-leading); margin: 0; overflow-wrap: anywhere; }
 .thread-title { max-width: 100%; padding: var(--space-0-5) var(--space-1); margin: var(--offset-neg-xs) var(--offset-neg-sm); border-color: transparent; background: transparent; font: inherit; letter-spacing: inherit; text-align: left; overflow-wrap: anywhere; cursor: text; }

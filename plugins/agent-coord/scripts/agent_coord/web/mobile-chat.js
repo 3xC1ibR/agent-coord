@@ -21,7 +21,7 @@ class MobileChat {
     this.info = doc.querySelector(".session-statusbar");
     this.composerOptions = this.$("composer-options");
     this.sendWork = this.$("send-work-mobile-chat");
-    this.origin = this.$("fork-origin");
+    this.origin = this.$("thread-origin");
     this.homes = [this.actions, this.panel, this.info, this.composerOptions, this.sendWork, this.origin, this.notice].map(element => {
       const marker = doc.createComment("mobile chat control position");
       element.before(marker);

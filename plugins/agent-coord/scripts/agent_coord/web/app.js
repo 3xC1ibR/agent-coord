@@ -761,6 +761,8 @@ function threadCard(thread, compact = false, inAttention = false) {
     const designation = node("span", "Dispatcher", "dispatcher-designation");
     (compact ? title : button.querySelector(".card-meta")).append(designation);
   }
+  // A provider's own subagent is designated as a role is; it can be read, never addressed.
+  if (thread.native_subagent) (compact ? title : button.querySelector(".card-meta")).append(node("span", "Subagent", "role-designation"));
   if (thread.role) {
     const designation = node("span", thread.role.name, "role-designation");
     designation.title = "Role: " + thread.role.name;
@@ -772,7 +774,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     const card = node("div", null, "thread-card" + (inAttention ? " attention-card" : ""));
     if (hasResponse) card.className += thread.unread_result ? " response-unread" : " response-read";
     const close = node("button", "×", "card-close");
-    const label = (["running", "needs input"].includes(thread.status) ? "Stop and close " : "Close ") + thread.title;
+    const label = (["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close " : "Close ") + thread.title;
     close.type = "button";
     close.dataset.thread = thread.thread_id; close.dataset.action = "close";
     close.title = label;
@@ -803,7 +805,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     peek.onclick = event => { event.stopPropagation(); globalThis.threadHover?.open(peek, thread.thread_id); };
     actions.append(peek);
     const childCount = state.agentTreeController?.childCount(thread.thread_id) || 0;
-    if (childCount) addAction("⑂ " + childCount + (childCount === 1 ? " agent" : " agents"), "agent-tree",
+    if (childCount) addAction("⑂ " + (state.agentTreeController.familyLabel?.(thread.thread_id) || childCount + (childCount === 1 ? " agent" : " agents")), "agent-tree",
       () => state.agentTreeController.open(thread.thread_id));
     const endActions = node("div", null, "card-end-actions");
     if (thread.can_handle_response) addAction("Dismiss", "handle", () => markThreadHandled(thread), endActions);
@@ -855,7 +857,7 @@ function threadMenuItems(thread, {inbox = false} = {}) {
     if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
     // Phone rows keep one options control; Close lives here instead of beside it.
-    items.push({label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
+    items.push({label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
   return items.map(({run, ...item}) => ({...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -1220,6 +1222,8 @@ function agentThreadChildren(parent, tree, compact) {
   for (let i = 0; i < scoped.length; i++) scoped.push(...tree.children.get(scoped[i].thread_id) || []);
   const familyCount = compact && state.agentTreeController ? state.agentTreeController.childCount(parent.thread_id) : scoped.length;
   const outsideScope = familyCount > scoped.length;
+  // App agents and a provider's own subagents are counted apart.
+  const familyLabel = (compact && state.agentTreeController?.familyLabel?.(parent.thread_id)) || threadGrouping.familyLabel(outsideScope ? Array(familyCount).fill({}) : scoped);
   const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= new Map();
   const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
@@ -1232,14 +1236,14 @@ function agentThreadChildren(parent, tree, compact) {
   const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
   if (outsideScope) {
     summary.type = "button";
-    summary.textContent = familyCount + (familyCount === 1 ? " agent" : " agents");
+    summary.textContent = familyLabel;
     summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
   }
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";
-  const description = [familyCount + (familyCount === 1 ? " agent" : " agents"), working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
+  const description = [familyLabel, working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
   summary.setAttribute("aria-label", "Agents created by " + parent.title + " · " + description.join(" · "));
   summary.title = "Agents created by " + parent.title;
   details.append(summary);
@@ -1262,7 +1266,8 @@ function agentThreadChildren(parent, tree, compact) {
       : child.client === "muse" ? "Muse Code" : child.client === "kimi" ? "Kimi" : child.client === "antigravity" ? "Antigravity" : "Unknown provider";
     const logoLabel = child.client === "codex" ? "OpenAI · Codex" : child.client === "claude" ? "Anthropic · Claude Code" : child.client === "muse" ? "Meta · Muse Code" : child.client === "kimi" ? "Moonshot · Kimi Code" : "Google · Antigravity";
     const logo = globalThis.providerLogo?.(child.client, logoLabel);
-    const labels = [!logo && provider, phase, status.key !== "running" && status.label !== phase && status.label,
+    // A provider's own subagent has no phase of its own; the row names what it is.
+    const labels = [!logo && provider, child.native_subagent ? "Subagent" : phase, status.key !== "running" && status.label !== phase && status.label,
       child.cwd && (child.cwd.split("/").filter(Boolean).pop() || "/")].filter(Boolean);
     const metadata = node("span", labels.join(" · "), "agent-row-status");
     if (child.cwd) metadata.title = "Working folder: " + child.cwd;
@@ -1882,18 +1887,29 @@ function renderTitle() {
   $("rename-form").hidden = !editing;
   $("session-name").textContent = state.detail?.work_thread.title || "Opening thread…";
   $("session-name").disabled = !state.detail;
-  const source = state.detail?.work_thread.forked_from;
-  $("fork-origin").hidden = !source;
-  $("fork-origin").replaceChildren();
+  // One origin line: the conversation a fork came from, or the one a provider's own
+  // subagent reports to. Only that conversation can message the subagent.
+  const parent = subagentParent(state.detail?.work_thread);
+  const source = parent || state.detail?.work_thread.forked_from;
+  $("thread-origin").hidden = !source;
+  $("thread-origin").replaceChildren();
   if (source) {
     const link = node("a", source.title);
     link.href = "#" + encodeURIComponent(source.thread_id);
     link.onclick = event => { event.preventDefault(); action(() => select(source.thread_id)); };
-    $("fork-origin").append("Forked from ", link);
+    $("thread-origin").append(parent ? "Subagent of " : "Forked from ", link);
+    if (parent) $("thread-origin").append(" · Read only");
   }
   $("rename-name").disabled = !!saving;
   $("rename-hint").textContent = saving ? "Saving…" : state.titleEdit?.error || "Enter or click away to save · Esc to cancel";
   $("rename-hint").setAttribute?.("role", state.titleEdit?.error ? "alert" : "status");
+}
+// The conversation that started a provider's own subagent.
+function subagentParent(work) {
+  const id = work?.native_subagent?.parent_thread_id;
+  if (!id) return null;
+  const parent = state.sessions.find(thread => thread.thread_id === id) || state.agentTreeController?.tree?.nodes.get(id);
+  return {thread_id: id, title: parent?.title || "its parent conversation"};
 }
 function startTitleEdit() {
   if (!state.detail || state.titleEdit?.saving) return;
@@ -2098,7 +2114,7 @@ function renderStatus() {
   $("queue").disabled = $("send").disabled || starting || !!orderedInput;
   $("message").disabled = archived || !!state.transferLocks?.has(state.selected);
   $("stop").hidden = !running;
-  $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) ? "Stop and close" : "Close thread";
+  $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) && !work.native_subagent ? "Stop and close" : "Close thread";
   const headerWork = headerThread(), headerDraftWork = headerThread({draft: true});
   state.headerTarget = headerDraftWork ? {thread: {...headerDraftWork}, revision: state.navigationRevision} : null;
   $("close-thread").disabled = !headerWork || state.closing.has(state.selected);
@@ -3220,7 +3236,11 @@ function renderTimeline() {
       disclosureListeners.add(detail);
     }
   }
-  if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError ||
+  const subagent = state.detail?.work_thread?.native_subagent;
+  if (subagent) el.append(node("p", state.detail?.thread.historyError || (subagent.state === "working"
+    ? "This subagent is working for " + subagentParent(state.detail.work_thread).title + ". Only that conversation can message it."
+    : "This subagent has finished. Its transcript is read-only."), "empty"));
+  else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError ||
     "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
   else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
   state.responseActions?.update();
@@ -4703,6 +4723,7 @@ function setupAgentTree() {
       this.applyDefault();
     },
     childCount(id) { return this.tree.openDescendants(id).length; },
+    familyLabel(id) { return threadGrouping.familyLabel(this.tree.openDescendants(id).map(child => this.tree.nodes.get(child))); },
     recipient() {
       const tab = currentTab();
       if (!tab?.tree_root && !this.hasAgents(this.root)) return "";

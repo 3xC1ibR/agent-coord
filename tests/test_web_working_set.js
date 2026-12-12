@@ -1157,3 +1157,23 @@ test("every populated active section retains its order with Quiet above the empt
     ["pinned", "attention", "working", "idle", "quiet"]);
   assert.equal(c.host.children.at(-1).classList.contains("tl-fold"), true);
 });
+test("a provider's own subagent is listed beneath its parent and named a Subagent, never an App agent", () => {
+  const c = listSetup();
+  const subagent = (id, extra) => listThread(id, {browser_session: false, supervisor_thread_id: "lead",
+    native_subagent: {provider: "codex", name: "Faraday", role: "explorer", state: "working", exited: false, parent_thread_id: "lead"},
+    status: "running", response_state: "working", ...extra});
+  c.render([listThread("lead", {title: "Lead", status: "running", response_state: "working"}),
+    listThread("worker", {creation_mode: "orchestration", created_by_thread_id: "lead", supervisor_thread_id: "lead", checkpoint: {id: 2}}),
+    subagent("explorer", {title: "Survey the parsers"}), subagent("pinned", {title: "Pinned survey", pinned: true})]);
+  assert.deepEqual(c.rows("working"), ["lead"]);
+  assert.deepEqual(c.rows("pinned"), ["pinned"]);
+  const toggle = c.control("lead", "agents");
+  assert.match(toggle.text, /1 agent · 2 subagents · 2 working/);
+  toggle.onclick({stopPropagation() {}});
+  const row = id => c.host.querySelectorAll(".tl-row").filter(item => item.dataset.thread === id);
+  assert.match(row("explorer")[0].querySelectorAll(".tl-label")[0].text, /^Subagent · Working/);
+  assert.doesNotMatch(row("worker")[0].text, /Subagent/);
+  // On a row of its own the relationship line names the parent.
+  assert.match(row("pinned")[0].text, /Subagent of Lead/);
+  assert.doesNotMatch(row("pinned")[0].text, /App agent of/);
+});

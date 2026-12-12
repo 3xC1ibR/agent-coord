@@ -68,6 +68,7 @@ from .workspaces import (
 )
 from .activity_api import activity_context, record_accepted
 from .threads import CHANGE_ORIGIN
+from .native_subagent_index import NativeSubagentIndex, spawns_subagent
 from .provider_notices import NOTICE_TERMINATION, provider_notice, turn_notice
 from .provider_transport import ProviderCommandRejected
 
@@ -337,6 +338,8 @@ INVENTORY_REUSE_SECONDS = 1.0
 # take the same path as the session pickers, without loading the provider thread.
 SETTINGS_COMMANDS = frozenset({"/model", "/effort", "/permissions", "/yolo", "/fast", "/ultrafast", "/utrafast", "/help"})
 RESIDENCY_INTERVAL_SECONDS = 60.0
+# One synchronization announces at most this many changed families; the inventory covers the rest.
+NATIVE_SUBAGENT_ANNOUNCEMENTS = 20
 
 
 def turn_bound_command(message) -> bool:
@@ -448,6 +451,7 @@ class BrowserSessions:
         self.store.conversation_barrier = self.conversation_barrier
         self.history_lock = threading.Lock()
         self.external_history_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="external-history")
+        self.native_subagents = NativeSubagentIndex(store, changed=self._native_subagents_changed)
         self.desktop_project_windows: dict[str, dict] = {}
         self.desktop_project_revision = 0
         self.inventory_lock = threading.Lock()
@@ -962,6 +966,7 @@ class BrowserSessions:
             try:
                 self.execution.heartbeat()
                 self.release_idle_conversations()
+                self.native_subagents.synchronize()
                 if self.database_checkpoint is not None:
                     with self.admission.enter() as admitted:
                         if admitted:
@@ -1231,6 +1236,9 @@ class BrowserSessions:
             self._publish(method, public, **({"turnActivity": activity} if activity else {}))
             if not review_stage and (method == "turn/completed" or (method == "item/completed" and params.get("item", {}).get("type") == "agentMessage")):
                 self._queue_public_output(method, params)
+            if thread_id and method in {"item/started", "item/completed"} and spawns_subagent(params.get("item")):
+                # The provider started, or heard from, a subagent of its own.
+                self.synchronize_native_subagents(thread_id)
             if (
                 method == "thread/tokenUsage/updated"
                 and thread_id
@@ -1427,6 +1435,8 @@ class BrowserSessions:
                     from .ui_error_alerts import record_provider_notice
                     record_provider_notice(self.store, thread_id, kind)
             automatic_compaction = self._finish_auto_compaction(thread_id, turn.get("id"))
+            # A turn's end is when its provider subagents have finished.
+            self.synchronize_native_subagents(thread_id, immediate=True)
             if turn.get("status") == "completed":
                 self._after_completed_turn(thread_id, compacted=automatic_compaction)
             elif (automatic_compaction or (self.loaded_clients.get(thread_id) == "kimi" and
@@ -2845,6 +2855,10 @@ class BrowserSessions:
             health = _inventory.health.get(thread_id)
         # A live hook heartbeat can precede this runtime's turn notification.
         running = active or (session["turn_active"] and session["presence"] == "online")
+        # A provider-native subagent has no session here; its transcript shows whether it works.
+        native_subagent = thread.get("native_subagent")
+        running = running or bool(native_subagent and native_subagent["state"] == "working"
+                                  and thread["attention"] != "archived")
         thread["status"] = ("needs input" if waiting else "running" if running
                             else "idle" if loaded else "saved" if session["presence"] == "offline"
                             else session["presence"])
@@ -2957,10 +2971,10 @@ class BrowserSessions:
                           can_handle_response=False)
         from .stall_notifications import apply_attention
         apply_attention(thread, now=self.store.clock(), waiting=bool(waiting))
-        thread["can_read_history"] = bool(thread["browser_session"] or thread["client"] == "codex")
+        thread["can_read_history"] = bool(thread["browser_session"] or thread["client"] == "codex" or native_subagent)
         # Stale registrations can request an explicit handoff. The action, not
         # inventory projection, verifies native history and process ownership.
-        thread["can_resume"] = bool(not thread["browser_session"] and thread["client"] == "codex"
+        thread["can_resume"] = bool(not thread["browser_session"] and thread["client"] == "codex" and not native_subagent
                                     and (session["presence"] == "offline"
                                          or session["presence"] == "stale" and not session["turn_active"]))
         # Antigravity steering depends on the live runtime (agy acp 1.5+).
@@ -2969,7 +2983,7 @@ class BrowserSessions:
             thread["client"] == "kimi" and getattr(self.kimi, "steering_supported", lambda _: False)(thread_id)))
         fork_supported = thread["client"] == "codex" or (thread["client"] == "claude" and thread["browser_session"])
         fork_supported |= thread["client"] == "kimi" and thread["browser_session"] and getattr(self.kimi, "supports_fork", lambda _: False)(thread_id)
-        thread["can_fork"] = bool(fork_supported and thread["attention"] != "archived"
+        thread["can_fork"] = bool(fork_supported and not native_subagent and thread["attention"] != "archived"
                                   and thread["status"] in {"idle", "saved"}
                                   and (thread["browser_session"] or session["presence"] == "offline"))
         thread["forked_from"] = None
@@ -3029,8 +3043,11 @@ class BrowserSessions:
                     return True
                 assoc = inventory.associations.get(row["thread_id"])
                 return bool(assoc and assoc["project_id"] in allowed_groups)
+            # A closed provider subagent is reached through its parent's agent tree.
+            subagents = inventory.supervision["native"] if archived else {}
             inventory.projected = {row["thread_id"]: inventory.read(db, row) for row in inventory.rows
-                                   if row["thread_id"] not in inventory.delegated and _inventory_row_allowed(row)}
+                                   if row["thread_id"] not in inventory.delegated and row["thread_id"] not in subagents
+                                   and _inventory_row_allowed(row)}
         # One consistent snapshot for the entire list. Taking the shared provider
         # lock for every card can make a single list wait for hundreds of checkpoints.
         with self.lock:
@@ -3237,7 +3254,8 @@ class BrowserSessions:
                     self.requests = {k: v for k, v in self.requests.items() if v["params"].get("threadId") != thread_id}
             else:
                 session = self.store.get_session(thread_id)
-                external = is_external_codex_session(session)
+                # A provider's own subagent is never this runtime's process to stop.
+                external = self.native_subagents.record(thread_id) is not None or is_external_codex_session(session)
                 if not external:
                     stop_terminal_session(session)
                 if thread["turn_active"] and not external:
@@ -3250,11 +3268,36 @@ class BrowserSessions:
             else:
                 from .thread_control import finish_close
                 finish_close(self.store, thread_id)
+            # A thread's provider subagents close with it.
+            self.native_subagents.close_children(thread_id)
             self._publish("browser/changed", {"threadId": thread_id})
             closed = self.work_thread(thread_id)
             if external:
-                closed["close_notice"] = "Thread closed in Ribbon Field. Work may continue in Codex."
+                closed["close_notice"] = ("Subagent closed in Ribbon Field. Its provider decides when it stops."
+                                          if closed.get("native_subagent") else
+                                          "Thread closed in Ribbon Field. Work may continue in Codex.")
             return closed
+
+    def _native_subagents_changed(self, parents) -> None:
+        """Tell open interfaces which families gained, lost or changed a provider subagent."""
+        self.inventory_changed()
+        for thread_id in parents[:NATIVE_SUBAGENT_ANNOUNCEMENTS]:
+            self._publish("browser/changed", {"threadId": thread_id})
+
+    def synchronize_native_subagents(self, thread_id: str, *, immediate=False) -> None:
+        """Record one family's provider subagents on the external-history worker.
+
+        Requests in quick succession share one reading unless ``immediate``.
+        """
+        def run():
+            self.native_subagents.synchronize_family(thread_id, immediate=immediate)
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                self.external_history_reader.submit(run)
+            except RuntimeError:
+                pass  # The worker has shut down with the runtime.
 
     def reopen_work_thread(self, thread_id: str) -> dict:
         with self._thread_lock(thread_id):
@@ -4138,13 +4181,28 @@ class BrowserSessions:
         """Read native history without acquiring execution or changing metadata."""
         thread_id = work_thread["thread_id"]
         thread = {"id": thread_id, "turns": [], "historyUnavailable": True}
+        native_subagent = bool(work_thread.get("native_subagent"))
+        if native_subagent:
+            # The provider's own transcript, wherever the provider now keeps it.
+            try:
+                with self.lock:
+                    if self.closed:
+                        raise CoordinationError("Browser sessions are closed.")
+                    pending = self.external_history_reader.submit(self.native_subagents.read_history, thread_id)
+                thread = pending.result()
+                thread["historyUnavailable"] = False
+                thread["turns"] = [retain_turn(turn) for turn in thread.get("turns") or []]
+            except CoordinationError as exc:
+                thread["historyError"] = str(exc)
+            except (OSError, ValueError):
+                thread["historyError"] = "This subagent transcript cannot be read."
         if work_thread["client"] == "kimi" and work_thread.get("native_id"):
             try:
                 thread = read_kimi_external(work_thread)
                 thread["turns"] = [retain_turn(turn) for turn in thread["turns"]]
             except (OSError, ValueError, CoordinationError):
                 thread["historyError"] = "The native Kimi journal is unavailable or has an unsupported format."
-        if work_thread["client"] == "codex":
+        if work_thread["client"] == "codex" and not native_subagent:
             try:
                 with self.lock:
                     if self.closed:
@@ -4410,6 +4468,10 @@ class BrowserSessions:
 
         self._refresh_provider_outputs(thread_id)
         recent_open = bool(recent and before_seq is None)
+        if recent_open:
+            # Opening a conversation records the provider subagents of its
+            # family, off this read; the change it publishes repaints the tree.
+            self.synchronize_native_subagents(thread_id)
         with self.store.reading():
             is_browser = self.store.threads.is_browser_session(thread_id)
             if is_browser:
@@ -4420,8 +4482,12 @@ class BrowserSessions:
                     limit=limit,
                     include_messages=False,
                 )
+            elif (work := self.work_thread(thread_id)).get("native_subagent"):
+                # A provider's own subagent: its transcript is the provider's file.
+                detail = self._read_external_snapshot(work, recent=recent or before_seq is not None,
+                                                      before_seq=before_seq, limit=limit)
+                detail["coordinationMessages"] = []
             else:
-                work = self.work_thread(thread_id)
                 windowed = recent or before_seq is not None
                 saved = read_history(
                     self.store,

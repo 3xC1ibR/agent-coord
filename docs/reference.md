@@ -338,7 +338,7 @@ count. Database contention remains subject to the existing performance gate.
 
 Ribbon Field keeps each distinct error alert its interface shows in the
 `ui_error_alerts` table, so an alert that was on screen for ten seconds can be
-inspected afterwards. Three sources feed the ledger:
+inspected afterwards. Four sources feed the ledger:
 
 - `server_api`: an error response of `/api/browser/*` or `/api/snapshot`, and a
   request that ended in an unhandled exception. Access refusals (`401`, `403`)
@@ -347,6 +347,9 @@ inspected afterwards. Three sources feed the ledger:
   failure no response recorded, such as a lost connection.
 - `client_exception`: an uncaught exception or unhandled promise rejection in
   the web interface.
+- `provider_turn`: a turn whose only output was a provider's quota, rate-limit,
+  authentication or unavailability notice. The turn is stored as failed, never
+  completed; a quota or unavailability notice is recorded as `busy`.
 
 A recorded response carries `X-Agent-Coord-Alert-Recorded: 1`, and the interface
 does not report it a second time. Alerts are identified by a fingerprint of the
@@ -2243,6 +2246,30 @@ It does not parse arbitrary shell commands. The skill instructs agents to
 declare work before any implementation, including shell-based writes.
 Validation lease mode expresses non-editing intent and protects structured
 write tools; it is not a security boundary for arbitrary shell commands.
+
+## Provider subagents
+
+Codex, Claude Code and Antigravity can start subagents of their own. Ribbon
+Field reads them from the provider's files (`~/.codex/state_5.sqlite` and its
+rollouts, `~/.claude/projects/<project>/<session>/subagents/`, and
+`~/.gemini/antigravity-cli/brain/`) and records each one in `native_subagents`
+beneath the thread that spawned it. Nothing is written to a provider's files.
+
+- A subagent is an external thread: it has no app session and cannot be
+  messaged, resumed or forked. Opening it shows the provider's transcript,
+  including archived and compressed Codex rollouts.
+- A working subagent is open beneath its parent. A finished one is closed and
+  stays in the parent's agent tree behind **Show closed**; it is never listed
+  as a top-level thread. Closing a parent closes its subagents. Closing a
+  subagent in Ribbon Field does not stop it.
+- A Codex subagent inherits the coordination environment and may register or
+  declare work under its own thread. Registration places it beneath its parent.
+- The index is brought up to date every minute for recently active threads,
+  when a turn calls a spawning tool or completes, and in full for a family when
+  one of its conversations is opened.
+
+Codex stores a subagent's instruction encrypted, so its transcript shows a
+note in place of that message. A compressed transcript needs `zstd` on the Mac.
 
 ## Stalled app turns
 

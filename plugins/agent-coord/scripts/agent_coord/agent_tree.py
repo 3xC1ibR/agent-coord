@@ -86,6 +86,8 @@ def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, paren
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_organization'"
         ).fetchone() is not None
         packed_component = json.dumps(component_ids)
+        from .native_subagent_index import parents as native_parents
+        native = set(native_parents(db))
         if has_organization:
             meta_rows = db.execute(
                 """SELECT t.thread_id, t.attention, s.cwd,
@@ -127,7 +129,8 @@ def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, paren
             row["group_id"] is not None and (row["group_cwd"] is None or _allowed_cwd(row["group_cwd"]))
         )
         if allowed:
-            accessible_meta[row["thread_id"]] = (row["attention"], bool(row["is_browser"]))
+            # A closed provider subagent can be shown again, as a closed app agent can.
+            accessible_meta[row["thread_id"]] = (row["attention"], bool(row["is_browser"]) or row["thread_id"] in native)
 
     if thread_id not in accessible_meta:
         raise CoordinationError("Work thread not found in this workspace.")
@@ -195,6 +198,10 @@ def family_parents(db, creators, overrides):
     for row in db.execute("""SELECT parent_session_id, child_session_id FROM delegations
                              WHERE child_session_id IS NOT NULL ORDER BY created_at, delegation_id"""):
         parents.setdefault(row[1], row[0])
+    # A provider-native subagent stands under the thread that spawned it.
+    from .native_subagent_index import parents as native_parents
+    for child, parent in native_parents(db).items():
+        parents.setdefault(child, parent)
     # An explicit supervision transfer replaces the creator edge.
     parents.update(overrides)
     # Fork lineage is a display relationship, not supervision ownership.

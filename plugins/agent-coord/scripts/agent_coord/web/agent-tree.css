@@ -22,6 +22,7 @@
 @keyframes agent-tree-message-fade { 0% { opacity: 0; } 10%, 80% { opacity: 1; } 100% { opacity: 0; } }
 .agent-tree-card { box-sizing: border-box; position: absolute; width: var(--agent-card-w); height: var(--agent-card-h); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); display: flex; flex-direction: column; cursor: pointer; box-shadow: var(--shadow-sm); }
 .agent-tree-card:hover { border-color: var(--muted); }
+.agent-tree-card.agent-tree-subagent { border-style: dashed; }
 .agent-tree-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
 .agent-tree-card[data-status="running"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .agent-tree-card[data-status="running"]::after {

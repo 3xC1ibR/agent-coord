@@ -1346,7 +1346,12 @@ const threadGrouping = /* @__PURE__ */ (() => {
       closed: threads.filter((thread) => thread.attention === "archived").sort(stable)
     };
   }
-  return { awaitsUser, acknowledgedRequest, groupThreads, status, phase, phaseLabel, reason, attentionOrder, activityAt, cardAge };
+  function familyLabel(threads) {
+    const subagents = threads.filter((thread) => thread?.native_subagent).length, agents = threads.length - subagents;
+    const count = (number, noun) => number + " " + noun + (number === 1 ? "" : "s");
+    return [agents || !subagents ? count(agents, "agent") : "", subagents ? count(subagents, "subagent") : ""].filter(Boolean).join(" · ");
+  }
+  return { awaitsUser, acknowledgedRequest, groupThreads, status, phase, phaseLabel, reason, attentionOrder, activityAt, cardAge, familyLabel };
 })();
 if (typeof module !== "undefined") module.exports = threadGrouping;
 "use strict";
@@ -3675,11 +3680,12 @@ const WorkingSet = (() => {
       const open = button(t.title, "tl-open", () => onOpen?.(t.thread_id));
       open.dataset.thread = t.thread_id;
       open.dataset.action = "open";
-      open.title = supervisor ? t.title + " · App agent of " + supervisor.title : t.title;
+      const subagent = !!t.native_subagent, relation = subagent ? "Subagent of " : "App agent of ";
+      open.title = supervisor ? t.title + " · " + relation + supervisor.title : t.title;
       const main = el("span", "tl-main"), head = el("span", "tl-head");
       let disclosure = null;
       head.append(open);
-      if (supervisor) head.append(el("span", "tl-supervisor", "App agent of " + supervisor.title));
+      if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
         const working2 = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
         const failed = descendants.filter((c) => requestOf(c) === "failed").length;
@@ -3696,7 +3702,7 @@ const WorkingSet = (() => {
         toggle.dataset.thread = t.thread_id;
         toggle.dataset.action = "agents";
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
-        toggle.append(icon("disclosure"), descendants.length + (descendants.length === 1 ? " agent" : " agents"));
+        toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
         if (working2) toggle.append(" · " + working2 + " working");
         if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
         if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
@@ -3707,7 +3713,7 @@ const WorkingSet = (() => {
       const source2 = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
       const activity = active ? grouping.status(t).label : "";
       const statusLabel = activity && activity !== "Working" ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
-      const summaryLabel = [source2, statusLabel].filter(Boolean).join(" · ");
+      const summaryLabel = [subagent && !supervisor && "Subagent", source2, statusLabel].filter(Boolean).join(" · ");
       if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
@@ -3718,7 +3724,7 @@ const WorkingSet = (() => {
       main.append(...[head, disclosure, summary].filter(Boolean));
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
-      li.append(el("span", "tl-phase", grouping.phaseLabel(t)));
+      li.append(el("span", "tl-phase", subagent ? "" : grouping.phaseLabel(t)));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1e3).toLocaleString();
       li.append(stamp);
@@ -9817,7 +9823,7 @@ class MobileChat {
     this.info = doc.querySelector(".session-statusbar");
     this.composerOptions = this.$("composer-options");
     this.sendWork = this.$("send-work-mobile-chat");
-    this.origin = this.$("fork-origin");
+    this.origin = this.$("thread-origin");
     this.homes = [this.actions, this.panel, this.info, this.composerOptions, this.sendWork, this.origin, this.notice].map((element) => {
       const marker = doc.createComment("mobile chat control position");
       element.before(marker);
@@ -16122,7 +16128,7 @@ const AgentTree = (() => {
       const parent = Object.hasOwn(t, "agent_parent_id") ? t.agent_parent_id : Object.hasOwn(t, "supervisor_thread_id") ? t.supervisor_thread_id || t.parent?.session_id || source : (t.creation_mode === "orchestration" ? t.created_by_thread_id : t.parent?.session_id) || source;
       if (parent && parent !== t.thread_id && nodes.has(parent)) {
         parents.set(t.thread_id, parent);
-        relationships.set(t.thread_id, parent === source ? "fork" : "agent");
+        relationships.set(t.thread_id, t.native_subagent ? "subagent" : parent === source ? "fork" : "agent");
       }
     }
     for (const id of [...nodes.keys()].sort()) {
@@ -16155,8 +16161,9 @@ const AgentTree = (() => {
       }
       return result;
     }
+    const member = (id) => nodes.get(id).browser_session !== false || !!nodes.get(id).native_subagent;
     function openDescendants(id) {
-      return family(id).filter((child) => child !== id && nodes.get(child).browser_session !== false && nodes.get(child).attention !== "archived");
+      return family(id).filter((child) => child !== id && member(child) && nodes.get(child).attention !== "archived");
     }
     function visibleFamily(id, selected, showClosed = false) {
       const ids = family(id), retained = /* @__PURE__ */ new Set([id, ...openDescendants(id)]);
@@ -16164,9 +16171,9 @@ const AgentTree = (() => {
         retained.add(next);
         if (next === id) break;
       }
-      return ids.filter((child) => retained.has(child) || showClosed && nodes.get(child).browser_session !== false);
+      return ids.filter((child) => retained.has(child) || showClosed && member(child));
     }
-    return { nodes, parents, children, relationships, root, family, openDescendants, visibleFamily };
+    return { nodes, parents, children, relationships, root, family, openDescendants, visibleFamily, member };
   }
   function layout(tree, root, collapsed = /* @__PURE__ */ new Set(), compact = /* @__PURE__ */ new Set()) {
     if (!tree.nodes.has(root)) return { nodes: [], edges: [], width: 0, height: 0 };
@@ -16371,9 +16378,8 @@ const AgentTree = (() => {
       for (const id of family) if (this.tree.relationships.has(id))
         this.visibleTree.relationships.set(id, this.tree.relationships.get(id));
       const needs = family.filter((id) => ["waiting", "failed"].includes(status(this.tree.nodes.get(id)).key));
-      const count = this.tree.openDescendants(this.root).length;
-      this.summary.textContent = count + (count === 1 ? " agent" : " agents");
-      const loadedClosed = this.tree.family(this.root).filter((id) => id !== this.root && this.tree.nodes.get(id).browser_session !== false && this.tree.nodes.get(id).attention === "archived").length;
+      this.summary.textContent = grouping.familyLabel(this.tree.openDescendants(this.root).map((id) => this.tree.nodes.get(id)));
+      const loadedClosed = this.tree.family(this.root).filter((id) => id !== this.root && this.tree.member(id) && this.tree.nodes.get(id).attention === "archived").length;
       const closedCount = Math.max(loadedClosed, this.closedCount || 0);
       this.closedToggle.hidden = !closedCount;
       this.closedToggle.textContent = (this.view.showClosed ? "Hide closed" : "Show closed") + " (" + closedCount + ")";
@@ -16507,11 +16513,13 @@ const AgentTree = (() => {
       card.tabIndex = selected || !this.cardEls.has(this.selected) && id === this.root ? 0 : -1;
       const source = this.tree.relationships.get(id) === "fork" ? this.tree.nodes.get(this.tree.parents.get(id)) : null;
       card.setAttribute("aria-selected", String(selected));
-      card.setAttribute("aria-label", (t.title || "Agent") + ": " + value.label + (source ? ". Forked from " + (source.title || "Untitled agent") : ""));
+      const subagent = !!t.native_subagent;
+      card.classList.toggle("agent-tree-subagent", subagent);
+      card.setAttribute("aria-label", (t.title || "Agent") + ": " + (subagent ? "Subagent. " : "") + value.label + (source ? ". Forked from " + (source.title || "Untitled agent") : ""));
       if (kids.length) card.setAttribute("aria-expanded", String(!this.view.collapsed.has(id)));
       else card.removeAttribute("aria-expanded");
-      const summary = !t.checkpoint_stale && t.checkpoint?.next_actor === "user" && t.checkpoint.next_action || t.checkpoint?.summary || t.original_request || "No update yet.";
-      const model = t.model || t.session?.model || t.client || "Agent";
+      const summary = !t.checkpoint_stale && t.checkpoint?.next_actor === "user" && t.checkpoint.next_action || t.checkpoint?.summary || t.original_request || (!t.native_subagent ? "No update yet." : t.native_subagent.state === "working" ? "Working for its parent conversation." : "Finished. Open it to read its transcript.");
+      const model = subagent ? ["Subagent", t.native_subagent.role || t.native_subagent.name].filter(Boolean).join(" · ") : t.model || t.session?.model || t.client || "Agent";
       const footer = [duration(t), !t.browser_session ? "Read only" : "", t.unread_result ? "Unread reply" : ""].filter(Boolean).join(" · ");
       const opened = value.key === "closed" && this.view.opened.has(id) && id !== this.root;
       const signature = JSON.stringify([t.title, model, value, summary, footer, kids.length, this.view.collapsed.has(id), opened]);
@@ -16554,12 +16562,13 @@ const AgentTree = (() => {
       const title = t.title || "Untitled agent";
       card.classList.toggle("selected", false);
       card.dataset.status = "closed";
+      card.classList.toggle("agent-tree-subagent", !!t.native_subagent);
       card.tabIndex = -1;
       card.setAttribute("aria-selected", "false");
-      card.setAttribute("aria-label", title + ": Closed. Press Enter to show its card.");
+      card.setAttribute("aria-label", title + (t.native_subagent ? ": Subagent. Closed." : ": Closed.") + " Press Enter to show its card.");
       if (kids.length) card.setAttribute("aria-expanded", String(!this.view.collapsed.has(id)));
       else card.removeAttribute("aria-expanded");
-      card.title = title + " · Closed";
+      card.title = title + (t.native_subagent ? " · Subagent" : "") + " · Closed";
       const signature = JSON.stringify(["compact", t.client, title]);
       if (signature === card.dataset.content) return;
       card.dataset.content = signature;
@@ -16705,6 +16714,7 @@ const AgentTree = (() => {
         title: node2.title || "Untitled agent",
         status: st,
         relationship: resolvedTree.relationships.get(id) || "root",
+        subagent: !!node2.native_subagent,
         depth: depths.get(id) || 0,
         selected: id === activeId
       };
@@ -16712,6 +16722,7 @@ const AgentTree = (() => {
     return {
       visible: openDescendantCount > 0 || activeId !== root,
       openDescendantCount,
+      familyLabel: grouping.familyLabel(resolvedTree.openDescendants(root).map((id) => resolvedTree.nodes.get(id))),
       rootId: root,
       selectedId: activeId,
       ids: chain,
@@ -16779,8 +16790,7 @@ const AgentTree = (() => {
         dot.setAttribute("aria-hidden", "true");
         const caret = el("span", "agent-breadcrumb-caret", "▾");
         caret.setAttribute("aria-hidden", "true");
-        const count = model.openDescendantCount;
-        const summaryLabel = model.path.length === 1 ? count + (count === 1 ? " agent" : " agents") : step.title;
+        const summaryLabel = model.path.length === 1 ? model.familyLabel : step.title;
         summary.append(dot, el("span", "agent-breadcrumb-label", summaryLabel), caret);
         const list = el("div", "agent-breadcrumb-list");
         list.setAttribute("role", "menu");
@@ -16800,7 +16810,7 @@ const AgentTree = (() => {
           option.append(
             mDot,
             el("span", "agent-breadcrumb-label", member.title),
-            el("span", "agent-breadcrumb-state", member.status.label)
+            el("span", "agent-breadcrumb-state", (member.subagent ? "Subagent · " : "") + member.status.label)
           );
           option.onclick = () => {
             menu.open = false;
@@ -17893,6 +17903,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     const designation = node("span", "Dispatcher", "dispatcher-designation");
     (compact ? title : button.querySelector(".card-meta")).append(designation);
   }
+  if (thread.native_subagent) (compact ? title : button.querySelector(".card-meta")).append(node("span", "Subagent", "role-designation"));
   if (thread.role) {
     const designation = node("span", thread.role.name, "role-designation");
     designation.title = "Role: " + thread.role.name;
@@ -17918,7 +17929,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     const card = node("div", null, "thread-card" + (inAttention ? " attention-card" : ""));
     if (hasResponse) card.className += thread.unread_result ? " response-unread" : " response-read";
     const close = node("button", "×", "card-close");
-    const label = (["running", "needs input"].includes(thread.status) ? "Stop and close " : "Close ") + thread.title;
+    const label = (["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close " : "Close ") + thread.title;
     close.type = "button";
     close.dataset.thread = thread.thread_id;
     close.dataset.action = "close";
@@ -17947,7 +17958,7 @@ function threadCard(thread, compact = false, inAttention = false) {
     actions.append(peek);
     const childCount = state.agentTreeController?.childCount(thread.thread_id) || 0;
     if (childCount) addAction(
-      "⑂ " + childCount + (childCount === 1 ? " agent" : " agents"),
+      "⑂ " + (state.agentTreeController.familyLabel?.(thread.thread_id) || childCount + (childCount === 1 ? " agent" : " agents")),
       "agent-tree",
       () => state.agentTreeController.open(thread.thread_id)
     );
@@ -18005,7 +18016,7 @@ function threadMenuItems(thread, { inbox = false } = {}) {
     if (thread.unread_result || thread.unread) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
-    items.push({ label: ["running", "needs input"].includes(thread.status) ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
+    items.push({ label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -18434,6 +18445,7 @@ function agentThreadChildren(parent, tree, compact) {
   for (let i = 0; i < scoped.length; i++) scoped.push(...tree.children.get(scoped[i].thread_id) || []);
   const familyCount = compact && state.agentTreeController ? state.agentTreeController.childCount(parent.thread_id) : scoped.length;
   const outsideScope = familyCount > scoped.length;
+  const familyLabel = compact && state.agentTreeController?.familyLabel?.(parent.thread_id) || threadGrouping.familyLabel(outsideScope ? Array(familyCount).fill({}) : scoped);
   const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= /* @__PURE__ */ new Map();
   const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
@@ -18447,14 +18459,14 @@ function agentThreadChildren(parent, tree, compact) {
   const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
   if (outsideScope) {
     summary.type = "button";
-    summary.textContent = familyCount + (familyCount === 1 ? " agent" : " agents");
+    summary.textContent = familyLabel;
     summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
   }
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";
-  const description = [familyCount + (familyCount === 1 ? " agent" : " agents"), working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
+  const description = [familyLabel, working && working + " working", ...counts, unread && unread + " unread"].filter(Boolean);
   summary.setAttribute("aria-label", "Agents created by " + parent.title + " · " + description.join(" · "));
   summary.title = "Agents created by " + parent.title;
   details.append(summary);
@@ -18477,7 +18489,7 @@ function agentThreadChildren(parent, tree, compact) {
     const logo = globalThis.providerLogo?.(child.client, logoLabel);
     const labels = [
       !logo && provider,
-      phase,
+      child.native_subagent ? "Subagent" : phase,
       status.key !== "running" && status.label !== phase && status.label,
       child.cwd && (child.cwd.split("/").filter(Boolean).pop() || "/")
     ].filter(Boolean);
@@ -19136,9 +19148,10 @@ function renderTitle() {
   $("rename-form").hidden = !editing;
   $("session-name").textContent = state.detail?.work_thread.title || "Opening thread…";
   $("session-name").disabled = !state.detail;
-  const source = state.detail?.work_thread.forked_from;
-  $("fork-origin").hidden = !source;
-  $("fork-origin").replaceChildren();
+  const parent = subagentParent(state.detail?.work_thread);
+  const source = parent || state.detail?.work_thread.forked_from;
+  $("thread-origin").hidden = !source;
+  $("thread-origin").replaceChildren();
   if (source) {
     const link = node("a", source.title);
     link.href = "#" + encodeURIComponent(source.thread_id);
@@ -19146,11 +19159,18 @@ function renderTitle() {
       event.preventDefault();
       action(() => select(source.thread_id));
     };
-    $("fork-origin").append("Forked from ", link);
+    $("thread-origin").append(parent ? "Subagent of " : "Forked from ", link);
+    if (parent) $("thread-origin").append(" · Read only");
   }
   $("rename-name").disabled = !!saving;
   $("rename-hint").textContent = saving ? "Saving…" : state.titleEdit?.error || "Enter or click away to save · Esc to cancel";
   $("rename-hint").setAttribute?.("role", state.titleEdit?.error ? "alert" : "status");
+}
+function subagentParent(work) {
+  const id = work?.native_subagent?.parent_thread_id;
+  if (!id) return null;
+  const parent = state.sessions.find((thread) => thread.thread_id === id) || state.agentTreeController?.tree?.nodes.get(id);
+  return { thread_id: id, title: parent?.title || "its parent conversation" };
 }
 function startTitleEdit() {
   if (!state.detail || state.titleEdit?.saving) return;
@@ -19365,7 +19385,7 @@ function renderStatus() {
   $("queue").disabled = $("send").disabled || starting || !!orderedInput;
   $("message").disabled = archived || !!state.transferLocks?.has(state.selected);
   $("stop").hidden = !running;
-  $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) ? "Stop and close" : "Close thread";
+  $("close-thread").textContent = archived ? "Reopen" : running || ["running", "needs input"].includes(work?.status) && !work.native_subagent ? "Stop and close" : "Close thread";
   const headerWork = headerThread(), headerDraftWork = headerThread({ draft: true });
   state.headerTarget = headerDraftWork ? { thread: { ...headerDraftWork }, revision: state.navigationRevision } : null;
   $("close-thread").disabled = !headerWork || state.closing.has(state.selected);
@@ -20485,7 +20505,9 @@ function renderTimeline() {
       disclosureListeners.add(detail);
     }
   }
-  if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError || "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
+  const subagent = state.detail?.work_thread?.native_subagent;
+  if (subagent) el.append(node("p", state.detail?.thread.historyError || (subagent.state === "working" ? "This subagent is working for " + subagentParent(state.detail.work_thread).title + ". Only that conversation can message it." : "This subagent has finished. Its transcript is read-only."), "empty"));
+  else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError || "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
   else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);
@@ -22133,6 +22155,9 @@ function setupAgentTree() {
     },
     childCount(id) {
       return this.tree.openDescendants(id).length;
+    },
+    familyLabel(id) {
+      return threadGrouping.familyLabel(this.tree.openDescendants(id).map((child) => this.tree.nodes.get(child)));
     },
     recipient() {
       const tab = currentTab();
