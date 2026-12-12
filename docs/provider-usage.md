@@ -119,6 +119,20 @@ receipts can be checked with `thread request-status`.
   Claude/GPT pools stay separate. Both sources omit a zero remaining fraction
   (proto3), so a listed bucket without one is reported as 100% used. The
   collector never changes the runtime's credential file.
+
+  The agy card also displays the last recorded Google AI credit balance and
+  the local time it was recorded. Record a new balance from your terminal with
+  the following command.
+
+  ```sh
+  agy -p /credits --output-format json | agent-coord antigravity record-credits
+  ```
+
+  Ribbon Field stores only the count and timestamp beside its database.
+  Quota refreshes preserve the balance's original timestamp.
+  **View credit activity** opens the current balance and history in Google One.
+  The app reads this local record because Google does not expose consumer credit
+  balances over ACP. [Google's ACP guidance](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283).
 - **Muse:** `muse usage --json` (Muse Code 1.4.28 or later; no model turn). Its
   `allowance` is MSP's `SubscriptionUsage`: `window` (shown as Current) and
   `weekly` blocks with `usedPercent`, which may exceed 100, and `resetsAtMs`, plus

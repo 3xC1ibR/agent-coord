@@ -6,6 +6,14 @@ const path = require("node:path");
 const sourcePath = path.join(__dirname, "../plugins/agent-coord/scripts/agent_coord/web/provider-usage.js");
 const usage = require(sourcePath);
 
+test("Google AI credits display an observed zero and distinguish a missing balance", () => {
+  assert.equal(usage.creditBalanceText({remaining: 9756}), (9756).toLocaleString());
+  assert.equal(usage.creditBalanceText({remaining: 0}), "0");
+  for (const value of [null, false, "20", -1, 2.5, 2 ** 53])
+    assert.equal(usage.creditBalanceText({remaining: value}), "Not recorded");
+  assert.equal(usage.creditBalanceText(null), "Not recorded");
+});
+
 test("remaining allowance distinguishes unknown, zero and over-limit usage", () => {
   for (const value of [null, undefined, "25", NaN, Infinity, -1, true]) assert.equal(usage.remaining(value), null);
   assert.equal(usage.remaining(0), 100);

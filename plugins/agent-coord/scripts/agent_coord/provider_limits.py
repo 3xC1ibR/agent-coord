@@ -132,6 +132,50 @@ def claude_windows(payload):
 
 ANTIGRAVITY_LABELS = {"gemini-5h": "Gemini · 5-hour", "gemini-weekly": "Gemini · Weekly",
                       "3p-5h": "Claude and GPT · 5-hour", "3p-weekly": "Claude and GPT · Weekly"}
+AGY_ACCOUNT = "agy sign-in"
+
+
+def _valid_credit_balance(value):
+    return type(value) is int and 0 <= value <= 2**53 - 1
+
+
+def record_antigravity_credits(store, stream):
+    """Import a user-exported agy /credits result without retaining its envelope."""
+    from .provider_transport import atomic_record
+
+    raw = stream.read(MAX_BYTES + 1)
+    try:
+        payload = json.loads(raw) if len(raw) <= MAX_BYTES else None
+        if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
+            raise ValueError
+        command = payload["command"]
+        balance = command["data"]["remaining_credits"]
+        if command["name"] != "credits" or not _valid_credit_balance(balance):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise CoordinationError("Expected the successful JSON output of agy /credits with a remaining credit balance.") from None
+    reading = {"remaining": balance, "recorded_at": time.time()}
+    directory = provider_directory(store)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_record(directory / "credit-balance.json", reading)
+    return reading
+
+
+def _recorded_antigravity_credits(store):
+    path = provider_directory(store) / "credit-balance.json"
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            return None
+        reading = json.loads(raw)
+        balance = reading["remaining"]
+        recorded = _number(reading["recorded_at"], 253402300799)
+        if _valid_credit_balance(balance) and recorded is not None:
+            return {"remaining": balance, "recorded_at": recorded}
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        pass
+    return None
 
 
 def _first(mapping, *keys):
@@ -459,6 +503,8 @@ class ProviderLimits:
         for row in rows:
             row["stale"] = bool(row["observed_at"] is not None and
                                 (row["state"] != "ready" or now - row["observed_at"] >= REFRESH_SECONDS))
+            if row["provider"] == "antigravity" and row["account"] == AGY_ACCOUNT:
+                row["credits"] = _recorded_antigravity_credits(self.sessions.store)
         return {"providers": rows, "refresh_seconds": REFRESH_SECONDS}
 
     def _identity(self, provider, value):
@@ -569,7 +615,7 @@ class ProviderLimits:
     def _antigravity_cli(self, binary):
         code, payload, text = _run_json([str(binary), "usage", "--json"], env=_cli_environment())
         if isinstance(payload, dict) and payload.get("status") == "SUCCESS":
-            return {"windows": antigravity_windows(payload), "account": "agy sign-in", "source": "Antigravity"}
+            return {"windows": antigravity_windows(payload), "account": AGY_ACCOUNT, "source": "Antigravity"}
         if _signed_out(text) or "authenticat" in text or "credential" in text:
             raise QuotaError("Sign in to agy on this Mac to see Antigravity limits.", state="sign_in_required")
         raise QuotaError("Antigravity could not report usage. Try again shortly.")

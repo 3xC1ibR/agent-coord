@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -112,6 +113,53 @@ class WindowTests(unittest.TestCase):
         self.assertIsInstance(snake[0]["resets_at"], float)
         with self.assertRaises(limits.QuotaError):
             limits.muse_windows({"tier": "power"})
+
+
+class AntigravityCreditTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = SimpleNamespace(database_path=Path(directory.name, "state.sqlite3"))
+        self.path = limits.provider_directory(self.store) / "credit-balance.json"
+
+    def export(self, value, *, command="credits", status="SUCCESS"):
+        payload = {"status": status, "command": {"name": command, "data": {"remaining_credits": value}},
+                   "session_id": "private-session"}
+        return io.BytesIO(json.dumps(payload).encode())
+
+    def test_last_recorded_balance_is_independent_of_quota_refresh(self):
+        collector = Mock(return_value={"account": limits.AGY_ACCOUNT, "windows": [{"id": "gemini-weekly"}]})
+        service = limits.ProviderLimits(SimpleNamespace(store=self.store), clock=lambda: 1000,
+                                        collectors={"antigravity": collector})
+        def refresh():
+            rows = service.refresh("antigravity")["providers"]
+            self.assertTrue(all("credits" not in row for row in rows if row["provider"] != "antigravity"))
+            return next(row for row in rows if row["provider"] == "antigravity")
+
+        self.assertIsNone(refresh()["credits"])
+        with patch.object(limits.time, "time", return_value=900):
+            limits.record_antigravity_credits(self.store, self.export(0))
+        row = refresh()
+        self.assertEqual(row["observed_at"], 1000)
+        self.assertEqual(row["credits"], {"remaining": 0, "recorded_at": 900})
+        self.assertEqual(json.loads(self.path.read_bytes()), row["credits"])
+        collector.assert_called_once()
+        service.clock = lambda: 1200
+        collector.return_value["account"] = "standalone sign-in"
+        self.assertNotIn("credits", refresh())
+
+    def test_rejected_exports_preserve_previous_reading(self):
+        limits.record_antigravity_credits(self.store, self.export(100))
+        original = self.path.read_bytes()
+        invalid = [self.export(value) for value in [None, True, "0", -1, 0.5, 2**53]]
+        invalid += [self.export(0, command="usage"), self.export(0, status="ERROR"),
+                    io.BytesIO(b"{}"), io.BytesIO(b"x" * (limits.MAX_BYTES + 1))]
+        for stream in invalid:
+            with self.assertRaises(CoordinationError):
+                limits.record_antigravity_credits(self.store, stream)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.path.write_bytes(original.ljust(1024) + b"x")
+        self.assertIsNone(limits._recorded_antigravity_credits(self.store))
 
 
 class CacheTests(unittest.TestCase):

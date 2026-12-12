@@ -16,7 +16,11 @@
       sign_in_required: "Sign-in needed", unavailable: "Unavailable", error: "Refresh failed"}[row.state] || "Unavailable";
   }
   function due(row, now = Date.now() / 1000) { return row.state !== "unsupported" && now >= (row.next_refresh_at || 0); }
-  const api = {remaining, countdown, status, due};
+  function creditBalanceText(balance) {
+    return Number.isSafeInteger(balance?.remaining) && balance.remaining >= 0
+      ? balance.remaining.toLocaleString() : "Not recorded";
+  }
+  const api = {remaining, countdown, status, due, creditBalanceText};
   if (typeof module !== "undefined" && module.exports) { module.exports = api; return; }
   root.agentCoordProviderUsage = api;
   const $ = id => document.getElementById(id);
@@ -59,6 +63,22 @@
       if (detail) identity.append(make("p", detail, "usage-account"));
       const badge = make("span", null, "usage-status"); badge.dataset.providerStatus = row.provider;
       header.append(identity, badge); card.append(header);
+      if ("credits" in row) {
+        const balance = row.credits;
+        const section = make("div", null, "quota-window"), label = make("div", null, "quota-label");
+        label.append(make("span", "Google AI credits"), make("strong", creditBalanceText(balance)));
+        const detail = make("div", null, "quota-reset");
+        if (numeric(balance?.recorded_at)) {
+          const date = new Date(balance.recorded_at * 1000);
+          const time = make("time", "Last recorded " + date.toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}));
+          time.dateTime = date.toISOString();
+          detail.append(time);
+        }
+        const activity = make("a", "View credit activity");
+        activity.href = "https://one.google.com/ai/activity";
+        activity.target = "_blank"; activity.rel = "noopener noreferrer";
+        detail.append(activity); section.append(label, detail); card.append(section);
+      }
       for (const window of row.windows || []) {
         const section = make("div", null, "quota-window"), label = make("div", null, "quota-label");
         const left = remaining(window.used_percent);

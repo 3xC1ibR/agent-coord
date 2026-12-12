@@ -94,7 +94,7 @@
     "overview-layout.js": "c0911e094adbf2d0bfd2b5447ff4c0addcdad1cb217a49fcf419fb7dc021eef1",
     "permission-menu.js": "e3ffa2aff3f5d1950b18faf27bd44961a2e4deecbef9a3207827608036853c6a",
     "project-scratchpad.js": "4344eb89b4580a37c9729a157738c872b09425e304f66afd3a4a7c9dde6ee781",
-    "provider-usage.js": "d402b7d6c36bde15d83c056e0f2742e9e16b8e58ac57e520c232b8e5658406ab",
+    "provider-usage.js": "5a7c12fb50c1fe5b00aa6f2b76fe47ae190431c8240aee1abe139884903f4545",
     "push-notifications.js": "3a593bab0e7b26aded7c7cacd334c1f170da1866679ebb1e35708466bbc9d8ca",
     "response-actions.js": "18ba0a1dff74d962f7cff32e0e273c6a762c014bfe0b0995f318f2424da8fe72",
     "reviews.js": "0149a9b3b10ebe72028b750a9959febc61ba0e41661b0e2b7e964cd9cf93c929",
@@ -180,8 +180,8 @@
       "sha256": "9a796e07ba09b56fa1cb10ef9967f261a23668e38dc79ac2c47619e924c365f2"
     },
     "dist/app.js": {
-      "bytes": 1171418,
-      "sha256": "bc6377d1de9009d90bb18bd5dbd59d0f8a04147feb01fb6f6077945be416ba92"
+      "bytes": 1172580,
+      "sha256": "7e20ea68f70a3f22efbec93260e0fc0f8f37fe43b20e6031e43629d4dbbebd30"
     }
   },
   "version": 1

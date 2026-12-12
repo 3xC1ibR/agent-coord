@@ -106,8 +106,8 @@ def _parser() -> argparse.ArgumentParser:
     activity_query.add_argument("--include-turns", choices=["true", "false"], help="Include agent turn lifecycle events (default: true).")
     activity_commands.add_parser("settings", help="Show recording status and coverage start.")
 
-    antigravity = subcommands.add_parser("antigravity", help="Install or sign in to Google Antigravity.")
-    antigravity.add_argument("antigravity_command", choices=["install", "login", "status"])
+    antigravity = subcommands.add_parser("antigravity", help="Manage Google Antigravity and record its credit balance.")
+    antigravity.add_argument("antigravity_command", choices=["install", "login", "status", "record-credits"])
 
     sidecar = subcommands.add_parser("sidecar", help="Attach and manage a dedicated app-agent watcher.")
     sidecar_commands = sidecar.add_subparsers(dest="sidecar_command", required=True)
@@ -790,6 +790,11 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
     if command == "install-cli":
         return install_cli(arguments.bin_dir)
     if command == "antigravity":
+        if arguments.antigravity_command == "record-credits":
+            from .provider_limits import record_antigravity_credits
+            if sys.stdin.isatty():
+                raise CoordinationError("Pipe the JSON output of agy -p /credits --output-format json into this command.")
+            return record_antigravity_credits(store or CoordinationStore(arguments.db), sys.stdin.buffer)
         from .antigravity_setup import run_setup
         return run_setup(store or CoordinationStore(arguments.db), arguments.antigravity_command)
     for field in ("session_id", "from_session"):
