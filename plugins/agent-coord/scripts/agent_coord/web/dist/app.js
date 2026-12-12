@@ -3579,7 +3579,8 @@ const WorkingSet = (() => {
     const sections = { pinned: [], attention: [], working: [], quiet: [], idle: [], empty: [] };
     for (const { thread, place, group } of rows) {
       if (selected !== ALL && group.key !== selected) continue;
-      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !agents.has(thread.thread_id) && !agentTree?.openDescendants(thread.thread_id).length;
+      const inherited = !!(thread.forked_from_thread_id || thread.forked_from);
+      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !inherited && !agents.has(thread.thread_id) && !agentTree?.openDescendants(thread.thread_id).length;
       sections[empty ? "empty" : place].push(thread);
     }
     sections.attention.sort(grouping.attentionOrder);
@@ -4068,6 +4069,8 @@ class PhoneNotifications {
     this.busy = false;
     this.info = {};
     this.subscription = null;
+    this.subscriptionUnknown = false;
+    this.subscriptionReads = 0;
     this.navigationReady = false;
     this.pendingThread = null;
     this.receivedDestinations = /* @__PURE__ */ new Set();
@@ -4101,6 +4104,9 @@ class PhoneNotifications {
     if (listen) env.navigator.serviceWorker?.addEventListener("message", this.messageHandler);
     this.recoverHandler = () => {
       if (this.navigationReady && !env.document.hidden) this.recoverDestination();
+      if (this.subscriptionUnknown && !env.document.hidden && this.subscriptionReads < PhoneNotifications.SUBSCRIPTION_READS)
+        this.start().catch(() => {
+        });
     };
     this.hideHandler = (event) => {
       if (!event.persisted) this.destroy();
@@ -4153,7 +4159,16 @@ class PhoneNotifications {
       if (this.info.available) {
         await this.env.navigator.serviceWorker.register("/push-worker.js", { scope: "/", updateViaCache: "none" });
         this.registration = await this.env.navigator.serviceWorker.ready;
-        this.subscription = await this.registration.pushManager.getSubscription();
+        this.subscriptionUnknown = false;
+        try {
+          this.subscriptionReads++;
+          this.subscription = await this.registration.pushManager.getSubscription();
+        } catch (error) {
+          if (!PhoneNotifications.pushServiceStarting(error)) throw error;
+          this.subscriptionUnknown = true;
+          this.render();
+          return;
+        }
         if (this.info.enabled && (this.env.Notification.permission !== "granted" || !this.subscription)) {
           this.info = await this.api("push/unsubscribe", {});
         }
@@ -4165,8 +4180,13 @@ class PhoneNotifications {
       throw error;
     }
   }
+  // Safari reports "Push service initialization failed" as InvalidStateError (code 11)
+  // while its push service starts. A later read succeeds.
+  static pushServiceStarting(error) {
+    return error?.name === "InvalidStateError" || error?.code === 11;
+  }
   render() {
-    const enabled = !!this.info.enabled && !!this.subscription;
+    const enabled = !!this.info.enabled && (!!this.subscription || this.subscriptionUnknown);
     const denied = this.env.Notification?.permission === "denied";
     this.button.disabled = this.busy || !this.info.available || denied && !this.info.enabled;
     this.button.textContent = enabled ? "Phone notifications on" : denied ? "Phone notifications blocked" : "Enable phone notifications";
@@ -4174,7 +4194,7 @@ class PhoneNotifications {
     this.button.title = enabled ? "Turn off background alerts on this device." : "Get background alerts for finished turns, failures, approvals, and reminders.";
     this.testButton.hidden = !enabled;
     this.testButton.disabled = this.busy;
-    this.message.textContent = this.info.error || (denied ? "Allow Ribbon Field notifications in iPhone Settings, then reload." : "");
+    this.message.textContent = this.info.error || (denied ? "Allow Ribbon Field notifications in iPhone Settings, then reload." : this.subscriptionUnknown ? "Notifications are still starting on this device. Reopen Ribbon Field to check again." : "");
   }
   async toggle() {
     if (this.busy || !this.registration) return;
@@ -4228,6 +4248,7 @@ class PhoneNotifications {
     this.env.removeEventListener("pagehide", this.hideHandler);
   }
 }
+PhoneNotifications.SUBSCRIPTION_READS = 4;
 if (typeof module !== "undefined" && module.exports) module.exports = PhoneNotifications;
 else globalThis.PhoneNotifications = PhoneNotifications;
 (function(root) {
@@ -6712,9 +6733,11 @@ class WorkingFolders {
     this.selected = null;
     this.projects = [];
     this.hasSavedState = false;
+    this.closedByUser = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
-      this.hasSavedState = Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true) || typeof saved?.cwd === "string" && !!saved.cwd;
+      this.closedByUser = Array.isArray(saved?.projects) && !saved.projects.length && saved.closedByUser === true;
+      this.hasSavedState = Array.isArray(saved?.projects) && (saved.projects.length > 0 || this.closedByUser) || typeof saved?.cwd === "string" && !!saved.cwd;
       const projects = Array.isArray(saved?.projects) ? saved.projects : saved?.cwd ? [saved] : [];
       this.projects = projects.filter((item) => typeof item?.cwd === "string" && item.cwd);
       this.needsProjectUpgrade = this.projects.length > 0 && saved.workspaceProjectsVersion !== 1 && saved.closed !== true;
@@ -6734,8 +6757,15 @@ class WorkingFolders {
     const folder = await this.api("workspaces/open", { path });
     return this.adopt(folder);
   }
+  // The server looked and refused: the folder is gone or outside the workspace.
+  // Anything else (no response, a restart, maintenance) says nothing about the folder.
+  static refused(error) {
+    const status = error?.status;
+    return Number.isInteger(status) && status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+  }
   adopt(folder) {
     this.selected = folder;
+    this.closedByUser = false;
     const index = this.projects.findIndex((item) => item.cwd === folder.cwd);
     if (index < 0) this.projects.push(folder);
     else this.projects[index] = folder;
@@ -6748,8 +6778,9 @@ class WorkingFolders {
   }
   save() {
     this.hasSavedState = true;
+    const closed = !this.projects.length && this.closedByUser;
     try {
-      this.storage?.setItem(this.key, JSON.stringify({ workspaceProjectsVersion: 1, projects: this.projects, active: this.selected?.cwd || "", closed: !this.projects.length }));
+      this.storage?.setItem(this.key, JSON.stringify({ workspaceProjectsVersion: 1, projects: this.projects, active: this.selected?.cwd || "", closed, closedByUser: closed }));
     } catch {
     }
     try {
@@ -6767,29 +6798,48 @@ class WorkingFolders {
   reset() {
     this.projects = [];
     this.selected = null;
+    this.closedByUser = true;
     this.save();
   }
   close(cwd) {
     const index = this.projects.findIndex((item) => item.cwd === cwd);
     this.projects = this.projects.filter((item) => item.cwd !== cwd);
     if (this.selected?.cwd === cwd) this.selected = this.projects[Math.min(index, this.projects.length - 1)] || null;
+    if (!this.projects.length) this.closedByUser = true;
     this.save();
+  }
+  // Opens each path. A project the server refuses is dropped; one it could not
+  // be asked about keeps its saved record, so a restart never empties the tabs.
+  async reopen(paths, saved) {
+    const projects = /* @__PURE__ */ new Map();
+    let failure, unverified = false;
+    for (const path of paths) {
+      try {
+        const folder = await this.api("workspaces/open", { path });
+        projects.set(folder.cwd, folder);
+      } catch (error) {
+        failure = error;
+        if (!WorkingFolders.refused(error) && saved.has(path)) {
+          projects.set(path, saved.get(path));
+          unverified = true;
+        }
+      }
+    }
+    return { projects: [...projects.values()], failure, unverified };
   }
   async restore(fallback) {
     const active = this.selected?.cwd || (!this.hasSavedState ? fallback : "");
-    const paths = [...new Set([...this.projects.map((item) => item.cwd), active].filter(Boolean))];
-    this.projects = [];
-    this.selected = null;
-    if (!paths.length) return;
-    let failure;
-    for (const path of paths) {
-      try {
-        await this.open(path);
-      } catch (error) {
-        failure = error;
-      }
+    const saved = new Map(this.projects.map((item) => [item.cwd, item]));
+    const paths = [...new Set([...saved.keys(), active].filter(Boolean))];
+    if (!paths.length) {
+      this.projects = [];
+      this.selected = null;
+      return;
     }
-    this.activate(this.projects.some((item) => item.cwd === active) ? active : this.projects[0]?.cwd);
+    const { projects, failure, unverified } = await this.reopen(paths, saved);
+    this.projects = projects;
+    this.selected = projects.find((item) => item.cwd === active) || projects[0] || null;
+    if (!unverified && (projects.length || !failure || saved.size)) this.save();
     if (failure) throw failure;
   }
   recoverFromThreads(threads) {
@@ -6797,16 +6847,11 @@ class WorkingFolders {
   }
   async replace(paths, active = "") {
     const previous = this.selected?.cwd || "";
+    const { projects, failure } = await this.reopen([...new Set(paths.filter(Boolean))], /* @__PURE__ */ new Map());
+    if (!projects.length && failure) throw failure;
     this.projects = [];
     this.selected = null;
-    let failure;
-    for (const path of [...new Set(paths.filter(Boolean))]) {
-      try {
-        await this.open(path);
-      } catch (error) {
-        failure = error;
-      }
-    }
+    for (const folder of projects) this.adopt(folder);
     const available = new Set(this.projects.map((item) => item.cwd));
     this.activate([previous, active, this.projects[0]?.cwd].find((path) => available.has(path)) || "");
     if (failure) throw failure;
@@ -6969,10 +7014,22 @@ class ProjectTabs {
   }
 }
 class FolderPicker {
-  constructor({ document: document2, folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch = () => true }) {
+  constructor({
+    document: document2,
+    folders,
+    api: api2,
+    desktop,
+    remote,
+    onOpened,
+    onError,
+    onWorkingDirectory,
+    canSwitch = () => true,
+    hostProjects = () => [],
+    hasThreads = () => false
+  }) {
     this.doc = document2;
     this.$ = (id) => document2.getElementById(id);
-    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch });
+    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch, hostProjects, hasThreads });
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -7026,7 +7083,48 @@ class FolderPicker {
     }
     select2.value = current;
     select2.title = current || "Choose where new sessions will work";
-    this.$("folder-welcome").hidden = !onboarding || !!current;
+    const welcome = this.$("folder-welcome");
+    welcome.hidden = !onboarding || !!current;
+    if (!welcome.hidden) this.renderWelcome();
+  }
+  // First use explains what a project is. A workspace that already has projects
+  // or conversations offers its projects instead.
+  renderWelcome() {
+    const hosts = (this.hostProjects() || []).filter((project) => project.default_cwd || project.cwd).slice(0, FolderPicker.WELCOME_PROJECTS);
+    const established = hosts.length > 0 || !!this.hasThreads();
+    const signature = JSON.stringify([established, hosts.map((project) => [project.id, project.name, project.default_cwd || project.cwd])]);
+    if (signature === this.welcomeSignature) return;
+    this.welcomeSignature = signature;
+    const title = this.$("folder-welcome-title"), description = this.$("folder-welcome-description");
+    const list = this.$("folder-welcome-projects"), open = this.$("welcome-folder");
+    if (title) title.textContent = hosts.length ? "Choose a project" : established ? "No project is open" : "Open a project to get started";
+    if (description) description.hidden = established;
+    if (open) {
+      open.textContent = hosts.length ? "Open another folder…" : "Open project…";
+      open.className = hosts.length ? "quiet" : "primary";
+    }
+    if (!list) return;
+    list.hidden = !hosts.length;
+    list.replaceChildren(...hosts.map((project) => {
+      const cwd = project.default_cwd || project.cwd;
+      const button = this.doc.createElement("button"), name = this.doc.createElement("span"), path = this.doc.createElement("span");
+      button.type = "button";
+      button.className = "folder-welcome-project";
+      button.title = cwd;
+      name.className = "folder-welcome-project-name";
+      name.textContent = project.name || cwd.split("/").filter(Boolean).pop() || "/";
+      path.className = "folder-welcome-project-path";
+      path.textContent = cwd;
+      button.append(name, path);
+      button.onclick = () => this.openHostProject(project).catch(this.onError);
+      return button;
+    }));
+  }
+  async openHostProject(project) {
+    if (this.pending || !this.canSwitch()) return;
+    this.folders.adopt({ ...project, cwd: project.default_cwd || project.cwd });
+    await this.onOpened();
+    this.render();
   }
   async choose({ navigate = true, workingDirectory = false, initialPath = "" } = {}) {
     if (this.pending || !this.canSwitch()) return false;
@@ -7093,6 +7191,7 @@ class FolderPicker {
     }
   }
 }
+FolderPicker.WELCOME_PROJECTS = 8;
 if (typeof module !== "undefined") module.exports = { WorkingFolders, ProjectTabs, FolderPicker, newThreadContext, inProject, inDirectory };
 const paneViews = typeof module !== "undefined" ? require("./views.js").threadViews : threadViews;
 const paneLayout = /* @__PURE__ */ (() => {
@@ -10661,8 +10760,8 @@ else globalThis.PermissionMenu = PermissionMenu;
           canComplete: () => this.$("schedule-dialog").open && !this.saving,
           getWorkspace: () => this.$("schedule-workspace").value,
           loadFiles: async (query) => {
-            const root = this.$("schedule-workspace").value;
-            return root ? (await this.api("files/search", { root, query })).entries : [];
+            const root = this.$("schedule-workspace").value.trim();
+            return root.startsWith("/") ? (await this.api("files/search", { root, query })).entries : [];
           },
           loadThreads: async () => {
             const results = await Promise.all([this.api("threads"), this.api("threads?archived=true")]);
@@ -23337,12 +23436,17 @@ async function boot() {
   }
   const initialDirectory = projectQuery.get("directory");
   if (initialDirectory) await state.folders.open(initialDirectory).catch(showError);
-  if (state.config.remote && !state.folders.hasSavedState) {
+  if (state.config.remote && !state.folders.projects.length && !state.folders.closedByUser) {
     const shared = await api("desktop-projects").catch((error) => {
       showError(error);
       return null;
     });
     if (shared?.projects?.length) await state.folders.replace(shared.projects, shared.active).catch(showError);
+    if (!state.folders.projects.length) {
+      const hosted = state.workspaceProjects.filter((project) => project.default_cwd);
+      for (const project of hosted) state.folders.adopt({ ...project, cwd: project.default_cwd });
+      if (hosted.length) state.folders.activate(hosted[0].default_cwd);
+    }
   } else if (!state.config.remote && desktop) {
     await publishDesktopProjects(state.folders.snapshot()).catch(showError);
     window.addEventListener("pagehide", () => fetch("/api/browser/desktop-projects", {
@@ -23361,6 +23465,8 @@ async function boot() {
     remote: state.config.remote,
     onError: showError,
     onOpened: switchProject,
+    hostProjects: () => state.workspaceProjects || [],
+    hasThreads: () => !!state.sessions?.length,
     onWorkingDirectory: async (cwd) => {
       if (!isSessionDraft()) await newSession();
       if (!state.newSessionDraft || state.newSessionDraft.createdId) return;

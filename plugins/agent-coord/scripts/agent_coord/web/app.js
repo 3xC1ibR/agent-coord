@@ -5822,10 +5822,17 @@ async function boot() {
   }
   const initialDirectory = projectQuery.get("directory");
   if (initialDirectory) await state.folders.open(initialDirectory).catch(showError);
-  // Desktop tabs seed a new device; saved browser choices, including Close, win.
-  if (state.config.remote && !state.folders.hasSavedState) {
+  // Desktop tabs seed a device that has no projects of its own: a new device, or
+  // one whose saved projects could not be restored. The user's own Close wins.
+  if (state.config.remote && !state.folders.projects.length && !state.folders.closedByUser) {
     const shared = await api("desktop-projects").catch(error => { showError(error); return null; });
     if (shared?.projects?.length) await state.folders.replace(shared.projects, shared.active).catch(showError);
+    // With no desktop window open, the host's own projects are the selection.
+    if (!state.folders.projects.length) {
+      const hosted = state.workspaceProjects.filter(project => project.default_cwd);
+      for (const project of hosted) state.folders.adopt({...project, cwd: project.default_cwd});
+      if (hosted.length) state.folders.activate(hosted[0].default_cwd);
+    }
   } else if (!state.config.remote && desktop) {
     await publishDesktopProjects(state.folders.snapshot()).catch(showError);
     window.addEventListener("pagehide", () => fetch("/api/browser/desktop-projects", {
@@ -5836,6 +5843,7 @@ async function boot() {
   }
   state.folderPicker = new FolderPicker({document, folders: state.folders, api, desktop, remote: state.config.remote,
     onError: showError, onOpened: switchProject,
+    hostProjects: () => state.workspaceProjects || [], hasThreads: () => !!state.sessions?.length,
     onWorkingDirectory: async cwd => {
       if (!isSessionDraft()) await newSession();
       if (!state.newSessionDraft || state.newSessionDraft.createdId) return;

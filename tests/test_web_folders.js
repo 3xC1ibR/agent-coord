@@ -11,7 +11,7 @@ const storage = () => {
 };
 const api = async (route, body) => {
   assert.equal(route, "workspaces/open");
-  if (body.path === "/missing") throw new Error("Folder unavailable");
+  if (body.path === "/missing") throw Object.assign(new Error("Folder unavailable"), {status: 400});
   return {id: body.path, cwd: body.path, repository: body.path.startsWith(rig.root) ? rig : null};
 };
 
@@ -161,6 +161,103 @@ test("first run has no process-directory default and rejected or missing folders
   assert.equal(new WorkingFolders({storage: preferences, preferences, api}).selected, null);
 });
 
+test("a restore that cannot reach the backend keeps the saved projects and never records a close", async () => {
+  const memory = storage(), key = "agent-coord.folder.browser:";
+  const first = new WorkingFolders({storage: memory, api});
+  await first.open("/first"); await first.open("/second"); first.activate("/second");
+  const before = memory.getItem(key);
+  let reachable = false;
+  const published = [];
+  const flaky = async (route, body) => {
+    // A restart, a maintenance pause and a lost connection all reach the page this way.
+    if (!reachable) throw Object.assign(new Error("Runtime maintenance is pausing new work. Try again shortly."),
+      body.path === "/first" ? {status: 503} : {});
+    return api(route, body);
+  };
+  const reopened = new WorkingFolders({storage: memory, api: flaky, onChange: snapshot => published.push(snapshot)});
+  await assert.rejects(reopened.restore("/work"), /maintenance/);
+  assert.deepEqual(reopened.snapshot(), {projects: ["/first", "/second"], active: "/second"});
+  assert.equal(memory.getItem(key), before, "the saved snapshot is untouched");
+  assert.deepEqual(published, [], "unconfirmed projects are not published");
+  assert.equal(reopened.closedByUser, false);
+  // The next load restores the same projects once the backend answers.
+  reachable = true;
+  const later = new WorkingFolders({storage: memory, api: flaky});
+  assert.equal(later.hasSavedState, true);
+  await later.restore("/work");
+  assert.deepEqual(later.snapshot(), {projects: ["/first", "/second"], active: "/second"});
+});
+
+test("a restore drops only the projects the server refuses", async () => {
+  const memory = storage();
+  const first = new WorkingFolders({storage: memory, api});
+  await first.open("/kept"); await first.open("/gone"); await first.open("/unreached"); first.activate("/gone");
+  const partial = async (route, body) => {
+    if (body.path === "/gone") throw Object.assign(new Error("This folder is unavailable. Choose an existing folder."), {status: 400});
+    if (body.path === "/unreached") throw new TypeError("Load failed");
+    return api(route, body);
+  };
+  const reopened = new WorkingFolders({storage: memory, api: partial});
+  await assert.rejects(reopened.restore());
+  assert.deepEqual(reopened.snapshot(), {projects: ["/kept", "/unreached"], active: "/kept"});
+  for (const status of [400, 404, 422]) assert.equal(WorkingFolders.refused({status}), true);
+  for (const error of [{}, null, {status: 401}, {status: 403}, {status: 408}, {status: 429}, {status: 500}, {status: 503}, {code: "coordinator_offline"}])
+    assert.equal(WorkingFolders.refused(error), false);
+});
+
+test("a first-use restore that fails leaves first use available, and a refused set is not a close", async () => {
+  const memory = storage(), key = "agent-coord.folder.browser:";
+  const offline = async () => { throw new TypeError("Load failed"); };
+  const fresh = new WorkingFolders({storage: memory, api: offline});
+  await assert.rejects(fresh.restore("/work"));
+  assert.equal(memory.getItem(key), undefined);
+  assert.equal(new WorkingFolders({storage: memory, api}).hasSavedState, false);
+  const saved = new WorkingFolders({storage: memory, api});
+  saved.projects = [saved.selected = {cwd: "/missing"}]; saved.save();
+  const gone = new WorkingFolders({storage: memory, api});
+  await assert.rejects(gone.restore(), /unavailable/);
+  assert.deepEqual(JSON.parse(memory.getItem(key)), {workspaceProjectsVersion: 1, projects: [], active: "", closed: false, closedByUser: false});
+  const next = new WorkingFolders({storage: memory, api});
+  assert.equal(next.hasSavedState, false, "the server default and the desktop's projects can seed the device again");
+  await next.restore("/work");
+  assert.equal(next.selected.cwd, "/work");
+});
+
+test("an empty snapshot is authoritative only when the user closed the last project", async () => {
+  const key = "agent-coord.folder.browser:";
+  // What a failed restore wrote before this distinction existed.
+  const stuck = storage();
+  stuck.setItem(key, JSON.stringify({workspaceProjectsVersion: 1, projects: [], active: "", closed: true}));
+  const recovered = new WorkingFolders({storage: stuck, api});
+  assert.equal(recovered.hasSavedState, false);
+  assert.equal(recovered.closedByUser, false);
+  await recovered.restore("/work");
+  assert.equal(recovered.selected.cwd, "/work");
+  recovered.close("/work");
+  assert.equal(JSON.parse(stuck.getItem(key)).closedByUser, true);
+  const closed = new WorkingFolders({storage: stuck, api});
+  assert.equal(closed.hasSavedState, true);
+  assert.equal(closed.closedByUser, true);
+  await closed.restore("/work");
+  assert.equal(closed.selected, null);
+  await closed.open("/work");
+  assert.equal(closed.closedByUser, false);
+  assert.equal(JSON.parse(stuck.getItem(key)).closedByUser, false);
+});
+
+test("replacing projects keeps the current selection when none can be opened", async () => {
+  const memory = storage(), folders = new WorkingFolders({storage: memory, api});
+  await folders.open("/current");
+  const snapshot = memory.getItem("agent-coord.folder.browser:");
+  folders.api = async () => { throw Object.assign(new Error("Runtime maintenance is pausing new work."), {status: 503}); };
+  await assert.rejects(folders.replace(["/a", "/b"], "/a"));
+  assert.deepEqual(folders.snapshot(), {projects: ["/current"], active: "/current"});
+  assert.equal(memory.getItem("agent-coord.folder.browser:"), snapshot);
+  folders.api = api;
+  await folders.replace(["/a", "/missing", "/b"], "/b").catch(() => {});
+  assert.deepEqual(folders.snapshot(), {projects: ["/a", "/b"], active: "/b"});
+});
+
 test("folder selection works with unavailable storage and explicit UI workspace seeds first use", async () => {
   const unavailable = {getItem() { throw Error(); }, setItem() { throw Error(); }};
   const folders = new WorkingFolders({storage: unavailable, preferences: unavailable, api});
@@ -221,6 +318,41 @@ test("dropdown chooses a native folder from first use and retains it on cancella
   assert.equal(f.errors.length, 1);
 });
 
+
+test("the welcome explains projects only on first use and otherwise offers the host's projects", async t => {
+  const previous = global.Option;
+  global.Option = class { constructor(text, value) { Object.assign(this, {text, value}); } };
+  t.after(() => { global.Option = previous; });
+  const f = pickerFixture();
+  f.document.createElement = () => ({children: [], append(...items) { this.children.push(...items); }});
+  let hosts = [], threads = false;
+  f.picker.hostProjects = () => hosts; f.picker.hasThreads = () => threads;
+  const $ = id => f.document.getElementById(id);
+  f.picker.render(undefined, true);
+  assert.equal($("folder-welcome").hidden, false);
+  assert.equal($("folder-welcome-title").textContent, "Open a project to get started");
+  assert.equal($("folder-welcome-description").hidden, false);
+  assert.equal($("folder-welcome-projects").hidden, true);
+  assert.deepEqual([$("welcome-folder").textContent, $("welcome-folder").className], ["Open project…", "primary"]);
+  // Conversations without a project: no first-use explanation.
+  threads = true; f.picker.render(undefined, true);
+  assert.equal($("folder-welcome-title").textContent, "No project is open");
+  assert.equal($("folder-welcome-description").hidden, true);
+  // Host projects are one press away; a project without a directory cannot be opened.
+  hosts = [{id: "p1", name: "Agent Coord", default_cwd: rig.root}, {id: "p2", name: "", default_cwd: "/notes"}, {id: "p3", name: "No directory"}];
+  f.picker.render(undefined, true);
+  assert.equal($("folder-welcome-title").textContent, "Choose a project");
+  assert.equal($("folder-welcome-description").hidden, true);
+  const choices = $("folder-welcome-projects").children;
+  assert.deepEqual(choices.map(button => button.children.map(part => part.textContent)), [["Agent Coord", rig.root], ["notes", "/notes"]]);
+  assert.deepEqual([$("welcome-folder").textContent, $("welcome-folder").className], ["Open another folder…", "quiet"]);
+  await choices[0].onclick();
+  assert.equal(f.folders.selected.cwd, rig.root);
+  assert.equal(f.folders.selected.id, "p1");
+  assert.equal(f.opened(), 1);
+  assert.equal($("folder-welcome").hidden, true);
+  assert.deepEqual(f.errors, []);
+});
 
 test("project membership matches launch directory and subdirectories without false prefix collisions", () => {
   const parent = {project_cwd: "/projects", cwd: "/projects/website"};

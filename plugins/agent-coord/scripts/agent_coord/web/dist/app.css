@@ -6741,6 +6741,38 @@ span.agent-message-peer {
   color: var(--muted);
   max-width: 48ch;
 }
+.folder-welcome-projects {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 48ch;
+  margin: var(--space-3) 0;
+}
+.folder-welcome-project {
+  display: grid;
+  gap: 0;
+  justify-items: start;
+  min-height: var(--control-lg);
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+}
+.folder-welcome-project:hover {
+  background: var(--tint);
+}
+.folder-welcome-project-name {
+  font-weight: 600;
+}
+.folder-welcome-project-path {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
 .projects-bar {
   display: flex;
   align-items: center;

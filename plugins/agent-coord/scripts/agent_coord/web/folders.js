@@ -33,11 +33,15 @@ class WorkingFolders {
     this.key = "agent-coord.folder." + key + ":" + scope;
     this.recentKey = "agent-coord.folders.recent:" + scope;
     this.selected = null; this.projects = []; this.hasSavedState = false;
+    // True only after the user closed the last project on this device.
+    this.closedByUser = false;
     try {
       const saved = JSON.parse(storage?.getItem(this.key) ?? fallbackStorage?.getItem(this.key) ?? "null");
-      // Older clients wrote an empty snapshot during bootstrap as well as close.
-      // Only a marked empty snapshot records an authoritative close.
-      this.hasSavedState = (Array.isArray(saved?.projects) && (saved.projects.length > 0 || saved.closed === true))
+      // Older clients wrote an empty snapshot during bootstrap, and marked one
+      // closed when a restore failed while the backend restarted. Only the
+      // user's own close is authoritative, and only it carries closedByUser.
+      this.closedByUser = Array.isArray(saved?.projects) && !saved.projects.length && saved.closedByUser === true;
+      this.hasSavedState = (Array.isArray(saved?.projects) && (saved.projects.length > 0 || this.closedByUser))
         || typeof saved?.cwd === "string" && !!saved.cwd;
       const projects = Array.isArray(saved?.projects) ? saved.projects : saved?.cwd ? [saved] : [];
       this.projects = projects.filter(item => typeof item?.cwd === "string" && item.cwd);
@@ -55,8 +59,14 @@ class WorkingFolders {
     const folder = await this.api("workspaces/open", {path});
     return this.adopt(folder);
   }
+  // The server looked and refused: the folder is gone or outside the workspace.
+  // Anything else (no response, a restart, maintenance) says nothing about the folder.
+  static refused(error) {
+    const status = error?.status;
+    return Number.isInteger(status) && status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+  }
   adopt(folder) {
-    this.selected = folder;
+    this.selected = folder; this.closedByUser = false;
     const index = this.projects.findIndex(item => item.cwd === folder.cwd);
     if (index < 0) this.projects.push(folder);
     else this.projects[index] = folder;
@@ -68,7 +78,8 @@ class WorkingFolders {
   }
   save() {
     this.hasSavedState = true;
-    try { this.storage?.setItem(this.key, JSON.stringify({workspaceProjectsVersion: 1, projects: this.projects, active: this.selected?.cwd || "", closed: !this.projects.length})); }
+    const closed = !this.projects.length && this.closedByUser;
+    try { this.storage?.setItem(this.key, JSON.stringify({workspaceProjectsVersion: 1, projects: this.projects, active: this.selected?.cwd || "", closed, closedByUser: closed})); }
     catch { /* Tabs still work without storage. */ }
     try { this.onChange?.(this.snapshot()); } catch { /* Server sync must not block local project tabs. */ }
   }
@@ -80,25 +91,43 @@ class WorkingFolders {
       || this.projects.find(item => item.cwd === this.selected?.cwd) || this.projects[0] || null;
     this.save();
   }
-  reset() { this.projects = []; this.selected = null; this.save(); }
+  reset() { this.projects = []; this.selected = null; this.closedByUser = true; this.save(); }
   close(cwd) {
     const index = this.projects.findIndex(item => item.cwd === cwd);
     this.projects = this.projects.filter(item => item.cwd !== cwd);
     if (this.selected?.cwd === cwd) this.selected = this.projects[Math.min(index, this.projects.length - 1)] || null;
+    if (!this.projects.length) this.closedByUser = true;
     this.save();
+  }
+  // Opens each path. A project the server refuses is dropped; one it could not
+  // be asked about keeps its saved record, so a restart never empties the tabs.
+  async reopen(paths, saved) {
+    const projects = new Map();
+    let failure, unverified = false;
+    for (const path of paths) {
+      try {
+        const folder = await this.api("workspaces/open", {path});
+        projects.set(folder.cwd, folder);
+      } catch (error) {
+        failure = error;
+        if (!WorkingFolders.refused(error) && saved.has(path)) { projects.set(path, saved.get(path)); unverified = true; }
+      }
+    }
+    return {projects: [...projects.values()], failure, unverified};
   }
   async restore(fallback) {
     const active = this.selected?.cwd || (!this.hasSavedState ? fallback : "");
-    const paths = [...new Set([...this.projects.map(item => item.cwd), active].filter(Boolean))];
-    this.projects = []; this.selected = null;
+    const saved = new Map(this.projects.map(item => [item.cwd, item]));
+    const paths = [...new Set([...saved.keys(), active].filter(Boolean))];
     // An absent workspace is different from a deliberately closed set of tabs.
     // Keep first-use recovery available until inventory or a user action supplies it.
-    if (!paths.length) return;
-    let failure;
-    for (const path of paths) {
-      try { await this.open(path); } catch (error) { failure = error; }
-    }
-    this.activate(this.projects.some(item => item.cwd === active) ? active : this.projects[0]?.cwd);
+    if (!paths.length) { this.projects = []; this.selected = null; return; }
+    const {projects, failure, unverified} = await this.reopen(paths, saved);
+    this.projects = projects;
+    this.selected = projects.find(item => item.cwd === active) || projects[0] || null;
+    // The saved snapshot already holds an unverified set; writing it again
+    // would only publish projects the server has not confirmed.
+    if (!unverified && (projects.length || !failure || saved.size)) this.save();
     if (failure) throw failure;
   }
   recoverFromThreads(threads) {
@@ -107,11 +136,11 @@ class WorkingFolders {
   }
   async replace(paths, active = "") {
     const previous = this.selected?.cwd || "";
+    const {projects, failure} = await this.reopen([...new Set(paths.filter(Boolean))], new Map());
+    // Nothing could be opened: the current selection stays, and nothing is saved.
+    if (!projects.length && failure) throw failure;
     this.projects = []; this.selected = null;
-    let failure;
-    for (const path of [...new Set(paths.filter(Boolean))]) {
-      try { await this.open(path); } catch (error) { failure = error; }
-    }
+    for (const folder of projects) this.adopt(folder);
     const available = new Set(this.projects.map(item => item.cwd));
     this.activate([previous, active, this.projects[0]?.cwd].find(path => available.has(path)) || "");
     if (failure) throw failure;
@@ -256,9 +285,10 @@ class ProjectTabs {
 }
 
 class FolderPicker {
-  constructor({document, folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch = () => true}) {
+  constructor({document, folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch = () => true,
+      hostProjects = () => [], hasThreads = () => false}) {
     this.doc = document; this.$ = id => document.getElementById(id);
-    Object.assign(this, {folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch});
+    Object.assign(this, {folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch, hostProjects, hasThreads});
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -299,7 +329,44 @@ class FolderPicker {
         new Option((path.split("/").filter(Boolean).pop() || "/") + " — " + path, path)));
     }
     select.value = current; select.title = current || "Choose where new sessions will work";
-    this.$("folder-welcome").hidden = !onboarding || !!current;
+    const welcome = this.$("folder-welcome");
+    welcome.hidden = !onboarding || !!current;
+    if (!welcome.hidden) this.renderWelcome();
+  }
+  // First use explains what a project is. A workspace that already has projects
+  // or conversations offers its projects instead.
+  renderWelcome() {
+    const hosts = (this.hostProjects() || []).filter(project => project.default_cwd || project.cwd).slice(0, FolderPicker.WELCOME_PROJECTS);
+    const established = hosts.length > 0 || !!this.hasThreads();
+    const signature = JSON.stringify([established, hosts.map(project => [project.id, project.name, project.default_cwd || project.cwd])]);
+    if (signature === this.welcomeSignature) return;
+    this.welcomeSignature = signature;
+    const title = this.$("folder-welcome-title"), description = this.$("folder-welcome-description");
+    const list = this.$("folder-welcome-projects"), open = this.$("welcome-folder");
+    if (title) title.textContent = hosts.length ? "Choose a project" : established ? "No project is open" : "Open a project to get started";
+    if (description) description.hidden = established;
+    if (open) {
+      open.textContent = hosts.length ? "Open another folder…" : "Open project…";
+      open.className = hosts.length ? "quiet" : "primary";
+    }
+    if (!list) return;
+    list.hidden = !hosts.length;
+    list.replaceChildren(...hosts.map(project => {
+      const cwd = project.default_cwd || project.cwd;
+      const button = this.doc.createElement("button"), name = this.doc.createElement("span"), path = this.doc.createElement("span");
+      button.type = "button"; button.className = "folder-welcome-project"; button.title = cwd;
+      name.className = "folder-welcome-project-name"; name.textContent = project.name || cwd.split("/").filter(Boolean).pop() || "/";
+      path.className = "folder-welcome-project-path"; path.textContent = cwd;
+      button.append(name, path);
+      button.onclick = () => this.openHostProject(project).catch(this.onError);
+      return button;
+    }));
+  }
+  async openHostProject(project) {
+    if (this.pending || !this.canSwitch()) return;
+    this.folders.adopt({...project, cwd: project.default_cwd || project.cwd});
+    await this.onOpened();
+    this.render();
   }
   async choose({navigate = true, workingDirectory = false, initialPath = ""} = {}) {
     if (this.pending || !this.canSwitch()) return false;
@@ -355,5 +422,8 @@ class FolderPicker {
     } finally { this.pending = false; this.render(); }
   }
 }
+
+// Projects the welcome offers before "Open another folder…".
+FolderPicker.WELCOME_PROJECTS = 8;
 
 if (typeof module !== "undefined") module.exports = {WorkingFolders, ProjectTabs, FolderPicker, newThreadContext, inProject, inDirectory};
