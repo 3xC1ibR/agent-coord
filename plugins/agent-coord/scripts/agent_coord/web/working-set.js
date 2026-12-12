@@ -496,8 +496,10 @@ const WorkingSet = (() => {
     const sections = {pinned: [], attention: [], working: [], quiet: [], idle: [], empty: []};
     for (const {thread, place, group} of rows) {
       if (selected !== ALL && group.key !== selected) continue;
-      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !agents.has(thread.thread_id)
-        && !agentTree?.openDescendants(thread.thread_id).length;
+      // A fork inherits its source's history, so it holds a conversation before its first turn.
+      const inherited = !!(thread.forked_from_thread_id || thread.forked_from);
+      const empty = place === "idle" && !thread.checkpoint && !thread.turn_completion && !inherited
+        && !agents.has(thread.thread_id) && !agentTree?.openDescendants(thread.thread_id).length;
       sections[empty ? "empty" : place].push(thread);
     }
     sections.attention.sort(grouping.attentionOrder);

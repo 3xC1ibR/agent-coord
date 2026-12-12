@@ -553,6 +553,15 @@ test("list order puts requests first, then follows the user's own last message, 
   assert.deepEqual(sections.idle.map(t => t.thread_id), ["mine-recent", "turn-only", "agent-woke"]);
   assert.deepEqual(sections.empty.map(t => t.thread_id), ["blank"]);
 });
+test("a fork that has not run a turn is Idle, because it inherits its source's history", () => {
+  const threads = [
+    listThread("fork-by-id", {created_at: NOW - 3, forked_from_thread_id: "source"}),
+    listThread("fork-by-record", {created_at: NOW - 2, forked_from: {thread_id: "source", title: "Source"}}),
+    listThread("blank", {created_at: NOW - 1, forked_from_thread_id: null, forked_from: null})];
+  const {sections} = WorkingSet.listSections(threads, {now: NOW, workspace: "/work"});
+  assert.deepEqual(sections.idle.map(t => t.thread_id).sort(), ["fork-by-id", "fork-by-record"]);
+  assert.deepEqual(sections.empty.map(t => t.thread_id), ["blank"]);
+});
 test("list groups count Attention per group, filter by the chosen group, and show parked threads as one list", () => {
   const threads = [listThread("a", {project_id: "g1", project_name: "One", unread_result: true, attention_since: NOW - 1}),
     listThread("b", {project_id: "g2", project_name: "Two", checkpoint: {id: 1}}), listThread("c", {checkpoint: {id: 2}})];
