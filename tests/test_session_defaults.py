@@ -57,6 +57,16 @@ class SessionDefaultsTests(unittest.TestCase):
                 session_defaults(self.sessions, body)
         self.sessions._provider.assert_not_called()
 
+    def test_removed_folder_reports_unavailable_defaults_without_an_error(self):
+        removed = self.root / ".worktrees" / "finished"
+        result = session_defaults(self.sessions, {"cwd": str(removed), "client": "claude", "model": "alias"})
+        self.assertEqual(result, {"model": None, "modelLabel": None, "effort": None, "supportsEffort": False,
+                                  "unavailable": True})
+        (self.root / "file.txt").write_text("not a folder")
+        self.assertTrue(session_defaults(self.sessions, {"cwd": str(self.root / "file.txt")})["unavailable"])
+        self.sessions._provider.assert_not_called()
+        self.sessions.models.assert_not_called()
+
     def test_provider_error_is_not_replaced_with_an_incorrect_catalog_default(self):
         self.provider.request.side_effect = CoordinationError("Provider unavailable")
         with self.assertRaisesRegex(CoordinationError, "unavailable"):

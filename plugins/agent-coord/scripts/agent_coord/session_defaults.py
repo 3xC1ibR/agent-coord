@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 from .store import CoordinationError
-from .workspaces import resolve_workspace
+from .workspaces import WorkspaceUnavailable, resolve_workspace
 
 
 def session_defaults(sessions, body: dict) -> dict:
@@ -16,7 +16,12 @@ def session_defaults(sessions, body: dict) -> dict:
     if model is not None and not isinstance(model, str):
         raise CoordinationError("Model must be a string.")
     model = model or None
-    cwd = resolve_workspace(body.get("cwd", sessions.cwd or os.getcwd()), workspace=sessions.cwd)
+    try:
+        cwd = resolve_workspace(body.get("cwd", sessions.cwd or os.getcwd()), workspace=sessions.cwd)
+    except WorkspaceUnavailable:
+        # A saved conversation outlives its folder, such as a removed worktree.
+        # Its defaults cannot be read, which the interface shows as unavailable.
+        return {"model": None, "modelLabel": None, "effort": None, "supportsEffort": False, "unavailable": True}
     config = {}
     if client in {"codex", "claude"}:
         params = {"cwd": cwd, "includeLayers": False} if client == "codex" else {"cwd": cwd, "model": model}

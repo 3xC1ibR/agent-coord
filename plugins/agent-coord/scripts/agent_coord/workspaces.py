@@ -8,6 +8,10 @@ from .organization import repository_root
 from .store import CoordinationError
 
 
+class WorkspaceUnavailable(CoordinationError):
+    """The chosen folder does not exist, for example a removed worktree."""
+
+
 def resolve_workspace(
     path: str,
     *,
@@ -23,14 +27,14 @@ def resolve_workspace(
             raise CoordinationError("Choose an absolute folder path.")
         directory = directory.resolve()
         if not directory.is_dir():
-            raise CoordinationError("This folder is unavailable. Choose an existing folder.")
+            raise WorkspaceUnavailable("This folder is unavailable. Choose an existing folder.")
         if not matches_any_workspace(str(directory), workspace, extra_workspaces):
             raise CoordinationError("Choose a folder within this UI workspace.")
         return str(directory)
     except CoordinationError:
         raise
     except (OSError, RuntimeError, ValueError) as exc:
-        raise CoordinationError("This folder is unavailable. Choose an existing folder.") from exc
+        raise WorkspaceUnavailable("This folder is unavailable. Choose an existing folder.") from exc
 
 
 def matches_workspace(cwd: str, workspace: str | None) -> bool:

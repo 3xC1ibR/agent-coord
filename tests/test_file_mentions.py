@@ -1,7 +1,7 @@
 import test_thread_mentions as thread_tests
 from pathlib import Path
 from unittest.mock import patch
-from agent_coord.workspace_files import workspace_files
+from agent_coord.workspace_files import clear_inventories, ripgrep_path, workspace_files
 from agent_coord.thread_mentions import thread_mentions
 from agent_coord.store import CoordinationError
 import unittest
@@ -38,12 +38,14 @@ class FileMentionTests(thread_tests.ThreadMentionTests):
         self.assertEqual({e['path'] for e in result['entries']},{'same name.md','docs/same name.md'})
         # gitignore works even outside git with --no-require-git.
         self.assertEqual(workspace_files('search',{'root':str(self.root),'query':'ignored'},str(self.root))['entries'],[])
-        (self.root/'escape').symlink_to('/etc/passwd')
+        (self.root/'escape').symlink_to('/etc/passwd');clear_inventories()
         self.assertEqual(workspace_files('search',{'root':str(self.root),'query':'escape'},str(self.root))['entries'],[])
         with self.assertRaises(CoordinationError):workspace_files('search',{'root':'/etc','query':''},str(self.root))
     def test_fallback_search_is_bounded_and_skips_dependency_folders(self):
         (self.root/'node_modules').mkdir();(self.root/'node_modules'/'same.md').write_text('skip')
+        self.addCleanup(ripgrep_path,refresh=True);ripgrep_path(refresh=True)
         with patch('agent_coord.workspace_files.subprocess.run',side_effect=FileNotFoundError):
+            ripgrep_path(refresh=True)
             result=workspace_files('search',{'root':str(self.root),'query':'same'},str(self.root))
         self.assertEqual([e['path'] for e in result['entries']],['docs/same name.md'])
     def test_removed_file_rejected_at_dispatch_validation(self):
