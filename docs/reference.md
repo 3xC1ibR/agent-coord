@@ -1053,12 +1053,15 @@ current process.
 To allow the `agy` CLI to use personal AI credits after plan quota runs out,
 set `"useG1Credits": true` in its `~/.gemini/antigravity-cli/settings.json`.
 Ribbon Field's private profile lives in `providers/antigravity/profile/` beside
-the Agent Coord database. Within that profile, `agy acp` reads the CLI field
-from `antigravity-acp/settings.json` and the shared `userSettings.useAiCredits`
-boolean from `config/config.json`. Ribbon Field maintains `auth.type` in the
-CLI settings file and preserves the other fields across connections.
-With `agy acp` 1.5.29, Google can still return HTTP 429 when only the CLI field
-is enabled. Check the reply and credit balance to verify that fallback worked.
+the Agent Coord database. Credit fallback uses two preferences in this profile.
+
+- In `antigravity-acp/settings.json`, set `useG1Credits` to `true`.
+- In `config/config.json`, set `useAiCredits` inside `userSettings` to `true`.
+
+Set both values to `false` to turn fallback off. Ribbon Field preserves the
+settings across connections and maintains `auth.type` in the CLI settings file.
+With `agy acp` 1.5.29, a fresh connection with both preferences enabled
+successfully used credits at zero weekly Gemini quota.
 See [Google's CLI credit settings](https://antigravity.google/docs/cli-credits/).
 
 The managed installer downloads a pinned Google release (1.5.2) and verifies the
