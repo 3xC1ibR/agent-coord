@@ -723,6 +723,38 @@ class AntigravityDeliveryTests(unittest.TestCase):
         self.deliver(thread)
         self.assertFalse(connection.writes)
 
+    def test_individual_quota_notice_fails_wake_without_consuming_inbox(self):
+        thread = self.create()
+        cursor = self.store.threads.completion_cursor()
+        message = self.send_correction(thread)
+        self.deliver(thread)
+        connection = self.sessions.antigravity.connections[thread]
+        diagnostic = ("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. "
+                      "Resets in 2 hours, 14 minutes.")
+        for chunk in (diagnostic[:4], diagnostic[4:21], diagnostic[21:]):
+            self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": chunk})
+        self.update(thread, sessionUpdate="agent_thought_chunk", content={"type": "text", "text": "Provider state"})
+        connection.future.set_result({"stopReason": "end_turn"})
+        self.assertTrue(self.sessions.persistence.flush(key=thread))
+        turn = self.sessions.read(thread)["thread"]["turns"][-1]
+        self.assertEqual((turn["status"], turn["error"]["message"]), ("failed", diagnostic))
+        receipt = self.sessions.antigravity.delivery.read("sender", message)
+        self.assertIsNone(receipt["delivered_at"])
+        self.assertEqual(receipt["body"], "Use the revised interface")
+        with self.store.reading(), self.store._connection() as db:
+            outcomes = db.execute("SELECT status FROM turn_completions WHERE thread_id=? AND id>?",
+                                  (thread, cursor)).fetchall()
+            self.assertEqual([row[0] for row in outcomes], ["failed"])
+            pause = db.execute("SELECT paused, pause_kind FROM browser_inbox_wake WHERE thread_id=?",
+                               (thread,)).fetchone()
+            self.assertEqual(tuple(pause), (1, "failure"))
+            alert = db.execute("SELECT source, error_class FROM ui_error_alerts WHERE sample_thread_id=?",
+                               (thread,)).fetchone()
+            self.assertEqual(tuple(alert), ("provider_turn", "ProviderQuotaExceeded"))
+        self.send_correction(thread, "Wait for quota recovery")
+        self.deliver(thread)
+        self.assertNotIn(thread, self.sessions.antigravity.connections)
+
     def test_peer_delivery_waits_for_running_tool_and_natural_completion(self):
         thread = self.create()
         connection = self.start(thread)

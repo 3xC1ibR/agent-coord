@@ -68,6 +68,7 @@ from .workspaces import (
 )
 from .activity_api import activity_context, record_accepted
 from .threads import CHANGE_ORIGIN
+from .provider_notices import NOTICE_TERMINATION, provider_notice, turn_notice
 from .provider_transport import ProviderCommandRejected
 
 
@@ -1070,6 +1071,17 @@ class BrowserSessions:
                 self.store.transcripts.drain_live(thread_id)  # What the frame queued, in order.
 
     def _apply_event(self, message, method, params, thread_id, outputs=()) -> None:
+        if method == "turn/completed":
+            turn = params.get("turn") or {}
+            if turn.get("status") == "completed":
+                with self.lock:
+                    history = self.histories.get(thread_id) or {}
+                    latest = (history.get("turns") or [{}])[-1]
+                    saved_items = latest.get("items", []) if latest.get("id") == turn.get("id") else []
+                    notice = turn_notice(turn.get("items") or saved_items)
+                if notice:
+                    params = {**params, "turn": {**turn, "status": "failed", "error": {"message": notice},
+                                                 "termination": dict(NOTICE_TERMINATION)}}
         public, review_stage = self.reviews.public_event(method, params) if hasattr(self, "reviews") else (params, False)
         live_journal_frame = None
         with self.lock:
@@ -1106,6 +1118,11 @@ class BrowserSessions:
                             or method in {'item/started', 'item/completed'} and params.get('item', {}).get('type') in
                                {'agentMessage', 'reasoning', 'commandExecution', 'toolCall'}
                             or method == 'turn/completed' and params.get('turn', {}).get('status') == 'completed')
+                if self.loaded_clients.get(thread_id) == "antigravity":
+                    # ACP also emits text and thought chunks for turns that
+                    # the provider rejected before executing the prompt.
+                    evidence = (params.get("item", {}).get("type") == "mcpToolCall"
+                                or method == "turn/completed" and params.get("turn", {}).get("status") == "completed")
                 if (evidence and incoming_turn and incoming_turn == pending_delivery['turn_id']
                         and not pending_delivery.get('confirmation_queued')):
                     token, batch = pending_delivery['token'], pending_delivery['batch']
@@ -1402,6 +1419,13 @@ class BrowserSessions:
                                      stage="turn", error=turn.get("error") or
                                      "The provider interrupted this turn. Inspect native execution and tool outcomes before recovery.",
                                      turn_id=turn.get("id"))
+            if status == "failed":
+                error = turn.get("error") or ""
+                if isinstance(error, dict):
+                    error = error.get("message", "")
+                if kind := provider_notice(error):
+                    from .ui_error_alerts import record_provider_notice
+                    record_provider_notice(self.store, thread_id, kind)
             automatic_compaction = self._finish_auto_compaction(thread_id, turn.get("id"))
             if turn.get("status") == "completed":
                 self._after_completed_turn(thread_id, compacted=automatic_compaction)
@@ -1777,6 +1801,10 @@ class BrowserSessions:
             working["turns"] = [retain_turn(turn, store) for turn in working["turns"]]
         if needs_timing:
             restore_timing(self.store, working)
+        for turn in working.get("turns") or []:
+            # A provider's own history records a diagnostic-only turn as completed.
+            if turn.get("status") == "completed" and (notice := turn_notice(turn.get("items") or [])):
+                turn.update(status="failed", error={"message": notice}, termination=dict(NOTICE_TERMINATION))
         with self.lock:
             saved = self.histories[thread_id]
             preserve_timing(working, saved)
@@ -4488,6 +4516,8 @@ class BrowserSessions:
         if not turn or turn.get("status") not in {"completed", "failed", "interrupted"}:
             return  # A missing or in-progress mirror cannot establish an outcome.
         terminal = {key: copy.deepcopy(turn[key]) for key in ("id", "status", "error", "termination") if key in turn}
+        if terminal["status"] == "completed" and (notice := turn_notice(turn.get("items", []))):
+            terminal.update(status="failed", error={"message": notice}, termination=dict(NOTICE_TERMINATION))
         observed = seconds(turn.get("completedAt"))
         params = {"threadId": thread_id, "turn": terminal,
                   "turn_observed_at": observed if observed is not None else self.store.clock()}

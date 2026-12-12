@@ -49,6 +49,7 @@ from .native_prompt import NativePromptState
 from .context import client_environment, cli_path, coordination_bootstrap
 from .conversation_sync import ConversationSync
 from .message_delivery import MessageDelivery
+from .provider_notices import notice_prefix, turn_notice
 from .provider_transport import ProviderCommandRejected
 from .store import CoordinationError
 from .permission_modes import acp_modes, acp_current_mode, legacy_mode, validate_mode
@@ -1417,9 +1418,7 @@ class AntigravityRPC:
             # fails the next prompt with "Failed to rebuild agent".
             return EXECUTION_ERROR_PREFIX + _collapse_repeated_detail(
                 text[len(EXECUTION_ERROR_PREFIX):]) + EXECUTION_ERROR_GUIDANCE
-        if text.startswith("Usage Limit Reached\n") and "You have reached your current quota for this period." in text:
-            return text
-        return None
+        return turn_notice(items)
 
     def _submit_prompt(self, thread_id, turn_id, connection, prompt, *, supplied=False):
         batch = None if supplied else self.delivery.prepare(thread_id, turn_id)
@@ -1565,7 +1564,6 @@ class AntigravityRPC:
             return
         state = self.delivery_turns.get(thread_id)
         if state:
-            self._confirm_delivery(thread_id)
             now = time.monotonic()
             if now - self.last_activity.get(thread_id, -30) >= 15:
                 # Liveness is best-effort bookkeeping, not part of receiving
@@ -1649,6 +1647,11 @@ class AntigravityRPC:
                 turn["backgroundCommandCount"] = _background_command_count(turn["items"])
             background_commands = turn.get("backgroundCommandCount", 0)
             snapshot, turn_id = copy.deepcopy(item), turn["id"]
+        # An ACP warning chunk proves transport activity, but may be generated
+        # before the agent can receive the input. Leave it unconfirmed.
+        if state and (snapshot["type"] == "mcpToolCall" or
+                      snapshot["type"] == "agentMessage" and not notice_prefix(snapshot["text"])):
+            self._confirm_delivery(thread_id)
         self._emit("item/completed" if snapshot.get("status") in {"completed", "failed", "unknown"} else "item/started",
                    thread_id, turnId=turn_id, item=snapshot, backgroundCommandCount=background_commands)
 

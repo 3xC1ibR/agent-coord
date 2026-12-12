@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 from .store import CoordinationError
 
-SOURCES = ("server_api", "client_toast", "client_exception")
+SOURCES = ("server_api", "client_toast", "client_exception", "provider_turn")
 CLIENT_SOURCES = ("client_toast", "client_exception")
 SEVERITIES = ("defect", "validation", "busy")
 RETAINED_ROWS = 1000
@@ -59,7 +59,7 @@ _CONNECTIVITY_PHRASE = re.compile(
     r"failed to fetch|load failed|networkerror|network connection was lost|network request failed|"
     r"internet connection appears to be offline|could not connect to the server|timed out|"
     r"was aborted|fetch is aborted|signal is aborted|unreadable response", re.IGNORECASE)
-_BUSY_CLASSES = frozenset({"BrowserBusyError", "BrowserTurnChangedError", "JournalBusy", "AbortError", "TimeoutError"})
+_BUSY_CLASSES = frozenset({"ProviderQuotaExceeded", "ProviderUnavailable", "BrowserBusyError", "BrowserTurnChangedError", "JournalBusy", "AbortError", "TimeoutError"})
 _VALIDATION_CLASSES = frozenset({"ValidationError"})
 _VALIDATION_STATUSES = frozenset({404, 405, 411, 413, 415, 422})
 _BUSY_STATUSES = frozenset({429, 503})
@@ -170,7 +170,7 @@ def build_alert(*, source: str, route: Any, error_class: Any, message: Any, http
                 http_status: Any = None, thread_id: Any = None, details: Any = None, seen_at: float) -> dict:
     """Validate and bound one report; the result is ready for ``write_alerts``."""
     if source not in SOURCES:
-        raise CoordinationError("Alert source must be server_api, client_toast or client_exception.")
+        raise CoordinationError("Unknown interface alert source.")
     text = _SPACE.sub(" ", str(message or "")).strip()[:MESSAGE_LIMIT]
     if not text:
         raise CoordinationError("An alert needs a message.")
@@ -232,6 +232,25 @@ def prune(connection: sqlite3.Connection, now: float) -> None:
         """,
         (RETAINED_ROWS,),
     )
+
+
+def record_provider_notice(store, thread_id, error_class):
+    # Provider text can contain account details or credentials. Save the
+    # diagnostic category and thread, while the transcript keeps the banner.
+    message = {
+        "ProviderQuotaExceeded": "The provider ended the turn at its quota or rate limit.",
+        "ProviderAuthenticationError": "The provider ended the turn because authentication failed.",
+        "ProviderUnavailable": "The provider ended the turn because its service was unavailable.",
+    }[error_class]
+    now = store.clock()
+    alert = build_alert(source="provider_turn", route="/api/browser/sessions/{id}/turns",
+                        error_class=error_class, message=message, thread_id=thread_id, seen_at=now)
+    try:
+        with store.database_operation("ui_error_alerts.provider_notice", priority="background"), store._connection() as db:
+            if write_alerts(db, [alert]):
+                prune(db, now)
+    except sqlite3.Error:
+        _LOGGER.warning("Could not record a provider turn notice.", exc_info=True)
 
 
 class UiErrorAlertLedger:

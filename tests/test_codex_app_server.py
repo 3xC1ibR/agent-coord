@@ -1122,6 +1122,49 @@ class BrowserSessionTests(unittest.TestCase):
         self.sessions.rpc.callback({"method": "turn/completed", "params": {
             "threadId": thread_id, "turn": copy.deepcopy(turn)}})
 
+    def test_completed_turn_holding_only_a_provider_notice_is_stored_failed(self):
+        thread_id = self.create()
+        cursor = self.store.threads.completion_cursor()
+        turn_id = self.sessions.send(thread_id, {"message": "Continue the migration"})["turn"]["id"]
+        diagnostic = "You've hit your limit · resets 3pm (America/Los_Angeles)"
+        item = {"id": "answer", "type": "agentMessage", "text": diagnostic}
+        self.sessions.rpc.threads[thread_id]["turns"][-1]["items"].append(item)
+        self.sessions.rpc.callback({"method": "item/completed", "params": {
+            "threadId": thread_id, "turnId": turn_id, "item": copy.deepcopy(item)}})
+        self.complete_turn(thread_id)
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
+        published = next(event for event in reversed(self.sessions.events) if event.get("method") == "turn/completed")
+        self.assertEqual(published["params"]["turn"]["status"], "failed")
+        turn = self.sessions.read(thread_id)["thread"]["turns"][-1]
+        self.assertEqual((turn["status"], turn["error"]["message"]), ("failed", diagnostic))
+        with self.store.reading(), self.store._connection() as db:
+            outcomes = db.execute("SELECT status FROM turn_completions WHERE thread_id=? AND id>?",
+                                  (thread_id, cursor)).fetchall()
+            self.assertEqual([row[0] for row in outcomes], ["failed"])
+            pause = db.execute("SELECT paused, pause_kind FROM browser_inbox_wake WHERE thread_id=?",
+                               (thread_id,)).fetchone()
+            self.assertEqual(tuple(pause), (1, "failure"))
+            alert = db.execute("SELECT source, error_class, severity, sample_message FROM ui_error_alerts "
+                               "WHERE sample_thread_id=?", (thread_id,)).fetchone()
+        self.assertEqual(tuple(alert)[:3], ("provider_turn", "ProviderQuotaExceeded", "busy"))
+        self.assertNotIn("3pm", alert["sample_message"])
+
+    def test_completed_turn_with_an_answer_after_a_provider_notice_stays_completed(self):
+        thread_id = self.create()
+        turn_id = self.sessions.send(thread_id, {"message": "Explain the failure"})["turn"]["id"]
+        for index, text in enumerate(("Rate limit exceeded. Retry after one minute.",
+                                      "The log shows the upstream service rejected the request.")):
+            item = {"id": f"answer-{index}", "type": "agentMessage", "text": text}
+            self.sessions.rpc.threads[thread_id]["turns"][-1]["items"].append(item)
+            self.sessions.rpc.callback({"method": "item/completed", "params": {
+                "threadId": thread_id, "turnId": turn_id, "item": copy.deepcopy(item)}})
+        self.complete_turn(thread_id)
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
+        self.assertEqual(self.sessions.read(thread_id)["thread"]["turns"][-1]["status"], "completed")
+        with self.store.reading(), self.store._connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM ui_error_alerts WHERE sample_thread_id=?",
+                                         (thread_id,)).fetchone())
+
     def test_composer_hands_completed_steering_to_next_turn_once(self):
         thread_id = self.create()
         turn = self.sessions.send(thread_id, {"message": "Original task"})["turn"]
