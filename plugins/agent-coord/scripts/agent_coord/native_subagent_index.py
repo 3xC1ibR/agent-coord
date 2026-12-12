@@ -92,9 +92,9 @@ def _indexed(db) -> bool:
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_subagents'").fetchone() is not None
 
 
-def records(db) -> dict[str, dict]:
+def records(db, *, indexed=None) -> dict[str, dict]:
     """Every indexed subagent's display fields, by thread."""
-    if not _indexed(db):
+    if not (_indexed(db) if indexed is None else indexed):
         return {}
     return {row["thread_id"]: {"parent_thread_id": row["parent_thread_id"], "provider": row["provider"],
                                "name": row["name"], "role": row["role"], "state": row["state"],

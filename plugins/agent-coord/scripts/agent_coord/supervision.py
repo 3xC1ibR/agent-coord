@@ -103,9 +103,9 @@ def _row(db, thread_id):
     return None if row is None else {"session": row[0], "kind": row[1], "role_id": row[2]}
 
 
-def overrides(db) -> dict:
+def overrides(db, *, exists=None) -> dict:
     """Explicit supervisors only; the user is None. Read paths never create the schema."""
-    if not _exists(db, "agent_supervisors"):
+    if not (_exists(db, "agent_supervisors") if exists is None else exists):
         return {}
     kind = "supervisor_kind" if "supervisor_kind" in _columns(db, "agent_supervisors") else "'session'"
     return {row[0]: (row[1] if row[2] == SESSION else None) for row in
@@ -169,12 +169,16 @@ def report_recipient(db, sender_session_id, recipient_session_id):
 
 def relations(db) -> dict:
     """One batched read for display: explicit supervisors and role holders."""
+    # One existence read covers the three tables, so the thread list keeps its query count.
+    present = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type = 'table'
+        AND name IN ('agent_supervisors', 'workspace_roles', 'native_subagents')""")}
     roles = {}
-    if _exists(db, "workspace_roles"):
+    if "workspace_roles" in present:
         roles = {row[0]: {"role_id": row[1], "name": row[2]} for row in db.execute(
             "SELECT holder_session_id, role_id, name FROM workspace_roles WHERE holder_session_id IS NOT NULL")}
     from .native_subagent_index import records as native_subagents
-    return {"overrides": overrides(db), "roles": roles, "native": native_subagents(db)}
+    return {"overrides": overrides(db, exists="agent_supervisors" in present), "roles": roles,
+            "native": native_subagents(db, indexed="native_subagents" in present)}
 
 
 def display_fields(thread_id, created_by, related) -> dict:
