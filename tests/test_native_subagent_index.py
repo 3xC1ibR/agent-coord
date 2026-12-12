@@ -148,9 +148,11 @@ class NativeSubagentIndexTests(unittest.TestCase):
     def test_lifecycle_follows_the_subagent_and_its_parent(self):
         parent = self.create()
         self.files.codex = [subagent("child", parent, running=True)]
-        self.index.synchronize([parent])
+        # The subagent registers itself and declares work, as a Codex subagent can.
+        self.store.register(session_id="child", client="codex", cwd=str(self.root))
         self.store.begin_work(session_id="child", scopes=["src"], activity="implementing")
         self.assertEqual(self.attention("child"), "now")
+        self.assertEqual(self.sessions.work_thread("child")["supervisor_thread_id"], parent)
         # The subagent finishes: closed, and still known to its provider.
         self.files.codex = [subagent("child", parent)]
         self.index.synchronize([parent])
@@ -168,6 +170,20 @@ class NativeSubagentIndexTests(unittest.TestCase):
         self.assertIsNotNone(session["ended_at"])
         self.assertEqual(session["write_scope"], [])
 
+    def test_a_recorded_subagent_is_never_a_session_that_others_declare_work_against(self):
+        parent = self.create()
+        self.files.codex = [subagent("child", parent, running=True, updated_at=self.store.clock())]
+        self.index.synchronize([parent])
+        self.assertEqual(self.sessions.work_thread("child")["status"], "running")
+        self.assertIsNotNone(self.store.get_session("child")["ended_at"])
+        with self.store._connection() as db:
+            live = {row["session_id"] for row in self.store._live_rows(db, str(self.root))}
+        self.assertNotIn("child", live)
+        # Registration by the subagent itself makes it a live session, still beneath its parent.
+        self.store.register(session_id="child", client="codex", cwd=str(self.root))
+        self.assertIsNone(self.store.get_session("child")["ended_at"])
+        self.assertEqual(self.sessions.work_thread("child")["supervisor_thread_id"], parent)
+
     def test_closing_a_parent_closes_its_working_subagents_without_stopping_a_process(self):
         parent = self.create()
         self.files.codex = [subagent("child", parent, running=True), subagent("grandchild", "child", running=True)]
@@ -176,7 +192,6 @@ class NativeSubagentIndexTests(unittest.TestCase):
         calls = len(self.sessions.rpc.calls)
         self.sessions.close_work_thread(parent)
         self.assertEqual([self.attention(identity) for identity in ("child", "grandchild")], ["archived", "archived"])
-        self.assertIsNotNone(self.store.get_session("grandchild")["ended_at"])
         # Closing a subagent alone never addresses its provider.
         other = self.create()
         self.files.codex = [subagent("lone-child", other, running=True)]

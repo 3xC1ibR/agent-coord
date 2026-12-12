@@ -7,8 +7,9 @@ under its parent thread, keeps it out of the top-level thread list, follows
 its lifecycle, and reads its transcript for display.
 
 The provider stores are read outside any write scope. Each subagent is one
-ordinary external thread (a ``sessions`` and a ``work_threads`` row without a
-``browser_sessions`` row) plus one ``native_subagents`` row naming its parent.
+ordinary external thread (an ended ``sessions`` row and a ``work_threads`` row
+without a ``browser_sessions`` row) plus one ``native_subagents`` row naming
+its parent.
 A Codex subagent that registers itself through the CLI already has the thread
 rows; the index adds only the parent. The store creates the table when it
 initializes its database.
@@ -292,12 +293,15 @@ class NativeSubagentIndex:
             if created:
                 cwd = item.cwd if item.cwd and Path(item.cwd).is_absolute() else cwds.get(parent) or "/"
                 started = item.created_at or now
+                seen = item.updated_at or started
+                # The record is ended from the start: it holds the thread, and is never a
+                # coordination session that others must declare their work against. A
+                # Codex subagent that registers itself becomes a live session then.
                 with self.store._connection() as db:
                     db.execute("""INSERT OR IGNORE INTO sessions (session_id, client, cwd, name, activity, bead_id,
                                       write_scope_json, started_at, last_seen_at, ended_at)
                                   VALUES (?, ?, ?, ?, 'idle', NULL, '[]', ?, ?, ?)""",
-                               (thread_id, item.provider, cwd, _title(item), started, item.updated_at or started,
-                                None if state == "working" else item.updated_at or now))
+                               (thread_id, item.provider, cwd, _title(item), started, seen, seen))
                 sessions.add(thread_id)
                 cwds[thread_id] = cwd
             # Codex stores a subagent's instruction encrypted; the first message
@@ -362,6 +366,8 @@ class NativeSubagentIndex:
     def _end(self, thread_id: str) -> None:
         """The subagent no longer exists at its provider: release what its session held."""
         try:
+            if self.store.get_session(thread_id)["ended_at"] is not None:
+                return  # Never a live session, or ended already.
             self.store.end_work(thread_id)
             self.store.end_session(thread_id)
         except CoordinationError:
