@@ -6,15 +6,23 @@ and runs natively when the turn ends.
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 import threading
 import time
 import uuid
+from logging.handlers import RotatingFileHandler
 
+from .browser_persistence import database_busy, storage_full
 from .store import CoordinationError
 from .image_inputs import compact_command, message_images
 from .thread_mentions import thread_mentions
 from .navigation import window_id
 from .thread_control import cancel_pending
+
+
+RETRY_INTERVAL = 0.5
+FAILURE_LOG_INTERVAL = 60
 
 
 class BrowserMessageQueue:
@@ -24,7 +32,7 @@ class BrowserMessageQueue:
         self.ready = threading.Event()
         self.lock = threading.Lock()
         self.worker = None
-        self.stopped = False
+        self.stopped = threading.Event()
         with sessions.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS browser_message_queue (
@@ -49,6 +57,15 @@ class BrowserMessageQueue:
             # the thread's whole queue.
             db.execute("""CREATE INDEX IF NOT EXISTS browser_queue_thread_owner_state
                 ON browser_message_queue(thread_id, owner, state)""")
+        # This ledger remains writable when SQLite cannot accept diagnostics.
+        self.failure_log = RotatingFileHandler(
+            sessions.store.database_path.with_suffix(".browser-queue-failures.log"),
+            maxBytes=256 * 1024, backupCount=1, encoding="utf-8", delay=True,
+        )
+        self.failure_log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        self.failure_logger = logging.Logger(__name__)
+        self.failure_logger.addHandler(self.failure_log)
+        self.last_failures = {}
 
     def list(self, thread_id):
         self.sessions._record(thread_id)
@@ -154,25 +171,50 @@ class BrowserMessageQueue:
     def wake(self):
         # RPC must run off the app-server reader thread, which resolves replies.
         with self.lock:
-            if self.stopped:
+            if self.stopped.is_set() or self.sessions.closed:
                 return
             self.ready.set()
-            if self.worker is None:
+            if self.worker is None or not self.worker.is_alive():
                 self.worker = threading.Thread(target=self._run, name="browser-message-queue", daemon=True)
                 self.worker.start()
 
+    def _record_failure(self, operation, error):
+        # Neither exception text nor the queue payload belongs in the log.
+        signature = (type(error).__name__, getattr(error, "sqlite_errorcode", None))
+        now = time.monotonic()
+        previous, recorded_at = self.last_failures.get(operation, (None, 0))
+        if signature == previous and now - recorded_at < FAILURE_LOG_INTERVAL:
+            return
+        self.last_failures[operation] = (signature, now)
+        self.failure_logger.error("Browser message queue %s failed (%s, SQLite code %s)", operation, *signature)
+
     def _run(self):
+        store = self.sessions.store
         while True:
             self.ready.wait()
             self.ready.clear()
-            if self.stopped or self.sessions.closed:
+            if self.stopped.is_set() or self.sessions.closed:
                 return
-            with self.sessions.store._connection() as db:
-                threads = db.execute("SELECT DISTINCT thread_id FROM browser_message_queue WHERE owner = ? AND state = 'queued'", (self.owner,)).fetchall()
-            for row in threads:
-                if self.stopped or self.sessions.closed:
-                    return
-                self._dispatch(row[0])
+            retry = False
+            try:
+                with store.database_operation("browser_queue.scan", priority="background"), \
+                        store.reading(), store._connection() as db:
+                    threads = db.execute("""SELECT DISTINCT thread_id FROM browser_message_queue
+                        WHERE owner = ? AND state = 'queued'""", (self.owner,)).fetchall()
+            except Exception as error:
+                self._record_failure("scan", error)
+                retry = True
+            else:
+                for (thread_id,) in threads:
+                    if self.stopped.is_set() or self.sessions.closed:
+                        return
+                    try:
+                        self._dispatch(thread_id)
+                    except Exception as error:
+                        self._record_failure("dispatch", error)
+                        retry = True
+            if retry and not self.stopped.wait(RETRY_INTERVAL):
+                self.ready.set()
 
     def _dispatch(self, thread_id):
         sessions = self.sessions
@@ -183,6 +225,9 @@ class BrowserMessageQueue:
             if not items or items[0]["state"] != "queued":
                 return
             item = items[0]
+            item_id = item["id"]
+            dispatch_id = item["dispatch_id"]
+            claimed = False
             try:
                 sessions._await_persistence(thread_id)
                 self._open(thread_id)
@@ -195,7 +240,6 @@ class BrowserMessageQueue:
                 # delivery and before send's later persistence barrier.
                 sessions._await_persistence(thread_id)
                 self._open(thread_id)
-                dispatch_id = item.get("dispatch_id")
                 if dispatch_id is not None:
                     receipt = sessions.dispatch.get(dispatch_id)
                     if receipt["state"] in {"sending", "uncertain", "dismissed", "cancelled", "accepted"}:
@@ -204,39 +248,79 @@ class BrowserMessageQueue:
                             reviewed=bool(item["dispatch_reviewed"]),
                             allow_dispatcher=receipt["body"].get("sendWork", {}).get("kind") == "dispatcher"):
                         raise CoordinationError("The routed destination is paused or closing.")
-                with sessions.store._connection() as db:
-                    claimed = db.execute("UPDATE browser_message_queue SET state = 'sending' WHERE id = ? AND state = 'queued' AND owner = ?",
-                                         (item["id"], self.owner)).rowcount
+                with sessions.store.database_operation("browser_queue.claim", priority="background"), \
+                        sessions.store._connection() as db:
+                    updated = db.execute("UPDATE browser_message_queue SET state = 'sending' WHERE id = ? AND state = 'queued' AND owner = ?",
+                                         (item_id, self.owner)).rowcount
+                    if updated and dispatch_id is not None:
+                        sessions.dispatch.transition(db, dispatch_id, "sending")
+                claimed = bool(updated)
                 if not claimed:
                     return  # Stop/disconnect may have paused it during the read.
                 if dispatch_id is not None:
-                    sessions.dispatch.update(dispatch_id, "sending")
+                    sessions.dispatch.changed(receipt["dispatcher_id"])
                 result = sessions.send(thread_id, {"message": item["message"], "images": item["images"],
                                           "windowId": item["window_id"], "mentions": item["mentions"]}, start_only=True)
             except Exception as exc:
+                if not claimed and isinstance(exc, sqlite3.OperationalError) and database_busy(exc):
+                    raise  # No provider submission could have started.
                 # Keep the message and images for review after transport failures.
-                with sessions.store._connection() as db:
-                    db.execute("UPDATE browser_message_queue SET state = 'paused', error = ? WHERE id = ?", (str(exc), item["id"]))
-                    if item.get("dispatch_id") is not None:
-                        current = db.execute("SELECT state FROM dispatch_requests WHERE id=?", (item["dispatch_id"],)).fetchone()[0]
-                        sessions.dispatch.transition(db, item["dispatch_id"], "uncertain" if current == "sending" else current,
-                                                     error="Delivery needs review in the destination conversation.")
-                self.pause(thread_id, "An earlier queued message needs review. Resume when ready.")
+                turn_id, failure = None, str(exc)
             else:
-                with sessions.store._connection() as db:
-                    if item.get("dispatch_id") is not None:
-                        sessions.dispatch.transition(db, item["dispatch_id"], "accepted", turn_id=result.get("turn", {}).get("id"), error=None)
-                    db.execute("DELETE FROM browser_message_queue WHERE id = ?", (item["id"],))
-                # Handles commands and turns that complete before turn/start replies.
-                self.ready.set()
-            sessions._publish("browser/changed", {"threadId": thread_id})
-            if item.get("dispatch_id") is not None:
-                sessions.dispatch.changed(sessions.dispatch.get(item["dispatch_id"])["dispatcher_id"])
+                turn_id = result.get("turn", {}).get("id") if dispatch_id is not None else None
+                failure = None
+            try:
+                self._record_delivery(thread_id, item_id, dispatch_id, turn_id, failure)
+            except (sqlite3.OperationalError, OSError) as error:
+                if not (isinstance(error, sqlite3.OperationalError) and database_busy(error) or storage_full(error)):
+                    raise
+                self._record_failure("record delivery", error)
+                # Retry only the local outcome record. The provider may have
+                # accepted the message, so the queued submission cannot repeat.
+                sessions.persistence.submit(
+                    lambda: self._record_delivery(thread_id, item_id, dispatch_id, turn_id, failure),
+                    key=thread_id,
+                )
+
+    def _record_delivery(self, thread_id, item_id, dispatch_id, turn_id, failure):
+        sessions = self.sessions
+        dispatcher_id = None
+        with sessions.store.database_operation("browser_queue.record_delivery", priority="background"), \
+                sessions.store._connection() as db:
+            if failure is None:
+                changed = db.execute("DELETE FROM browser_message_queue WHERE id = ?", (item_id,)).rowcount
+            else:
+                changed = db.execute("UPDATE browser_message_queue SET state = 'paused', error = ? WHERE id = ?",
+                                     (failure, item_id)).rowcount
+            if not changed:
+                return  # A cancelled item or an already committed outcome.
+            if dispatch_id is not None:
+                receipt = db.execute("SELECT state, dispatcher_id FROM dispatch_requests WHERE id=?",
+                                     (dispatch_id,)).fetchone()
+                if receipt is not None:
+                    dispatcher_id = receipt["dispatcher_id"]
+                    if failure is None:
+                        sessions.dispatch.transition(db, dispatch_id, "accepted", turn_id=turn_id, error=None)
+                    else:
+                        state = "uncertain" if receipt["state"] == "sending" else receipt["state"]
+                        sessions.dispatch.transition(db, dispatch_id, state,
+                                                     error="Delivery needs review in the destination conversation.")
+            if failure is not None:
+                db.execute("""UPDATE browser_message_queue SET state = 'paused', error = ?
+                    WHERE thread_id = ? AND state = 'queued'""",
+                           ("An earlier queued message needs review. Resume when ready.", thread_id))
+        if failure is None:
+            # Handles commands and turns that complete before turn/start replies.
+            self.ready.set()
+        sessions._publish("browser/changed", {"threadId": thread_id})
+        if dispatcher_id is not None:
+            sessions.dispatch.changed(dispatcher_id)
 
     def close(self):
         with self.lock:
-            self.stopped = True
+            self.stopped.set()
             self.ready.set()
             worker = self.worker
         if worker is not None:
             worker.join(timeout=5)
+        self.failure_log.close()

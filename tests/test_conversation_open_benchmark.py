@@ -29,7 +29,7 @@ import test_conversation_open as conversation_open
 # thread that serves it, in the steady state. The counts were 87 and 89 when
 # this benchmark was introduced on 2026-11-25. Raise a ceiling only together
 # with the change that needs the additional statements.
-STATEMENT_CEILING = {"resident": 131, "saved": 135}
+STATEMENT_CEILING = {"resident": 129, "saved": 133}
 # The fastest request needs enough repetitions to include one the host did not delay.
 TIMED_OPENS = 100
 COUNTED_OPENS = 35

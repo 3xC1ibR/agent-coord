@@ -82,15 +82,16 @@ def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, paren
             component_ids.append(current)
             stack.extend(children.get(current, ()))
 
-        has_organization = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_organization'"
-        ).fetchone() is not None
+        tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master
+            WHERE type='table' AND name IN ('thread_organization', 'native_subagents')""")}
         packed_component = json.dumps(component_ids)
-        from .native_subagent_index import parents as native_parents
-        native = set(native_parents(db))
-        if has_organization:
+        # Each component member only needs its own index membership, in the
+        # same snapshot as its browser and organization membership.
+        native = ("EXISTS(SELECT 1 FROM native_subagents n WHERE n.thread_id = t.thread_id)"
+                  if "native_subagents" in tables else "0")
+        if "thread_organization" in tables:
             meta_rows = db.execute(
-                """SELECT t.thread_id, t.attention, s.cwd,
+                f"""SELECT t.thread_id, t.attention, s.cwd, {native} AS is_native,
                           EXISTS(SELECT 1 FROM browser_sessions b WHERE b.thread_id = t.thread_id) AS is_browser,
                           p.id AS group_id, p.cwd AS group_cwd
                    FROM work_threads t
@@ -102,7 +103,7 @@ def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, paren
             ).fetchall()
         else:
             meta_rows = db.execute(
-                """SELECT t.thread_id, t.attention, s.cwd,
+                f"""SELECT t.thread_id, t.attention, s.cwd, {native} AS is_native,
                           EXISTS(SELECT 1 FROM browser_sessions b WHERE b.thread_id = t.thread_id) AS is_browser,
                           NULL AS group_id, NULL AS group_cwd
                    FROM work_threads t
@@ -130,7 +131,7 @@ def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, paren
         )
         if allowed:
             # A closed provider subagent can be shown again, as a closed app agent can.
-            accessible_meta[row["thread_id"]] = (row["attention"], bool(row["is_browser"]) or row["thread_id"] in native)
+            accessible_meta[row["thread_id"]] = (row["attention"], bool(row["is_browser"] or row["is_native"]))
 
     if thread_id not in accessible_meta:
         raise CoordinationError("Work thread not found in this workspace.")

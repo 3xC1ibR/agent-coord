@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 
 from agent_coord.codex_app_server import BrowserSessions
-from agent_coord.store import CoordinationError, CoordinationStore
+from agent_coord.store import CoordinationError, CoordinationStore, _StoreCursor
 from test_codex_app_server import FakeCodex
 
 
@@ -39,6 +39,99 @@ class BrowserQueueTests(unittest.TestCase):
 
     def pending(self):
         return self.sessions.queue.list(self.thread_id)
+
+    def check_recovery_from_contention(self, statement, operation):
+        queue = self.sessions.queue
+        with patch.object(queue, "wake"):
+            queue.enqueue(self.thread_id, {"message": "Retry this follow-up"})
+            self.finish()
+            self.assertTrue(self.sessions.persistence.flush(timeout=3, key=self.thread_id))
+
+        failures = []
+        execute = _StoreCursor.execute
+
+        def execute_with_contention(cursor, sql, parameters=(), /):
+            if (threading.current_thread().name == "browser-message-queue"
+                    and sql.startswith(statement) and not failures):
+                failures.append(threading.current_thread())
+                error = sqlite3.OperationalError("database is locked")
+                error.sqlite_errorcode = 5  # SQLITE_BUSY on Python 3.10 too.
+                raise error
+            return execute(cursor, sql, parameters)
+
+        with patch.object(_StoreCursor, "execute", execute_with_contention):
+            queue.wake()
+            self.wait_for(lambda: not self.pending())
+
+        self.assertEqual(failures, [queue.worker])
+        self.assertTrue(queue.worker.is_alive())
+        turns = self.sessions.rpc.threads[self.thread_id]["turns"]
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["items"][0]["content"][0]["text"], "Retry this follow-up")
+        diagnostics = self.store.database_path.with_suffix(".browser-queue-failures.log").read_text()
+        self.assertIn(f"{operation} failed (OperationalError, SQLite code 5)", diagnostics)
+
+    def test_queue_scan_recovers_after_sqlite_contention(self):
+        self.check_recovery_from_contention("SELECT DISTINCT thread_id FROM browser_message_queue", "scan")
+
+    def test_queue_claim_recovers_after_sqlite_contention(self):
+        self.check_recovery_from_contention("UPDATE browser_message_queue SET state = 'sending'", "dispatch")
+
+    def test_queue_records_accepted_delivery_after_sqlite_contention_without_resending(self):
+        self.check_recovery_from_contention("DELETE FROM browser_message_queue WHERE id = ?", "record delivery")
+
+    def test_unexpected_dispatch_error_allows_other_conversations_to_drain(self):
+        queue = self.sessions.queue
+        other = self.sessions.create({"name": "Independent conversation"})["session"]["thread_id"]
+        with patch.object(queue, "wake"):
+            queue.enqueue(self.thread_id, {"message": "Initially blocked"})
+            queue.enqueue(other, {"message": "Independent follow-up"})
+            self.finish()
+            self.assertTrue(self.sessions.persistence.flush(timeout=3, key=self.thread_id))
+
+        blocked = []
+        attempts = []
+        dispatch_failed = threading.Event()
+        dispatch_retried = threading.Event()
+        recover = threading.Event()
+        dispatch = queue._dispatch
+
+        def dispatch_with_failure(thread_id):
+            if not blocked:
+                blocked.append(thread_id)
+            if thread_id == blocked[0] and not recover.is_set():
+                attempts.append(thread_id)
+                (dispatch_failed if len(attempts) == 1 else dispatch_retried).set()
+                raise RuntimeError("sensitive exception text")
+            dispatch(thread_id)
+
+        with patch.object(queue, "_dispatch", dispatch_with_failure):
+            queue.wake()
+            self.assertTrue(dispatch_failed.wait(timeout=3))
+            independent = other if blocked[0] == self.thread_id else self.thread_id
+            self.wait_for(lambda: not queue.list(independent))
+            self.assertEqual(queue.list(blocked[0])[0]["state"], "queued")
+            self.assertTrue(dispatch_retried.wait(timeout=3))
+            recover.set()
+            self.wait_for(lambda: not queue.list(blocked[0]))
+
+        diagnostics = self.store.database_path.with_suffix(".browser-queue-failures.log").read_text()
+        self.assertEqual(diagnostics.count("dispatch failed (RuntimeError"), 1)
+        self.assertNotIn("sensitive exception text", diagnostics)
+        self.assertNotIn("Initially blocked", diagnostics)
+        self.assertNotIn("Independent follow-up", diagnostics)
+
+    def test_wake_replaces_a_worker_that_has_exited(self):
+        queue = self.sessions.queue
+        exited_worker = threading.Thread(target=lambda: None)
+        exited_worker.start()
+        exited_worker.join()
+        queue.worker = exited_worker
+        self.finish()
+        queue.enqueue(self.thread_id, {"message": "Drain on the replacement worker"})
+        self.wait_for(lambda: not self.pending())
+        self.assertIsNot(queue.worker, exited_worker)
+        self.assertTrue(queue.worker.is_alive())
 
     def test_queued_compaction_runs_natively_and_never_escapes_as_literal_text(self):
         message = "  /COMPACT"
