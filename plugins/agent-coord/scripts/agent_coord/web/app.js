@@ -4156,9 +4156,43 @@ function selectDraftModel({client, model}) {
   state.newSessionDraft.work_thread.client = client;
   renderStatus();
 }
+const MODEL_CATALOG_MAX_AGE = 300000;
+function unavailableSavedModel(session = state.detail?.session) {
+  if (!session?.model || session.model === "default" || isSessionDraft() ||
+      !state.detail?.work_thread?.browser_session || state.detail.work_thread.attention === "archived") return null;
+  const client = session.client || "codex";
+  // Conversation snapshots can be restored offline and are suitable for the picker.
+  // Only a successful catalog request can establish that a saved model is missing.
+  const observation = state.modelCatalogObservations?.get(client);
+  if (!observation || state.modelErrors?.has(client) ||
+      Date.now() - observation.at >= MODEL_CATALOG_MAX_AGE || !observation.models.length) return null;
+  const key = value => client === "claude" ? value?.replace(/\[1m\]$/, "") : value;
+  const saved = key(session.model);
+  if (observation.models.some(model => [model.model, model.resolvedModel].some(value => key(value) === saved))) return null;
+  const recommended = observation.models.find(model => model.isDefault && model.model);
+  return {model: session.model, recommended};
+}
+
+function renderModelAvailability() {
+  const banner = $("model-availability");
+  if (!banner) return;
+  const unavailable = unavailableSavedModel();
+  banner.hidden = !unavailable;
+  if (!unavailable) return;
+  const description = $("model-availability-text");
+  const actionButton = $("model-availability-action");
+  const {model, recommended} = unavailable;
+  const message = model + " is not in the current model list and may be retired. You can still send.";
+  if (description.textContent !== message) description.textContent = message;
+  // The model cannot change during a turn; the notice stays and its action returns when it can act.
+  actionButton.hidden = Boolean($("model-picker").disabled);
+  const label = recommended ? "Switch to " + (recommended.displayName || recommended.model) : "Choose model";
+  if (actionButton.textContent !== label) actionButton.textContent = label;
+}
+
 function renderModelPicker() {
   const session = state.detail?.session, picker = $("model-picker");
-  if (!session) { picker.disabled = true; globalThis.modelPicker?.sync(); renderEffortPicker(); return; }
+  if (!session) { picker.disabled = true; globalThis.modelPicker?.sync(); renderModelAvailability(); renderEffortPicker(); return; }
   const draft = isSessionDraft(), client = session.client || "codex";
   const effective = effectiveSessionSettings(session);
   const clients = sessionModelClients();
@@ -4186,10 +4220,11 @@ function renderModelPicker() {
   $("model-picker-status").textContent = errors.length ? errors.map(provider => (provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi" : provider === "antigravity" ? "Antigravity" : provider === "claude" ? "Claude Code" : "Codex") + " models unavailable").join(" · ") : "";
   if (["antigravity", "kimi", "muse"].includes(client) && state.modelErrors?.has(client)) $("model-picker-status").textContent = state.modelErrors.get(client);
   globalThis.modelPicker?.sync();
+  renderModelAvailability();
   renderEffortPicker();
   // Looking up an inherited setting starts a provider RPC. A saved view can
   // display its stored choice immediately and resolve defaults on picker focus.
-  if (!saved) loadSessionDefaults(session);
+  if (!saved && !unavailableSavedModel(session)) loadSessionDefaults(session);
 }
 function renderEffortPicker() {
   const session = state.detail?.session, picker = $("effort-picker");
@@ -4230,13 +4265,18 @@ async function changeSessionEffort() {
 }
 $("effort-picker").onchange = () => action(changeSessionEffort);
 $("effort-picker").onfocus = () => loadSessionModels({refresh: true});
-async function loadModelCatalog(client, {refresh = false} = {}) {
+async function loadModelCatalog(client, {refresh = false, verify = false} = {}) {
   const catalogs = state.modelCatalogs ||= new Map(), loading = state.modelLoading ||= new Map();
   const errors = state.modelErrors ||= new Map();
-  if (!refresh && catalogs.has(client) && !loading.has(client)) return catalogs.get(client);
+  const observations = state.modelCatalogObservations ||= new Map();
+  if (!refresh && catalogs.has(client) && !loading.has(client) &&
+      (!verify || !errors.has(client) && Date.now() - (observations.get(client)?.at ?? 0) < MODEL_CATALOG_MAX_AGE))
+    return catalogs.get(client);
   if (!loading.has(client)) {
-    loading.set(client, api("models?client=" + encodeURIComponent(client)).then(result => {
+    const refreshProvider = (verify || refresh) && ["claude", "antigravity"].includes(client);
+    loading.set(client, api("models?client=" + encodeURIComponent(client) + (refreshProvider ? "&refresh=true" : "")).then(result => {
       catalogs.set(client, result.data); errors.delete(client);
+      if (Array.isArray(result.data)) observations.set(client, {at: Date.now(), models: result.data});
       return result.data;
     }).catch(error => { errors.set(client, error.message); throw error; })
       .finally(() => { loading.delete(client); renderModelPicker(); }));
@@ -4247,10 +4287,10 @@ async function loadSessionModels({refresh = false} = {}) {
   const clients = sessionModelClients();
   // Opening either menu rechecks native access; retain choices while loading
   // and share the request with the other picker and slash autocomplete.
-  await Promise.all([loadSessionDefaults(), ...clients.map(client => loadModelCatalog(client, {refresh}).catch(() => {}))]);
+  await Promise.all([loadSessionDefaults(), ...clients.map(client => loadModelCatalog(client, {refresh, verify: !isSessionDraft()}).catch(() => {}))]);
 }
-async function changeSessionModel() {
-  const id = state.selected, [client, model] = JSON.parse($("model-picker").value);
+async function changeSessionModel(choice = JSON.parse($("model-picker").value)) {
+  const id = state.selected, [client, model] = choice;
   const draft = isSessionDraft(), key = draft ? state.newSessionDraft : id;
   if (sessionBusy(id) || state.detailRefreshing || state.detail?.running || draft && state.newSessionDraft.createdId) return;
   if (draft) { selectDraftModel({client, model}); await loadSessionDefaults(); return; }
@@ -4262,6 +4302,17 @@ async function changeSessionModel() {
 }
 $("model-picker").onchange = () => action(changeSessionModel);
 $("model-picker").onfocus = () => loadSessionModels({refresh: true});
+if ($("model-availability-action")) $("model-availability-action").onclick = () => {
+  const unavailable = unavailableSavedModel();
+  if (!unavailable) return;
+  if (unavailable.recommended) {
+    const id = state.selected, client = state.detail.session.client || "codex";
+    action(async () => {
+      await changeSessionModel([client, unavailable.recommended.model]);
+      if (state.selected === id && !unavailableSavedModel()) $("message").focus({preventScroll: true});
+    });
+  } else $("model-trigger").click();
+};
 async function newSession() {
   state.mobileChat?.close();
   if (!state.config || state.choosingSessionFolder) return;
@@ -5049,6 +5100,16 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
       if (command === "/fork") await forkThread(clearCommand);
       else await toggleThreadClosed(detail?.work_thread || knownThread, clearCommand);
       return;
+    }
+    if (!dispatcher && !text.trimStart().startsWith("/") && detail?.session?.model &&
+        typeof unavailableSavedModel === "function") {
+      const client = detail.session.client || "codex";
+      const observed = state.modelCatalogObservations?.get(client);
+      // The notice is advisory. A catalog can omit a model the provider still accepts,
+      // so a missing saved model never withholds a message, a steer or a queued follow-up.
+      // Refresh an outdated observation beside the send so the notice stays current.
+      if (!observed || Date.now() - observed.at >= MODEL_CATALOG_MAX_AGE)
+        loadModelCatalog(client, {verify: true}).catch(() => {});
     }
     if (dispatcher && !text.trim().startsWith("/")) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;

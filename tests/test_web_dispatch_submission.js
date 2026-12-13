@@ -31,6 +31,119 @@ function setup() {
   return {c, values, calls, warnings, delays, errors};
 }
 
+function withModelObservation(c, {client = "codex", model = "retired-model", catalog} = {}) {
+  c.state.detail.session = {client, model};
+  c.state.detail.work_thread.dispatcher = false;
+  if (catalog) c.state.modelCatalogObservations = new Map([[client, {at: Date.now(), models: catalog}]]);
+  vm.runInContext(source.slice(source.indexOf("const MODEL_CATALOG_MAX_AGE"), source.indexOf("function renderModelAvailability")), c);
+}
+
+test("a saved model missing from the catalog is reported and the message still sends", async () => {
+  const {c, calls} = setup();
+  withModelObservation(c, {catalog: [{model: "current-model", isDefault: true}]});
+  assert.equal(c.unavailableSavedModel().recommended.model, "current-model");
+  let catalogReads = 0;
+  c.loadModelCatalog = async () => { catalogReads++; };
+  await c.sendMessage();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/api/browser/sessions/dispatcher/messages");
+  assert.equal(calls[0].body.message, "Review the navigation");
+  assert.equal(catalogReads, 0);
+  assert.equal(c.unavailableSavedModel().model, "retired-model");
+});
+
+test("an outdated catalog is refreshed beside the send and never delays it", async () => {
+  const {c, calls} = setup();
+  withModelObservation(c, {catalog: [{model: "retired-model"}]});
+  const observation = c.state.modelCatalogObservations.get("codex");
+  observation.at -= 301000;
+  let catalogReads = 0, releaseCatalog;
+  c.loadModelCatalog = (client, options) => {
+    catalogReads++;
+    assert.equal(client, "codex");
+    assert.equal(options.verify, true);
+    return new Promise(resolve => { releaseCatalog = resolve; });
+  };
+  await c.sendMessage();
+  assert.equal(catalogReads, 1);
+  assert.equal(calls.length, 1);
+  releaseCatalog();
+  c.loadModelCatalog = async () => { throw new Error("Network unavailable"); };
+  c.$("message").value = "Second request";
+  await c.sendMessage();
+  assert.equal(calls.length, 2);
+});
+
+test("steering and queueing a running turn proceed while the saved model is missing", async () => {
+  for (const mode of ["send", "queue"]) {
+    const {c, calls} = setup();
+    withModelObservation(c, {catalog: [{model: "current-model", isDefault: true}]});
+    c.state.detail.running = true;
+    c.state.detail.activeTurn = "turn-1";
+    c.loadModelCatalog = async () => {};
+    assert.equal(c.unavailableSavedModel().model, "retired-model");
+    await c.sendMessage(mode);
+    assert.equal(calls.length, 1, mode);
+    assert.equal(calls[0].path, "/api/browser/sessions/dispatcher/" + (mode === "queue" ? "queue" : "messages"));
+    assert.equal(calls[0].body.expectedTurnId, mode === "queue" ? undefined : "turn-1");
+  }
+});
+
+test("Send quietly is spent on the message it sends, with the saved model missing", async () => {
+  const {c, calls} = setup();
+  withModelObservation(c, {catalog: [{model: "current-model", isDefault: true}]});
+  c.loadModelCatalog = async () => {};
+  c.state.quietNext = true;
+  await c.sendMessage();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.quiet, true);
+  assert.equal(c.state.quietNext, false);
+  c.$("message").value = "Second request";
+  await c.sendMessage();
+  assert.equal(calls[1].body.quiet, undefined);
+});
+
+test("the notice offers one action when the model can change and none during a turn", () => {
+  const {c} = setup();
+  withModelObservation(c, {catalog: [{model: "current-model", displayName: "Current", isDefault: true}]});
+  vm.runInContext(source.slice(source.indexOf("function renderModelAvailability"), source.indexOf("function renderModelPicker")), c);
+  c.renderModelAvailability();
+  assert.equal(c.$("model-availability").hidden, false);
+  assert.equal(c.$("model-availability-text").textContent,
+    "retired-model is not in the current model list and may be retired. You can still send.");
+  assert.equal(c.$("model-availability-action").textContent, "Switch to Current");
+  assert.equal(c.$("model-availability-action").hidden, false);
+  c.$("model-picker").disabled = true;
+  c.renderModelAvailability();
+  assert.equal(c.$("model-availability").hidden, false);
+  assert.equal(c.$("model-availability-action").hidden, true);
+  c.state.modelCatalogObservations.get("codex").models = [{model: "older-model"}];
+  c.$("model-picker").disabled = false;
+  c.renderModelAvailability();
+  assert.equal(c.$("model-availability-action").textContent, "Choose model");
+  c.state.detail.session.model = "older-model";
+  c.renderModelAvailability();
+  assert.equal(c.$("model-availability").hidden, true);
+});
+
+test("catalog errors, empty results, stale results, and available aliases do not establish retirement", () => {
+  const {c} = setup();
+  withModelObservation(c, {client: "claude", model: "exact-version[1m]",
+    catalog: [{model: "family-alias", resolvedModel: "exact-version"}]});
+  assert.equal(c.unavailableSavedModel(), null);
+  c.state.detail.session.model = "older-version";
+  assert.equal(c.unavailableSavedModel().recommended, undefined);
+  c.state.modelErrors = new Map([["claude", "Network unavailable"]]);
+  assert.equal(c.unavailableSavedModel(), null);
+  c.state.modelErrors.clear();
+  const observation = c.state.modelCatalogObservations.get("claude");
+  observation.at -= 301000;
+  assert.equal(c.unavailableSavedModel(), null);
+  observation.at = Date.now();
+  observation.models.length = 0;
+  assert.equal(c.unavailableSavedModel(), null);
+});
+
 test("ordinary conversation retry retains its request ID across provider and window changes", async () => {
   const {c, calls, values} = setup();
   c.state.detail.work_thread.dispatcher = false;
