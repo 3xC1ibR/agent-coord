@@ -2423,14 +2423,16 @@ def main(argv=None):
             proof_path = directory / "stop-proof.json"
             proof = read_json(proof_path) if proof_path.exists() else {}
             if args.runtime_command == "stop" and owner_available(directory):
-                maintenance_owner = lock_file(directory / "owner.lock")
-                try:
+                from .runtime_requests import owner_operation
+                # Recovery writes must recognize the same ownership reservation
+                # that prevents another runtime from starting during maintenance.
+                with owner_operation(args.db) as maintenance_owner:
+                    if not maintenance_owner:
+                        raise RuntimeOwnerUnavailableError("Runtime ownership changed during Stop; no maintenance was performed.")
                     stop_edge(directory)
                     if (directory / "provider-transport/owner.json").exists():
                         stop_retained_transport(directory, args.db)
                         clear_stopped_projection(args.db)
-                finally:
-                    os.close(maintenance_owner)
                 if confirm_stopped(directory, args.db, proof.get("instance")):
                     print(json.dumps({"status": "stopped", "instance": proof.get("instance")}))
                     return 0
