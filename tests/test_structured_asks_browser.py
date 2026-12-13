@@ -18,7 +18,7 @@ from agent_coord.ui import make_ui_server
 
 
 # The shape of a reported `agent-coord ask --fields-json` decision: no preset options, 17 typed fields and a
-# multi-paragraph rationale. Its Answer was the only resolution and was missing from the conversation strip.
+# multi-paragraph rationale. Its Answer was the only resolution and was missing from the conversation.
 STRUCTURED_DECISION = json.loads(Path(__file__).with_name("structured_decision_schema.json").read_text())
 
 # Where the Answer control sits, whether anything clips or covers it, and whether it is drawn as the primary action.
@@ -103,58 +103,38 @@ class StructuredAskBrowserTests(unittest.TestCase):
                                              context=STRUCTURED_DECISION["context"], fields=STRUCTURED_DECISION["fields"])
                 self.assertEqual((ask["kind"], ask["options"]), ("decision", []))
                 page.goto(origin + "#" + self.thread)
-                strip = page.locator("#thread-asks")
-                strip.locator(".ask-field").last.wait_for(state="attached")
+                toggle = page.locator("#thread-asks-toggle")
+                inspector = page.locator("#thread-asks")
+                toggle.click()
+                inspector.locator(".ask-field").last.wait_for(state="attached")
                 self.assertEqual(page.evaluate("document.body.classList.contains('mobile-chat')"), phone)
-                self.assertEqual(strip.locator(".ask-field").count(), 17)
-                answer = strip.get_by_role("button", name="Answer", exact=True)
+                self.assertEqual(inspector.locator(".ask-field").count(), 17)
+                answer = inspector.get_by_role("button", name="Answer", exact=True)
                 self.assertEqual(answer.count(), 1)
-                page.locator(".ask-context-toggle").first.wait_for()
-                measurements[f"{name}-conversation-clamped"] = self.assertAnswerUsable(answer, f"{name} clamped")
-                # The fields scroll beneath a stationary Answer.
-                fields = strip.locator(".ask-fields")
-                self.assertGreater(fields.evaluate("node => node.scrollHeight - node.clientHeight"), 0)
-                fields.evaluate("node => node.scrollTop = node.scrollHeight")
-                self.assertAnswerUsable(answer, f"{name} clamped, last field")
-                if artifact:
-                    Path(artifact).mkdir(parents=True, exist_ok=True)
-                    page.screenshot(path=str(Path(artifact) / f"conversation-{name}-clamped.png"), animations="disabled")
+                initial = self.assertAnswerUsable(answer, f"{name} before scrolling")
+                measurements[f"{name}-inspector"] = initial
+                body = inspector.locator(".ask-inspector-body")
+                self.assertGreater(body.evaluate("node => node.scrollHeight - node.clientHeight"), 0)
+                self.assertIn(STRUCTURED_DECISION["context"], body.inner_text())
+                for position in ("0", "node.scrollHeight / 2", "node.scrollHeight"):
+                    body.evaluate(f"node => node.scrollTop = {position}")
+                    measured = self.assertAnswerUsable(answer, f"{name} at {position}")
+                    self.assertAlmostEqual(measured["top"], initial["top"], delta=1)
 
                 # Required fields are reported in place; the ask stays open.
                 answer.click()
-                self.assertEqual(strip.locator(".ask-field-error:visible").count(), 3)
+                self.assertEqual(inspector.locator(".ask-field-error:visible").count(), 3)
                 self.assertEqual(self.store.asks.get(ask["id"])["status"], "open")
-                measurements[f"{name}-conversation-invalid"] = self.assertAnswerUsable(answer, f"{name} after validation")
-
-                # With the whole rationale open the row scrolls as one, and Answer stays pinned at its bottom.
-                # On a phone the press that ends editing holds the strip's height until it is released.
-                strip.locator(".ask-context-toggle").click()
-                self.assertEqual(strip.locator(".ask-context-toggle").text_content(), "Less")
-                page.wait_for_function("() => !document.getElementById('thread-asks').classList.contains('thread-asks-held')")
-                row = strip.locator(".ask-row:not(.ask-row-folded)")
-                for position in ("0", "node.scrollHeight / 2", "node.scrollHeight"):
-                    row.evaluate(f"node => node.scrollTop = {position}")
-                    state = f"{name} expanded at {position}"
-                    measurements[f"{name}-conversation-expanded-{position}"] = self.assertAnswerUsable(answer, state)
-                    edges = row.evaluate("""row => {
-                      const entry = row.querySelector('.ask-entry').getBoundingClientRect(), box = row.getBoundingClientRect();
-                      const last = row.querySelector('.ask-field:last-child').getBoundingClientRect();
-                      return {gap: box.bottom - entry.bottom, lastFieldBottom: last.bottom, entryTop: entry.top,
-                              atEnd: row.scrollTop + row.clientHeight >= row.scrollHeight - 1};
-                    }""")
-                    with self.subTest(state=state):
-                        # The pinned row is flush with the strip's edge: nothing shows beneath Answer.
-                        self.assertLessEqual(abs(edges["gap"]), 1, edges)
-                        if edges["atEnd"]:
-                            self.assertLessEqual(edges["lastFieldBottom"], edges["entryTop"] + 1, edges)
+                self.assertAnswerUsable(answer, f"{name} after validation")
                 if artifact:
-                    page.screenshot(path=str(Path(artifact) / f"conversation-{name}-expanded.png"), animations="disabled")
-                strip.locator(".ask-context-toggle").click()
+                    Path(artifact).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(artifact) / f"conversation-{name}-inspector.png"), animations="disabled")
 
-                self.fill_structured_decision(strip, f"thread-ask-{ask['id']}")
+                self.fill_structured_decision(inspector, f"thread-ask-{ask['id']}")
                 measurements[f"{name}-conversation-filled"] = self.assertAnswerUsable(answer, f"{name} filled")
                 answer.click()
-                page.wait_for_function("() => document.getElementById('thread-asks').hidden")
+                inspector.locator(".ask-row-resolved").wait_for()
+                inspector.get_by_role("button", name="Close asks").click()
                 saved = self.store.asks.get(ask["id"])
                 self.assertEqual((saved["status"], saved["resolution"]), ("resolved", "answered"))
                 self.assertEqual(saved["values"], STRUCTURED_DECISION["values"])
@@ -166,7 +146,6 @@ class StructuredAskBrowserTests(unittest.TestCase):
                 page.locator("#open-asks-view").evaluate("node => node.click()")
                 view = page.locator(f"#asks-dialog .ask-row[data-id='{ask['id']}']")
                 view.locator(".ask-field").last.wait_for()
-                strip.locator(".ask-field").last.wait_for(state="attached")
                 answer = view.get_by_role("button", name="Answer", exact=True)
                 answer.scroll_into_view_if_needed()
                 measurements[f"{name}-asks-view"] = self.assertAnswerUsable(answer, f"{name} asks view")

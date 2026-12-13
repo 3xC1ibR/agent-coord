@@ -86,44 +86,25 @@ The asks view opens in a workspace dialog and uses the auxiliary-page grammar: a
 simple title, sections, and a 760px reading width. Its sidebar entry sits above
 the thread list; the dialog fills the screen on narrow layouts. Its dimensions
 are declared once in `web/asks.css`.
-A conversation's own asks sit in a strip between the conversation and its
-composer, with the request area's insets. One line states how many wait; it folds
-the strip. One ask is shown in full and the others as their title and meta line
-(title alone on a phone, where the strip's height belongs to the open ask).
-The strip takes at most 40% of the window height (55% of the conversation on a
-phone) and scrolls within that. It is absent when the conversation has no open
-asks: nothing about asks sits above the composer then. The conversation's
-resolved asks are a section of its side panel, in the panel's own type.
-Scheduled prompt actions wrap on desktop and use two columns on narrow screens.
-Their `--schedule-gap` (8px) and `--schedule-action-height` (44px) tokens live in
-`web/styles.css`; the form's action row stays visible as its body scrolls.
-`--schedule-form-inset` (100px) reserves the existing dialog margin, padding and borders.
+A conversation's Asks control shows its waiting count. The same asks have quiet
+markers in the transcript. The Inspector uses the Context column on wide
+layouts and opens as a modal bottom sheet on compact layouts. Its queue includes
+open, snoozed and recent resolved asks, and one selected ask has room for its
+rationale, options and answer. Closing the Inspector returns to the conversation.
 
-Conversation controls use one reading measure for the header, transcript,
-asks, the live elapsed row and composer; every strip element starts at that
-measure's edge and disclosure chevrons trail at its far edge. Context remains a
-direct desktop action; window controls and thread management share Thread
-actions. Scheduled prompts and attached sidecars also appear as quiet 32px header
-marks before Context while the thread has them. Phones show
-Back, conversation identity and Thread actions. Composer secondary actions share
-More; its original controls appear in a popover on desktop and the existing thread
-sheet on phones. An ask leads with its question, then preset answers and a visible
-custom-answer field. The meta line reads Blocking · kind · about N min · asked
-N ago, with Blocking first. Unblocks and the rationale stay in view; the rationale
-is clamped to two lines and a quiet More opens the rest in place, shown only when
-it overflows. Answer is quiet until the field has text, then primary; a review's
-Accept is primary and its other outcomes quiet. A structured decision without preset
-options is resolved only by Answer, so its Answer is primary from the start and sits
-beside More. On phones structured fields stack
-in one column. The open ask's custom-answer row stays pinned at the bottom of the
-strip while its question and choices scroll above it. The composer's send is quiet
-until there is a draft. While the empty overview shows New session, the header's
-New session is quiet so one primary action remains. Phone choices use a regular
-grid, with a long first choice spanning the row. The active ask scrolls beneath
-its stationary fold control; other ask titles stay
-visible below it. On wider screens structured fields wrap to their intrinsic control widths and
-scroll independently when needed, keeping resolution controls visible. Discuss,
-Snooze, Dismiss and an additional structured-answer note share More on each ask.
+The conversation header, transcript, live elapsed row and composer share a
+reading measure. Context remains a direct desktop action. Window controls and
+thread management share Thread actions. Scheduled prompts and attached sidecars
+have quiet header controls when present. On phones, Asks appears beside Thread
+actions when the conversation has asks. Composer secondary actions share More.
+
+The Inspector opens with the ask's question and timing, followed by what the
+answer unblocks, the full rationale and options. Picking an option enables
+Answer, and the user's text becomes its note. Typing without a selected option
+accepts a custom answer. The answer and its controls stay visible below the
+scrolling rationale, options and structured fields. Discuss in thread, Snooze
+and Dismiss are available from More. The Inbox and Queue retain their global
+attention counts.
 Shortcut help uses the popover layer so nearby scroll regions cannot clip it.
 
 ## Elevation & Depth
@@ -163,8 +144,7 @@ Auxiliary report sections use whitespace rather than card outlines.
 | Role designation | A user-named role beside a conversation's metadata, muted 11px semibold, placed like the Dispatcher designation |
 | Stopped conversations | Quiet status-bar count of the user's Stops; a native dialog lists each with its supervising agent, all checked, before Release |
 | Asks view | Sidebar entry with an open count, red when an ask is blocking (single entry point; duplicate footer `?` icon removed). Rows lead with the title; kind, effort, age, asking thread, state and the link follow as muted meta. Every row has an answer field in view with primary `Answer` beside it; pressing `Enter` or clicking `Answer` resolves the ask with the typed text, while `Shift+Enter` or quiet `Discuss in thread` posts a non-resolving comment or focuses the asking conversation. Preset option/affirm buttons resolve with the typed text as note, followed by `Discuss in thread`, `Snooze` and `Dismiss` as quiet text controls. Red marks only the Blocking group and the sidebar count; overdue and stale use the attention colour, and resolved outcomes stay muted. Groups use plain headings and one-pixel dividers, not cards. The view's name and wording live only in the copy block of `web/asks.js` |
-| Conversation asks | The asks view's rows above the composer, without the thread name: open asks only, with the Blocking flag in red on the row. Unfolded while an ask waits; the user's fold is kept per conversation. One ask shows in full, the first in order unless the user opens another by its title; the rest show their title. Folded, the summary line carries the blocking count and the first ask's title. No card, no heading: dividers and the summary line only |
-| Resolved asks in the side panel | A section of the thread context panel after the scratchpad: the panel's heading, then each resolution as its title, a muted outcome line (resolution, kind, time) and its answer or note. The ten most recent; a muted line says when earlier ones are in the asks view. Absent when the conversation has none |
+| Conversation asks | Count in the conversation header, with the blocking treatment when work is waiting on an answer. A quiet transcript marker opens its ask beside the conversation, or in a bottom sheet on compact layouts. The Inspector shows one ask at a time with its rationale, options, response controls and outcome. The desktop queue lists ask titles, and the sheet steps through the same list. |
 | Navigation toggle count | The sidebar entry's count pill on the corner of the navigation toggle, ringed in the paper colour, only while the navigation is closed (a phone, or a collapsed sidebar); red when an ask is blocking. The toggle's name and action do not change |
 | Agent Coord system row | A runtime-generated prompt (message delivery, subscription event, inbox wake, automatic continuation) in a conversation: one muted row in the tool-row grammar with an icon, "Agent Coord message from <sender>" or the prompt's title, its kind and time. Mouse hover or a tap opens a popover with the readable details; the exact prompt is a closed disclosure inside it. A prompt whose messages already have cards is not shown; each card keeps it as a closed Delivered prompt disclosure |
 | Watchdog alert card | A runtime alert about an app agent (stalled, needs approval, turn failed) is a received message card under the agent's linked name. Its line leads with the alert's title in semibold attention orange, or failure red, mixed toward ink for 4.5:1 on the card tint, then the agent, its wait and queued work, then the detail. Opened, the title leads the first line with the state and wait, then reminders and owned work. Guidance and the recovery command sit in a closed Guidance disclosure, and the JSON in a closed Event JSON disclosure. Without a card it is an Agent Coord event row whose popover links the agent. Unreadable or misrouted alert text shows as written |
@@ -223,6 +203,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-13 | Conversation asks move into a right-hand Inspector and a modal bottom sheet on compact layouts | The user chose the Inspector so the transcript and composer stay clear while decisions have space for the full rationale. |
 | 2026-12-12 | A provider's own subagent (Codex, Claude Code, Antigravity) stands beneath the conversation that spawned it as a dashed read-only card; rows, the sidebar and the breadcrumb name it Subagent, counts read "1 agent · 2 subagents", and the header's origin line reads "Subagent of <parent> · Read only" | Codex subagents that registered themselves stood as empty top-level threads and opened to a blank view. A subagent cannot be addressed, so it must not look like an app agent, which can. Finished subagents close and stay behind Show closed. |
 | 2026-12-12 | With no project open, a workspace that already has projects or conversations shows "Choose a project" with the host's projects as quiet choices; the first-run explanation appears only in an empty workspace | A phone whose saved projects failed to restore showed first-run onboarding above Pinned threads. |
 | 2026-12-10 | The List's Quiet section starts folded behind its heading, and fold controls keep keyboard focus across repaints | Background threads (scheduled writers, daily agents) are rarely opened yet took a row each below Idle; escalations already reach Working and Attention, so the folded section hides only what needs nothing. |
@@ -271,11 +252,8 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ### Structured ask responses · 2026-12-08
 
-Fields are attributes of an ask in the existing Queue and conversation strip.
+Fields are attributes of an ask in the Queue and the conversation Inspector.
 Use labelled native inputs, 44 px segmented buttons for compact integer ratings,
 and a range with a numeric input for wide ratings. Optional values stay unset
 until chosen, and optional ratings can be cleared. Resolved values are plain
-definition rows; the existing Answer action commits the form. In a conversation the
-structured ask's resolution row stays at the bottom of the strip while its fields
-scroll, and stays pinned there when More opens the whole rationale. On a phone, a
-press that ends typing keeps the strip's editing height until it is released.
+definition rows; the existing Answer action commits the form. The Inspector keeps the current answer available while its rationale, options and fields scroll.

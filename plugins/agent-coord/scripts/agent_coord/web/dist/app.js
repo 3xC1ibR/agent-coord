@@ -12859,16 +12859,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       filtered: "No resolved asks match these filters."
     },
     legacyNotice: "Showing decisions only. Kinds, notes, snooze, dismissal and the resolved log appear once the backend update is applied.",
-    // A conversation's own asks: the open ones above its composer, its resolutions in the side panel.
     thread: {
-      label: "Asks from this conversation",
-      waiting: (count) => count + (count === 1 ? " ask" : " asks") + " waiting for you",
-      snoozed: (count) => count + (count === 1 ? " snoozed ask" : " snoozed asks"),
-      blocking: (count) => count + " blocking",
-      history: "Resolved asks",
-      earlier(count) {
-        return count + " earlier in the " + copy.viewName + "'s " + copy.sections.resolved + " section.";
-      }
+      open: (count) => count + " open",
+      position: (index, count, waiting) => index + 1 + " of " + count + " · " + waiting + " open",
+      empty: "There are no asks in this conversation.",
+      failed: "Asks couldn’t be refreshed. Open Queue to try again.",
+      noMore: (count) => count + " earlier in the Queue.",
+      customAnswer: "Add a note, or answer in your own words",
+      optionNote: "Optional note"
     },
     // Typing an answer and pressing Enter resolves the ask; Shift+Enter or Discuss in thread comments without closing it.
     reply: {
@@ -12903,7 +12901,6 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
   const REPLY_TITLE_CHARACTERS = 120;
   const REPLIES_STORAGE_KEY = "agent-coord.ask-replies";
   const THREAD_HISTORY_ROWS = 10;
-  const EDITING_FIELD = "input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea";
   function formatAge(seconds) {
     if (!Number.isFinite(seconds) || seconds < 60) return "just now";
     if (seconds < 3600) return Math.floor(seconds / 60) + "m";
@@ -13223,27 +13220,16 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       }
       return link;
     }
-    /* An open ask. `snoozed` gives the row the control that shows it again; `grouped` means a
-       heading above already says it is blocking; `thread` names the asking thread, and without it
-       the row is in that thread's own conversation; `fold` makes the title a control that opens
-       and closes the rest of the row. */
-    buildRow(ask, { snoozed: snoozedSection = false, grouped = false, thread = true, fold = null } = {}) {
+    /* The Queue names the asking thread. Its conversation Inspector shows the full rationale
+       and lets the user select a preset answer before submitting it. */
+    buildRow(ask, { snoozed: snoozedSection = false, grouped = false, thread = true } = {}) {
       const element = this.node("article", "", "ask-row");
       element.dataset.id = String(ask.id);
       element.dataset.kind = ask.kind || "decision";
+      const body = thread ? element : this.node("div", "", "ask-inspector-body");
       const head = this.node("div", "", "ask-head");
       const heading = this.heading(ask);
       head.append(heading.title);
-      let disclosure = null, caret = null;
-      if (fold) {
-        const text2 = heading.title.textContent;
-        heading.title.textContent = "";
-        disclosure = this.button(text2, () => fold(ask), "ask-title-toggle");
-        heading.title.append(disclosure);
-        caret = this.node("span", "", "thread-asks-caret");
-        caret.setAttribute("aria-hidden", "true");
-        head.append(caret);
-      }
       const meta = this.node("p", "", "ask-meta");
       const age = this.node("span", "", "ask-age");
       const blocking = this.node("span", copy.groups.blocking, "ask-flag ask-flag-urgent");
@@ -13257,29 +13243,19 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       meta.append(age, ...thread ? [this.threadControl(ask), blocking] : [], stale, due, snoozed);
       const link = this.linkControl(ask);
       if (link) meta.append(link);
-      element.append(head, meta);
-      const background = thread ? element : this.node("div", "", "ask-background");
-      background.append(...heading.detail);
+      body.append(head, meta);
+      if (thread) body.append(...heading.detail);
       if (ask.unblocks) {
         const unblocks = this.node("p", "", "ask-unblocks");
         unblocks.append(this.node("span", "Unblocks", "ask-label"), this.node("span", ask.unblocks));
-        (thread ? background : element).append(unblocks);
+        body.append(unblocks);
       }
-      if (ask.context) background.append(...this.passage(ask.context, "ask-context"));
-      let details = null;
-      if (!thread && background.children.length) {
-        background.id = "ask-background-" + ask.id;
-        details = this.button("More", () => {
-          const open = !background.classList.contains("ask-background-open");
-          background.classList.toggle("ask-background-open", open);
-          details.textContent = open ? "Less" : "More";
-          details.setAttribute("aria-label", open ? "Show less context" : "Show more context");
-          details.setAttribute("aria-expanded", String(open));
-        }, "ask-context-toggle ask-text-control");
-        details.setAttribute("aria-label", "Show more context");
-        details.setAttribute("aria-expanded", "false");
-        details.setAttribute("aria-controls", background.id);
-        element.append(background, details);
+      if (thread) {
+        if (ask.context) body.append(...this.passage(ask.context, "ask-context"));
+      } else {
+        const detail = splitQuestion(ask.question).detail;
+        if (detail) body.append(this.node("p", detail, "ask-detail"));
+        if (ask.context) body.append(this.node("p", ask.context, "ask-context"));
       }
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
@@ -13289,7 +13265,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, { prefix: (thread ? "ask-" : "thread-ask-") + ask.id }) : null;
       if (structured) {
         form.noValidate = true;
-        form.append(structured.element);
+        (thread ? form : body).append(structured.element);
       }
       const commitsFields = Boolean(structured) && decision && !(ask.options || []).length;
       const input = this.node("input", "", "ask-note");
@@ -13297,12 +13273,11 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       input.maxLength = 4e3;
       input.placeholder = copy.reply.placeholder;
       input.setAttribute("aria-label", copy.reply.label + ": " + ask.question);
-      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields ? " primary" : ""));
+      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields || !thread && decision ? " primary" : ""));
       send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
-      if (thread || !structured) reply.append(input, send);
-      else if (!commitsFields) reply.append(send);
+      reply.append(input, send);
       const hint = this.node("p", copy.reply.hint, "ask-hint");
       hint.hidden = true;
       const replied = this.node("p", "", "ask-unblocks ask-replied");
@@ -13313,22 +13288,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       error.hidden = true;
       const controls = [input, send, ...structured?.controls || []];
       const record = { element, controls, error, input };
-      record.fold = (folded) => {
-        if (!disclosure) return;
-        element.className = "ask-row" + (folded ? " ask-row-folded" : "");
-        disclosure.setAttribute("aria-expanded", String(!folded));
-        caret.textContent = folded ? "▸" : "▾";
-        caret.dataset.open = String(!folded);
-        if (!folded && details) this.document.defaultView?.requestAnimationFrame?.(() => record.measureContext());
-      };
-      record.measureContext = () => {
-        if (!details || background.classList.contains("ask-background-open") || !background.isConnected) return;
-        details.hidden = background.scrollHeight <= background.clientHeight + 1;
-      };
       const text = () => input.value.trim();
       const note = () => text() ? { note: text() } : {};
+      let selectedOption;
+      const optionControls = /* @__PURE__ */ new Map();
       record.sync = () => {
-        hint.hidden = !text();
+        if (optionControls.size) input.placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
+        hint.hidden = !thread || !text();
+        if (!thread) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
       };
       input.oninput = record.sync;
       const fieldValues = () => structured ? { values: { ...structured.values } } : {};
@@ -13337,6 +13304,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         return this.resolve(ask, { resolution, ...note(), ...resolution === "dismissed" ? {} : fieldValues() }, record);
       };
       const submitAnswer = () => {
+        if (selectedOption != null) {
+          if (structured && !structured.validate()) return;
+          return this.resolve(ask, legacy ? { option: selectedOption } : { resolution: "answered", option: selectedOption, ...note(), ...fieldValues() }, record);
+        }
         if (structured) {
           if (!structured.validate()) return;
           const resolution = decision ? "answered" : resolutions.find((r) => r !== "dismissed");
@@ -13372,12 +13343,28 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const later = this.node("div", "", "ask-later");
       const choices = !thread && decision ? this.node("div", "", "ask-choices") : entry;
       if (decision) {
+        if (!thread) choices.setAttribute("role", "group");
+        if (!thread) choices.setAttribute("aria-label", "Answer options");
         for (const option of ask.options || []) {
-          const choice = this.button(option, () => this.resolve(
-            ask,
-            legacy ? { option } : { resolution: "answered", option, ...note(), ...fieldValues() },
-            record
-          ), "ask-option");
+          const choice = this.button(option, () => {
+            if (thread) return this.resolve(
+              ask,
+              legacy ? { option } : { resolution: "answered", option, ...note(), ...fieldValues() },
+              record
+            );
+            selectedOption = selectedOption === option ? void 0 : option;
+            for (const [value, control] of optionControls) control.setAttribute("aria-pressed", String(selectedOption === value));
+            record.sync();
+          }, "ask-option");
+          if (!thread) {
+            choice.setAttribute("aria-pressed", "false");
+            const marked = option.match(/^Recommended:\s*(.+)$/i) || option.match(/^(.+?)\s*\(recommended\)$/i);
+            if (marked) {
+              choice.textContent = "";
+              choice.append(this.node("span", marked[1]), this.node("span", "Recommended", "ask-recommended"));
+            }
+            optionControls.set(option, choice);
+          }
           controls.push(choice);
           choices.append(choice);
         }
@@ -13394,15 +13381,19 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           entry.append(other);
         }
       }
-      if (structured) {
+      if (structured && (thread || !choices.children.length)) {
         input.placeholder = "Optional note…";
         input.setAttribute("aria-label", "Optional note");
       }
-      if (!thread && decision && choices.children.length) form.append(choices);
-      form.append(reply, hint);
+      if (thread) form.append(reply, hint);
+      else {
+        if (decision && choices.children.length) body.append(choices);
+        body.append(replied);
+        form.append(body);
+      }
       const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
       const converse = this.button(
-        thread ? copy.reply.converse : "Discuss",
+        copy.reply.converse,
         discuss,
         "ask-text-control"
       );
@@ -13473,12 +13464,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        if (structured) {
-          later.append(input);
-          reply.hidden = true;
-          if (commitsFields) entry.append(send);
-          entry.append(more);
-        } else reply.append(more);
+        reply.append(more);
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
           const view = this.document.defaultView, rect = more.getBoundingClientRect();
@@ -13502,9 +13488,17 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           if (event.target.closest("button") && !event.target.closest(".ask-snooze-toggle") && !event.target.disabled) later.hidePopover();
         }, { capture: true });
       }
-      entry.append(later);
-      form.append(entry);
-      element.append(replied, form, error);
+      if (thread) {
+        entry.append(later);
+        form.append(entry);
+        element.append(replied, form, error);
+      } else {
+        const footer = this.node("div", "", "ask-inspector-footer");
+        footer.append(reply, entry, later, error);
+        form.append(footer);
+        element.append(form);
+        record.sync();
+      }
       record.update = (current) => {
         const now = this.clock();
         age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
@@ -13563,12 +13557,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       try {
         return await work();
       } catch (error) {
+        this.reportError?.(error);
         for (const control of record.controls) control.disabled = false;
         record.error.textContent = (error?.message || String(error)).replace(/[.\s]*$/, ".") + (keepsInput ? " Your input is kept." : "");
         record.error.hidden = false;
         return null;
       } finally {
         this.pending.delete(ask.id);
+        record.sync?.();
       }
     }
     submit(ask, record, path, body) {
@@ -13589,6 +13585,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       threadInfo,
       messageSent,
       storage,
+      reportError,
       requestId = () => globalThis.crypto.randomUUID()
     }) {
       super();
@@ -13605,7 +13602,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         messageSent,
         storage,
         requestId,
-        reopenEnabled
+        reopenEnabled,
+        reportError
       });
       this.replyRecords = false;
       this.replies = this.loadReplies();
@@ -13738,6 +13736,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         this.failure = null;
       } catch (error) {
         if (sequence !== this.sequence) return;
+        this.reportError?.(error);
         this.failure = error?.message || String(error);
       }
       this.render();
@@ -13860,13 +13859,13 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       }
       elements.list.append(section);
     }
-    reopenControls(ask) {
+    reopenControls(ask, label = "Reopen") {
       if (!this.reopenEnabled || ask.resolution !== "dismissed") return [];
       const error = this.node("p", "", "ask-row-error");
       error.setAttribute("role", "alert");
       error.hidden = true;
-      const button = this.button("Reopen", () => this.reopen(ask, { controls: [button], error }), "quiet");
-      button.setAttribute("aria-label", "Reopen: " + splitQuestion(ask.question).title);
+      const button = this.button(label, () => this.reopen(ask, { controls: [button], error }), "quiet");
+      button.setAttribute("aria-label", label + ": " + splitQuestion(ask.question).title);
       return [button, error];
     }
     async reopen(ask, record) {
@@ -13890,13 +13889,15 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     async resolve(ask, body, record) {
       const saved = await this.submit(ask, record, "asks/" + encodeURIComponent(ask.id), body);
       if (!saved) return;
+      ++this.sequence;
       this.open = this.open.filter((item) => item.id !== ask.id);
-      if (this.resolvedLoaded) this.resolved = [{ ...ask, ...saved, stale: false, overdue: false, snoozed: false }, ...this.resolved];
+      if (!this.legacy) this.resolved = [{ ...ask, ...saved, stale: false, overdue: false, snoozed: false }, ...this.resolved];
       this.render();
     }
     async snooze(ask, until, record) {
       const saved = await this.submit(ask, record, "asks/" + encodeURIComponent(ask.id) + "/snooze", { until });
       if (!saved) return;
+      ++this.sequence;
       this.open = this.open.map((item) => item.id === ask.id ? { ...item, snoozed_until: saved.snoozed_until, snoozed: saved.snoozed_until != null } : item);
       this.render();
     }
@@ -13966,17 +13967,54 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
   }
   class ThreadAsksView extends AskRows {
-    constructor({ document: document2, source, element, history: history2, onError }) {
+    constructor({ document: document2, source, element, onError, mobileMedia, onLayout, view }) {
       super();
-      Object.assign(this, { document: document2, source, element, history: history2, onError });
+      Object.assign(this, { document: document2, source, element, onError, onLayout });
       this.thread = null;
       this.records = /* @__PURE__ */ new Map();
-      this.signature = null;
-      this.historySignature = null;
       this.shown = /* @__PURE__ */ new Set();
-      this.choices = /* @__PURE__ */ new Map();
-      this.full = null;
-      if (element) this.setup();
+      this.markers = /* @__PURE__ */ new Map();
+      if (!element) return;
+      const $2 = (id) => document2.getElementById(id);
+      this.toggle = $2("thread-asks-toggle");
+      this.badge = $2("thread-asks-count");
+      this.position = $2("thread-asks-position");
+      this.queue = $2("thread-asks-queue");
+      this.content = $2("thread-asks-content");
+      this.previous = $2("thread-asks-previous");
+      this.next = $2("thread-asks-next");
+      this.closeButton = $2("thread-asks-close");
+      this.pending = source.pending;
+      const narrow = view.matchMedia?.("(max-width: 880px)");
+      const layout = () => this.setSheet(Boolean(narrow?.matches || mobileMedia?.matches));
+      for (const media of [narrow, mobileMedia]) media?.addEventListener("change", layout);
+      layout();
+      this.toggle.onclick = () => this.element.open ? this.close() : this.open();
+      this.closeButton.onclick = () => this.close();
+      this.previous.onclick = () => this.step(-1);
+      this.next.onclick = () => this.step(1);
+      element.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        const options = element.querySelector("[popover]:popover-open");
+        if (!options) return;
+        event.preventDefault();
+        event.stopPropagation();
+        options.hidePopover();
+        element.querySelector(".ask-options-toggle")?.focus({ preventScroll: true });
+      });
+      element.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        this.close();
+      });
+      element.addEventListener("click", (event) => {
+        if (this.sheet && event.target === element && event.clientY < element.getBoundingClientRect().top) this.close();
+      });
+      document2.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || !element.open || this.sheet || document2.querySelector("dialog:modal, [popover]:popover-open")) return;
+        event.preventDefault();
+        this.close();
+      });
+      this.render();
     }
     get legacy() {
       return this.source.legacy;
@@ -13990,14 +14028,11 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     get navigate() {
       return this.source.navigate;
     }
+    get docked() {
+      return !this.sheet && this.element?.open;
+    }
     fail(error) {
       this.onError?.(error);
-    }
-    resolve(ask, body, record) {
-      return this.source.resolve(ask, body, record);
-    }
-    snooze(ask, until, record) {
-      return this.source.snooze(ask, until, record);
     }
     reply(ask, text, record) {
       return this.source.reply(ask, text, record);
@@ -14008,177 +14043,231 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     replyOf(ask) {
       return this.source.replyOf(ask);
     }
-    setup() {
-      const { element } = this;
-      element.setAttribute("aria-label", copy.thread.label);
-      this.list = this.node("div", "", "thread-asks-list");
-      this.list.id = "thread-asks-open";
-      this.toggle = this.button("", () => this.fold(), "thread-asks-toggle thread-asks-open");
-      this.toggle.setAttribute("aria-controls", this.list.id);
-      this.caret = this.node("span", "", "thread-asks-caret");
-      this.caret.setAttribute("aria-hidden", "true");
-      this.summary = this.node("span", "");
-      this.blocking = this.node("span", "", "ask-flag-urgent");
-      this.first = this.node("span", "", "thread-asks-first");
-      this.toggle.append(this.caret, this.summary, this.blocking, this.first);
-      element.replaceChildren(this.toggle, this.list);
-      this.holdEditingHeight();
-      this.render();
+    async resolve(ask, body, record) {
+      if (body.resolution === "dismissed") this.dismissed = ask.id;
+      await this.source.resolve(ask, body, record);
+      if (body.resolution !== "dismissed") this.advanceAfter(ask);
     }
-    /* On a phone the strip grows while one of its text fields has focus. A press elsewhere in the strip
-       moves focus to its target and would shrink the strip under the pointer before release, so the
-       press keeps the editing height until it ends and the click lands where it started. */
-    holdEditingHeight() {
-      const { element, document: document2 } = this, view = document2.defaultView;
-      if (!view?.AbortController) return;
-      element.addEventListener("pointerdown", () => {
-        const active = document2.activeElement;
-        if (!element.contains(active) || !active.matches?.(EDITING_FIELD)) return;
-        element.classList.add("thread-asks-held");
-        const pressed = new view.AbortController();
-        const release = () => {
-          pressed.abort();
-          view.requestAnimationFrame(() => element.classList.remove("thread-asks-held"));
-        };
-        for (const type of ["pointerup", "pointercancel"]) view.addEventListener(type, release, { capture: true, signal: pressed.signal });
-      }, { capture: true });
+    async snooze(ask, until, record) {
+      await this.source.snooze(ask, until, record);
+      if (until != null) this.advanceAfter(ask);
     }
-    /* Show the asks of one conversation, or of none. */
+    advanceAfter(ask) {
+      if (this.thread !== ask.session_id || this.selected !== ask.id) return;
+      const item = this.items.find((item2) => item2.id === ask.id);
+      if (item?.status !== "resolved" && item && !this.isSnoozed(item)) return;
+      const waiting = this.items.find((item2) => item2.status !== "resolved" && !this.isSnoozed(item2));
+      if (waiting) this.select(waiting.id, this.closeButton);
+    }
     setThread(thread) {
       thread = thread || null;
       if (thread === this.thread) return Promise.resolve();
+      this.close({ restoreFocus: false });
       this.thread = thread;
-      this.full = null;
+      this.selected = null;
       this.records.clear();
-      this.shown = /* @__PURE__ */ new Set();
-      this.signature = null;
+      this.shown.clear();
+      this.dismissed = null;
       this.render();
       const { source } = this;
       const due = source.clock() - (source.resolvedReadAt ?? -Infinity) >= RESOLVED_REREAD_MILLISECONDS;
-      return thread && this.history && due ? source.readResolved() : Promise.resolve();
+      return thread && this.element && due ? source.readResolved() : Promise.resolve();
     }
-    fold() {
-      this.choices.set(this.thread, { ...this.choices.get(this.thread), open: !this.expanded() });
+    setSheet(sheet) {
+      if (this.sheet === sheet) return;
+      const { element, document: document2 } = this, active = document2.activeElement;
+      const open = element.open;
+      if (open) element.close();
+      this.sheet = sheet;
+      if (sheet) element.dataset.sheet = "";
+      else delete element.dataset.sheet;
+      this.toggle.setAttribute("aria-haspopup", sheet ? "dialog" : "false");
+      if (open) {
+        this.show();
+        this.render();
+        const focus = element.contains(active) && active.getClientRects().length ? active : this.closeButton;
+        focus.focus({ preventScroll: true });
+        this.onLayout?.();
+      }
+    }
+    show() {
+      if (this.sheet) this.element.showModal();
+      else this.element.show();
+    }
+    open(id, origin = this.toggle) {
+      if (!this.items.length) return;
+      if (!this.element.open) {
+        this.origin = origin;
+        this.show();
+      }
+      this.select(id ?? this.selected ?? this.items[0].id, this.closeButton);
+      this.toggle.setAttribute("aria-expanded", "true");
+      this.onLayout?.();
+    }
+    close({ restoreFocus = true } = {}) {
+      if (!this.element?.open) return;
+      const wasInside = this.element.contains(this.document.activeElement);
+      this.element.close();
+      this.toggle.setAttribute("aria-expanded", "false");
       this.render();
-      if (this.expanded()) this.element.scrollTop = 0;
+      this.onLayout?.();
+      if (restoreFocus && wasInside) {
+        const fallback = this.toggle.hidden ? this.timeline : this.toggle;
+        (this.origin?.isConnected ? this.origin : fallback)?.focus({ preventScroll: true });
+      }
+      this.origin = null;
     }
-    /* One open ask is shown in full: the one the user opened, else the one already in full, else
-       the first in order. The rest show their title and meta line. */
-    unfolded(asks) {
-      const choice = this.choices.get(this.thread);
-      const listed = (id) => asks.some((ask) => ask.id === id);
-      if (choice && "ask" in choice && (choice.ask == null || listed(choice.ask))) return choice.ask;
-      return listed(this.full) ? this.full : asks[0]?.id ?? null;
-    }
-    unfold(ask) {
-      const choice = this.choices.get(this.thread) || {};
-      choice.ask = this.unfolded(this.openAsks()) === ask.id ? null : ask.id;
-      this.choices.set(this.thread, choice);
+    select(id, focus) {
+      this.selected = id;
       this.render();
+      focus?.focus({ preventScroll: true });
     }
-    /* The strip starts unfolded while an ask waits, and folded when every ask is snoozed. */
-    expanded() {
-      const choice = this.choices.get(this.thread)?.open;
-      return choice != null ? choice : this.openAsks().some((ask) => !this.isSnoozed(ask));
+    step(offset) {
+      const index = this.items.findIndex((ask2) => ask2.id === this.selected);
+      const ask = this.items[index + offset];
+      if (!ask) return;
+      this.select(ask.id, index + offset === 0 ? this.next : index + offset === this.items.length - 1 ? this.previous : null);
     }
-    /* Blocking first, then overdue, then oldest first; snoozed asks last. */
+    /* Blocking first, then overdue, then oldest first. Snoozed and resolved follow. */
     openAsks() {
       if (!this.thread) return [];
       const rank = (ask) => this.isSnoozed(ask) ? 3 : ask.blocking ? 0 : ask.overdue ? 1 : 2;
       return this.source.open.filter((ask) => ask.session_id === this.thread).sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
-    /* This conversation's resolutions, newest first, as the resolved log lists them. */
-    resolvedAsks() {
-      if (!this.thread || this.legacy) return [];
-      return this.source.resolved.filter((ask) => ask.session_id === this.thread);
+    setTimeline(timeline, thread, focus) {
+      if (this.markerGroup && !timeline.contains(this.markerGroup)) this.markerGroup.replaceChildren();
+      this.timeline = timeline;
+      this.timelineThread = thread;
+      this.renderMarkers();
+      if (focus?.isConnected && [...this.markers.values()].includes(focus)) focus.focus({ preventScroll: true });
+    }
+    renderMarkers() {
+      if (this.timelineThread !== this.thread || !this.timeline) return;
+      const asks = this.openItems || [];
+      const ordered = asks.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id);
+      const live = new Set(ordered.map((ask) => ask.id));
+      const fallback = [];
+      for (const [id, marker] of this.markers) {
+        if (!live.has(id)) {
+          marker.remove();
+          this.markers.delete(id);
+        }
+      }
+      let messages;
+      for (const ask of ordered) {
+        let marker = this.markers.get(ask.id);
+        if (!marker) {
+          marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
+          marker.setAttribute("aria-controls", "thread-asks");
+          this.markers.set(ask.id, marker);
+        }
+        const blocking = ask.blocking && !this.isSnoozed(ask);
+        const title = splitQuestion(ask.question).title;
+        if (marker.textContent !== title) marker.textContent = title;
+        marker.setAttribute("aria-label", (blocking ? "Blocking ask: " : "Ask: ") + title);
+        marker.setAttribute("aria-expanded", String(this.element.open && this.selected === ask.id));
+        marker.classList.toggle("ask-marker-blocking", blocking);
+        if (this.timeline.contains(marker)) continue;
+        messages ??= [...this.timeline.querySelectorAll(".message > time[datetime]")].map((time) => ({ at: Date.parse(time.dateTime), message: time.parentElement }));
+        const at = Date.parse(ask.created_at);
+        const later = messages.findIndex((entry) => entry.at > at);
+        const preceding = later > 0 ? messages[later - 1].message : null;
+        if (preceding) preceding.after(marker);
+        else fallback.unshift(marker);
+      }
+      if (fallback.length) {
+        this.markerGroup ??= this.node("div", "", "ask-timeline-unplaced");
+        this.markerGroup.append(...fallback);
+        if (!this.timeline.contains(this.markerGroup)) this.timeline.append(this.markerGroup);
+      }
+      if (this.markerGroup && !this.markerGroup.children.length) this.markerGroup.remove();
     }
     render() {
-      this.renderHistory();
-      const { element, source } = this;
-      if (!element) return;
-      const asks = this.openAsks();
-      const ids = new Set(asks.map((ask) => ask.id)), logged = new Set(source.resolved.map((ask) => ask.id));
-      const departed = this.history && [...this.shown].some((id) => !ids.has(id) && !logged.has(id));
+      if (!this.element) return;
+      const { source, document: document2 } = this;
+      const open = this.openItems = this.openAsks();
+      const logged = this.thread && !this.legacy ? source.resolved.filter((ask2) => ask2.session_id === this.thread) : [];
+      const ids = new Set(open.map((ask2) => ask2.id));
+      const departed = [...this.shown].some((id) => !ids.has(id) && !logged.some((ask2) => ask2.id === id));
       this.shown = ids;
       if (departed) source.readResolved().catch((error) => this.fail(error));
-      element.hidden = !asks.length;
-      if (element.hidden) {
-        this.records.clear();
-        this.signature = null;
-        this.list.replaceChildren();
+      this.items = [...open, ...logged.filter((ask2) => !ids.has(ask2.id)).slice(0, THREAD_HISTORY_ROWS)];
+      const waiting = open.filter((ask2) => !this.isSnoozed(ask2));
+      const blocking = waiting.filter((ask2) => ask2.blocking).length;
+      this.toggle.hidden = !this.items.length && !this.element.open;
+      this.toggle.setAttribute("aria-description", waiting.length ? copy.entryTitle(waiting.length, blocking) : "");
+      this.badge.hidden = !waiting.length;
+      this.badge.textContent = waiting.length ? String(waiting.length) : "";
+      this.badge.classList.toggle("asks-count-blocking", Boolean(blocking));
+      this.renderMarkers();
+      const live = new Set(this.items.map((ask2) => this.recordKey(ask2)));
+      for (const key2 of this.records.keys()) if (!live.has(key2)) this.records.delete(key2);
+      if (!this.element.open) return;
+      const index = this.items.findIndex((ask2) => ask2.id === this.selected);
+      const selectedIndex = Math.max(index, 0);
+      const ask = this.items[selectedIndex];
+      this.selected = ask?.id;
+      this.previous.disabled = selectedIndex === 0;
+      this.next.disabled = selectedIndex >= this.items.length - 1;
+      const position = this.sheet && this.items.length > 1 ? copy.thread.position(selectedIndex, this.items.length, waiting.length) : copy.thread.open(waiting.length);
+      if (this.position.textContent !== position) this.position.textContent = position;
+      this.renderQueue(logged.length);
+      if (!ask) {
+        this.content.replaceChildren(this.node("p", source.failure ? copy.thread.failed : copy.thread.empty, "ask-inspector-empty"));
         return;
       }
-      const waiting = asks.filter((ask) => !this.isSnoozed(ask)), blocking = waiting.filter((ask) => ask.blocking).length;
-      const expanded = this.expanded();
-      this.list.hidden = !expanded;
-      this.summary.textContent = waiting.length ? copy.thread.waiting(waiting.length) : copy.thread.snoozed(asks.length);
-      this.blocking.textContent = blocking && !expanded ? copy.thread.blocking(blocking) : "";
-      this.blocking.hidden = !this.blocking.textContent;
-      this.first.textContent = waiting.length && !expanded ? splitQuestion(waiting[0].question).title : "";
-      this.first.hidden = !this.first.textContent;
-      this.toggle.setAttribute("aria-expanded", String(expanded));
-      this.caret.textContent = expanded ? "▾" : "▸";
-      this.caret.dataset.open = String(expanded);
-      const full = this.full = this.unfolded(asks);
-      const live = /* @__PURE__ */ new Set();
-      for (const ask of asks) {
-        const key = ask.id + ":" + this.isSnoozed(ask);
-        live.add(key);
-        if (!this.records.has(key)) {
-          this.records.set(key, this.buildRow(ask, { snoozed: this.isSnoozed(ask), thread: false, fold: (item) => this.unfold(item) }));
+      const key = this.recordKey(ask);
+      if (!this.records.has(key)) {
+        if (ask.status === "resolved") {
+          const row = this.buildResolvedRow(ask, { thread: false });
+          row.append(...source.reopenControls(ask, this.dismissed === ask.id ? "Undo dismissal" : "Reopen"));
+          this.records.set(key, { element: row });
+        } else {
+          this.records.set(key, this.buildRow(ask, { thread: false, snoozed: this.isSnoozed(ask) }));
         }
-        const record = this.records.get(key);
-        record.update(ask);
-        record.fold(ask.id !== full);
       }
-      for (const key of [...this.records.keys()]) if (!live.has(key)) this.records.delete(key);
-      const signature = [this.thread, this.legacy, [...live].join(",")].join("|");
-      if (signature === this.signature) return;
-      this.signature = signature;
-      const active = this.document.activeElement;
-      const selectionStart = active?.selectionStart, selectionEnd = active?.selectionEnd;
-      this.list.replaceChildren(...[...live].map((key) => this.records.get(key).element));
-      if (active && this.list.contains?.(active)) {
-        active.focus?.();
-        if (selectionStart != null) active.setSelectionRange?.(selectionStart, selectionEnd);
+      const record = this.records.get(key);
+      record.update?.(ask);
+      if (this.content.children[0] !== record.element) {
+        const focused = this.content.contains(document2.activeElement);
+        this.content.replaceChildren(record.element);
+        if (focused) this.closeButton.focus({ preventScroll: true });
       }
     }
-    /* The conversation's resolutions, in its side panel with the thread's other context. */
-    renderHistory() {
-      const { history: history2 } = this;
-      if (!history2) return;
-      const log = this.resolvedAsks(), now = this.clock();
-      const signature = this.thread + "|" + this.source.reopenEnabled + "|" + log.map((ask) => ask.id + ":" + ask.resolution + ":" + ask.resolved_at).join(",");
-      if (signature === this.historySignature) return;
-      this.historySignature = signature;
-      history2.hidden = !log.length;
-      if (!log.length) {
-        history2.replaceChildren();
-        return;
-      }
-      const items = log.slice(0, THREAD_HISTORY_ROWS).map((ask) => {
-        const item = this.node("div", "", "thread-asks-history-item");
-        const title = this.node("p", "", "thread-asks-history-title");
-        title.append(this.node("strong", splitQuestion(ask.question).title));
-        const outcome = this.node("p", [
-          copy.resolved[ask.resolution] || ask.resolution,
-          copy.kinds[ask.kind] || ask.kind,
-          formatMoment(ask.resolved_at, now)
-        ].filter(Boolean).join(" · "), "thread-asks-history-outcome");
-        item.append(title, outcome);
-        if (ask.values != null) item.append(structuredAskValues(this.document, ask.fields, ask.values));
-        for (const [label, text] of [["Answer", ask.values != null ? null : ask.answer], ["Note", ask.note]]) {
-          if (!text) continue;
-          const line = this.node("p", "", "thread-asks-history-text");
-          line.append(this.node("span", label, "ask-label"), this.node("span", text));
-          item.append(line);
+    recordKey(ask) {
+      return ask.status === "resolved" ? [ask.id, ask.resolution, ask.resolved_at, this.source.reopenEnabled].join(":") : [ask.id, this.legacy, this.isSnoozed(ask)].join(":");
+    }
+    renderQueue(loggedCount) {
+      const signature = JSON.stringify([this.thread, loggedCount, this.items.map((ask) => [
+        ask.id,
+        ask.question,
+        ask.status,
+        ask.blocking,
+        this.isSnoozed(ask)
+      ])]);
+      if (signature !== this.queueSignature) {
+        this.queueSignature = signature;
+        const active = Number(this.document.activeElement?.dataset?.ask);
+        const entries = this.items.map((ask) => {
+          const state2 = ask.status === "resolved" ? "resolved" : this.isSnoozed(ask) ? "snoozed" : ask.blocking ? "blocking" : "open";
+          const title = splitQuestion(ask.question).title;
+          const button = this.button("", () => this.select(ask.id), "ask-inspector-item");
+          button.append(this.node("span", title));
+          if (state2 !== "open") button.setAttribute("aria-label", title + ", " + state2);
+          button.dataset.ask = String(ask.id);
+          button.dataset.state = state2;
+          return button;
+        });
+        this.queueEntries = entries;
+        this.queue.replaceChildren(...entries);
+        if (loggedCount > THREAD_HISTORY_ROWS) {
+          this.queue.append(this.node("p", copy.thread.noMore(loggedCount - THREAD_HISTORY_ROWS), "ask-inspector-empty"));
         }
-        item.append(...this.source.reopenControls(ask));
-        return item;
-      });
-      history2.replaceChildren(this.node("h3", copy.thread.history), ...items);
-      if (log.length > THREAD_HISTORY_ROWS) {
-        history2.append(this.node("p", copy.thread.earlier(log.length - THREAD_HISTORY_ROWS), "thread-asks-history-outcome"));
+        if (active) (entries.find((entry) => Number(entry.dataset.ask) === active) ?? this.closeButton).focus({ preventScroll: true });
+      }
+      for (const entry of this.queueEntries) {
+        if (Number(entry.dataset.ask) === this.selected) entry.setAttribute("aria-current", "true");
+        else entry.removeAttribute("aria-current");
       }
     }
   }
@@ -14198,7 +14287,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       threadInfo,
       messageSent,
       storage,
-      requestId
+      requestId,
+      mobileMedia,
+      onInspectorLayout,
+      reportError
     }) {
       Object.assign(this, { document: document2, api: api2, view, navigate, onError, openComposer });
       const $2 = (id) => document2.getElementById(id);
@@ -14223,6 +14315,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         messageSent,
         storage,
         reopenEnabled,
+        reportError,
         ...requestId ? { requestId } : {},
         ...clock ? { clock } : {}
       });
@@ -14232,7 +14325,9 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         document: document2,
         source: this.viewer,
         element: $2("thread-asks"),
-        history: $2("thread-asks-history"),
+        view,
+        mobileMedia,
+        onLayout: onInspectorLayout,
         onError
       });
       const render = this.viewer.render.bind(this.viewer);
@@ -14260,7 +14355,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     refresh() {
       return this.viewer.refresh();
     }
-    /* Show one conversation's asks in its strip; no thread hides the strip. */
+    /* Show the selected conversation’s asks and dismiss the previous conversation’s Inspector. */
     showThread(thread) {
       return this.thread.setThread(thread);
     }
@@ -14306,6 +14401,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     /* Open a conversation and put text in its message draft. False when its draft cannot take text. */
     async compose(thread, text) {
       if (this.dialog.open) this.dialog.close();
+      this.thread.close({ restoreFocus: false });
       const input = await this.openComposer?.(thread);
       if (!input) return false;
       addToDraft(input, text, this.view);
@@ -18649,7 +18745,7 @@ function retainConversation() {
   const entry = conversationEntry(state.selected);
   entry.detail = state.detail;
   globalThis.OpenUIThread?.detach?.($("timeline"));
-  entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending ? null : [...$("timeline").childNodes];
+  entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending ? null : [...$("timeline").childNodes].filter((item) => !item.matches?.(".ask-timeline-marker, .ask-timeline-unplaced"));
   if (!globalThis.OpenUIThread?.detach && entry.nodes?.some((item) => item.dataset?.openuiKey)) entry.nodes = null;
   entry.scroll = state.timelineScroll?.position() ?? $("timeline").scrollTop;
   entry.following = state.timelineScroll?.following ?? true;
@@ -18785,6 +18881,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
         onAction: (text) => sendOpenUIResponse(id, text)
       });
       state.timelineThread = id;
+      state.asks?.thread.setTimeline($("timeline"), id);
     } else renderTimeline();
     if (state.timelineScroll) {
       if (cached.following) state.timelineScroll.latest();
@@ -20322,6 +20419,7 @@ function renderTimeline() {
     state.timelineRender = null;
   }
   const el = $("timeline");
+  const askMarkerFocus = document.activeElement?.classList.contains("ask-timeline-marker") ? document.activeElement : null;
   const atBottom = state.timelineScroll?.beforeRender() ?? el.scrollHeight - el.scrollTop - el.clientHeight < 100;
   const open = timelineDisclosures();
   if (state.timelineThread === state.selected) {
@@ -20611,6 +20709,7 @@ function renderTimeline() {
   if (subagent) el.append(node("p", state.detail?.thread.historyError || (subagent.state === "working" ? "This subagent is working for " + subagentParent(state.detail.work_thread).title + ". Only that conversation can message it." : "This subagent has finished. Its transcript is read-only."), "empty"));
   else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError || "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
   else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
+  state.asks?.thread.setTimeline(el, state.selected, askMarkerFocus);
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);
   else if (atBottom) el.scrollTop = el.scrollHeight;
@@ -22456,7 +22555,7 @@ function layoutContext() {
   const panel = $("context-panel"), button = $("toggle-context");
   const draft = isSessionDraft() || state.selected === "new-session" || $("conversation").classList.contains("session-draft");
   const expanded = document.body.classList.contains("chat-expanded");
-  const collapsed = expanded || draft || (contextCollapsed ?? compactContext.matches);
+  const collapsed = Boolean(state.asks?.thread.docked) || expanded || draft || (contextCollapsed ?? compactContext.matches);
   const containsFocus = panel.contains(document.activeElement);
   panel.hidden = collapsed;
   $("conversation").classList.toggle("context-collapsed", collapsed);
@@ -22468,6 +22567,7 @@ function layoutContext() {
   if (collapsed && containsFocus) $(expanded ? "expand-chat" : "toggle-context").focus({ preventScroll: true });
 }
 function setContextCollapsed(collapsed, { persist = true } = {}) {
+  if (!collapsed) state.asks?.thread.close({ restoreFocus: false });
   state.agentTreeController?.cancelDefault();
   contextCollapsed = collapsed;
   if (persist) {
@@ -23669,6 +23769,12 @@ async function boot() {
     reopenEnabled: state.config.askReopen === true,
     storage: askStorage,
     threadInfo: askThread,
+    mobileMedia: state.mobileChat?.media,
+    onInspectorLayout: () => {
+      layoutContext();
+      state.timelineScroll?.layout();
+    },
+    reportError: errorAlerts.toast,
     // A reply sent from an ask is a message in its conversation; show it there at once.
     messageSent: (id) => {
       if (id === state.selected) scheduleDetail();

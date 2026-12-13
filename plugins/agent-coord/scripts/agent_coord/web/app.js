@@ -1316,7 +1316,7 @@ function retainConversation() {
   // A streamed update may be waiting for its paint. Do not retain older DOM
   // beside the newer model and later mistake it for an up-to-date transcript.
   entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending
-    ? null : [...$("timeline").childNodes];
+    ? null : [...$("timeline").childNodes].filter(item => !item.matches?.(".ask-timeline-marker, .ask-timeline-unplaced"));
   if (!globalThis.OpenUIThread?.detach && entry.nodes?.some(item => item.dataset?.openuiKey)) entry.nodes = null;
   entry.scroll = state.timelineScroll?.position() ?? $("timeline").scrollTop;
   entry.following = state.timelineScroll?.following ?? true;
@@ -1459,6 +1459,7 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
         onAction: text => sendOpenUIResponse(id, text),
       });
       state.timelineThread = id;
+      state.asks?.thread.setTimeline($("timeline"), id);
     } else renderTimeline();
     if (state.timelineScroll) {
       if (cached.following) state.timelineScroll.latest();
@@ -2954,6 +2955,7 @@ function renderTimeline() {
   if (state.responseActions?.deferRender(state.selected, renderTimeline)) return;
   if (state.timelineRender) { clearTimeout(state.timelineRender.timer); state.timelineRender = null; }
   const el = $("timeline");
+  const askMarkerFocus = document.activeElement?.classList.contains("ask-timeline-marker") ? document.activeElement : null;
   const atBottom = state.timelineScroll?.beforeRender() ?? (el.scrollHeight - el.scrollTop - el.clientHeight < 100);
   const open = timelineDisclosures();
   if (state.timelineThread === state.selected) {
@@ -3246,6 +3248,7 @@ function renderTimeline() {
   else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError ||
     "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
   else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
+  state.asks?.thread.setTimeline(el, state.selected, askMarkerFocus);
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);
   else if (atBottom) el.scrollTop = el.scrollHeight;
@@ -4890,7 +4893,7 @@ function layoutContext() {
   const draft = isSessionDraft() || state.selected === "new-session" || $("conversation").classList.contains("session-draft");
   const expanded = document.body.classList.contains("chat-expanded");
   // Expansion temporarily hides context without changing the saved panel preference.
-  const collapsed = expanded || draft || (contextCollapsed ?? compactContext.matches);
+  const collapsed = Boolean(state.asks?.thread.docked) || expanded || draft || (contextCollapsed ?? compactContext.matches);
   const containsFocus = panel.contains(document.activeElement);
   panel.hidden = collapsed;
   $("conversation").classList.toggle("context-collapsed", collapsed);
@@ -4902,6 +4905,7 @@ function layoutContext() {
   if (collapsed && containsFocus) $(expanded ? "expand-chat" : "toggle-context").focus({preventScroll: true});
 }
 function setContextCollapsed(collapsed, {persist = true} = {}) {
+  if (!collapsed) state.asks?.thread.close({restoreFocus: false});
   state.agentTreeController?.cancelDefault();
   contextCollapsed = collapsed;
   if (persist) {
@@ -5924,7 +5928,9 @@ async function boot() {
   state.asks = new AsksUI({document, api, navigate: url => window.agentCoordNavigate(url), onError: showError,
     kinds: Boolean(state.config.askKinds), replyRecords: state.config.askReplies === true,
     reopenEnabled: state.config.askReopen === true, storage: askStorage,
-    threadInfo: askThread,
+    threadInfo: askThread, mobileMedia: state.mobileChat?.media,
+    onInspectorLayout: () => { layoutContext(); state.timelineScroll?.layout(); },
+    reportError: errorAlerts.toast,
     // A reply sent from an ask is a message in its conversation; show it there at once.
     messageSent: id => { if (id === state.selected) scheduleDetail(); },
     // Where text for a conversation's message goes: its composer when it is open, else its saved

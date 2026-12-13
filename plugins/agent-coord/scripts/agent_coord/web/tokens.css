@@ -299,12 +299,6 @@
   --context-text-gap: var(--space-2);
   --context-divider-width: 1px;
 
-  --thread-asks-inset: var(--space-7);
-  --thread-asks-inset-narrow: var(--space-4);
-  --thread-asks-inset-phone: var(--space-3);
-  --thread-asks-height: 40vh;
-  --thread-asks-height-narrow: 55%;
-  --thread-asks-height-editing: 75%;
 
   font-family: var(--font-sans);
   font-size: var(--text-base);
