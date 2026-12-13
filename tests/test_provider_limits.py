@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coor
 from agent_coord import provider_limits as limits
 from agent_coord.desktop_runtime import AdmissionGate
 from agent_coord.store import CoordinationStore, CoordinationError
-from agent_coord.ui import _handler
+from agent_coord.ui import LoopbackHTTPServer, _handler
 
 
 class WindowTests(unittest.TestCase):
@@ -447,7 +447,9 @@ class UsageHTTPTests(unittest.TestCase):
         self.collect = Mock(return_value={"windows": [{"id": "5h", "label": "5-hour", "used_percent": 20, "resets_at": None}]})
         self.limits = limits.ProviderLimits(self.sessions, collectors={"claude": self.collect})
         with patch("agent_coord.ui.ProviderLimits", return_value=self.limits):
-            self.server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self.store, None, None, self.sessions, "test-csrf"))
+            # This server class closes the handler's alert ledger with the server. Refused requests
+            # are recorded by a background writer, which must finish before the directory is removed.
+            self.server = LoopbackHTTPServer(("127.0.0.1", 0), _handler(self.store, None, None, self.sessions, "test-csrf"))
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()
         self.addCleanup(self.stop)

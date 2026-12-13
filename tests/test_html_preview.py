@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import http.client
-from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coor
 from agent_coord.html_preview import read_html
 from agent_coord.remote_access import RemoteAccess
 from agent_coord.store import CoordinationError, CoordinationStore
-from agent_coord.ui import _handler
+from agent_coord.ui import LoopbackHTTPServer, _handler
 from test_remote_access import FakeTailscale
 
 
@@ -86,7 +85,9 @@ class HTMLPreviewHTTPTests(unittest.TestCase):
         self.addCleanup(self.remote.close)
         # No provider runtime is created or resumed by these read-only routes.
         sessions = SimpleNamespace(cwd=str(self.workspace))
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self.store, None, None, sessions, remote_access=self.remote, provider_limits=object()))
+        # This server class closes the handler's alert ledger with the server. Refused requests
+        # are recorded by a background writer, which must finish before the directory is removed.
+        self.server = LoopbackHTTPServer(("127.0.0.1", 0), _handler(self.store, None, None, sessions, remote_access=self.remote, provider_limits=object()))
         worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
         worker.start()
         self.addCleanup(worker.join, 2)
