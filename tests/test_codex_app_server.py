@@ -2568,7 +2568,12 @@ for line in sys.stdin:
         self.sessions.active[other] = "other-turn"
         self.sessions.requests = {"codex": {"params": {"threadId": identity}},
                                   "claude": {"params": {"threadId": other}}}
-        self.sessions.queue.enqueue(identity, {"message": "Do not send automatically"})
+        # The dispatcher is not woken for this message. Its pass after an enqueue reads the
+        # conversation, a read resumes an unloaded thread, and resuming registers the session as
+        # live again: run concurrently, that pass cleared ended_at after the disconnect had set
+        # it. The pass is made below instead, once the disconnect has been saved.
+        with patch.object(self.sessions.queue, "wake"):
+            self.sessions.queue.enqueue(identity, {"message": "Do not send automatically"})
         with self.database_locked():
             self.sessions._event({"method": "bridge/disconnected", "params": {}})
             self.assertNotIn(identity, self.sessions.active)
@@ -2578,6 +2583,9 @@ for line in sys.stdin:
             self.assertEqual(set(self.sessions.requests), {"claude"})
             self.assertEqual(self.sessions.events[-1]["method"], "bridge/disconnected")
         self.assertTrue(self.sessions.persistence.flush(timeout=3))
+        provider_calls = len(self.sessions.rpc.calls)
+        self.sessions.queue._dispatch(identity)
+        self.assertEqual(len(self.sessions.rpc.calls), provider_calls, "A paused message reached the provider")
         self.assertIsNotNone(self.store.get_session(identity)["ended_at"])
         self.assertIsNone(self.store.get_session(other)["ended_at"])
         self.assertEqual(self.sessions.queue.list(identity)[0]["state"], "paused")

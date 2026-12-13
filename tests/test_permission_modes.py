@@ -298,7 +298,11 @@ class PermissionHTTPTests(unittest.TestCase):
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Content-Type": "application/json", "X-Agent-Coord-Token": getattr(self, "token", "")})
         try:
-            response = urllib.request.urlopen(request, timeout=3)
+            # No assertion here concerns latency. The limit only bounds a request that never
+            # completes: creating an Antigravity session stages a skill snapshot, which has
+            # taken longer than 3 seconds on a loaded host, and the abandoned request then
+            # kept writing into the fixture directory during its removal.
+            response = urllib.request.urlopen(request, timeout=60)
         except urllib.error.HTTPError as exc:
             response = exc
         with response:

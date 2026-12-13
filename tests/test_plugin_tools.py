@@ -279,30 +279,39 @@ class PluginToolsTests(unittest.TestCase):
                 config.write('\n[hooks.state.' + json.dumps(hook["key"]) + ']\n'
                     'enabled = true\ntrusted_hash = ' + json.dumps(command_hash) + '\n'
                     'trusted_content_hash = ' + json.dumps(content_hash) + '\n')
-        exec_proc = subprocess.Popen(
-            ["codex", "exec", "--trust", "--skip-git-repo-check", "--sandbox", "read-only", "--json", "Hook execution fixture."],
-            cwd=self.root,
-            env={**os.environ, "CODEX_HOME": str(home)},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        def recorded_events():
+            # A line without its terminator is still being written by the hook.
+            lines = receipt.read_text().splitlines(keepends=True) if receipt.exists() else []
+            return [json.loads(line)["hook_event_name"] for line in lines if line.endswith("\n")]
+
+        output = self.root / "codex-exec-output.txt"
+        with output.open("w") as stream:
+            exec_proc = subprocess.Popen(
+                ["codex", "exec", "--trust", "--skip-git-repo-check", "--sandbox", "read-only", "--json", "Hook execution fixture."],
+                cwd=self.root,
+                env={**os.environ, "CODEX_HOME": str(home)},
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         try:
-            stdout_text, stderr_text = exec_proc.communicate(timeout=30)
+            # The recorded hook events are the outcome under test, so the wait ends when both
+            # exist or the client exits. The limit only bounds a client that never reaches its
+            # hooks: a cold start on a loaded host has taken longer than 30 seconds.
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline and exec_proc.poll() is None:
+                if {"SessionStart", "UserPromptSubmit"} <= set(recorded_events()):
+                    break
+                time.sleep(0.05)
         finally:
             self._reap_process_group(exec_proc.pid)
             exec_proc.wait(timeout=5)
-            for stream in (exec_proc.stdout, exec_proc.stderr):
-                if stream is not None:
-                    stream.close()
-        evidence = stdout_text + stderr_text + json.dumps(inventory)
+        evidence = output.read_text(errors="replace") + json.dumps(inventory)
         self.assertNotIn("unsupported plugin entry type", evidence)
-        self.assertTrue(receipt.exists(), evidence)
-        events = [json.loads(line)["hook_event_name"] for line in receipt.read_text().splitlines()]
-        self.assertIn("SessionStart", events)
-        self.assertIn("UserPromptSubmit", events)
+        events = recorded_events()
+        self.assertIn("SessionStart", events, evidence)
+        self.assertIn("UserPromptSubmit", events, evidence)
 
     @unittest.skipUnless(shutil.which("codex"), "requires the Codex CLI")
     def test_codex_app_server_discovers_development_skills(self):

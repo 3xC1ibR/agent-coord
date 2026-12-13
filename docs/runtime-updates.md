@@ -135,6 +135,19 @@ normal interface quit keeps the supervisor running. These measurements use
 fixture databases. Production migration time and the SQLite backup fallback
 also contribute to the pause.
 
+The three-upgrade fixture in `tests/test_runtime_edge.py` fails on any failed
+request, on an event stream reset, and on any cutover that outlasts the edge
+hold. Its latency budgets apply to the fastest of the three cutovers: 250 ms
+for the pause and 200 ms for a send held by it (300 ms in hosted CI).
+Scheduling and disk delay on a shared host only add to a cutover, whereas a
+slower handover slows all three. In 37 hosted reports from 2026-12-11 to
+2026-12-13, each failure of the earlier rule, which held every cutover to the
+budgets, was a single slow cutover among three with no failed request. The
+fixture flushes the copied candidate before each activation, and it does not
+evaluate the budgets when the host's load average exceeded its processor count
+before the test began. The report named by `RIBBON_BENCH_REPORT` records every
+cutover, the update phases, the held sends and the host load.
+
 Recovery is a new turn in the saved native conversation, not uninterrupted
 execution. Before submitting it, check the exact source turn, native history,
 settings, completion, Stop, approvals, queued user input, and uncertain delivery

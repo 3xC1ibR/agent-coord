@@ -50,6 +50,21 @@ class ProcessTreeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_swift_compiler(["swiftc", "-module-cache-path", "/tmp/private", "main.swift"])
 
+    def test_a_linked_worktree_uses_the_module_cache_of_its_main_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory).resolve() / "repository"
+            administrative = main / ".git/worktrees/linked"
+            administrative.mkdir(parents=True)
+            (administrative / "commondir").write_text("../..\n")
+            linked = main / ".worktrees/linked"
+            linked.mkdir(parents=True)
+            (linked / ".git").write_text(f"gitdir: {administrative}\n")
+            self.assertEqual(swift_compilation.main_checkout(linked), main)
+            self.assertEqual(swift_compilation.main_checkout(main), main)
+            # A pointer that does not lead to a repository leaves the cache in the checkout itself.
+            (linked / ".git").write_text(f"gitdir: {main / 'absent'}\n")
+            self.assertEqual(swift_compilation.main_checkout(linked), linked)
+
     def test_no_test_gives_the_compiler_a_private_module_cache(self):
         offenders = [path.name for path in TESTS.glob("test*.py")
                      if path.name != Path(__file__).name and "-module-cache-path" in path.read_text()]

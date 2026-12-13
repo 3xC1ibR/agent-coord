@@ -76,7 +76,7 @@ precondition(alerts == 5 && installs == 2)
 ''')
             binary = root / "update-notification-test"
             result = run_swift_compiler(
-                ["xcrun", "swiftc", "-swift-version", "5", str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)], timeout=90,
+                ["xcrun", "swiftc", "-swift-version", "5", str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
@@ -107,14 +107,22 @@ updater = RibbonUpdater(
         DispatchQueue.main.async {
             mainQueueDrainedDuringModal = true
         }
+        // Each wait ends on its event. The limit only bounds a wait whose event never arrives:
+        // on a loaded host a single run loop pass has stalled for more than three seconds.
+        let limit = Date().addingTimeInterval(30.0)
+        while !mainQueueDrainedDuringModal && Date() < limit {
+            RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(0.005))
+        }
+        precondition(mainQueueDrainedDuringModal, "DispatchQueue.main did not drain while backend update modal was active")
         // Simulate Backend's .common-mode health poll observing an external commit while inactive.
+        // It is scheduled after the queued item has run: a pass services one source, so after a
+        // stall the outcome must not depend on which of the two that pass happens to service.
         let healthPoll = Timer(timeInterval: 0.02, repeats: false) { _ in
             identifier = nil
             updater.reconcileBackendUpdate(appActive: false)
         }
         RunLoop.main.add(healthPoll, forMode: .common)
-        let deadline = Date().addingTimeInterval(2.0)
-        while modalSpinning && Date() < deadline {
+        while modalSpinning && Date() < limit {
             RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(0.005))
         }
         precondition(!modalSpinning, "Stale backend update modal was not dismissed when pending cleared")
@@ -138,7 +146,7 @@ var finished = false
 DispatchQueue.main.async {
     updater.reconcileBackendUpdate(appActive: true)
 }
-let overallDeadline = Date().addingTimeInterval(3.0)
+let overallDeadline = Date().addingTimeInterval(60.0)
 while !finished && Date() < overallDeadline {
     RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
     if presentedAlerts == 1 && dismissedAlerts == 1 && !modalSpinning {
@@ -151,23 +159,31 @@ precondition(installs == 0, "Externally cleared update unexpectedly invoked appl
 
 // Also verify a scheduled offer is cancelled before presentation if pending clears first.
 identifier = "candidate-b"
+var cancellationReconciled = false
 DispatchQueue.main.async {
     updater.reconcileBackendUpdate(appActive: true)
     identifier = nil
     updater.reconcileBackendUpdate(appActive: false)
+    cancellationReconciled = true
 }
-let cancelDeadline = Date().addingTimeInterval(0.15)
-while Date() < cancelDeadline {
+let cancellationLimit = Date().addingTimeInterval(30.0)
+while !cancellationReconciled && Date() < cancellationLimit {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+}
+precondition(cancellationReconciled, "Scheduled backend update offer was not reconciled")
+// The offer was scheduled without delay, so it would be presented in the next passes if it
+// were still pending. Passes are counted because a stalled pass consumes a fixed time window.
+for _ in 0..<15 {
     RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
 }
 precondition(presentedAlerts == 1, "Cancelled pending update still presented a modal prompt")
 ''')
             binary = root / "reconcile-modal-test"
             result = run_swift_compiler(
-                ["xcrun", "swiftc", "-swift-version", "5", str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)], timeout=90,
+                ["xcrun", "swiftc", "-swift-version", "5", str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary)],
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -237,7 +253,7 @@ application.run()
             "-F", str(cls.dist), "-framework", "Sparkle",
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
             str(ROOT / "desktop/macos/Updater.swift"), str(main), "-o", str(binary),
-        ], timeout=90)
+        ])
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.binaries[True] = binary

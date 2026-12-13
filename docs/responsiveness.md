@@ -485,6 +485,17 @@ retains its limits, raw distributions, revision and counters in the database
 performance artifact for 30 days. The HTTP acceptance budgets above apply
 separately.
 
+A hosted runner can delay a whole measurement. On 2026-12-13, 44 repeated
+measurements of unmodified `main` on four GitHub-hosted Linux runners gave a
+send p95 between 8.7 and 21.6 ms. Four exceeded 15 ms, all on two of the four
+processor models, and 5 of the 22 preceding Linux CI measurements on `main`
+exceeded it as well. Interference only adds latency, so CI
+passes `--attempts 3`: a measurement whose only failures are p95 limits is
+repeated, and the gate passes when a repetition meets every limit. The limits
+are unchanged, a correctness failure is never repeated, and the report keeps
+the p95 values of each attempt under `attempts`. Without the option the gate
+measures once.
+
 For storage and indexing changes, also run `measure_backend_latency.py` on an
 isolated representative snapshot, with `--stored-history`, mixed active agents,
 concurrent windows, sustained sends and searches. It saves the runtime performance

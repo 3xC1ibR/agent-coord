@@ -52,7 +52,9 @@ def observe_single_origin_across_update(app, address: Path, smoke_directory: Pat
     while app.poll() is None:
         try:
             windows = read_window_origins(address, app.pid)
-        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, socket.timeout):
+            # A snapshot the busy interface did not return in time is read again; ending the
+            # observation here would leave the backend replacement untriggered or unreported.
             time.sleep(0.02)
             continue
         if len(windows) == 2 and all(row["ready"] for row in windows):

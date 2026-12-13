@@ -8,6 +8,10 @@ directory was removed, recreating it. Tests therefore share one module cache
 under ``build/`` (Clang locks concurrent module builds), and a timed-out or
 interrupted compile has every descendant process stopped before the caller's
 cleanup runs.
+
+A linked git worktree uses the cache of its main checkout. A new worktree would
+otherwise start with an empty cache, and every Swift test of its first run would
+wait for the same modules to be rebuilt while its own compile limit elapsed.
 """
 from __future__ import annotations
 
@@ -17,7 +21,25 @@ import signal
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE_CACHE = ROOT / "build/macos/module-cache"
+
+
+def main_checkout(root: Path) -> Path:
+    """The checkout that owns the repository; ``root`` itself unless it is a linked worktree."""
+    pointer = root / ".git"
+    try:
+        # A linked worktree has a ``.git`` file naming its administrative directory,
+        # whose ``commondir`` file leads to the repository's ``.git`` directory.
+        if pointer.is_file() and pointer.read_text().startswith("gitdir:"):
+            administrative = Path(pointer.read_text().split(":", 1)[1].strip())
+            common = (administrative / (administrative / "commondir").read_text().strip()).resolve()
+            if common.name == ".git" and common.is_dir():
+                return common.parent
+    except OSError:
+        pass
+    return root
+
+
+MODULE_CACHE = main_checkout(ROOT) / "build/macos/module-cache"
 DEFAULT_TIMEOUT = 300
 
 

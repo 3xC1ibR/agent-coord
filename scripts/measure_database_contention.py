@@ -251,6 +251,28 @@ def budget_failures(report: dict, limits: dict[str, int]) -> list[str]:
     return breaches
 
 
+def only_latency_limits_failed(failures: list[str]) -> bool:
+    """True when every failure is a p95 limit, the only kind that host interference can cause."""
+    return bool(failures) and all(" p95 (" in failure and failure.endswith(" ms") for failure in failures)
+
+
+def measure_with_repetition(attempts: int, measurement) -> dict:
+    """Measure, repeating only a measurement whose sole failures are p95 limits.
+
+    Interference from the host only ever adds latency, so the gate accepts a
+    repetition that meets every limit. A correctness failure is never repeated.
+    """
+    history = []
+    while True:
+        result = measurement()
+        history.append({
+            "budget_failures": result["budget_failures"],
+            **{metric: result[metric]["p95_ms"] for metric in result["p95_limits_ms"]},
+        })
+        if len(history) >= attempts or not only_latency_limits_failed(result["budget_failures"]):
+            return {**result, "attempts": history}
+
+
 def measure(seconds: float = 10.0, writers: int = 6, *, latency_profile: str = "standard") -> dict:
     sys.setswitchinterval(min(sys.getswitchinterval(), 0.001))
     with tempfile.TemporaryDirectory(prefix="database_contention_") as directory:
@@ -597,10 +619,15 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--latency-profile", choices=P95_LIMITS_MS, default="standard")
+    parser.add_argument("--attempts", type=int, default=1,
+                        help="Measurements allowed when the only failures are p95 limits (default 1)")
     args = parser.parse_args()
     if not 1 <= args.seconds <= 3600 or not 1 <= args.writers <= 64:
         parser.error("seconds must be 1-3600 and writers 1-64")
-    result = measure(args.seconds, args.writers, latency_profile=args.latency_profile)
+    if not 1 <= args.attempts <= 5:
+        parser.error("attempts must be 1-5")
+    result = measure_with_repetition(
+        args.attempts, lambda: measure(args.seconds, args.writers, latency_profile=args.latency_profile))
     encoded = json.dumps(result, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

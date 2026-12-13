@@ -289,6 +289,10 @@ class ObservationCostTests(InteractiveControlFixture):
     """Watched conversations must not cost a read per second once nothing can change."""
 
     def _end_and_unload(self, ended_ago=60):
+        # History is saved asynchronously. An observation made before the save completes
+        # correctly reports the history as unavailable and is repeated, so these tests
+        # unload the thread only after its history has been saved.
+        self.assertTrue(self.sessions.persistence.flush())
         with self.sessions.lock:
             self.sessions.loaded.discard(self.tid)
             self.sessions.histories.pop(self.tid, None)

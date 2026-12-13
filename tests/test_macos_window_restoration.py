@@ -76,7 +76,7 @@ print("passed " + mode)
 ''')
         cls.binary = root / "check"
         source = Path(__file__).resolve().parents[1] / "desktop/macos/WindowRestoration.swift"
-        result = run_swift_compiler(["swiftc", str(source), str(main), "-o", str(cls.binary)], timeout=120)
+        result = run_swift_compiler(["swiftc", str(source), str(main), "-o", str(cls.binary)])
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -47,6 +48,20 @@ def unicode_deltas(total_characters: int, delta_characters: int = 4096):
         piece = text[: min(delta_characters, total_characters - sent)]
         sent += len(piece)
         yield piece
+
+
+def open_descriptor_paths():
+    """Paths of the files this process holds open, as the operating system reports them."""
+    paths = []
+    for name in os.listdir("/dev/fd"):
+        try:
+            if sys.platform == "darwin":
+                paths.append(fcntl.fcntl(int(name), fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0").decode())
+            else:
+                paths.append(os.readlink("/proc/self/fd/" + name))
+        except (OSError, ValueError):
+            continue  # Closed since the listing, or not a file with a path.
+    return paths
 
 
 class OutputAccumulatorTests(unittest.TestCase):
@@ -1495,7 +1510,7 @@ class StreamedCommandOutputTests(unittest.TestCase):
         self.assertLess(peak, 4 << 20)
 
     def test_completed_conversations_hold_no_journal_descriptors(self):
-        descriptors = len(os.listdir("/dev/fd"))
+        completed = []
         for index in range(60):
             thread_id = self.sessions.create({"name": f"Done {index}"})["session"]["thread_id"]
             self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
@@ -1503,9 +1518,15 @@ class StreamedCommandOutputTests(unittest.TestCase):
             self.sessions._event({"method": "turn/completed", "params": {"threadId": thread_id, "turn": {
                 "id": turn_id, "status": "completed", "items": []}}})
             self.assertTrue(self.sessions.persistence.flush(timeout=5, key=thread_id))
+            completed.append(thread_id)
         held = [journal for journal in self.store.transcripts._journals.values() if journal.fd is not None]
         self.assertLessEqual(len(held), 1)  # Only the running conversation of setUp.
-        self.assertLess(len(os.listdir("/dev/fd")) - descriptors, 10)
+        # The operating system's own list also finds a descriptor the store no longer tracks.
+        # Only files of the completed conversations are counted: a count of every descriptor in
+        # the process also rose and fell with the idle database connections of background threads.
+        directories = tuple(os.path.realpath(self.store.transcripts.directory_for(thread_id)) + os.sep
+                            for thread_id in completed)
+        self.assertEqual([path for path in open_descriptor_paths() if path.startswith(directories)], [])
 
     def test_closing_the_store_writes_queued_frames_and_keeps_no_descriptor(self):
         self.stream_text("alpha")

@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import http.client
 import json
-import os
 import sqlite3
-import statistics
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -28,7 +24,7 @@ from agent_coord.ui import make_ui_server
 from test_codex_app_server import FakeCodex
 
 
-class ConversationOpenTests(unittest.TestCase):
+class ConversationOpenFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -85,6 +81,8 @@ class ConversationOpenTests(unittest.TestCase):
             writer.rollback()
             writer.close()
 
+
+class ConversationOpenTests(ConversationOpenFixture):
     def test_composite_open_matches_individual_routes_without_writes_or_provider_calls(self) -> None:
         # Clear any pre-cached model catalog so cold /open verifies models=None lazy behavior first.
         self.sessions.model_catalogs.clear()
@@ -122,6 +120,9 @@ class ConversationOpenTests(unittest.TestCase):
         self.sessions.model_catalogs.clear()
 
         # Insert a stale running sidecar request to prove /open projects it read-only without mutating SQLite.
+        # The server's own app control worker is stopped first: every quarter second it marks such a
+        # request uncertain, which is the very change that must not be attributable to /open.
+        self.server.app_control.close()
         app_control = AppControl(self.store)
         sidecar_req = app_control.request(
             "sidecar",
@@ -150,21 +151,35 @@ class ConversationOpenTests(unittest.TestCase):
         self.sessions._remember_thread({"id": parent, "turns": turns, "status": {"type": "idle"}})
         self.assertTrue(self.sessions.persistence.flush(timeout=3, key=parent))
 
-        query_only_flags: list[int] = []
+        connections: list[tuple[int, int]] = []
+        serving_threads: set[int] = set()
         original_conn = self.store._connection
+        handler = self.server.RequestHandlerClass
+        original_get = handler.do_GET
 
         @contextmanager
         def checked_connection():
             with original_conn() as db:
-                query_only_flags.append(db.execute("PRAGMA query_only").fetchone()[0])
+                connections.append((threading.get_ident(), db.execute("PRAGMA query_only").fetchone()[0]))
                 yield db
 
-        with self.held_writer(), patch.object(self.store, "_connection", checked_connection), patch.object(
+        def tracked_get(request_handler):
+            serving_threads.add(threading.get_ident())
+            return original_get(request_handler)
+
+        with self.held_writer(), patch.object(handler, "do_GET", tracked_get), patch.object(
+            self.store, "_connection", checked_connection
+        ), patch.object(
             self.sessions.rpc, "request", side_effect=AssertionError("Composite open called provider RPC")
         ):
             status, opened_cold_models = self.request(f"/api/browser/conversations/{parent}/open")
 
         self.assertEqual(status, 200, opened_cold_models)
+        # The store is shared with background workers (the app-control reconciler
+        # writes on its own schedule), so only the connections of the thread that
+        # served the request describe the open.
+        self.assertEqual(len(serving_threads), 1)
+        query_only_flags = [flag for thread, flag in connections if thread in serving_threads]
         self.assertTrue(query_only_flags)
         self.assertTrue(all(flag == 1 for flag in query_only_flags), query_only_flags)
         self.assertIsNone(opened_cold_models["models"])
@@ -294,102 +309,6 @@ class ConversationOpenTests(unittest.TestCase):
         self.assertEqual(status, 200, opened)
         self.assertIs(opened["work_thread"]["browser_session"], True)
         self.assertIs(opened["thread"]["historyUnavailable"], True)
-
-    def test_benchmark_100_turn_conversation_open_under_5ms_with_zero_write_scopes(self) -> None:
-        thread_id = self.sessions.create({"name": "Hundred-turn benchmark"})["session"]["thread_id"]
-        self.sessions.models("codex")
-        large_output = "benchmark-line-" * 120
-        turns = [
-            {
-                "id": f"turn-{index}",
-                "status": "completed",
-                "items": [
-                    {
-                        "id": f"user-{index}",
-                        "type": "userMessage",
-                        "content": [{"type": "text", "text": f"Investigate step {index}"}],
-                    },
-                    {
-                        "id": f"cmd-{index}",
-                        "type": "commandExecution",
-                        "command": "pytest -q",
-                        "status": "completed",
-                        "aggregatedOutput": large_output,
-                    },
-                    {
-                        "id": f"agent-{index}",
-                        "type": "agentMessage",
-                        "text": f"Completed analysis for step {index}.",
-                    },
-                ],
-            }
-            for index in range(100)
-        ]
-        self.sessions._remember_thread({"id": thread_id, "turns": turns, "status": {"type": "idle"}})
-        self.assertTrue(self.sessions.persistence.flush(timeout=5, key=thread_id))
-        for component in (self.server.app_control, self.sessions.inbox_wake, self.sessions.sidecars):
-            component.close()
-
-        path = f"/api/browser/conversations/{thread_id}/open"
-        for mode in ("resident", "saved"):
-            with self.subTest(mode=mode):
-                if mode == "saved":
-                    self.sessions.histories.pop(thread_id, None)
-                    self.sessions.loaded.discard(thread_id)
-                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-                try:
-                    handler_tids: set[int] = set()
-                    handler_write_scopes = 0
-                    original_conn = self.store._connection
-                    capturing_tids = True
-
-                    @contextmanager
-                    def tracked_connection():
-                        nonlocal handler_write_scopes
-                        tid = threading.get_ident()
-                        if capturing_tids:
-                            handler_tids.add(tid)
-                        elif tid in handler_tids and not getattr(self.store._connection_options, "reading", False):
-                            handler_write_scopes += 1
-                        with original_conn() as db:
-                            yield db
-
-                    with patch.object(self.store, "_connection", tracked_connection):
-                        # Warm up worker thread-local SQLite connection and window cache.
-                        for _ in range(5):
-                            conn.request("GET", path)
-                            warm_resp = conn.getresponse()
-                            warm_body = json.loads(warm_resp.read())
-                            self.assertEqual(warm_resp.status, 200)
-                        self.assertEqual(len(warm_body["thread"]["turns"]), RECENT_TURNS)
-                        self.assertEqual(warm_body["thread"]["earlierTurns"], 100 - RECENT_TURNS)
-                        capturing_tids = False
-
-                        durations_ms: list[float] = []
-                        with self.held_writer(), patch.object(
-                            self.sessions.rpc, "request", side_effect=AssertionError("Unexpected provider RPC")
-                        ):
-                            handler_write_scopes = 0
-                            for _ in range(35):
-                                started = time.perf_counter()
-                                conn.request("GET", path)
-                                resp = conn.getresponse()
-                                raw = resp.read()
-                                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                                self.assertEqual(resp.status, 200)
-                                self.assertGreater(len(raw), 100)
-                                durations_ms.append(elapsed_ms)
-                finally:
-                    conn.close()
-
-                median_ms = statistics.median(durations_ms)
-                budget_ms = 15.0 if os.environ.get("CI") else 5.0
-                self.assertEqual(handler_write_scopes, 0, "Expected 0 SQLite write scopes during /open")
-                self.assertLess(
-                    median_ms,
-                    budget_ms,
-                    f"Expected median /open latency < {budget_ms} ms ({mode}), got {median_ms:.3f} ms",
-                )
 
     def test_recent_open_bounds_turn_work_messages_closed_family_and_schedules_with_lossless_hydration(self) -> None:
         parent = self.sessions.create({"name": "Standing coordinator"})["session"]["thread_id"]

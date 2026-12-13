@@ -139,6 +139,16 @@ extension AppDelegate {
 
     @MainActor private func runSmoke(_ first: DesktopWindow) async throws {
         try await smokeReady(first)
+        // The link queued at launch is delivered once the window reports that its startup
+        // navigation is ready, and it ends by returning the window to the overview. Checks
+        // begin after that navigation has finished; otherwise it can undo their first selection.
+        var linksDelivered = false
+        for _ in 0..<400 {
+            linksDelivered = pendingAppLinks.isEmpty && windows.allSatisfy { $0.pendingLinks.isEmpty && !$0.navigating }
+            if linksDelivered { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try smokeCheck("cold_start_link_delivered", linksDelivered)
         smokeResults["backend_pid"] = backend.process?.processIdentifier
         smokeResults["url"] = serverURL?.absoluteString
         if CommandLine.arguments.contains("--smoke-window-restoration") {
@@ -536,21 +546,25 @@ extension AppDelegate {
         } else {
             backend.ready?(direct)
         }
-        let firstIntact = try await smokeJS("""
+        // Each condition is reported by name so that a failed check identifies what was lost.
+        let continuity = """
             const field = document.querySelector('#message');
-            await refreshList();
-            return window.__smokeDocumentToken === token && location.origin === origin &&
-              state.selected === id && field?.value === 'An unsent draft' &&
-              field.selectionStart === 2 && field.selectionEnd === 8;
-            """, in: item.webView, arguments: ["id": thread, "token": firstToken, "origin": expectedOrigin]) as? Bool
-        let secondIntact = try await smokeJS("""
-            const field = document.querySelector('#message');
-            return window.__smokeDocumentToken === token && location.origin === origin &&
-              state.selected === id && field?.value === 'Second window draft' &&
-              field.selectionStart === 2 && field.selectionEnd === 8;
-            """, in: sibling.webView, arguments: ["id": thread, "token": secondToken, "origin": expectedOrigin]) as? Bool
-        try smokeCheck("permanent_origin_first_window", firstIntact == true)
-        try smokeCheck("permanent_origin_second_window", secondIntact == true)
+            return {
+              document_retained: window.__smokeDocumentToken === token,
+              origin_retained: location.origin === origin,
+              thread_selected: state.selected === id,
+              draft_retained: field?.value === draft,
+              selection_retained: field?.selectionStart === 2 && field?.selectionEnd === 8,
+            };
+            """
+        let firstContinuity = try await smokeJS("await refreshList();\n" + continuity, in: item.webView,
+            arguments: ["id": thread, "token": firstToken, "origin": expectedOrigin, "draft": "An unsent draft"]) as? [String: Bool] ?? [:]
+        let secondContinuity = try await smokeJS(continuity, in: sibling.webView,
+            arguments: ["id": thread, "token": secondToken, "origin": expectedOrigin, "draft": "Second window draft"]) as? [String: Bool] ?? [:]
+        smokeResults["permanent_origin_first_window_conditions"] = firstContinuity
+        smokeResults["permanent_origin_second_window_conditions"] = secondContinuity
+        try smokeCheck("permanent_origin_first_window", firstContinuity.count == 5 && !firstContinuity.values.contains(false))
+        try smokeCheck("permanent_origin_second_window", secondContinuity.count == 5 && !secondContinuity.values.contains(false))
         if !arguments.contains("--smoke-observe-origins") {
             try await smokeWindowImage(item, suffix: "origin-change")
         }
