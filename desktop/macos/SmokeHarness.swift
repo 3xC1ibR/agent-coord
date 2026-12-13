@@ -40,6 +40,14 @@ extension AppDelegate {
         }
     }
 
+    // A modal alert would stop the main queue, and with it the check and its deadline, so a
+    // failed backend update ends the check with its message instead.
+    func finishSmokeForFailedUpdate(_ message: String) -> Bool {
+        guard smokeReport != nil else { return false }
+        finishSmoke(error: message)
+        return true
+    }
+
     func cleanupSmokeResources() {
         if let name = smokePreferences, !CommandLine.arguments.contains("--smoke-preferences") {
             preferences.removePersistentDomain(forName: name)

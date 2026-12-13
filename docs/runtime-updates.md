@@ -204,7 +204,11 @@ Authenticated status includes `update.id`, `phase`, exact `target`, `error`,
 `requires_review` and `recovery` counts plus each conversation's state/reason.
 The terminal outcomes are `committed`, `rolled-back`, and `failed`. Verify the
 serving payload equals the committed target; the UI retains the update operation
-until that check succeeds. SQLite rollback covers coordination state, not external
+until that check succeeds. The supervisor records `committed` before the candidate
+serves, so for the rest of the cutover the health endpoint reports status `updating`
+with the previous payload beside a `committed` update. That reply is an update in
+progress: compare the payload with the target only once the status is `serving`.
+SQLite rollback covers coordination state, not external
 filesystem changes or tool side effects. Retained payloads and rollback files are
 private runtime state and must not be removed during an update.
 

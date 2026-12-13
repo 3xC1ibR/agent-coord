@@ -53,6 +53,15 @@ try backend.accept(["status": "updating", "payload": target.path, "update": upda
 precondition(backend.updateInProgress && ready == 1)
 precondition(notices.last?.0 == "Switching coordinator…")
 precondition(!notices.contains { $0.0.hasPrefix("Backend updated.") })
+// The supervisor records the commit before the candidate serves, and the edge describes the
+// previous backend until the cutover ends. That reply is an update in progress, not a mismatch.
+var activating = status("old", previous)
+activating["status"] = "updating"
+activating["update"] = update("first", "committed")
+try backend.accept(activating)
+precondition(backend.updateInProgress && ready == 1)
+precondition(!notices.contains { $0.1 }, "A commit that is still activating was reported as a failure")
+precondition(!notices.contains { $0.0.hasPrefix("Backend updated.") })
 var committed = status("new", target)
 committed["update"] = update("first", "committed")
 var invalid = committed
@@ -76,6 +85,18 @@ var rollback = status("restored", previous)
 rollback["update"] = update("second", "rolled-back").merging(["error": "Candidate failed"]) { _, new in new }
 try backend.accept(rollback)
 precondition(!backend.updateInProgress && notices.last?.1 == true && ready == 1)
+// An interface that first observes an update at that same moment follows it to completion.
+let observer = Backend(directory: root)
+var observed: [(String, Bool)] = []
+observer.updateStatus = { observed.append(($0, $1)) }
+try observer.accept(status("old", previous))
+activating["update"] = update("third", "committed")
+try observer.accept(activating)
+precondition(observer.updateInProgress && !observed.contains { $0.1 })
+committed["update"] = update("third", "committed")
+try observer.accept(committed)
+precondition(!observer.updateInProgress && !observed.contains { $0.1 })
+precondition(observed.filter { $0.0.hasPrefix("Backend updated.") }.count == 1)
 ''')
             binary = root / "runtime-update-test"
             build = run_swift_compiler(["xcrun", "swiftc", "-swift-version", "5", str(source), str(main), "-o", str(binary)])

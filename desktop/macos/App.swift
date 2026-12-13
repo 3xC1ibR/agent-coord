@@ -228,6 +228,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             backend.updateStatus = { [weak self] message, failed in
                 guard let self = self else { return }
                 self.updater.backendUpdateNotice = message
+                #if RIBBON_SMOKE_TESTS
+                if failed, self.finishSmokeForFailedUpdate(message) { return }
+                #endif
                 if failed { NSApp.presentError(Backend.failure(message)) }
                 else if self.backend.updateInProgress && self.serverURL == nil { self.showStatus(message, failed: false) }
             }

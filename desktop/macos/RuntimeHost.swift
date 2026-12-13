@@ -245,7 +245,11 @@ final class Backend {
                 updateStatus?(update["notice"] as? String ?? "Updating backend…", false)
                 return
             }
-            if !["committed", "rolled-back", "failed"].contains(phase) {
+            // The supervisor records the commit before the candidate serves. While the edge
+            // still reports the cutover, its payload is the previous backend's, so the update
+            // is in progress and cannot yet be compared with its target.
+            let activating = phase == "committed" && status["status"] as? String == "updating"
+            if !["committed", "rolled-back", "failed"].contains(phase) || activating {
                 if let target = update["target"] as? String { expectedUpdate = (identity, target) }
                 if let notice = update["notice"] as? String { updateStatus?(notice, false) }
                 else { updateStatus?("Updating backend…", false) }
