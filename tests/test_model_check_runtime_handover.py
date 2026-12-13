@@ -147,6 +147,13 @@ Runtime._supervisor_call = expire_first_preload
         runtime.control(record, "activate-update", request_id="retry-preload", payload=staged["pending"])
         self.assertEqual(self.wait_update("committed")["payload"], staged["pending"])
         self.assert_message_retained()
+        # The supervisor outlives the handover on the payload that started it;
+        # payload retention reads this pointer to keep that payload.
+        supervisor_record = runtime.runtime_directory(self.database) / "supervisor.json"
+        adopted = self.wait(lambda: (lambda record: record if record.get("payload") == staged["pending"] else None)(
+            runtime.read_json(supervisor_record)))
+        self.assertEqual(adopted["supervisor_payload"], first["payload"])
+        self.assertNotEqual(adopted["supervisor_payload"], adopted["payload"])
 
     def test_broken_preload_pipe_keeps_source_admitting(self):
         first, record, thread, staged, _ = self.prepare_requested_update()

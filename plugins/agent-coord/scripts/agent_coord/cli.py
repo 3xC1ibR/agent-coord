@@ -590,6 +590,20 @@ def _parser() -> argparse.ArgumentParser:
     errors.add_argument("--reclassify", choices=["defect", "validation", "busy"],
                         help="With --ack, the severity this fingerprint keeps on later occurrences.")
 
+    retention = diagnostic_commands.add_parser(
+        "retention", help="Inspect or apply bounded retention of superseded runtime payloads and diagnostic artifacts.",
+        description="Without --apply this reports what would be removed and changes nothing. Retention reaches "
+                    "only superseded runtime payloads and the reports and analysis directories beside the database. "
+                    "A payload named by a runtime record or a live process, and any entry modified within seven "
+                    "days or in use by a live process, is always kept.")
+    retention.add_argument("--apply", action="store_true", help="Remove what the inspection lists as removable.")
+    retention.add_argument("--only", action="append", choices=["payloads", "reports", "analysis"],
+                           help="Limit --apply to one class; repeat for several.")
+    retention.add_argument("--automatic", choices=["on", "off"],
+                           help="Let the runtime enforce the reports and analysis limits daily. "
+                                "Payload retention is always automatic.")
+    retention.add_argument("--journal", action="store_true", help="Show recorded retention outcomes, newest last.")
+
     acknowledge = subcommands.add_parser("ack", help="Obsolete compatibility command; receipts are automatic.")
     acknowledge.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
     acknowledge_target = acknowledge.add_mutually_exclusive_group(required=True)
@@ -784,6 +798,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _artifact_retention(arguments: argparse.Namespace) -> Any:
+    """Filesystem maintenance beside the database; it never opens the database."""
+    from . import artifact_retention
+    from .store import default_database_path
+
+    database = Path(arguments.db).expanduser() if arguments.db else default_database_path()
+    if arguments.only and not arguments.apply:
+        raise CoordinationError("--only applies to --apply.")
+    try:
+        if arguments.automatic is not None:
+            policy = artifact_retention.load_policy(database)
+            policy["automatic"] = arguments.automatic == "on"
+            artifact_retention.save_policy(database, policy)
+        if arguments.journal:
+            runtime_directory = artifact_retention.runtime_directory_path(database)
+            return {"journal_path": str(artifact_retention.journal_path(runtime_directory)),
+                    "entries": artifact_retention.read_journal(runtime_directory)}
+        if arguments.apply:
+            return artifact_retention.enforce(database, targets=arguments.only, surface="command")
+        return artifact_retention.inspect(database)
+    except artifact_retention.RetentionPolicyError as error:
+        raise CoordinationError(str(error)) from error
+
+
 def run(arguments: argparse.Namespace, *, store=None) -> Any:
     bind_command_caller(arguments)
     command = arguments.command
@@ -795,6 +833,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         return run_external_work(arguments)
     if command == "install-cli":
         return install_cli(arguments.bin_dir)
+    if command == "diagnostics" and arguments.diagnostics_command == "retention":
+        return _artifact_retention(arguments)
     if command == "antigravity":
         if arguments.antigravity_command == "record-credits":
             from .provider_limits import record_antigravity_credits

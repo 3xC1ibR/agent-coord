@@ -704,6 +704,19 @@ refreshing plugins alone does not prove backend activation. Check runtime status
 after handover. Use the coordinated update operation when supported; do not
 manually stop agents to force it.
 
+## Retained payloads
+
+Every activated backend version stays in `payloads/<digest>` so that a rollback
+and every process started under an earlier version keep their files. The
+serving coordinator removes superseded payloads after each committed
+activation, at start and daily. It keeps the active payload, the supervisor's
+own payload, the selected and pending payloads, both ends of the last update,
+the two most recent superseded payloads, any payload staged within the last
+hour, and any payload a live process names in its command line or environment.
+It removes nothing during an update or when it cannot read a runtime record or
+the process table. See [Artifact retention](reference.md#artifact-retention)
+for inspection, the journal and the limits on `reports/` and `analysis/`.
+
 ## Runtime maintenance controls
 
 Runtime state lives in a private directory beside the canonical database:

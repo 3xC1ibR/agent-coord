@@ -380,6 +380,83 @@ background writer limited to one transaction each half second, and a recording
 failure never changes a response. Authenticated `GET /api/browser/diagnostics/errors`
 (`untriaged`, `severity`, `limit`) returns the same listing.
 
+### Artifact retention
+
+Two kinds of files beside the database otherwise grow without limit: the
+runtime keeps one copy of the backend for every version it activates
+(`.state.sqlite3.runtime/payloads/<digest>`), and agents and validation runs
+write evidence into `reports/` and `analysis/`. Retention reaches those
+locations and nothing else. It never enumerates a database, a WAL or SHM file,
+the update backup, credentials, transcripts, provider data, prompts or jobs,
+and a policy cannot name another directory.
+
+```bash
+agent-coord diagnostics retention                    # inspect; changes nothing
+agent-coord diagnostics retention --apply            # remove what the inspection lists
+agent-coord diagnostics retention --apply --only reports
+agent-coord diagnostics retention --automatic on     # enforce reports/analysis limits daily
+agent-coord diagnostics retention --journal          # recorded outcomes and failures
+```
+
+The command prints JSON, runs in the calling process and does not open the
+database. Without `--apply` it writes nothing; each payload and each entry is
+listed with its size, its decision and the reasons it is retained, and
+`reclaimable_bytes` is the total an `--apply` would free.
+
+**Runtime payloads.** The serving coordinator prunes payloads after every
+committed backend activation, at start and once a day. A payload is always
+retained when any of these holds:
+
+- a runtime record names it: the active coordinator, the supervisor's own
+  payload (`supervisor_payload`), the selected interface payload, a pending
+  activation, or the target or rollback pointer of the last update;
+- any live process names it in its command line or environment, which covers
+  the supervisor, the loopback edge, the provider transport, job supervisors
+  and provider sessions started under an earlier backend;
+- it is one of the two most recent payloads other than the active one;
+- it was staged within the last hour.
+
+Nothing is removed while a backend update is in progress, while a launch holds
+`launch.lock`, when a runtime record cannot be parsed, when no record
+identifies an active payload, or when the process table cannot be read.
+
+**Reports and analysis.** Each top-level entry is one run and is kept or
+removed whole. An entry is never removed when any file in it was modified
+within seven days, when a live process names it, holds one of its files open or
+works in it, when it is a symbolic link, or when it cannot be read completely.
+Among the remaining entries, those older than `maximum_age_days` are removed,
+then the oldest are removed until the directory is within
+`maximum_total_bytes`. The defaults are 30 days, 512 MiB for `reports/` and
+256 MiB for `analysis/`.
+
+The runtime enforces these limits only after `--automatic on`; until then they
+apply when `--apply` is run. The policy is
+`<database>.retention.json` beside the database:
+
+```json
+{
+  "automatic": false,
+  "minimum_age_days": 7,
+  "directories": {
+    "reports": {"maximum_age_days": 30, "maximum_total_bytes": 536870912},
+    "analysis": {"maximum_age_days": 30, "maximum_total_bytes": 268435456}
+  }
+}
+```
+
+`minimum_age_days` cannot be set below 7, a limit of `null` disables that
+limit, and an invalid policy stops directory enforcement until it is corrected.
+
+Removal renames an entry to a discard name before deleting its files, so an
+interruption leaves either the intact entry or a discard directory that the
+next run removes. Every enforcing run records its outcome in
+`.state.sqlite3.runtime/retention-journal.jsonl`: the time, the surface
+(`runtime` or `command`), the operation, the outcome, the reason, what was
+removed and the bytes reclaimed. A run that could not proceed safely is
+recorded as `failed` and removes nothing. Repeated identical outcomes are
+counted in one entry, and the journal keeps at most 400 entries. A retention
+failure never fails an activation.
+
 ### Supervision, roles and succession
 
 An app agent's creator never changes; its supervisor can. The current

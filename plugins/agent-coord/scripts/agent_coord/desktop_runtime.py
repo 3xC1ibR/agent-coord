@@ -38,6 +38,8 @@ PROTOCOL_VERSION = 1
 SCHEMA_VERSION = 3
 UPDATE_ADMISSION_SECONDS = 30
 HTTP_RESPONSE_DRAIN_SECONDS = 0.15
+ARTIFACT_RETENTION_INTERVAL_SECONDS = 86400
+ARTIFACT_RETENTION_RETRY_SECONDS = 600
 REVIEW_NOTICE = ("The backend update finished, but work stays paused for review because the previous "
                  "backend could not confirm a clean shutdown. Waiting will not resume it. Inspect running "
                  "tools, then run the runtime maintenance resume command.")
@@ -555,8 +557,6 @@ def stage_payload(resources, directory):
 
 
 RETAINED_PAYLOAD_HISTORY_COUNT = 2
-_PAYLOAD_DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
-_PAYLOAD_PATH_PATTERN = re.compile(r"(?:^|/)payloads/([0-9a-f]{64})(?:/|\s|$)")
 
 
 def prune_obsolete_payloads(
@@ -566,134 +566,16 @@ def prune_obsolete_payloads(
     extra_protected=(),
     inspect_live_processes: bool = True,
 ) -> list[str]:
-    """Reclaim unreferenced historical payload directories outside any active update."""
-    from . import runtime_update
+    """Reclaim superseded payload directories; see ``artifact_retention``.
 
-    directory = Path(directory).expanduser().resolve()
-    payloads_dir = directory / "payloads"
-    if not payloads_dir.is_dir():
-        return []
-    try:
-        launcher_fd = lock_file(directory / "launch.lock", blocking=False)
-    except BlockingIOError:
-        return []
-    try:
-        for leftover in payloads_dir.glob(".prune-*"):
-            shutil.rmtree(leftover, ignore_errors=True)
-        update = runtime_update.read(directory)
-        if update and update.get("phase") not in runtime_update.TERMINAL:
-            return []
+    ``inspect_live_processes=False`` is for fixtures whose payloads no process runs.
+    """
+    from . import artifact_retention
 
-        protected_names: set[str] = set()
-        candidate_pids: set[int] = {os.getpid(), os.getppid()}
-
-        def protect_reference(value) -> None:
-            if isinstance(value, Path):
-                value = str(value)
-            if not isinstance(value, str) or not value:
-                return
-            for match in _PAYLOAD_PATH_PATTERN.findall(value):
-                protected_names.add(match)
-            if "payloads" in value or len(value) == 64:
-                with suppress(OSError):
-                    resolved = Path(value).resolve()
-                    for candidate in (resolved, *resolved.parents):
-                        if candidate.parent == payloads_dir and _PAYLOAD_DIGEST_PATTERN.fullmatch(candidate.name):
-                            protected_names.add(candidate.name)
-
-        def collect_record_values(node) -> None:
-            if isinstance(node, dict):
-                for key, item in node.items():
-                    if key in {"pid", "coordinator_pid", "edge_pid"} and type(item) is int and item > 1:
-                        candidate_pids.add(item)
-                    else:
-                        collect_record_values(item)
-            elif isinstance(node, list):
-                for item in node:
-                    collect_record_values(item)
-            elif isinstance(node, str):
-                protect_reference(node)
-
-        for item in (*extra_protected, sys.executable, Path(__file__).resolve()):
-            if item is not None:
-                protect_reference(item)
-
-        for relative_record in (
-            "discovery.json",
-            "selected.json",
-            "supervisor.json",
-            "update.json",
-            "edge-route.json",
-            "runtime-edge/owner.json",
-            "provider-transport/owner.json",
-        ):
-            record_file = directory / relative_record
-            if not record_file.exists():
-                continue
-            try:
-                collect_record_values(read_json(record_file))
-            except (OSError, ValueError):
-                return []
-
-        if inspect_live_processes:
-            for pid in sorted(candidate_pids):
-                if pid <= 1:
-                    continue
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    continue
-                except PermissionError:
-                    return []
-                try:
-                    inspected = subprocess.run(
-                        ["ps", "-wwE", "-p", str(pid), "-o", "command="],
-                        capture_output=True,
-                        text=True,
-                        timeout=3.0,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    return []
-                if inspected.returncode != 0:
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        continue
-                    return []
-                protect_reference(inspected.stdout)
-
-        entries: list[tuple[int, str, Path]] = []
-        for entry in payloads_dir.iterdir():
-            if entry.is_symlink() or not entry.is_dir():
-                continue
-            if not _PAYLOAD_DIGEST_PATTERN.fullmatch(entry.name):
-                continue
-            try:
-                mtime_ns = entry.stat().st_mtime_ns
-            except OSError:
-                continue
-            entries.append((mtime_ns, entry.name, entry))
-
-        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        for _, recent_name, _ in entries[:max(0, keep_recent)]:
-            protected_names.add(recent_name)
-
-        pruned: list[str] = []
-        for _, digest_name, entry_path in entries:
-            if digest_name in protected_names:
-                continue
-            trashed = payloads_dir / (".prune-" + uuid.uuid4().hex)
-            try:
-                os.rename(entry_path, trashed)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                continue
-            shutil.rmtree(trashed, ignore_errors=True)
-            pruned.append(digest_name)
-        return pruned
-    finally:
-        os.close(launcher_fd)
+    outcome = artifact_retention.prune_payloads(
+        directory, keep_recent=keep_recent, extra_protected=extra_protected,
+        process_table=None if inspect_live_processes else "")
+    return outcome["removed"]
 
 
 def payload_command(payload):
@@ -863,6 +745,7 @@ class Runtime:
         self._http_reads_lock = threading.Lock()
         self.recovery_started = None
         self.recovery_running = False
+        self.retention_started = False
         self.supervised = os.environ.pop("RIBBON_RUNTIME_SUPERVISED", "") == "1"
         self.supervisor_exit_fd = None
 
@@ -1230,20 +1113,29 @@ class Runtime:
             desired_schema = {"schema": SCHEMA_VERSION, "fingerprint": schema_fingerprint()}
             if not schema_path.exists() or read_json(schema_path) != desired_schema:
                 atomic_json(schema_path, desired_schema)
-        self._schedule_payload_pruning()
+        self._start_artifact_retention()
 
-    def _schedule_payload_pruning(self) -> None:
+    def _start_artifact_retention(self) -> None:
+        """Apply retention now and once a day while this coordinator serves."""
         with self.mutex:
-            protected = tuple(
-                item for item in (self.payload, self.selected, self.pending) if item is not None
-            )
-        threading.Thread(
-            target=prune_obsolete_payloads,
-            args=(self.directory,),
-            kwargs={"extra_protected": protected},
-            daemon=True,
-            name="runtime-payload-pruner",
-        ).start()
+            if self.retention_started:
+                return
+            self.retention_started = True
+        threading.Thread(target=self._retain_artifacts, daemon=True, name="runtime-artifact-retention").start()
+
+    def _retain_artifacts(self) -> None:
+        from . import artifact_retention
+
+        while not self.stopping.is_set():
+            with self.mutex:
+                protected = tuple(item for item in (self.selected, self.pending) if item is not None)
+            report = artifact_retention.run_automatic(
+                self.database, active_payload=self.payload, extra_protected=protected)
+            # A launch or an update in progress defers a run; try again soon, not tomorrow.
+            deferred = isinstance(report, dict) and (report.get("payloads") or {}).get("status") == "skipped"
+            if self.stopping.wait(ARTIFACT_RETENTION_RETRY_SECONDS if deferred
+                                  else ARTIFACT_RETENTION_INTERVAL_SECONDS):
+                return
 
     def hold_for_review(self):
         self.error = "Backend updated; work remains paused because shutdown was incomplete. Inspect running tools before resuming."
@@ -1770,7 +1662,7 @@ class Runtime:
             os.close(self.ready_fd)
             self.ready_fd = None
         if not self.trial:
-            self._schedule_payload_pruning()
+            self._start_artifact_retention()
 
         handover_outcome = None
         projection_frozen = False
@@ -1990,6 +1882,7 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
     from . import runtime_update
     directory = runtime_directory(database)
     current = Path(payload)
+    supervisor_payload = str(Path(payload))  # This process keeps running it across handovers.
     failures = 0
     child = None
     req_read = adopted_req_fd
@@ -1997,7 +1890,8 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
 
     if source_exit_fd is not None:
         atomic_json(directory / "supervisor.json", {
-            "pid": os.getpid(), "candidate_preload": 1, "source_instance": source_instance, "payload": str(current)})
+            "pid": os.getpid(), "candidate_preload": 1, "source_instance": source_instance, "payload": str(current),
+            "supervisor_payload": supervisor_payload})
         if ready_fd is not None:
             os.write(ready_fd, b"ready\n")
             os.close(ready_fd)
@@ -2135,7 +2029,8 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                 failures = 0
                 child = proc
                 atomic_json(directory / "supervisor.json", {
-                    "pid": os.getpid(), "candidate_preload": 1, "coordinator_pid": child.pid, "payload": str(current)})
+                    "pid": os.getpid(), "candidate_preload": 1, "coordinator_pid": child.pid, "payload": str(current),
+                    "supervisor_payload": supervisor_payload})
 
             standby = None
             buffer = bytearray()
@@ -2283,7 +2178,8 @@ def supervise(database, payload, owner_fd, *, start_paused=False, source_exit_fd
                         req_read, ack_write = n_req_read, n_ack_write
                         buffer.clear()
                         atomic_json(directory / "supervisor.json", {
-                            "pid": os.getpid(), "candidate_preload": 1, "coordinator_pid": child.pid, "payload": str(current)})
+                            "pid": os.getpid(), "candidate_preload": 1, "coordinator_pid": child.pid, "payload": str(current),
+                            "supervisor_payload": supervisor_payload})
                 if rollback_triggered:
                     break
 

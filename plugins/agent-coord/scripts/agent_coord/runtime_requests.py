@@ -163,6 +163,7 @@ def local_cli_command(arguments):
     """These commands retain their process; finite database calls route separately."""
     return (arguments.command in {"install-cli", "antigravity", "external-work", "integration"}
             or arguments.command == "ui" and not arguments.ui_command
+            or arguments.command == "diagnostics" and arguments.diagnostics_command == "retention"
             or arguments.command == "delegation" and arguments.delegation_command == "supervise"
             or arguments.command == "wake-zellij" and arguments.wake_command == "watch"
             or arguments.command == "inbox" and arguments.wait
