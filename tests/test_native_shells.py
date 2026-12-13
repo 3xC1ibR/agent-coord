@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from swift_compilation import run_swift_compiler
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MACOS_DIR = ROOT / "desktop/macos"
@@ -84,6 +86,19 @@ def _strip_preprocessor_blocks(source: str, flag: str) -> str:
 
 
 class NativeShellsTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "macOS Xcode toolchain required")
+    def test_file_browser_pauses_and_recovers_unavailable_directories(self):
+        with tempfile.TemporaryDirectory(prefix="file-browser-refresh-") as directory:
+            executable = Path(directory) / "file_browser_refresh_tests"
+            build = run_swift_compiler([
+                "xcrun", "swiftc", "-swift-version", "5",
+                *(str(MACOS_DIR / source) for source in ("WorkspaceFiles.swift", "FileBrowser.swift", "IntegratedTitlebar.swift")),
+                str(ROOT / "tests/native/FileBrowserRefreshTests.swift"), "-o", str(executable),
+            ])
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_macos_smoke_harness_split_and_production_isolation(self):
         app_source = (MACOS_DIR / "App.swift").read_text(encoding="utf-8")
         smoke_source = (MACOS_DIR / "SmokeHarness.swift").read_text(encoding="utf-8")

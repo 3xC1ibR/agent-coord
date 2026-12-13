@@ -44,6 +44,10 @@ _inventories: OrderedDict[str, tuple[float, list[str], bool]] = OrderedDict()
 _inventory_builds: dict[str, threading.Lock] = {}
 
 
+class FolderUnavailableError(CoordinationError):
+    """A directory listing can be retried after the folder is restored or made readable."""
+
+
 def _is_directory(root: str) -> bool:
     try:
         return os.path.isabs(root) and os.path.isdir(root)
@@ -244,7 +248,9 @@ def workspace_files(operation, body, workspace_root=None):
         root_path = Path(root).resolve(strict=True)
         if workspace_root and not root_path.is_relative_to(Path(workspace_root).resolve()):
             raise CoordinationError("Choose a folder within this workspace.")
-        if not root_path.is_dir():
+        if not stat.S_ISDIR(root_path.stat().st_mode):
+            if operation == "list":
+                raise FolderUnavailableError("Choose a folder to browse.")
             raise CoordinationError("Choose a folder to browse.")
         if operation == "search":
             return _search(root_path, query)
@@ -289,4 +295,9 @@ def workspace_files(operation, body, workspace_root=None):
     except CoordinationError:
         raise  # A specific refusal names what to correct.
     except (OSError, ValueError, RuntimeError) as exc:
+        if operation == "list":
+            if isinstance(exc, (FileNotFoundError, NotADirectoryError, PermissionError)):
+                raise FolderUnavailableError(
+                    "Cannot access this file or folder. It may have moved or require permission.") from exc
+            raise CoordinationError("Could not read this folder. Try Refresh.") from exc
         raise CoordinationError("Cannot access this file or folder. It may have moved or require permission.") from exc

@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 from pathlib import Path
@@ -245,6 +246,46 @@ class WorkspaceFilesTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, 403); exc.exception.close()
         finally:
             server.shutdown(); server.server_close(); worker.join()
+
+    def test_http_listing_records_unavailable_folders_as_validation(self):
+        store = CoordinationStore(self.root / "state.sqlite3")
+        server = make_ui_server(store, port=0, cwd=str(self.root))
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/browser/"
+            with urllib.request.urlopen(url + "config") as response:
+                headers = {"Content-Type": "application/json", "X-Agent-Coord-Token": json.load(response)["token"]}
+
+            def list_failure(root, path=""):
+                request = urllib.request.Request(url + "files/list", headers=headers,
+                                                 data=json.dumps({"root": str(root), "path": path}).encode())
+                with self.assertRaises(urllib.error.HTTPError) as failure:
+                    urllib.request.urlopen(request)
+                with failure.exception as response:
+                    self.assertEqual(response.status, 400)
+                    return json.load(response)
+
+            for root, path in ((self.root / "removed", ""), (self.root, "folder/removed"),
+                               (self.root, "z.txt"), (self.root / "z.txt", "")):
+                with self.subTest(root=root, path=path):
+                    self.assertEqual(list_failure(root, path)["code"], "folder_unavailable")
+            with patch.object(files.os, "scandir", side_effect=PermissionError(errno.EACCES, "Denied")):
+                self.assertEqual(list_failure(self.root, "folder")["code"], "folder_unavailable")
+            with patch.object(files.os, "scandir", side_effect=OSError(errno.EIO, "I/O failure")):
+                self.assertEqual(list_failure(self.root), {"error": "Could not read this folder. Try Refresh."})
+        finally:
+            server.shutdown(); server.server_close(); worker.join()
+
+        with store.reading(), store._connection() as db:
+            alerts = db.execute("""
+                SELECT severity, error_class, sum(occurrence_count) FROM ui_error_alerts
+                WHERE route = '/api/browser/files/list' AND http_method = 'POST' AND http_status = 400
+                GROUP BY severity, error_class ORDER BY severity
+            """).fetchall()
+        self.assertEqual([tuple(alert) for alert in alerts], [
+            ("defect", "CoordinationError", 1), ("validation", "FolderUnavailableError", 5),
+        ])
 
 
 if __name__ == "__main__":

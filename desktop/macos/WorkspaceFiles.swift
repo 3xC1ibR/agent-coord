@@ -40,6 +40,16 @@ struct WorkspacePreview: Decodable {
     let binary: Bool
 }
 
+enum WorkspaceFileError: LocalizedError {
+    case folderUnavailable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .folderUnavailable(let message): return message
+        }
+    }
+}
+
 // UI identities are workspace-relative paths, never client filesystem URLs.
 // A remote provider implements this same contract and leaves localURL nil.
 @MainActor protocol WorkspaceFileProvider: AnyObject {
@@ -69,12 +79,28 @@ struct WorkspacePreview: Decodable {
         request.setValue(token, forHTTPHeaderField: "X-Agent-Coord-Token")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            if (response as? HTTPURLResponse)?.statusCode == 403 { token = nil }
-            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw failure(message ?? "Could not read the workspace. Try Refresh.")
+        let status = (response as? HTTPURLResponse)?.statusCode
+        guard status == 200 else {
+            if status == 403 { token = nil }
+            let payload = try? JSONDecoder().decode(FailureResponse.self, from: data)
+            let message = payload?.error ?? "Could not read the workspace. Try Refresh."
+            if operation == "list", status == 400, let payload = payload, payload.folderUnavailable {
+                throw WorkspaceFileError.folderUnavailable(message)
+            }
+            throw failure(message)
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+    private struct FailureResponse: Decodable {
+        let error: String
+        let code: String?
+
+        var folderUnavailable: Bool {
+            if let code = code { return code == "folder_unavailable" }
+            // A new desktop interface can run against an older backend pending activation.
+            return error == "Cannot access this file or folder. It may have moved or require permission."
+                || error == "Choose a folder to browse."
+        }
     }
     private func failure(_ text: String) -> NSError {
         NSError(domain: "WorkspaceFiles", code: 1, userInfo: [NSLocalizedDescriptionKey: text])

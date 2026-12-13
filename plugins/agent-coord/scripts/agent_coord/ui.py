@@ -50,7 +50,7 @@ from .workspaces import (
     thread_in_workspace,
 )
 from .organization import repository_root
-from .workspace_files import workspace_files
+from .workspace_files import FolderUnavailableError, workspace_files
 from .skill_catalog import skill_catalog
 from .session_defaults import session_defaults
 from .speech import Speech, spoken_text
@@ -1976,6 +1976,8 @@ def _handler(
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "submission_uncertain"}, error=exc)
             except BrowserBusyError as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc)}, error=exc)
+            except FolderUnavailableError as exc:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": "folder_unavailable"}, error=exc)
             except sqlite3.OperationalError as exc:
                 self._database_busy(exc)
             except (CoordinationError, ValueError, OSError) as exc:

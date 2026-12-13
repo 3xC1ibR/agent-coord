@@ -9,6 +9,7 @@ final class FileBrowserNode {
     var children: [FileBrowserNode] = []
     var loaded = false
     var loading = false
+    var unavailable = false
     init(_ file: WorkspaceFile) { self.file = file }
 }
 
@@ -139,7 +140,7 @@ private final class FileBrowserBackground: NSView {
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.view.window?.isVisible == true, !self.view.isHidden else { return }
-                self.refreshFiles()
+                await self.refreshContents(automatic: true)
             }
         }
     }
@@ -186,26 +187,51 @@ private final class FileBrowserBackground: NSView {
             self.follow.state = .off; self.setRoot(url.path)
         }
     }
-    @objc private func followChanged() { if follow.state == .on { setRoot(conversationRoot) } }
+    @objc private func followChanged() {
+        if follow.state == .on && conversationRoot != root { setRoot(conversationRoot) }
+        else { refreshFiles() }
+    }
     @objc private func hiddenChanged() { setRoot(root, force: true) }
     @objc func refreshFiles() {
-        guard !root.isEmpty else { return }
-        load(rootNode)
-        for row in 0..<tree.numberOfRows {
-            if let node = tree.item(atRow: row) as? FileBrowserNode, node.file.directory, tree.isItemExpanded(node) { load(node) }
-        }
-        previewSelection()
+        Task { [weak self] in await self?.refreshContents(automatic: false) }
     }
-    private func load(_ node: FileBrowserNode) {
-        guard !node.loading, let provider = provider, !root.isEmpty else { return }
+    func refreshContents(automatic: Bool) async {
+        guard !root.isEmpty, !rootNode.loading, !automatic || !rootNode.unavailable else { return }
+        let current = generation
+        // A missing root invalidates every descendant, including the selected preview.
+        await load(rootNode)?.value
+        guard generation == current, !rootNode.unavailable else { return }
+        var loads: [Task<Void, Never>] = []
+        for row in 0..<tree.numberOfRows {
+            guard let node = tree.item(atRow: row) as? FileBrowserNode,
+                  node.file.directory, tree.isItemExpanded(node),
+                  !automatic || !node.unavailable,
+                  !hasUnavailableAncestor(node) else { continue }
+            if let task = load(node) { loads.append(task) }
+        }
+        for task in loads { await task.value }
+        if generation == current { previewSelection() }
+    }
+    private func hasUnavailableAncestor(_ node: FileBrowserNode) -> Bool {
+        var item = tree.parent(forItem: node) as? FileBrowserNode
+        while let ancestor = item {
+            if ancestor.unavailable { return true }
+            item = tree.parent(forItem: ancestor) as? FileBrowserNode
+        }
+        return rootNode.unavailable
+    }
+    @discardableResult
+    private func load(_ node: FileBrowserNode) -> Task<Void, Never>? {
+        guard !node.loading, let provider = provider, !root.isEmpty else { return nil }
         node.loading = true
         let current = generation, base = root, showHidden = hidden.state == .on
         if !node.loaded { status.stringValue = "Loading…" }
-        Task { [weak self] in
+        return Task { [weak self] in
             do {
                 let result = try await provider.list(root: base, path: node.file.path, hidden: showHidden)
                 guard let self = self, self.generation == current else { return }
                 node.loading = false
+                node.unavailable = false
                 let previous = Dictionary(uniqueKeysWithValues: node.children.map { ($0.file.path, $0) })
                 let children = result.entries.map { file -> FileBrowserNode in
                     if let old = previous[file.path], old.file.directory == file.directory, old.file.symlink == file.symlink { return old }
@@ -222,12 +248,17 @@ private final class FileBrowserBackground: NSView {
                         }
                     }
                 }
-                self.status.stringValue = result.truncated ? "Showing the first 5,000 entries." :
-                    (self.rootNode.children.isEmpty ? "This folder is empty." : "")
+                if !self.rootNode.unavailable {
+                    self.status.stringValue = result.truncated ? "Showing the first 5,000 entries." :
+                        (self.rootNode.children.isEmpty ? "This folder is empty." : "")
+                }
             } catch {
                 guard let self = self, self.generation == current else { return }
                 node.loading = false
-                self.status.stringValue = error.localizedDescription
+                node.unavailable = error is WorkspaceFileError
+                if node === self.rootNode || !self.rootNode.unavailable {
+                    self.status.stringValue = error.localizedDescription
+                }
             }
         }
     }
@@ -247,7 +278,9 @@ private final class FileBrowserBackground: NSView {
         updateActions(); previewSelection()
     }
     private func previewSelection() {
-        guard !pendingPreview, let file = selected?.file, !file.directory, let provider = provider else { return }
+        guard !pendingPreview, let node = selected, !node.file.directory,
+              !hasUnavailableAncestor(node), let provider = provider else { return }
+        let file = node.file
         let current = previewGeneration, base = root
         pendingPreview = true
         Task { [weak self] in
@@ -310,7 +343,9 @@ private final class FileBrowserBackground: NSView {
         (item as? FileBrowserNode)?.file.directory == true
     }
     func outlineView(_ outlineView: NSOutlineView, shouldExpandItem item: Any) -> Bool {
-        if let node = item as? FileBrowserNode, !node.loaded { load(node) }
+        if let node = item as? FileBrowserNode, (!node.loaded || node.unavailable), !hasUnavailableAncestor(node) {
+            load(node)
+        }
         return true
     }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
