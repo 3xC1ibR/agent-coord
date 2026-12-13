@@ -1446,7 +1446,11 @@ def _handler(
                     # Browser and paired-device changes act for the user; external
                     # work requests come from other agents.
                     path = urlparse(self.path).path
-                    with change_origin(*(("agent", "external_work") if self._external_work_path(path) else ("human", "app"))):
+                    from .activity_api import client_device_scope
+                    external = self._external_work_path(path)
+                    # Only a browser request names the device a person acted from.
+                    with change_origin(*(("agent", "external_work") if external else ("human", "app"))), \
+                            client_device_scope({} if external else self.headers):
                         self._admitted_POST()
                 finally:
                     # Recording a visit or refreshing metrics leaves every thread card intact.

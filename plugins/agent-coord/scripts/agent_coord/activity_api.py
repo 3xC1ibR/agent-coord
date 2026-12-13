@@ -11,7 +11,9 @@ import shlex
 import sqlite3
 import warnings
 
-from .activity import ActivityStore
+from contextlib import contextmanager
+
+from .activity import ActivityStore, CLIENT_DEVICE, CLIENT_DEVICE_FIELDS, client_device_fields
 from .history_window import messages
 from .store import CoordinationError
 from .workspaces import (
@@ -61,25 +63,63 @@ def query_arguments(values):
     return result
 
 
+# Request headers by which an interface names its form factor. Each carries one
+# enumerated word, so every POST can report it without changing a request body.
+CLIENT_DEVICE_HEADERS = {"device_class": "X-Ribbon-Device-Class", "display_mode": "X-Ribbon-Display-Mode"}
+
+
+def client_device(headers):
+    """Read the enumerated client device from request headers.
+
+    A header outside its enumeration is discarded: telemetry sent by a newer or
+    unrelated client must neither be stored nor fail the user's operation.
+    """
+    return client_device_fields(
+        {field: headers.get(name) for field, name in CLIENT_DEVICE_HEADERS.items()}, strict=False)
+
+
+@contextmanager
+def client_device_scope(headers):
+    """Attribute human activity recorded while handling this request to its client device."""
+    token = CLIENT_DEVICE.set(client_device(headers) or None)
+    try:
+        yield
+    finally:
+        CLIENT_DEVICE.reset(token)
+
+
 def activity_context(body):
-    """Validate optional browser attribution before accepting a user operation."""
+    """Validate optional browser attribution before accepting a user operation.
+
+    The returned context carries the client device: the fields the body names,
+    otherwise those of the request being handled. The caller keeps the context,
+    so the device survives an acknowledgement that commits on another thread.
+    """
+    ambient = CLIENT_DEVICE.get() or {}
     value = body.get("activity")
     if value is None:
-        return {}
-    if not isinstance(value, dict) or set(value) - {"event_id", "visit_id", "window_id"}:
-        raise CoordinationError("Activity context accepts event_id, visit_id, and window_id.")
-    for key, item in value.items():
+        return dict(ambient)
+    if not isinstance(value, dict) or set(value) - {"event_id", "visit_id", "window_id", *CLIENT_DEVICE_FIELDS}:
+        raise CoordinationError("Activity context accepts event_id, visit_id, window_id, device_class, and display_mode.")
+    device = client_device_fields(value)
+    context = {key: item for key, item in value.items() if key not in CLIENT_DEVICE_FIELDS}
+    for key, item in context.items():
         if key != "event_id" and item is None:
             continue
         if not isinstance(item, str) or not item.strip() or len(item) > 200 or "\0" in item:
             raise CoordinationError("Activity identifiers must contain 1–200 characters.")
-    return dict(value)
+    return {**context, **ambient, **device}
 
 
 def record_accepted(store, kind, thread_id, *, context=None, source="app", turn_id=None, details=None, event_id=None, connection=None):
     """Telemetry failure must never turn an accepted action into a failed send."""
     context = context or {}
     try:
+        # A caller without a context, such as an organization change, still
+        # runs within the browser request that names the device.
+        device = client_device_fields(context) or CLIENT_DEVICE.get()
+        if device:
+            details = {**(details or {}), **device}
         return store.threads.activity.record(kind, thread_id, event_id=event_id or context.get("event_id"),
             window_id=context.get("window_id"), visit_id=context.get("visit_id"),
             actor="human", source=source, turn_id=turn_id, details=details, connection=connection)
@@ -116,13 +156,18 @@ def record_browser_events(sessions, body):
         extra_workspaces=getattr(sessions, "extra_workspaces", ()),
     )
     activity = sessions.activity
+    # One window reports a batch, so its start and end observations name the same device.
+    device = CLIENT_DEVICE.get() or {}
     receipts = []
     for event in events:
         data = {key: value for key, value in event.items() if key not in {"kind", "thread_id", "surface"}}
         data["actor"] = "system" if event["source"] in {"restore", "programmatic"} else "human"
+        details = dict(device)
         if "surface" in event:
             # A surface from a newer or older interface must not block the visit.
-            data["details"] = {"surface": event["surface"] if event["surface"] in NAVIGATION_SURFACES else "other"}
+            details["surface"] = event["surface"] if event["surface"] in NAVIGATION_SURFACES else "other"
+        if details:
+            data["details"] = details
         receipts.append(activity.record(event["kind"], event["thread_id"], **data))
     return {"status": "ok", "receipts": receipts}
 
@@ -149,6 +194,7 @@ def read_activity_history(store, thread_id, *, start=None, end=None, limit=50, c
     with store.reading(), store._connection() as db:
         db.execute("BEGIN")
         requests = _saved_requests(db, thread_id, allowed_cwd, extras)
+        devices = _turn_devices(db, thread_id)
     try:
         history = read_history(store, thread_id)
         if history is not None and not isinstance(history, dict):
@@ -156,7 +202,8 @@ def read_activity_history(store, thread_id, *, start=None, end=None, limit=50, c
     except (ValueError, TypeError, CoordinationError):
         history = None
     records = [{"turn_id": turn, "item_id": item, "role": role, "timestamp": stamp,
-                "text": text, "source": "provider_history"}
+                "text": text, "source": "provider_history",
+                **(devices.get(turn, {}) if role == "user" else {})}
                for turn, item, role, stamp, text, _ in messages(history)] + requests
     records = [record for record in records if record["timestamp"] is None or
                ((start is None or record["timestamp"] >= start) and (end is None or record["timestamp"] < end))]
@@ -190,7 +237,25 @@ def read_activity_history(store, thread_id, *, start=None, end=None, limit=50, c
     return {"thread_id": thread_id, "title": thread["title"], "checkpoint": thread["checkpoint"],
             "links": thread["links"], "messages": output, "next_cursor": next_cursor,
             "coverage": ("partial" if requests else "unavailable") if history is None else "partial" if history.get("historyUnavailable") else "saved",
-            "note": "Saved provider prose and durable request/coordination records. Sources can repeat delivered text; use activity events for counts. Provider user roles are not proof of human origin. Unknown timestamps are included as context."}
+            "note": "Saved provider prose and durable request/coordination records. Sources can repeat delivered text; use activity events for counts. Provider user roles are not proof of human origin. Unknown timestamps are included as context. A user message carries device_class and display_mode when a recorded human input names the client device of its turn."}
+
+
+def _turn_devices(db, thread_id):
+    """Map a turn to the client device its human input came from, when the evidence agrees."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity_events'").fetchone():
+        return {}
+    observed = {}
+    for row in db.execute("""SELECT turn_id, details_json FROM activity_events
+            WHERE thread_id=? AND actor='human' AND turn_id IS NOT NULL
+            AND kind IN ('message_submitted', 'decision_submitted') ORDER BY sequence""", (thread_id,)):
+        try:
+            device = client_device_fields(json.loads(row["details_json"]), strict=False)
+        except (ValueError, AttributeError):
+            device = {}
+        observed.setdefault(row["turn_id"], []).append(device)
+    # Inputs steering one turn from two devices leave its messages unattributed.
+    return {turn: found[0] for turn, found in observed.items()
+            if found[0] and all(device == found[0] for device in found)}
 
 
 def _saved_requests(db, thread_id, allowed_cwd, extra_workspaces=()):

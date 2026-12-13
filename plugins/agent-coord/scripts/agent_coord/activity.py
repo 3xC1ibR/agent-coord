@@ -7,6 +7,7 @@ or cleared history. Summaries always cover the full range, not just the page.
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import hmac
 import json
@@ -29,6 +30,34 @@ GROUPINGS = frozenset({"thread", "project", "domain", "group"})
 METRICS = ("visits", "return_visits", "visits_without_message", "messages",
            "decisions", "threads", "incomplete_visits")
 COVERAGE_NOTE = "No historical silent-view backfill. Only explicitly recorded activity is available."
+# The form factor of the client a person acted from. Both fields are coarse
+# enumerations reported by the interface; a User-Agent string, screen size or
+# any other value that could identify one device is never accepted or stored.
+DEVICE_CLASSES = frozenset({"mac_app", "mac_browser", "ipad", "iphone", "other"})
+DISPLAY_MODES = frozenset({"native", "pwa", "browser"})
+CLIENT_DEVICE_FIELDS = {"device_class": DEVICE_CLASSES, "display_mode": DISPLAY_MODES}
+# The client device of the request being handled, or None outside a browser
+# request. Request handlers bind it; provider and background threads never do.
+CLIENT_DEVICE = contextvars.ContextVar("agent_coord_client_device", default=None)
+
+
+def client_device_fields(values, *, strict=True):
+    """Return the client device fields of a mapping, each within its enumeration.
+
+    A value outside its enumeration is an error when ``strict``; otherwise that
+    field is omitted, as for a header sent by a newer or unrelated client.
+    """
+    result = {}
+    for field, allowed in CLIENT_DEVICE_FIELDS.items():
+        value = values.get(field)
+        if value is None:
+            continue
+        if isinstance(value, str) and value in allowed:
+            result[field] = value
+        elif strict:
+            raise CoordinationError(
+                f"Activity {field} must be one of: {', '.join(sorted(allowed))}.")
+    return result
 
 
 def _text(value, label, limit=200, *, empty=False):
@@ -107,6 +136,7 @@ def _details(value):
             raise CoordinationError("Activity details must contain JSON values.")
 
     check(value)
+    client_device_fields(value)
     try:
         encoded = _json(value)
         if len(encoded.encode("utf-8")) > 8192:
@@ -230,7 +260,24 @@ class ActivityStore:
         result = dict(row)
         result["details"] = json.loads(result.pop("details_json"))
         result["snapshot"] = json.loads(result.pop("snapshot_json"))
+        # Events recorded before these fields existed, and events with no
+        # browser client such as agent turns, report null.
+        device = client_device_fields(result["details"], strict=False)
+        for field in CLIENT_DEVICE_FIELDS:
+            result[field] = device.get(field)
         return result
+
+    @staticmethod
+    def _same_details(previous, current):
+        """True when two records of one event differ only in the client device.
+
+        An observation first accepted by a backend that predates the device
+        fields is retried, after an update, with them. It is the same event,
+        and the first record stands.
+        """
+        def other(encoded):
+            return {key: value for key, value in json.loads(encoded).items() if key not in CLIENT_DEVICE_FIELDS}
+        return other(previous) == other(current)
 
     @staticmethod
     def _receipt(row, *, duplicate=False):
@@ -364,7 +411,8 @@ class ActivityStore:
                                       "occurred_at": actual_occurred_at, "received_at": received_at})
         previous = db.execute("SELECT * FROM activity_events WHERE event_id=?", (event_id,)).fetchone()
         if previous is not None:
-            if (any(previous[key] != value for key, value in fields.items())
+            if (any(previous[key] != value and (key != "details_json" or not self._same_details(previous[key], value))
+                    for key, value in fields.items())
                     or occurred_at is not None and previous["occurred_at"] != occurred_at):
                 raise CoordinationError("Event ID already belongs to different activity.")
             return self._receipt(previous, duplicate=True)
@@ -596,6 +644,7 @@ class ActivityStore:
                                      and (settings["cleared_before"] is None or start >= settings["cleared_before"]))}
 
         totals, groups = self._summarize(events, threads, group_by, messaged_visits)
+        clients = self._clients(events)
         after = tuple(saved["after"]) if saved else None
         remaining = [e for e in events if after is None or (e["occurred_at"], e["sequence"]) > after]
         page = remaining[:limit]
@@ -607,8 +656,23 @@ class ActivityStore:
                 "revision": settings["revision"], "organization": organization,
                 "after": [last["occurred_at"], last["sequence"]]}, settings["cursor_secret"])
         return {"start": start, "end": end, "as_of": as_of, "group_by": group_by,
-                "totals": totals, "groups": groups, "events": page, "next_cursor": next_cursor,
-                "coverage": coverage, "filters": filters}
+                "totals": totals, "groups": groups, "clients": clients, "events": page,
+                "next_cursor": next_cursor, "coverage": coverage, "filters": filters}
+
+    @staticmethod
+    def _clients(events):
+        """Summarize the client devices of human activity over the whole range, latest first."""
+        clients = {}
+        for event in events:
+            if event["actor"] != "human" or (event["device_class"] is None and event["display_mode"] is None):
+                continue
+            key = (event["device_class"], event["display_mode"])
+            item = clients.setdefault(key, {"device_class": key[0], "display_mode": key[1], "events": 0})
+            item["events"] += 1
+            # Events arrive in time order, so the last assignment is the latest.
+            item.update(last_occurred_at=event["occurred_at"], last_kind=event["kind"],
+                        last_thread_id=event["thread_id"], last_event_id=event["event_id"])
+        return sorted(clients.values(), key=lambda item: item["last_occurred_at"], reverse=True)
 
     @staticmethod
     def _summarize(events, threads, group_by, messaged_visits):

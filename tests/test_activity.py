@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 
-from agent_coord.activity import ActivityStore, METRICS
+from agent_coord.activity import (ActivityStore, CLIENT_DEVICE, DEVICE_CLASSES, DISPLAY_MODES, METRICS,
+                                  client_device_fields)
 from agent_coord.app_control import AppControl
 from agent_coord.store import CoordinationError, CoordinationStore
 
@@ -688,6 +689,107 @@ class ActivityTests(unittest.TestCase):
         self.assertNotIn(str(outsider), json.dumps(data))
         self.assertNotIn("private-parent", json.dumps(data))
         self.assertTrue(data["events"][0]["snapshot"]["creator_outside_workspace"])
+
+
+    def test_client_device_is_enumerated_and_never_an_arbitrary_string(self):
+        self.assertEqual(DEVICE_CLASSES, {"mac_app", "mac_browser", "ipad", "iphone", "other"})
+        self.assertEqual(DISPLAY_MODES, {"native", "pwa", "browser"})
+        agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
+        rejected = ({"device_class": agent}, {"device_class": "IPAD"}, {"device_class": "android"},
+                    {"device_class": ""}, {"device_class": ["ipad"]}, {"device_class": 3}, {"device_class": True},
+                    {"display_mode": "standalone"}, {"display_mode": "native "}, {"display_mode": {"mode": "pwa"}},
+                    {"device_class": "ipad", "display_mode": "1024x768"})
+        for index, details in enumerate(rejected):
+            with self.subTest(details=details):
+                with self.assertRaisesRegex(CoordinationError, "must be one of"):
+                    self.event("message_submitted", 10, event_id="bad-" + str(index), details=details)
+                # Outside strict validation the value is discarded, never passed through.
+                kept = client_device_fields(details, strict=False)
+                self.assertLessEqual(set(kept.values()), DEVICE_CLASSES | DISPLAY_MODES)
+                self.assertLess(len(kept), len(details))
+        with self.store._connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0)
+        for index, (device_class, display_mode) in enumerate(
+                (device_class, display_mode) for device_class in sorted(DEVICE_CLASSES)
+                for display_mode in sorted(DISPLAY_MODES)):
+            self.event("message_submitted", 20 + index, event_id="good-" + str(index),
+                       details={"device_class": device_class, "display_mode": display_mode})
+        with self.store._connection() as db:
+            stored = [json.loads(row[0]) for row in db.execute("SELECT details_json FROM activity_events")]
+        self.assertEqual(len(stored), 15)
+        self.assertTrue(all(set(details) == {"device_class", "display_mode"} for details in stored))
+        self.assertNotIn("Mozilla", json.dumps(stored))
+
+    def test_query_projects_client_device_on_events_and_summarizes_the_range(self):
+        ipad = {"device_class": "ipad", "display_mode": "pwa"}
+        mac = {"device_class": "mac_app", "display_mode": "native"}
+        self.event("visit_started", 10, event_id="start", window_id="w", visit_id="v", source="navigation",
+                   details={**ipad, "surface": "sidebar"})
+        self.event("message_submitted", 20, event_id="message", window_id="w", visit_id="v",
+                   details={**ipad, "action": "message", "queued": False, "request_id": None})
+        self.event("visit_ended", 30, event_id="end", window_id="w", visit_id="v", source="navigation",
+                   details={**ipad, "surface": "sidebar"})
+        self.event("decision_submitted", 40, event_id="stop", details={**mac, "action": "stop"})
+        self.event("message_submitted", 50, event_id="legacy", details={"action": "message"})
+        self.event("visit_started", 60, event_id="restore", window_id="w", visit_id="r", source="restore",
+                   actor="system", details={"device_class": "iphone", "display_mode": "browser"})
+        self.store.threads.start_turn("one", turn_id="turn-1")
+        self.now += 1
+        report = self.query()
+        events = {event["event_id"]: event for event in report["events"]}
+        self.assertEqual({key: (event["device_class"], event["display_mode"]) for key, event in events.items()
+                          if not key.startswith("turn:")},
+                         {"start": ("ipad", "pwa"), "message": ("ipad", "pwa"), "end": ("ipad", "pwa"),
+                          "stop": ("mac_app", "native"), "legacy": (None, None), "restore": ("iphone", "browser")})
+        turn = next(event for key, event in events.items() if key.startswith("turn:"))
+        self.assertEqual((turn["device_class"], turn["display_mode"]), (None, None))
+        # The stored details keep the same two keys beside each event's own metadata.
+        self.assertEqual(events["start"]["details"], {**ipad, "surface": "sidebar"})
+        self.assertEqual(events["message"]["details"]["action"], "message")
+        # Human activity only, latest device first; a system restore is not a person acting.
+        self.assertEqual(report["clients"], [
+            {"device_class": "mac_app", "display_mode": "native", "events": 1,
+             "last_occurred_at": self.base + 40, "last_kind": "decision_submitted",
+             "last_thread_id": "one", "last_event_id": "stop"},
+            {"device_class": "ipad", "display_mode": "pwa", "events": 3,
+             "last_occurred_at": self.base + 30, "last_kind": "visit_ended",
+             "last_thread_id": "one", "last_event_id": "end"}])
+        # The summary covers the whole range, independently of the page.
+        self.assertEqual(self.query(limit=1)["clients"], report["clients"])
+        self.assertEqual(self.query(start=self.base + 45)["clients"], [])
+        self.assertEqual(report["totals"]["messages"], 2)
+
+    def test_retry_across_a_backend_update_differs_only_in_the_client_device(self):
+        ipad = {"device_class": "ipad", "display_mode": "pwa"}
+        visit = dict(event_id="start", window_id="w", visit_id="v", source="navigation")
+        # The backend that first accepted the observation predates the device fields.
+        first = self.event("visit_started", 10, details={"surface": "sidebar"}, **visit)
+        retried = self.event("visit_started", 10, details={**ipad, "surface": "sidebar"}, **visit)
+        self.assertEqual((retried["status"], retried["sequence"]), ("duplicate", first["sequence"]))
+        self.assertEqual(self.event("visit_started", 10, details={"surface": "sidebar"}, **visit)["status"], "duplicate")
+        self.assertEqual(self.event("message_submitted", 20, event_id="message", details=ipad)["status"], "recorded")
+        self.assertEqual(self.event("message_submitted", 20, event_id="message")["status"], "duplicate")
+        # Any other difference still names different activity.
+        for details in ({**ipad, "surface": "tabs"}, ipad, {"surface": "sidebar", "extra": 1}):
+            with self.subTest(details=details), self.assertRaisesRegex(CoordinationError, "different activity"):
+                self.event("visit_started", 10, details=details, **visit)
+        events = {event["event_id"]: event for event in self.query()["events"]}
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events["start"]["details"], {"surface": "sidebar"})
+        self.assertEqual(events["message"]["details"], ipad)
+
+    def test_state_change_names_the_device_only_within_its_browser_request(self):
+        token = CLIENT_DEVICE.set({"device_class": "iphone", "display_mode": "pwa"})
+        try:
+            self.store.threads.update("one", pinned=True, origin=("human", "browser_ui", None))
+            self.store.threads.update("one", quiet=True, origin=("agent", "cli", "one"))
+        finally:
+            CLIENT_DEVICE.reset(token)
+        self.store.threads.update("one", pinned=False, origin=("human", "browser_ui", None))
+        self.now += 1
+        changes = [event for event in self.query()["events"] if event["kind"] == "thread_state_changed"]
+        self.assertEqual([(event["actor"], event["device_class"], event["display_mode"]) for event in changes],
+                         [("human", "iphone", "pwa"), ("agent", None, None), ("human", None, None)])
 
 
 if __name__ == "__main__":

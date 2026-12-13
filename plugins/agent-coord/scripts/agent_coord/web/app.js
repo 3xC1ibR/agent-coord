@@ -106,6 +106,9 @@ state.sourceWindowId = window.agentCoordDesktop?.windowId || crypto.randomUUID()
 state.paneMode = window.parent !== window && new URLSearchParams(location.search).get("pane") === "1";
 if (state.paneMode) state.sourceWindowId = window.parent.agentCoordSourceWindowId || state.sourceWindowId;
 window.agentCoordSourceWindowId = state.sourceWindowId;
+// A pane reports the device of the window that holds it; only that window has the native bridge.
+state.clientDeviceHeaders = globalThis.ActivityCollector?.deviceHeaders?.(
+  globalThis.ActivityCollector.clientDevice(state.paneMode ? window.parent : window)) || {};
 window.agentCoordFocusMessage = focusAgentMessage;
 window.agentCoordOpenMessage = openAgentMessage;
 window.agentCoordFocusSearchMessage = focusSearchMessage;
@@ -163,7 +166,7 @@ async function api(path, body, requestOptions = {}) {
   if (body === undefined) options.headers = {...options.headers, "X-Agent-Coord-Image-References": "1"};
   if (submission && !body.action) options.priority = "high";
   if (entity?.tag && (entity.value || entity.text)) options.headers = {...options.headers, "If-None-Match": entity.tag};
-  if (body !== undefined) Object.assign(options, {method: "POST", headers: {...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token}, body: JSON.stringify(body)});
+  if (body !== undefined) Object.assign(options, {method: "POST", headers: {...options.headers, ...state.clientDeviceHeaders, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token}, body: JSON.stringify(body)});
   let address = base + path;
   const visit = path === "activity/events" && body !== undefined && state.config?.interactionContinuity && state.config.visitTransport;
   if (visit && /^http:\/\/127\.0\.0\.1:\d+$/.test(visit.origin) && visit.token) {

@@ -19,7 +19,9 @@ ACTIVITY_TOOL = {
     "description": "Read Ribbon Field activity totals and paginated interaction and agent turn lifecycle events for retrospective analysis. "
                    "Use when the user asks to review their work or attention. Does not wake workers. "
                    "Counts describe observed human interactions, not mental attention or productivity. "
-                   "Project means a directory; group means the user's named thread group. Follow next_cursor with the same filters.",
+                   "Project means a directory; group means the user's named thread group. Follow next_cursor with the same filters. "
+                   "Human events made from the interface carry device_class (mac_app, mac_browser, ipad, iphone, other) and "
+                   "display_mode (native, pwa, browser); clients summarizes them over the whole range, latest first.",
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
         "start": {"type": "number", "description": "Inclusive Unix seconds; defaults to 24 hours ago."},
         "end": {"type": "number", "description": "Exclusive Unix seconds; defaults to now. Preserve this cutoff when paging."},

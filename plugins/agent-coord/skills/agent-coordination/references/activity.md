@@ -68,6 +68,38 @@ a dispatcher, an audit, or a different assignment boundary.
   `created_quiet` or `external_work_quiet`.
 - Counts use human-origin observations. Missing visit ends remain incomplete;
   they are not silently converted into attention duration.
+
+## Client device
+
+A human event recorded through the interface names the form factor the person
+acted from, in two enumerated fields stored in `details_json` as
+`details.device_class` and `details.display_mode`:
+
+- `device_class`: `mac_app` (the Ribbon Field macOS app), `mac_browser`, `ipad`,
+  `iphone`, or `other`.
+- `display_mode`: `native` (the macOS app), `pwa` (installed to a home screen or
+  dock), or `browser` (a browser tab).
+
+The interface classifies itself, because iPadOS reports a Macintosh User-Agent;
+it sends the two words in the `X-Ribbon-Device-Class` and `X-Ribbon-Display-Mode`
+request headers. The backend stores a value only when it is in the enumeration,
+and never stores a User-Agent string, screen size, or other identifying detail.
+The fields appear on `visit_started`, `visit_ended`, `message_submitted`,
+`decision_submitted`, `organization_changed`, and human `thread_state_changed`
+events made from the interface. They are absent on events recorded before
+Ribbon Field 0.1.117, on agent and system-attributed events without a browser
+request, and on changes made from a terminal or the CLI.
+
+`activity query` projects both fields onto every event as top-level
+`device_class` and `display_mode` (null when absent), and returns `clients`: one
+row per device and display mode seen in human events over the whole selected
+range, latest first, with `events`, `last_occurred_at`, `last_kind`,
+`last_thread_id`, and `last_event_id`. `clients[0]` therefore names the device
+of the most recent human activity in the range without paging raw events.
+`activity history` adds `device_class` and `display_mode` to a saved `user`
+message when the recorded human inputs of its turn agree on one device.
+A device names where an interaction happened; it does not establish that the
+person is still at that device.
 - Coverage includes recording start, pauses, and clearing. Existing work threads
   are not backfilled into invented historical visits.
 

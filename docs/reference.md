@@ -2394,6 +2394,13 @@ counts remain consistent across these interfaces. See
 [the activity evidence guide](../plugins/agent-coord/skills/agent-coordination/references/activity.md)
 for filters, pagination, provenance, and interpretation.
 
+Human events made from the interface record the client's form factor as two
+enumerated fields, `device_class` (`mac_app`, `mac_browser`, `ipad`, `iphone`,
+`other`) and `display_mode` (`native`, `pwa`, `browser`). The interface reports
+them in the `X-Ribbon-Device-Class` and `X-Ribbon-Display-Mode` request headers;
+no User-Agent string or other identifying detail is stored. Queries project both
+fields onto each event and summarize them in `clients`, latest first.
+
 Raw activity queries also include `turn_started` and `turn_ended` agent events,
 paired by thread and turn ID, with start time, trigger metadata, end status, and
 organization snapshots. These metadata-only events do not affect human totals.

@@ -649,6 +649,10 @@ class ThreadStore:
             details["reason"] = reason
         if requester is not None:
             details["requester_session_id"] = requester
+        if actor == "human":
+            from .activity import CLIENT_DEVICE
+            # Present only while the browser request that made the change is being handled.
+            details.update(CLIENT_DEVICE.get() or {})
         self.activity.record(STATE_CHANGE_KIND, thread_id, actor=actor, source=source, details=details, connection=db)
 
     def _can_auto_handle(self, db, thread_id: str) -> bool:

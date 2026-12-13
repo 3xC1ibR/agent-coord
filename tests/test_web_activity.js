@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {VisitRecorder, bind, surfaceOf, SURFACES} = require('../plugins/agent-coord/scripts/agent_coord/web/activity-collector.js');
+const {VisitRecorder, bind, surfaceOf, SURFACES, clientDevice, deviceHeaders, DEVICE_HEADERS} = require('../plugins/agent-coord/scripts/agent_coord/web/activity-collector.js');
 const {localRange, queryString, reviewFilters, coverageText} = require('../plugins/agent-coord/scripts/agent_coord/web/activity.js');
 function fixture(options = {}) {
   let sequence = 0, clock = 1000;
@@ -189,4 +189,113 @@ test("page exit registers the unconfirmed start and final end with keepalive whi
   assert.equal(calls[1].options.keepalive, true);
   await ended; release(); await normal;
   assert.deepEqual(recorder.queue, []);
+});
+
+// Client device classification: two enumerated words, decided in the interface.
+const AGENTS = {
+  mac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+  macChrome: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  macWebView: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+  ipadMobile: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  ipod: 'Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+  android: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+  windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+};
+function clientWindow({userAgent = '', platform = '', maxTouchPoints = 0, standalone, displayMode = 'browser', desktop} = {}) {
+  const view = {navigator: {userAgent, platform, maxTouchPoints},
+    matchMedia: query => ({matches: query === `(display-mode: ${displayMode})`})};
+  if (standalone !== undefined) view.navigator.standalone = standalone;
+  if (desktop) view.agentCoordDesktop = {windowId: 'native-window'};
+  return view;
+}
+const device = options => { const {device_class, display_mode} = clientDevice(clientWindow(options)); return [device_class, display_mode]; };
+test('iPadOS reporting a Macintosh User-Agent is an iPad because it has a touch screen', () => {
+  // Safari on iPadOS requests the desktop site by default, in a tab and when installed.
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: 5}), ['ipad', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: 5, standalone: true}), ['ipad', 'pwa']);
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: 5, displayMode: 'standalone'}), ['ipad', 'pwa']);
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: 2}), ['ipad', 'browser']);
+  // The platform alone is enough when the User-Agent is reduced or absent.
+  assert.deepEqual(device({userAgent: '', platform: 'MacIntel', maxTouchPoints: 5}), ['ipad', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.ipadMobile, platform: 'iPad', maxTouchPoints: 5}), ['ipad', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.ipadMobile, platform: 'iPad', maxTouchPoints: 5, standalone: true}), ['ipad', 'pwa']);
+});
+test('an iPhone or iPod is an iPhone, installed or in a tab', () => {
+  assert.deepEqual(device({userAgent: AGENTS.iphone, platform: 'iPhone', maxTouchPoints: 5, standalone: true}), ['iphone', 'pwa']);
+  assert.deepEqual(device({userAgent: AGENTS.iphone, platform: 'iPhone', maxTouchPoints: 5, displayMode: 'standalone'}), ['iphone', 'pwa']);
+  assert.deepEqual(device({userAgent: AGENTS.iphone, platform: 'iPhone', maxTouchPoints: 5, standalone: false}), ['iphone', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.ipod, platform: 'iPod', maxTouchPoints: 5}), ['iphone', 'browser']);
+});
+test('the macOS app is native and a Mac browser is a browser or an installed web app', () => {
+  // The native bridge decides, whatever the web view otherwise reports.
+  assert.deepEqual(device({userAgent: AGENTS.macWebView, platform: 'MacIntel', desktop: true}), ['mac_app', 'native']);
+  assert.deepEqual(device({userAgent: AGENTS.macWebView, platform: 'MacIntel', desktop: true, maxTouchPoints: 5, displayMode: 'standalone'}), ['mac_app', 'native']);
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel'}), ['mac_browser', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.macChrome, platform: 'MacIntel', maxTouchPoints: 0}), ['mac_browser', 'browser']);
+  // One touch point is a trackpad or an emulator, never an iPad, which reports five.
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: 1}), ['mac_browser', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.macChrome, platform: 'MacIntel', displayMode: 'standalone'}), ['mac_browser', 'pwa']);
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: undefined}), ['mac_browser', 'browser']);
+});
+test('every other client is other, and an unusual window still classifies', () => {
+  assert.deepEqual(device({userAgent: AGENTS.android, platform: 'Linux armv81', maxTouchPoints: 5}), ['other', 'browser']);
+  assert.deepEqual(device({userAgent: AGENTS.android, platform: 'Linux armv81', maxTouchPoints: 5, displayMode: 'standalone'}), ['other', 'pwa']);
+  assert.deepEqual(device({userAgent: AGENTS.windows, platform: 'Win32', maxTouchPoints: 10}), ['other', 'browser']);
+  assert.deepEqual(clientDevice({}), {device_class: 'other', display_mode: 'browser'});
+  assert.deepEqual(clientDevice({navigator: {userAgent: AGENTS.iphone}, matchMedia() { throw new Error('unsupported'); }}),
+    {device_class: 'iphone', display_mode: 'browser'});
+  // Only a full-screen or minimal browser window that is not installed remains a browser.
+  assert.deepEqual(device({userAgent: AGENTS.mac, platform: 'MacIntel', displayMode: 'fullscreen'}), ['mac_browser', 'browser']);
+});
+test('the reported device is two enumerated words the activity API accepts and nothing else', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../plugins/agent-coord/scripts/agent_coord/activity.py'), 'utf8');
+  const accepted = name => new Set([...source.match(new RegExp(name + ' = frozenset\\(\\{([^}]*)\\}\\)'))[1].matchAll(/"([^"]+)"/g)].map(match => match[1]));
+  const classes = accepted('DEVICE_CLASSES'), modes = accepted('DISPLAY_MODES');
+  const api = require('node:fs').readFileSync(require('node:path').join(__dirname, '../plugins/agent-coord/scripts/agent_coord/activity_api.py'), 'utf8');
+  for (const [field, name] of Object.entries(DEVICE_HEADERS)) assert.ok(api.includes(`"${field}": "${name}"`), name);
+  const seen = {classes: new Set(), modes: new Set()};
+  for (const userAgent of Object.values(AGENTS)) for (const maxTouchPoints of [0, 1, 5]) for (const displayMode of ['browser', 'standalone'])
+    for (const desktop of [false, true]) for (const platform of ['MacIntel', 'iPad', 'iPhone', 'Win32', '']) {
+      const result = clientDevice(clientWindow({userAgent, platform, maxTouchPoints, displayMode, desktop}));
+      assert.deepEqual(Object.keys(result), ['device_class', 'display_mode']);
+      assert.ok(classes.has(result.device_class), result.device_class); assert.ok(modes.has(result.display_mode), result.display_mode);
+      seen.classes.add(result.device_class); seen.modes.add(result.display_mode);
+      const headers = deviceHeaders(result);
+      assert.deepEqual(headers, {'X-Ribbon-Device-Class': result.device_class, 'X-Ribbon-Display-Mode': result.display_mode});
+      assert.ok(!JSON.stringify(headers).includes('Mozilla'));
+    }
+  // Every accepted value is reachable from the interface.
+  assert.deepEqual([...seen.classes].sort(), [...classes].sort()); assert.deepEqual([...seen.modes].sort(), [...modes].sort());
+  assert.deepEqual(deviceHeaders(null), {}); assert.deepEqual(deviceHeaders({device_class: 'ipad'}), {'X-Ribbon-Device-Class': 'ipad'});
+});
+test('every change a person makes carries the device headers and a read carries none', async () => {
+  const fs = require('node:fs'), vm = require('node:vm');
+  const source = fs.readFileSync(require.resolve('../plugins/agent-coord/scripts/agent_coord/web/app.js'), 'utf8');
+  const run = async clientDeviceHeaders => {
+    const calls = [], state = {config: {token: 'main'}, clientDeviceHeaders};
+    const api = vm.runInNewContext(source.slice(source.indexOf('async function api('), source.indexOf('async function openMentionFile(')) + ';api',
+      {base: '/api/browser/', state, fetch: async (url, options) => { calls.push({url, options}); return {ok: true, status: 200, json: async () => ({})}; }});
+    state.activity = new VisitRecorder({windowId: 'window-a', uuid: () => 'event', send: async () => {}});
+    await api('sessions/one/messages', {message: 'private text'});
+    await api('sessions/one/interrupt', {});
+    await api('activity/events', {events: [{event_id: 'visit'}]});
+    await api('threads/one', {pinned: true});
+    await api('activity/settings');
+    return calls;
+  };
+  const calls = await run(deviceHeaders(clientDevice(clientWindow({userAgent: AGENTS.mac, platform: 'MacIntel', maxTouchPoints: 5, standalone: true}))));
+  for (const call of calls.slice(0, 4)) {
+    assert.equal(call.options.headers['X-Ribbon-Device-Class'], 'ipad', call.url);
+    assert.equal(call.options.headers['X-Ribbon-Display-Mode'], 'pwa', call.url);
+    assert.equal(call.options.headers['X-Agent-Coord-Token'], 'main');
+  }
+  // The submission context keeps its three identifiers, so a backend that predates the headers still accepts it.
+  assert.deepEqual(Object.keys(JSON.parse(calls[0].options.body).activity).sort(), ['event_id', 'visit_id', 'window_id']);
+  assert.equal(calls[4].options.headers['X-Ribbon-Device-Class'], undefined);
+  // The page binds the headers once, from the window that holds the native bridge.
+  assert.match(source, /state\.clientDeviceHeaders = globalThis\.ActivityCollector\?\.deviceHeaders\?\.\(\s*globalThis\.ActivityCollector\.clientDevice\(state\.paneMode \? window\.parent : window\)\) \|\| \{\};/);
+  // A page whose collector predates the device report sends changes as before.
+  const plain = await run(undefined);
+  assert.deepEqual(Object.keys(plain[0].options.headers).sort(), ['Content-Type', 'X-Agent-Coord-Token']);
 });

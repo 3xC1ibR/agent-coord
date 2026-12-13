@@ -15,6 +15,29 @@
     for (const [selector, surface] of SURFACES) if (event.target?.closest?.(selector)) return surface;
     return "other";
   }
+  /* The form factor of this client, as two enumerated words and nothing that identifies a device.
+     The server cannot classify it: iPadOS sends a Macintosh User-Agent, in Safari and when installed,
+     so an iPad is told from a Mac by its touch screen. `view` is the top-level window. */
+  function clientDevice(view = root) {
+    const agent = view.navigator || {};
+    const identity = String(agent.userAgent || ""), platform = String(agent.platform || "");
+    if (view.agentCoordDesktop) return {device_class: "mac_app", display_mode: "native"};
+    const mac = /Macintosh|MacIntel/i.test(identity) || /Macintosh|MacIntel/i.test(platform);
+    const touch = Number(agent.maxTouchPoints) > 1;
+    const device_class = /iPad/i.test(identity) || /iPad/i.test(platform) || mac && touch ? "ipad"
+      : /iPhone|iPod/i.test(identity) || /iPhone|iPod/i.test(platform) ? "iphone"
+      : mac ? "mac_browser" : "other";
+    let standalone = agent.standalone === true;
+    try { standalone ||= view.matchMedia?.("(display-mode: standalone)").matches === true; } catch { /* Not a browser window. */ }
+    return {device_class, display_mode: standalone ? "pwa" : "browser"};
+  }
+  const DEVICE_HEADERS = {device_class: "X-Ribbon-Device-Class", display_mode: "X-Ribbon-Display-Mode"};
+  /* Request headers that report the client device on every change a person makes. */
+  function deviceHeaders(device) {
+    const headers = {};
+    for (const [field, name] of Object.entries(DEVICE_HEADERS)) if (device?.[field]) headers[name] = device[field];
+    return headers;
+  }
   class VisitRecorder {
     constructor({windowId, send, now = () => Date.now() / 1000, uuid = () => root.crypto.randomUUID(), limit = 80}) {
       Object.assign(this, {windowId, send, now, uuid, limit});
@@ -159,7 +182,7 @@
     view.addEventListener("pageshow", event => { if (event.persisted && stopped) view.location.reload(); });
     return recorder;
   }
-  const exports = {VisitRecorder, bind, surfaceOf, SURFACES};
+  const exports = {VisitRecorder, bind, surfaceOf, SURFACES, clientDevice, deviceHeaders, DEVICE_HEADERS};
   if (typeof module !== "undefined" && module.exports) module.exports = exports;
   else root.ActivityCollector = exports;
 })(typeof globalThis !== "undefined" ? globalThis : this);

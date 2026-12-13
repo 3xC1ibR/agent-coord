@@ -40,10 +40,13 @@ class ActivityAPITests(unittest.TestCase):
         self.worker.join(2)
         self.sessions.close()
 
-    def request(self, route, body=None, *, token=None):
+    def request(self, route, body=None, *, token=None, device=None):
         headers = {}
         if body is not None:
             headers.update({"Content-Type": "application/json", "X-Agent-Coord-Token": self.token if token is None else token})
+        for name, value in zip(("X-Ribbon-Device-Class", "X-Ribbon-Display-Mode"), device or ()):
+            if value is not None:
+                headers[name] = value
         req = urllib.request.Request(self.url + "/api/browser/" + route,
             data=None if body is None else json.dumps(body).encode(), headers=headers)
         try:
@@ -191,6 +194,103 @@ class ActivityAPITests(unittest.TestCase):
         self.assertEqual(self.request(base + "/requests/" + key, {"decision": "decline"})[0], 200)
         self.assertEqual(self.request(base + "/requests/" + key, {"decision": "decline"})[0], 400)
         self.assertEqual(self.request("activity?start=0")[1]["totals"]["decisions"], 2)
+
+    def events(self):
+        return {event["event_id"]: event for event in self.request("activity?start=0")[1]["events"]}
+
+    def stored_details(self):
+        with self.store._connection() as db:
+            return {row["event_id"]: json.loads(row["details_json"])
+                    for row in db.execute("SELECT event_id, details_json FROM activity_events")}
+
+    def test_visit_lifecycle_keeps_the_client_device_reported_in_headers(self):
+        ipad = ("ipad", "pwa")
+        start = self.event(identity="start", surface="sidebar")
+        end = self.event("visit_ended", "end", surface="sidebar", occurred_at=self.store.clock() - 1)
+        self.assertEqual(self.request("activity/events", {"events": [start]}, device=ipad)[0], 200)
+        # A retry of the same observation from the same window stays idempotent.
+        self.assertEqual(self.request("activity/events", {"events": [start]}, device=ipad)[1]["receipts"][0]["status"], "duplicate")
+        self.assertEqual(self.request("activity/events", {"events": [end]}, device=ipad)[0], 200)
+        focus = self.event(identity="focus", visit_id="second", source="focus")
+        self.assertEqual(self.request("activity/events", {"events": [focus]}, device=("mac_browser", "browser"))[0], 200)
+        legacy = self.event(identity="legacy", visit_id="third", source="focus")
+        self.assertEqual(self.request("activity/events", {"events": [legacy]})[0], 200)
+        self.assertEqual(self.stored_details(), {
+            "start": {"device_class": "ipad", "display_mode": "pwa", "surface": "sidebar"},
+            "end": {"device_class": "ipad", "display_mode": "pwa", "surface": "sidebar"},
+            "focus": {"device_class": "mac_browser", "display_mode": "browser"},
+            "legacy": {}})
+        report = self.request("activity?start=0")[1]
+        events = {event["event_id"]: event for event in report["events"]}
+        self.assertEqual([(events[key]["device_class"], events[key]["display_mode"]) for key in ("start", "end", "focus", "legacy")],
+                         [("ipad", "pwa"), ("ipad", "pwa"), ("mac_browser", "browser"), (None, None)])
+        self.assertEqual({(client["device_class"], client["display_mode"]): client["events"] for client in report["clients"]},
+                         {("ipad", "pwa"): 2, ("mac_browser", "browser"): 1})
+        self.assertEqual(report["totals"]["visits"], 3)
+
+    def test_submissions_and_decisions_record_the_client_device(self):
+        base = "sessions/" + self.thread
+        iphone, mac = ("iphone", "pwa"), ("mac_app", "native")
+        body = {"message": "Work", "activity": {"event_id": "message", "window_id": "window", "visit_id": "visit"}}
+        self.assertEqual(self.request(base + "/messages", body, device=iphone)[0], 200)
+        self.assertEqual(self.request(base + "/interrupt", {}, device=mac)[0], 200)
+        self.sessions._event({"id": 42, "method": "item/commandExecution/requestApproval",
+            "params": {"threadId": self.thread, "command": "touch project.txt"}})
+        key = self.sessions.pending_requests(self.thread)[0]["key"]
+        self.assertEqual(self.request(base + "/requests/" + key, {"decision": "decline"}, device=("ipad", "browser"))[0], 200)
+        # A request body may name the device itself; it takes precedence over the headers.
+        named = {"message": "Next", "activity": {"event_id": "named", "device_class": "ipad", "display_mode": "pwa"}}
+        self.assertEqual(self.request(base + "/queue", named, device=("other", "browser"))[0], 200)
+        self.assertEqual(self.request("threads/" + self.thread, {"domain": "web", "pinned": True}, device=mac)[0], 200)
+        events = self.request("activity?start=0")[1]["events"]
+        human = [(event["kind"], event["details"].get("action"), event["device_class"], event["display_mode"])
+                 for event in events if event["actor"] == "human"]
+        self.assertEqual(sorted(human, key=str), sorted([
+            ("message_submitted", "message", "iphone", "pwa"),
+            ("decision_submitted", "stop", "mac_app", "native"),
+            ("decision_submitted", "answer", "ipad", "browser"),
+            ("message_submitted", "message", "ipad", "pwa"),
+            ("organization_changed", None, "mac_app", "native"),
+            ("thread_state_changed", None, "mac_app", "native")], key=str))
+        stored = self.stored_details()
+        self.assertEqual({key: stored["message"][key] for key in ("device_class", "display_mode", "action", "queued")},
+                         {"device_class": "iphone", "display_mode": "pwa", "action": "message", "queued": False})
+        message = next(event for event in events if event["event_id"] == "message")
+        self.assertEqual((message["window_id"], message["visit_id"]), ("window", "visit"))
+        # Agent turn events of the same request carry no client device.
+        self.assertTrue(all(event["device_class"] is None for event in events if event["actor"] == "agent"))
+        history = self.request("activity/history?thread_id=" + self.thread)[1]
+        attributed = [(record["text"], record["device_class"], record["display_mode"])
+                      for record in history["messages"] if "device_class" in record]
+        self.assertIn(("Work", "iphone", "pwa"), attributed)
+        self.assertTrue(all(record["role"] == "user" for record in history["messages"] if "device_class" in record))
+
+    def test_arbitrary_client_device_strings_are_rejected_and_never_stored(self):
+        base = "sessions/" + self.thread
+        agent = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
+        # A header outside its enumeration is discarded; the operation itself is accepted.
+        self.assertEqual(self.request("activity/events", {"events": [self.event()]}, device=(agent, "fullscreen"))[0], 200)
+        self.assertEqual(self.request(base + "/messages", {"message": "Work", "activity": {"event_id": "message"}},
+                                      device=("IPAD", "pwa"))[0], 200)
+        self.assertEqual(self.request(base + "/interrupt", {}, device=("tablet", "1024x768"))[0], 200)
+        stored = self.stored_details()
+        self.assertEqual(stored["start"], {})
+        self.assertEqual({key: stored["message"].get(key) for key in ("device_class", "display_mode")},
+                         {"device_class": None, "display_mode": "pwa"})
+        self.assertNotIn("Mozilla", json.dumps(stored))
+        self.assertFalse({"IPAD", "tablet", "fullscreen", "1024x768"} & {
+            value for details in stored.values() for value in details.values() if isinstance(value, str)})
+        # A request body that names an unknown device is refused before the message is accepted.
+        for activity in ({"device_class": agent}, {"display_mode": "standalone"}, {"device_class": ["ipad"]},
+                         {"device_class": "ipad", "user_agent": agent}):
+            with self.subTest(activity=activity):
+                self.assertEqual(self.request(base + "/messages", {"message": "Refused", "activity": activity})[0], 400)
+        # A visit observation has a fixed shape; the device arrives only in the headers.
+        self.assertEqual(self.request("activity/events", {"events": [self.event(identity="shaped", device_class="ipad")]})[0], 400)
+        self.assertEqual(self.request("activity?start=0")[1]["totals"]["messages"], 1)
+        self.assertEqual(self.request("activity?start=0")[1]["clients"],
+                         [client for client in self.request("activity?start=0")[1]["clients"]
+                          if client["device_class"] is None and client["display_mode"] == "pwa"])
 
     def test_review_creation_over_http_and_retry(self):
         self.sessions.rpc.fast_turn = True

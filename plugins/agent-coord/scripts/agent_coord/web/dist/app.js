@@ -653,6 +653,26 @@
     for (const [selector, surface] of SURFACES) if (event.target?.closest?.(selector)) return surface;
     return "other";
   }
+  function clientDevice(view = root) {
+    const agent = view.navigator || {};
+    const identity = String(agent.userAgent || ""), platform = String(agent.platform || "");
+    if (view.agentCoordDesktop) return { device_class: "mac_app", display_mode: "native" };
+    const mac = /Macintosh|MacIntel/i.test(identity) || /Macintosh|MacIntel/i.test(platform);
+    const touch = Number(agent.maxTouchPoints) > 1;
+    const device_class = /iPad/i.test(identity) || /iPad/i.test(platform) || mac && touch ? "ipad" : /iPhone|iPod/i.test(identity) || /iPhone|iPod/i.test(platform) ? "iphone" : mac ? "mac_browser" : "other";
+    let standalone = agent.standalone === true;
+    try {
+      standalone ||= view.matchMedia?.("(display-mode: standalone)").matches === true;
+    } catch {
+    }
+    return { device_class, display_mode: standalone ? "pwa" : "browser" };
+  }
+  const DEVICE_HEADERS = { device_class: "X-Ribbon-Device-Class", display_mode: "X-Ribbon-Display-Mode" };
+  function deviceHeaders(device) {
+    const headers = {};
+    for (const [field, name] of Object.entries(DEVICE_HEADERS)) if (device?.[field]) headers[name] = device[field];
+    return headers;
+  }
   class VisitRecorder {
     constructor({ windowId, send, now = () => Date.now() / 1e3, uuid = () => root.crypto.randomUUID(), limit = 80 }) {
       Object.assign(this, { windowId, send, now, uuid, limit });
@@ -834,7 +854,7 @@
     });
     return recorder;
   }
-  const exports = { VisitRecorder, bind, surfaceOf, SURFACES };
+  const exports = { VisitRecorder, bind, surfaceOf, SURFACES, clientDevice, deviceHeaders, DEVICE_HEADERS };
   if (typeof module !== "undefined" && module.exports) module.exports = exports;
   else root.ActivityCollector = exports;
 })(typeof globalThis !== "undefined" ? globalThis : this);
@@ -17274,6 +17294,9 @@ state.sourceWindowId = window.agentCoordDesktop?.windowId || crypto.randomUUID()
 state.paneMode = window.parent !== window && new URLSearchParams(location.search).get("pane") === "1";
 if (state.paneMode) state.sourceWindowId = window.parent.agentCoordSourceWindowId || state.sourceWindowId;
 window.agentCoordSourceWindowId = state.sourceWindowId;
+state.clientDeviceHeaders = globalThis.ActivityCollector?.deviceHeaders?.(
+  globalThis.ActivityCollector.clientDevice(state.paneMode ? window.parent : window)
+) || {};
 window.agentCoordFocusMessage = focusAgentMessage;
 window.agentCoordOpenMessage = openAgentMessage;
 window.agentCoordFocusSearchMessage = focusSearchMessage;
@@ -17339,7 +17362,7 @@ async function api(path, body, requestOptions = {}) {
   if (body === void 0) options.headers = { ...options.headers, "X-Agent-Coord-Image-References": "1" };
   if (submission && !body.action) options.priority = "high";
   if (entity?.tag && (entity.value || entity.text)) options.headers = { ...options.headers, "If-None-Match": entity.tag };
-  if (body !== void 0) Object.assign(options, { method: "POST", headers: { ...options.headers, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token }, body: JSON.stringify(body) });
+  if (body !== void 0) Object.assign(options, { method: "POST", headers: { ...options.headers, ...state.clientDeviceHeaders, "Content-Type": "application/json", "X-Agent-Coord-Token": state.config.token }, body: JSON.stringify(body) });
   let address = base + path;
   const visit = path === "activity/events" && body !== void 0 && state.config?.interactionContinuity && state.config.visitTransport;
   if (visit && /^http:\/\/127\.0\.0\.1:\d+$/.test(visit.origin) && visit.token) {
