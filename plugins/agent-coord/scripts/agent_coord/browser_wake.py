@@ -83,6 +83,9 @@ class BrowserInboxWake:
                 id INTEGER PRIMARY KEY, release_id TEXT NOT NULL, thread_id TEXT NOT NULL,
                 released_at REAL NOT NULL
             )""")
+            # Ended and closed conversations may carry a settled pause from before it was lifted at the event.
+            from .thread_inventory import release_settled_delivery_pause
+            release_settled_delivery_pause(db)
 
     def pause(self, thread_id, reason, *, kind="unknown", message_id=None):
         self.checked_pauses.pop(thread_id, None)

@@ -298,6 +298,36 @@ class SidecarTests(unittest.TestCase):
                 self.sessions.inbox_wake.process_once()
                 self.assertNotIn(watch["sidecar_id"], self.sessions.active)
 
+    def test_detach_releases_a_pause_that_held_only_the_withdrawn_review(self):
+        def pause(thread):
+            with self.store._connection() as db:
+                return dict(db.execute("SELECT paused, pause_kind, wake_message_id FROM browser_inbox_wake WHERE thread_id=?",
+                                       (thread,)).fetchone())
+        def assignment(sidecar):
+            with self.store._connection() as db:
+                return db.execute("""SELECT id FROM messages WHERE recipient_session_id=? AND delivered_at IS NULL
+                    AND thread_id GLOB 'event:sidecar:*:review:*'""", (sidecar,)).fetchone()[0]
+        watch = self.attach()
+        self.review(watch)
+        sidecar = watch["sidecar_id"]
+        held = assignment(sidecar)
+        self.sessions.inbox_wake.pause(sidecar, "Codex did not respond to thread/read; refresh before retrying.",
+                                       kind="pre_submit", message_id=held)
+        self.watches.change(watch["id"], "detach", caller="owner")
+        self.assertEqual(pause(sidecar), {"paused": 0, "pause_kind": None, "wake_message_id": None})
+        self.assertFalse(self.store.threads.get(sidecar, history=True)["wake_paused"])
+        self.assertEqual(self.store.threads.get(sidecar)["attention"], "now")
+
+        # A pause that holds a message still waiting stays.
+        other = self.attach()
+        self.review(other)
+        sidecar = other["sidecar_id"]
+        pending = self.store.send_message(sender_session_id="owner", recipient_session_id=sidecar,
+                                          body="Unrelated request", classification="action_required")
+        self.sessions.inbox_wake.pause(sidecar, "Provider unavailable", kind="pre_submit", message_id=pending["id"])
+        self.watches.change(other["id"], "detach", caller="owner")
+        self.assertEqual(pause(sidecar), {"paused": 1, "pause_kind": "pre_submit", "wake_message_id": pending["id"]})
+
     def test_complete_ends_assignment_continuous_keeps_watching(self):
         for continuous in (False, True):
             watch = self.attach(continuous=continuous)

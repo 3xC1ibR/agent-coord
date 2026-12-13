@@ -2314,6 +2314,9 @@ class CoordinationStore:
             # Succession decides later whether this end is a retirement.
             from .supervision import record_retirement
             record_retirement(connection, session_id, now)
+            # An ended session keeps no pause for a submission that no longer waits.
+            from .thread_inventory import release_settled_delivery_pause
+            release_settled_delivery_pause(connection, session_id)
         return self.get_session(session_id)
 
     def list_sessions(

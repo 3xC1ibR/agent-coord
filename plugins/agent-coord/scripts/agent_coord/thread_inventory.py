@@ -49,6 +49,28 @@ def acknowledge_wake(db, thread_id, key):
     return True
 
 
+def release_settled_delivery_pause(db, thread_id=None):
+    """Lift a pause whose only held submission no longer waits.
+
+    A pre_submit pause records that one inbox message was rejected before its
+    turn started. Once that message is delivered or withdrawn, the pause holds
+    nothing and only reports a fault nobody can act on. A deliberate Stop, a
+    supervisor hold, a failed turn and an uncertain submission still hold work
+    or await review, and stay. Without a thread, every ended or closed
+    conversation is reconciled, for pauses recorded before this rule existed.
+    """
+    if not has_table(db, "browser_inbox_wake"):
+        return 0
+    scope, values = ("thread_id = ?", (thread_id,)) if thread_id is not None else ("""(
+        thread_id IN (SELECT session_id FROM sessions WHERE ended_at IS NOT NULL)
+        OR thread_id IN (SELECT thread_id FROM work_threads WHERE attention = 'archived'))""", ())
+    return db.execute(f"""UPDATE browser_inbox_wake SET paused = 0, error = NULL,
+        pause_kind = NULL, wake_message_id = NULL, paused_at = NULL, retry_count = 0, retry_at = NULL
+        WHERE {scope} AND paused = 1 AND pause_kind = 'pre_submit' AND NOT EXISTS (
+            SELECT 1 FROM messages m WHERE m.id = browser_inbox_wake.wake_message_id
+            AND m.delivered_at IS NULL AND m.suppressed_at IS NULL)""", values).rowcount
+
+
 def has_table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
 

@@ -614,6 +614,9 @@ class ThreadStore:
                     # Closing a supervisor passes its agents to a successor; the succession scan does the work.
                     from .supervision import record_retirement
                     record_retirement(db, thread_id, self.store.clock())
+                    # A closed conversation keeps no pause for a submission that no longer waits.
+                    from .thread_inventory import release_settled_delivery_pause
+                    release_settled_delivery_pause(db, thread_id)
                 db.execute("UPDATE work_threads SET attention = ?, snoozed_until = NULL, deferred_at = ? WHERE thread_id = ?",
                            (attention, self.store.clock() if attention == "later" else None, thread_id))
             if pinned is not UNSET:

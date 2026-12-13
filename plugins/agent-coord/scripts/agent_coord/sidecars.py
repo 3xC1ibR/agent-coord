@@ -408,6 +408,9 @@ class Sidecars:
             db.execute("""UPDATE messages SET suppressed_at=?,delivered_at=?
                 WHERE substr(thread_id,1,?)=? AND delivered_at IS NULL""", (now, now, len(prefix), prefix))
             db.execute("UPDATE sidecar_reviews SET completed_at=? WHERE watch_id=? AND completed_at IS NULL", (now, watch_id))
+            # A pause that held only a review assignment withdrawn above has nothing left to hold.
+            from .thread_inventory import release_settled_delivery_pause
+            release_settled_delivery_pause(db, row["sidecar_id"])
             if action == "resume":
                 if row["continuous"] and (
                     (row["max_reviews"] > 0 and row["reviews"] >= row["max_reviews"])

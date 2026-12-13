@@ -832,6 +832,74 @@ class BrowserWakeTests(unittest.TestCase):
         self.sessions.inbox_wake.process_once()
         self.assertEqual(self.attempts(), [])
 
+    def test_closing_or_ending_releases_a_pause_whose_held_message_no_longer_waits(self):
+        def pause(thread):
+            with self.store._connection() as db:
+                return dict(db.execute("SELECT * FROM browser_inbox_wake WHERE thread_id=?", (thread,)).fetchone())
+        def held(thread, kind="pre_submit"):
+            event = self.message(thread, thread_id="event:sidecar:watch:review:" + thread)
+            self.sessions.inbox_wake.pause(thread, "Codex did not respond to thread/read; refresh before retrying.",
+                                           kind=kind, message_id=event["id"])
+            self.assertTrue(self.store.threads.get(thread, history=True)["wake_paused"])
+            return event["id"]
+        def withdraw(message_id):
+            with self.store._connection() as db:
+                db.execute("UPDATE messages SET suppressed_at=?, delivered_at=? WHERE id=?",
+                           (self.store.clock(), self.store.clock(), message_id))
+        released = {"paused": 0, "pause_kind": None, "error": None, "wake_message_id": None, "paused_at": None}
+        endings = {"close": self.sessions.close_work_thread,
+                   # An idle provider release or a disconnect ends the session and leaves the conversation open.
+                   "end": self.store.end_session}
+        for name, ending in endings.items():
+            with self.subTest(ending=name):
+                thread = self.create()
+                withdraw(held(thread))
+                ending(thread)
+                self.assertEqual({key: pause(thread)[key] for key in released}, released)
+                self.assertFalse(self.store.threads.get(thread, history=True)["wake_paused"])
+                self.assertIsNotNone(self.store.get_session(thread)["ended_at"])
+                self.assertEqual(self.store.threads.get(thread)["attention"], "archived" if name == "close" else "now")
+                waiting = self.create()
+                message_id = held(waiting)
+                ending(waiting)
+                self.assertEqual((pause(waiting)["paused"], pause(waiting)["wake_message_id"]), (1, message_id))
+        for kind in ("uncertain", "stop", "supervisor", "failure", "released", "unknown"):
+            with self.subTest(kind=kind):
+                thread = self.create()
+                withdraw(held(thread, kind))
+                self.sessions.close_work_thread(thread)
+                self.assertEqual((pause(thread)["paused"], pause(thread)["pause_kind"]), (1, kind))
+                self.message(thread)
+                self.sessions.inbox_wake.process_once()
+                self.assertEqual(self.turns(thread), [])
+
+    def test_runtime_start_reconciles_settled_pauses_on_ended_and_closed_conversations(self):
+        def paused(thread):
+            with self.store._connection() as db:
+                return db.execute("SELECT paused FROM browser_inbox_wake WHERE thread_id=?", (thread,)).fetchone()[0]
+        threads = {name: self.create() for name in ("ended", "closed", "open", "waiting", "stopped")}
+        held = {}
+        for name, thread in threads.items():
+            held[name] = self.message(thread, thread_id="event:sidecar:watch:review:" + name)["id"]
+        self.store.end_session(threads["ended"])
+        self.store.end_session(threads["waiting"])
+        self.store.end_session(threads["stopped"])
+        self.sessions.close_work_thread(threads["closed"])
+        # Recorded by a runtime that predates the rule: the pause outlived its session and its message.
+        with self.store._connection() as db:
+            for name, thread in threads.items():
+                db.execute("""INSERT OR REPLACE INTO browser_inbox_wake (thread_id, paused, error, pause_kind, wake_message_id, paused_at)
+                    VALUES (?, 1, 'Codex did not respond to thread/read; refresh before retrying.', ?, ?, ?)""",
+                    (thread, "stop" if name == "stopped" else "pre_submit", held[name], self.store.clock()))
+                if name != "waiting":
+                    db.execute("UPDATE messages SET suppressed_at=?, delivered_at=? WHERE id=?",
+                               (self.store.clock(), self.store.clock(), held[name]))
+        BrowserInboxWake(self.sessions)
+        self.assertEqual({name: paused(thread) for name, thread in threads.items()},
+                         {"ended": 0, "closed": 0, "open": 1, "waiting": 1, "stopped": 1})
+        self.assertIsNotNone(self.store.get_session(threads["ended"])["ended_at"])
+        self.assertFalse(self.store.threads.get(threads["ended"], history=True)["wake_paused"])
+
     def test_closed_unarchive_failure_leaves_visible_thread_paused(self):
         thread = self.create()
         self.sessions.close_work_thread(thread)
