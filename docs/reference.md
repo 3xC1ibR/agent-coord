@@ -2139,10 +2139,20 @@ agent-coord subscribe --terminal-session <worker-session-id>
 agent-coord thread create --subscribe-terminal --name "Worker" "Complete the assignment."
 
 ```
-An assignment subscription reports a finished checkpoint, archive or closure,
-failed turn, watchdog stall, or open blocking ask. A regular successful turn
-leaves it pending. Use a finished checkpoint to record successful assignment
-completion. A timeout still bounds the wait when supplied.
+An assignment subscription reports the first of these at or after its creation:
+a finished checkpoint, archive or closure, a failed turn, an interrupted turn
+(including a user Stop, marked `termination.origin=user`), a watchdog stall, or
+an open blocking ask. A regular successful turn leaves it pending. Use a finished
+checkpoint to record successful assignment completion. Nothing saved before the
+subscription was created resolves it, so subscribing to an idle worker waits for
+its next assignment.
+
+If the watched conversation runs no turn for 15 minutes and none of those has
+happened, the subscription reports `idle`, so the creator never waits on the
+checkpoint convention alone. The conversation's own pending subscription counts
+as a deliberate wait and extends that allowance to at most 4 hours. Inspect an
+idle conversation, and subscribe again if its work continues. A timeout still
+bounds the wait when supplied.
 
 
 Subscriptions default to `--mode all`. `--mode any` resumes once when the first

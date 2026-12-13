@@ -15,6 +15,12 @@ from .store import CoordinationError
 from .workspaces import matches_workspace
 
 JOB_TERMINAL = {"completed", "failed", "cancelled", "timed_out", "unknown"}
+# An assignment whose conversation runs no turn for this long, without a finished
+# checkpoint, is reported as idle so its creator never waits on that convention alone.
+# In six weeks of assignments, three in four follow-on turns began within 15 minutes.
+ASSIGNMENT_IDLE_SECONDS = 900
+# The conversation's own pending subscription is a deliberate wait and extends the allowance to this bound.
+ASSIGNMENT_WAIT_SECONDS = 4 * 3600
 
 
 def result_snapshot(db, session_id, turn_id, assignment_message_id):
@@ -235,9 +241,14 @@ class EventSubscriptions:
             db.execute("UPDATE event_subscription_items SET state = 'cancelled' WHERE subscription_id = ? AND message_id IS NULL", (row["id"],))
             return self._describe(db, self._get(db, session_id, subscription_id))
 
-    def _assignment_outcome(self, db, item, created_at, deadline):
+    def _assignment_outcome(self, db, item, created_at, deadline, now):
+        """First terminal signal at or after the subscription was created.
+
+        The creation time is the floor for both forms, so nothing a previous
+        assignment left in the conversation can resolve this one.
+        """
         thread_id = item["session_id"]
-        thread = db.execute("""SELECT t.*, s.ended_at FROM work_threads t
+        thread = db.execute("""SELECT t.*, s.ended_at, s.turn_active FROM work_threads t
             JOIN sessions s ON s.session_id=t.thread_id WHERE t.thread_id=?""", (thread_id,)).fetchone()
         if thread is None:
             return None
@@ -263,54 +274,88 @@ class EventSubscriptions:
 
         message_id = item["assignment_message_id"]
         turn_key = item["turn_id"]
+        started = True
         if message_id is not None:
             message = db.execute("""SELECT COALESCE(recipient_turn_id, wake_turn_id) AS turn_id
                 FROM messages WHERE id=? AND recipient_session_id=?""", (message_id, thread_id)).fetchone()
-            # Archive or closure can resolve even an assignment that was never delivered.
-            if not message or not message["turn_id"]:
-                return next((signal for signal in signals if signal is not None), None)
-            turn_key = message["turn_id"]
+            turn_key = message["turn_id"] if message else None
+            # Until delivery, only archive, closure or the idle allowance can resolve the assignment.
+            started = bool(turn_key)
 
-        latest = db.execute("""SELECT id, phase, summary, next_action, next_actor, turn_id, refreshed_at
-            FROM thread_checkpoints WHERE thread_id=? ORDER BY id DESC LIMIT 1""", (thread_id,)).fetchone()
-        checkpoint_floor = created_at if message_id is not None else (thread["turn_started_at"] or 0)
-        if latest and latest["phase"] == "finished" and latest["refreshed_at"] >= checkpoint_floor:
-            signals.append(outcome("finished", latest["refreshed_at"], latest["turn_id"], checkpoint=dict(latest)))
+        checkpoint_columns = "id, phase, summary, next_action, next_actor, turn_id, refreshed_at"
+        if started:
+            # A later checkpoint or a later turn must not hide the one that declared the work finished.
+            finished = db.execute(f"""SELECT {checkpoint_columns}, created_at FROM thread_checkpoints
+                WHERE thread_id=? AND phase='finished' AND refreshed_at>=? ORDER BY id LIMIT 1""",
+                (thread_id, created_at)).fetchone()
+            if finished:
+                checkpoint = {key: finished[key] for key in checkpoint_columns.split(", ")}
+                saved_at = finished["created_at"] if finished["created_at"] >= created_at else finished["refreshed_at"]
+                signals.append(outcome("finished", saved_at, finished["turn_id"], checkpoint=checkpoint))
 
-        failure = db.execute("""SELECT c.id, c.turn_key, c.completed_at FROM turn_completions c
-            WHERE c.thread_id=? AND c.status='failed' AND (c.turn_key=? OR c.completed_at>=?)
-            ORDER BY c.id LIMIT 1""", (thread_id, turn_key, created_at)).fetchone()
-        if failure:
-            details = result_snapshot(db, thread_id, failure["turn_key"], message_id) if message_id else {}
-            signals.append(outcome("failed", failure["completed_at"], failure["turn_key"],
-                                   completion_id=failure["id"], **details))
+            # The assignment's own first turn cannot predate it; any other turn must end at or after the floor.
+            ended = db.execute("""SELECT c.id, c.turn_key, c.status, c.completed_at FROM turn_completions c
+                WHERE c.thread_id=? AND c.status IN ('failed', 'interrupted')
+                    AND (c.completed_at>=? OR (? AND c.turn_key=?))
+                ORDER BY c.id LIMIT 1""", (thread_id, created_at, message_id is not None, turn_key)).fetchone()
+            if ended:
+                details = result_snapshot(db, thread_id, ended["turn_key"], message_id) if message_id else {}
+                state = ended["status"]
+                if db.execute("SELECT 1 FROM turn_stop_requests WHERE thread_id=? AND turn_id=?",
+                              (thread_id, ended["turn_key"])).fetchone():
+                    state = "interrupted"
+                    details["termination"] = {"origin": "user", "reason": "stopped", "execution": "unknown"}
+                signals.append(outcome(state, ended["completed_at"], ended["turn_key"],
+                                       completion_id=ended["id"], **details))
 
-        ask = db.execute("""SELECT id, created_at FROM asks
-            WHERE session_id=? AND status='open' AND blocking=1 AND created_at>=?
-            ORDER BY id LIMIT 1""", (thread_id, created_at if message_id else 0)).fetchone()
-        if ask:
-            signals.append(outcome("blocked", ask["created_at"], thread["turn_id"], ask_id=ask["id"]))
+            ask = db.execute("""SELECT id, created_at FROM asks
+                WHERE session_id=? AND status='open' AND blocking=1 AND created_at>=?
+                ORDER BY id LIMIT 1""", (thread_id, created_at if message_id else 0)).fetchone()
+            if ask:
+                signals.append(outcome("blocked", ask["created_at"], thread["turn_id"], ask_id=ask["id"]))
 
-        # Use the emitted watchdog alert, since an incident can exist before its
-        # inactivity allowance has elapsed.
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='app_agent_stall_alerts'").fetchone():
-            stall = db.execute("""SELECT i.turn_id, a.id AS alert_id, a.created_at AS alerted_at FROM app_agent_stall_incidents i
-                JOIN app_agent_stall_alerts a ON a.incident_id=i.id
-                WHERE i.thread_id=? AND i.classification!='failed_turn'
-                    AND (a.created_at>=? OR (i.resolved_at IS NULL AND i.turn_id=?))
-                ORDER BY alerted_at, a.id LIMIT 1""", (thread_id, created_at, turn_key)).fetchone()
-            if stall:
-                signals.append(outcome("stalled", stall["alerted_at"], stall["turn_id"], alert_id=stall["alert_id"]))
+            # Use the emitted watchdog alert, since an incident can exist before its
+            # inactivity allowance has elapsed.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='app_agent_stall_alerts'").fetchone():
+                stall = db.execute("""SELECT i.turn_id, a.id AS alert_id, a.created_at AS alerted_at FROM app_agent_stall_incidents i
+                    JOIN app_agent_stall_alerts a ON a.incident_id=i.id
+                    WHERE i.thread_id=? AND i.classification!='failed_turn'
+                        AND (a.created_at>=? OR (i.resolved_at IS NULL AND i.turn_id=?))
+                    ORDER BY alerted_at, a.id LIMIT 1""", (thread_id, created_at, turn_key)).fetchone()
+                if stall:
+                    signals.append(outcome("stalled", stall["alerted_at"], stall["turn_id"], alert_id=stall["alert_id"]))
 
-        result = min((signal for signal in signals if signal is not None),
-                     key=lambda signal: signal["completed_at"], default=None)
+        signals = [signal for signal in signals if signal is not None]
+        if not signals and not thread["turn_active"]:
+            # Backstop: the conversation stopped running and declared nothing.
+            last_completion = db.execute("SELECT MAX(completed_at) FROM turn_completions WHERE thread_id=?",
+                                         (thread_id,)).fetchone()[0]
+            idle_since = max(created_at, last_completion or 0, thread["turn_started_at"] or 0)
+            waiting = db.execute("SELECT 1 FROM event_subscriptions WHERE owner_session_id=? AND state='pending' LIMIT 1",
+                                 (thread_id,)).fetchone()
+            allowance = ASSIGNMENT_WAIT_SECONDS if waiting else ASSIGNMENT_IDLE_SECONDS
+            if now >= idle_since + allowance:
+                latest = db.execute(f"""SELECT {checkpoint_columns} FROM thread_checkpoints
+                    WHERE thread_id=? AND refreshed_at>=? ORDER BY id DESC LIMIT 1""", (thread_id, created_at)).fetchone()
+                idle = outcome("idle", idle_since + allowance, thread["turn_id"] if started else None,
+                               started=started, idle_since=idle_since, idle_seconds=allowance,
+                               checkpoint=dict(latest) if latest else None,
+                               detail=("No turn has run for the idle allowance and no finished checkpoint was saved. "
+                                       "Inspect the conversation; subscribe again if its work continues."
+                                       if started else
+                                       "The assignment was not delivered within the idle allowance. "
+                                       "Inspect the conversation's inbox before assigning the work again."))
+                if idle is not None:
+                    signals.append(idle)
+
+        result = min(signals, key=lambda signal: signal["completed_at"], default=None)
         if result is not None and message_id is not None:
             result["assignment_message_id"] = message_id
         return result
 
-    def _outcome(self, db, owner, item, deadline, created_at):
+    def _outcome(self, db, owner, item, deadline, created_at, now):
         if item["kind"] == "assignment":
-            return self._assignment_outcome(db, item, created_at, deadline)
+            return self._assignment_outcome(db, item, created_at, deadline, now)
         if item["kind"] in {"turn", "message"}:
             turn_id = item["turn_id"]
             if item["kind"] == "message" and not turn_id:
@@ -417,7 +462,7 @@ class EventSubscriptions:
                 for item in items:
                     if item["state"] != "pending":
                         continue
-                    outcome = self._outcome(db, sub["owner_session_id"], item, sub["deadline"], sub["created_at"])
+                    outcome = self._outcome(db, sub["owner_session_id"], item, sub["deadline"], sub["created_at"], now)
                     if outcome is not None:
                         db.execute("""UPDATE event_subscription_items SET state = 'matched', outcome_json = ?
                             WHERE subscription_id = ? AND id = ?""", (json.dumps(outcome), sub["id"], item["id"]))

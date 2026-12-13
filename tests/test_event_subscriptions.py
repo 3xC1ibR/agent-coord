@@ -166,6 +166,123 @@ class EventSubscriptionsTests(unittest.TestCase):
         outcome = self.events.get("owner", watched["id"])["items"][0]["outcome"]
         self.assertEqual(outcome["state"], "stalled")
 
+    def test_assignment_ignores_what_an_idle_worker_finished_before_the_subscription(self):
+        self.store.threads.checkpoint("a", {"phase": "finished", "summary": "Previous assignment."})
+        self.finish("a", "a1", status="failed")
+        self.now += 10
+        watched = self.events.create("owner", terminal_sessions=["a"])
+        self.assertEqual(self.events.process_once(), [])
+        self.assertEqual(self.events.get("owner", watched["id"])["state"], "pending")
+        self.now += 10
+        self.turn("a", "a2")
+        self.store.threads.checkpoint("a", {"phase": "finished", "summary": "Current assignment."})
+        self.finish("a", "a2")
+        self.assertEqual(len(self.events.process_once()), 1)
+        outcome = self.events.get("owner", watched["id"])["items"][0]["outcome"]
+        self.assertEqual((outcome["state"], outcome["checkpoint"]["summary"], outcome["completed_at"]),
+                         ("finished", "Current assignment.", self.now))
+
+    def test_assignment_finds_a_finished_checkpoint_behind_later_checkpoints_and_turns(self):
+        message = self.store.send_message(sender_session_id="owner", recipient_session_id="b",
+                                          body="Do the assignment", reply_required=False)
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            created = self.events.create_for_message(
+                db, db.execute("SELECT * FROM messages WHERE id = ?", (message["id"],)).fetchone(), terminal=True)
+        self.store.touch("b", turn_active=True)
+        self.store.inbox("b")
+        watched = self.events.create("owner", terminal_sessions=["a"])
+        finished_at = {}
+        for session, turn in (("a", "a1"), ("b", "b1")):
+            self.now += 1
+            self.store.threads.checkpoint(session, {"phase": "finished", "summary": "Requested result."})
+            finished_at[session] = self.now
+            self.finish(session, turn)
+            self.now += 1
+            # Before the next poll the worker starts another turn and saves a newer checkpoint.
+            self.turn(session, turn + "-next")
+            self.store.threads.checkpoint(session, {"phase": "implementation", "summary": "Unrelated follow-up."})
+        self.assertEqual(len(self.events.process_once()), 2)
+        for subscription_id, session in ((created, "b"), (watched["id"], "a")):
+            with self.subTest(session=session):
+                outcome = self.events.get("owner", subscription_id)["items"][0]["outcome"]
+                self.assertEqual((outcome["state"], outcome["checkpoint"]["summary"], outcome["completed_at"]),
+                                 ("finished", "Requested result.", finished_at[session]))
+
+    def test_assignment_reports_an_interrupted_turn_and_marks_a_user_stop(self):
+        stopped = self.events.create("owner", terminal_sessions=["a"], subscription_id="stopped")
+        interrupted = self.events.create("owner", terminal_sessions=["b"], subscription_id="interrupted")
+        self.assertEqual(self.events.process_once(), [])
+        self.store.threads.request_stop("a", "a1")
+        self.finish("a", "a1", status="interrupted")
+        self.finish("b", "b1", status="interrupted")
+        self.assertEqual(len(self.events.process_once()), 2)
+        outcome = self.events.get("owner", stopped["id"])["items"][0]["outcome"]
+        self.assertEqual((outcome["state"], outcome["turn_id"], outcome["termination"]["origin"]),
+                         ("interrupted", "a1", "user"))
+        body = json.loads(next(m for m in self.messages() if m["thread_id"] == "event:stopped:group")["body"])
+        self.assertIn("stopped by the user", body["continuation"])
+        outcome = self.events.get("owner", interrupted["id"])["items"][0]["outcome"]
+        self.assertEqual((outcome["state"], outcome["turn_id"]), ("interrupted", "b1"))
+        self.assertNotIn("termination", outcome)
+
+    def test_assignment_reports_idle_when_no_turn_runs_and_nothing_was_declared(self):
+        from agent_coord.event_subscriptions import ASSIGNMENT_IDLE_SECONDS, ASSIGNMENT_WAIT_SECONDS
+        watched = self.events.create("owner", terminal_sessions=["a"], subscription_id="idle")
+        running = self.events.create("owner", terminal_sessions=["b"], subscription_id="running")
+        self.store.touch("b", turn_active=True)
+        self.now += 60
+        self.store.threads.checkpoint("a", {"phase": "implementation", "summary": "Halfway."})
+        self.finish("a", "a1")
+        idle_since = self.now
+        self.now += ASSIGNMENT_IDLE_SECONDS - 1
+        self.assertEqual(self.events.process_once(), [])
+        self.now += 1
+        self.assertEqual(len(self.events.process_once()), 1)
+        outcome = self.events.get("owner", watched["id"])["items"][0]["outcome"]
+        self.assertEqual((outcome["state"], outcome["started"], outcome["idle_since"], outcome["completed_at"]),
+                         ("idle", True, idle_since, idle_since + ASSIGNMENT_IDLE_SECONDS))
+        self.assertEqual(outcome["checkpoint"]["summary"], "Halfway.")
+        self.assertIn("no finished checkpoint", outcome["detail"])
+        # A running turn is never idle, however long it runs; the stall watchdog covers it.
+        self.now += ASSIGNMENT_WAIT_SECONDS
+        self.assertEqual(self.events.process_once(), [])
+        self.assertEqual(self.events.get("owner", running["id"])["state"], "pending")
+
+    def test_assignment_idle_allowance_extends_for_the_workers_own_wait_and_stays_bounded(self):
+        from agent_coord.event_subscriptions import ASSIGNMENT_IDLE_SECONDS, ASSIGNMENT_WAIT_SECONDS
+        watched = self.events.create("owner", terminal_sessions=["a"])
+        self.finish("a", "a1")
+        self.store.touch("b", turn_active=True)
+        self.events.create("a", sessions=["b"])  # The worker waits on its own delegate.
+        self.now += ASSIGNMENT_IDLE_SECONDS
+        self.assertEqual(self.events.process_once(), [])
+        self.now += ASSIGNMENT_WAIT_SECONDS - ASSIGNMENT_IDLE_SECONDS
+        self.assertEqual(len(self.events.process_once()), 1)
+        outcome = self.events.get("owner", watched["id"])["items"][0]["outcome"]
+        self.assertEqual((outcome["state"], outcome["idle_seconds"]), ("idle", ASSIGNMENT_WAIT_SECONDS))
+
+    def test_assignment_never_delivered_reports_idle_and_a_declared_outcome_wins(self):
+        from agent_coord.event_subscriptions import ASSIGNMENT_IDLE_SECONDS
+        self.finish("a", "a1")
+        message = self.store.send_message(sender_session_id="owner", recipient_session_id="a",
+                                          body="Do the assignment", reply_required=False)
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            undelivered = self.events.create_for_message(
+                db, db.execute("SELECT * FROM messages WHERE id = ?", (message["id"],)).fetchone(), terminal=True)
+        declared = self.events.create("owner", terminal_sessions=["b"])
+        self.now += 5
+        self.store.threads.checkpoint("b", {"phase": "finished", "summary": "Requested result."})
+        self.finish("b", "b1")
+        # The runtime was not polling while both conditions became true.
+        self.now += ASSIGNMENT_IDLE_SECONDS * 2
+        self.assertEqual(len(self.events.process_once()), 2)
+        outcome = self.events.get("owner", undelivered)["items"][0]["outcome"]
+        self.assertEqual((outcome["state"], outcome["started"], outcome["turn_id"]), ("idle", False, None))
+        self.assertIn("not delivered", outcome["detail"])
+        self.assertEqual(self.events.get("owner", declared["id"])["items"][0]["outcome"]["state"], "finished")
+
     def test_all_counts_terminal_failure_and_interruption(self):
         subscription = self.events.create("owner", sessions=["a", "b"])
         self.finish("a", status="failed")
