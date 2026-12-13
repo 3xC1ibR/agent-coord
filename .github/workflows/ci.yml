@@ -179,6 +179,7 @@ jobs:
           path: |
             build/ci/generated-conversation-workload.json
             build/ci/native-window-origins.json
+            build/ci/native-window-origins.sample.txt
             build/ci/provider-displays
             build/ci/generated-conversation-workload.sample.txt
           retention-days: 30

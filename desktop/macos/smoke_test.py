@@ -36,6 +36,21 @@ def read_window_origins(address: Path, expected_pid: int) -> list:
     return json.loads(data)["windows"]
 
 
+def record_process_sample(pid: int, destination: Path) -> str:
+    """Save the call stacks of a native process that did not finish; return where they were saved.
+
+    The interface ends itself after 90 seconds and reports the check it had reached. When it
+    is still running after that, its own report does not exist, and the stacks are the only
+    record of what it was waiting for.
+    """
+    try:
+        subprocess.run(["/usr/bin/sample", str(pid), "2", "-mayDie", "-file", str(destination)],
+                       capture_output=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"\nCall stacks could not be sampled: {error}"
+    return f"\nCall stacks were saved to {destination}"
+
+
 def observe_single_origin_across_update(app, address: Path, smoke_directory: Path, app_bundle: Path) -> dict:
     """Verify two native windows stay on one permanent edge origin across a live coordinator upgrade."""
     sys.path.insert(0, str(ROOT / "plugins/agent-coord/scripts"))
@@ -287,9 +302,16 @@ def main() -> int:
                 try:
                     _, errors = app.communicate(timeout=args.timeout)
                 except subprocess.TimeoutExpired:
+                    sample = record_process_sample(app.pid, report.with_suffix(".sample.txt"))
+                    if args.origins_only:
+                        # The interface writes the first marker once both windows are prepared and
+                        # the observer writes the second once the replacement backend is serving.
+                        sample += "\nProgress: " + ", ".join(
+                            f"{name} {'written' if (smoke_directory / name).exists() else 'not written'}"
+                            for name in ("windows-ready", "update-committed"))
                     app.kill()
                     _, errors = app.communicate(timeout=5)
-                    raise RuntimeError("Native smoke test timed out: " + errors[-4000:])
+                    raise RuntimeError("Native smoke test timed out: " + errors[-4000:] + sample)
                 if observation is not None:
                     observed = observation.result()
                 if app.returncode != 0 or not report.exists():
