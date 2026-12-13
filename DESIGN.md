@@ -97,6 +97,11 @@ reading measure. Context remains a direct desktop action. Window controls and
 thread management share Thread actions. Scheduled prompts and attached sidecars
 have quiet header controls when present. On phones, Asks appears beside Thread
 actions when the conversation has asks. Composer secondary actions share More.
+A saved model missing from the provider's current catalog shows an advisory
+notice in the composer's inline status pattern, with one quiet action to switch
+to the provider's default model or open the model picker. The notice never
+withholds Send, a steer or a queued message, and its action is absent while the
+model cannot change.
 
 The Inspector opens with the ask's question and timing, followed by what the
 answer unblocks, the full rationale and options. Picking an option enables

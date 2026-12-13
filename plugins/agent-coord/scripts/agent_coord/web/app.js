@@ -4182,9 +4182,10 @@ function renderModelAvailability() {
   const description = $("model-availability-text");
   const actionButton = $("model-availability-action");
   const {model, recommended} = unavailable;
-  const message = model + " is no longer offered for this conversation.";
+  const message = model + " is not in the current model list and may be retired. You can still send.";
   if (description.textContent !== message) description.textContent = message;
-  actionButton.disabled = $("model-picker").disabled;
+  // The model cannot change during a turn; the notice stays and its action returns when it can act.
+  actionButton.hidden = Boolean($("model-picker").disabled);
   const label = recommended ? "Switch to " + (recommended.displayName || recommended.model) : "Choose model";
   if (actionButton.textContent !== label) actionButton.textContent = label;
 }
@@ -5104,13 +5105,11 @@ async function sendMessage(mode = "send", {quiet = false} = {}) {
         typeof unavailableSavedModel === "function") {
       const client = detail.session.client || "codex";
       const observed = state.modelCatalogObservations?.get(client);
-      // Share the open request, or recheck when the composition window has
-      // outlived its catalog observation. Steering a running turn stays live.
-      if (!detail.running && (!observed || Date.now() - observed.at >= MODEL_CATALOG_MAX_AGE)) {
-        await loadModelCatalog(client, {verify: true}).catch(() => {});
-        if (state.selected !== id || state.navigationRevision !== navigationRevision) return;
-      }
-      if (unavailableSavedModel(state.detail?.session || detail.session)) return;
+      // The notice is advisory. A catalog can omit a model the provider still accepts,
+      // so a missing saved model never withholds a message, a steer or a queued follow-up.
+      // Refresh an outdated observation beside the send so the notice stays current.
+      if (!observed || Date.now() - observed.at >= MODEL_CATALOG_MAX_AGE)
+        loadModelCatalog(client, {verify: true}).catch(() => {});
     }
     if (dispatcher && !text.trim().startsWith("/")) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;

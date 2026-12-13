@@ -21718,9 +21718,9 @@ function renderModelAvailability() {
   const description = $("model-availability-text");
   const actionButton = $("model-availability-action");
   const { model, recommended } = unavailable;
-  const message = model + " is no longer offered for this conversation.";
+  const message = model + " is not in the current model list and may be retired. You can still send.";
   if (description.textContent !== message) description.textContent = message;
-  actionButton.disabled = $("model-picker").disabled;
+  actionButton.hidden = Boolean($("model-picker").disabled);
   const label = recommended ? "Switch to " + (recommended.displayName || recommended.model) : "Choose model";
   if (actionButton.textContent !== label) actionButton.textContent = label;
 }
@@ -22790,12 +22790,9 @@ async function sendMessage(mode = "send", { quiet = false } = {}) {
     if (!dispatcher && !text.trimStart().startsWith("/") && detail?.session?.model && typeof unavailableSavedModel === "function") {
       const client = detail.session.client || "codex";
       const observed = state.modelCatalogObservations?.get(client);
-      if (!detail.running && (!observed || Date.now() - observed.at >= MODEL_CATALOG_MAX_AGE)) {
-        await loadModelCatalog(client, { verify: true }).catch(() => {
+      if (!observed || Date.now() - observed.at >= MODEL_CATALOG_MAX_AGE)
+        loadModelCatalog(client, { verify: true }).catch(() => {
         });
-        if (state.selected !== id || state.navigationRevision !== navigationRevision) return;
-      }
-      if (unavailableSavedModel(state.detail?.session || detail.session)) return;
     }
     if (dispatcher && !text.trim().startsWith("/")) {
       body.askDispatcher = !!$("dispatch-direct")?.checked;
