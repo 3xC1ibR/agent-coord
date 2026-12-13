@@ -12977,13 +12977,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     const link = ask.link;
     if (!link) return null;
     if (link.startsWith("https://")) {
-      let host = "";
+      let url;
       try {
-        host = new URL(link).host;
+        url = new URL(link);
       } catch {
         return null;
       }
-      return { type: "url", href: link, label: "Open " + host };
+      const label = /^\/status\/(reports|operations)\//.test(url.pathname) ? "Open Status report" : /^\/status\/deliveries\//.test(url.pathname) ? "Open Status delivery" : "Open " + url.host;
+      return { type: "url", href: link, label };
     }
     if (link.startsWith("agentcoord://")) return { type: "app", href: link, label: "Open in Ribbon Field" };
     if (link.startsWith("/")) {

@@ -141,9 +141,12 @@
     const link = ask.link;
     if (!link) return null;
     if (link.startsWith("https://")) {
-      let host = "";
-      try { host = new URL(link).host; } catch { return null; }
-      return {type: "url", href: link, label: "Open " + host};
+      let url;
+      try { url = new URL(link); } catch { return null; }
+      // A Status page is named by what it is; the path identifies it on any host.
+      const label = /^\/status\/(reports|operations)\//.test(url.pathname) ? "Open Status report"
+        : /^\/status\/deliveries\//.test(url.pathname) ? "Open Status delivery" : "Open " + url.host;
+      return {type: "url", href: link, label};
     }
     if (link.startsWith("agentcoord://")) return {type: "app", href: link, label: "Open in Ribbon Field"};
     if (link.startsWith("/")) {

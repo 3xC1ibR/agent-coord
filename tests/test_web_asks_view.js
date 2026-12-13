@@ -90,6 +90,21 @@ test("a link leads to a web page, a place in the app, an HTML result, or a path 
   assert.deepEqual(linkTarget({link: "javascript:alert(1)"}), null);
 });
 
+test("a Status page link is named for the page, on any host", () => {
+  const label = link => linkTarget({link}).label;
+  assert.deepEqual(linkTarget({link: "https://status.example.net/status/reports/weekly-review?entry=3#findings"}),
+    {type: "url", href: "https://status.example.net/status/reports/weekly-review?entry=3#findings", label: "Open Status report"});
+  assert.equal(label("https://machine.example.org:8443/status/operations/release-0-1-117"), "Open Status report");
+  assert.equal(label("https://status.example.net/status/deliveries/2026-12-12-summary"), "Open Status delivery");
+  // Every other page keeps its host, including paths that only resemble a Status page.
+  assert.equal(label("https://console.apify.com/billing"), "Open console.apify.com");
+  assert.equal(label("https://example.com/status/"), "Open example.com");
+  assert.equal(label("https://example.com/status/reports"), "Open example.com");
+  assert.equal(label("https://example.com/docs/status/reports/one"), "Open example.com");
+  assert.equal(label("https://example.com/status/incidents/7"), "Open example.com");
+  assert.equal(label("https://example.com/?next=/status/deliveries/one"), "Open example.com");
+});
+
 test("a long ask leads with its first line and collapses the rest", async () => {
   assert.deepEqual(splitQuestion("  One step left.\n\n1. Open the console.\n2. Add billing.  "),
     {title: "One step left.", detail: "1. Open the console.\n2. Add billing."});
