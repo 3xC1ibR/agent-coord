@@ -11516,9 +11516,14 @@ else globalThis.PermissionMenu = PermissionMenu;
       } else Object.assign(panel.style, { top: "auto", bottom: view.innerHeight - rect.top + gap + "px", maxHeight: above + "px" });
     };
     const follow = () => {
-      if (isOpen()) place();
+      if (!panel.isConnected) closed();
+      else if (isOpen()) place();
     };
     const show = (pin) => {
+      if (!panel.isConnected || !trigger.isConnected) {
+        closed();
+        return;
+      }
       clearTimeout(timer);
       pinned ||= pin;
       if (!isOpen()) {
@@ -11531,14 +11536,12 @@ else globalThis.PermissionMenu = PermissionMenu;
       view?.addEventListener("resize", follow);
     };
     const hide = () => {
-      clearTimeout(timer);
-      if (isOpen()) {
-        if (native) panel.hidePopover();
-        else panel.hidden = true;
-      }
+      if (!native) panel.hidden = true;
+      else if (panel.isConnected && isOpen()) panel.hidePopover();
       closed();
     };
     function closed() {
+      clearTimeout(timer);
       pinned = false;
       trigger.setAttribute("aria-expanded", "false");
       view?.removeEventListener("scroll", follow, true);

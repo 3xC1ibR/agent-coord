@@ -8,7 +8,7 @@ const source = fs.readFileSync(require.resolve('../plugins/agent-coord/scripts/a
 const sample = values => ({id: 7, direction: 'received', created_at: 1234567890, body: '<script>alert(1)</script>',
   counterpart: {session_id: 'peer id', title: '<b>Validator</b>', available: true}, status: 'Queued for agent', ...values});
 function element(tag) {
-  return {tag, children: [], dataset: {}, style: {}, listeners: {}, append(...nodes) { this.children.push(...nodes); },
+  return {tag, isConnected: true, children: [], dataset: {}, style: {}, listeners: {}, append(...nodes) { this.children.push(...nodes); },
     setAttribute(key, value) { this[key] = value; }, addEventListener(type, listener) { this.listeners[type] = listener; }};
 }
 const document = {createElement: element};
@@ -324,6 +324,102 @@ test('uncarded prompts become a marked system row whose popover holds readable d
   const large = {...request, body: undefined, body_chars: 24000, retrieve: 'agent-coord message --message-id 36798 --offset 0'};
   delete large.body;
   assert.match(text(AgentMessages.promptRow(document, AgentMessages.automaticPrompt(delivery(large)))), /24,000-character body was not included/);
+});
+
+function nativePromptPopover() {
+  let timer, open = false;
+  const context = vm.createContext({
+    setTimeout(callback, delay) { return timer = {callback, delay}; },
+    clearTimeout(handle) { if (handle === timer) timer = null; },
+  });
+  const agentMessagesPath = require.resolve('../plugins/agent-coord/scripts/agent_coord/web/agent-messages.js');
+  vm.runInContext(fs.readFileSync(agentMessagesPath, 'utf8'), context);
+  const listeners = new Map();
+  const view = {
+    innerWidth: 1000,
+    innerHeight: 800,
+    addEventListener(type, listener, capture = false) { listeners.set(type + ':' + capture, listener); },
+    removeEventListener(type, listener, capture = false) {
+      const key = type + ':' + capture;
+      if (listeners.get(key) === listener) listeners.delete(key);
+    },
+  };
+  const nativeDocument = {...document, defaultView: view, createElement(tag) {
+    const node = element(tag);
+    node.getBoundingClientRect = () => ({left: 12, top: 20, bottom: 40});
+    node.offsetWidth = 200;
+    node.scrollHeight = 100;
+    node.matches = selector => selector === ':popover-open' && open;
+    node.showPopover = function () {
+      if (!this.isConnected) throw new DOMException('Element is not connected', 'InvalidStateError');
+      open = true;
+    };
+    node.hidePopover = function () {
+      if (!this.isConnected) throw new DOMException('Element is not connected', 'InvalidStateError');
+      open = false;
+    };
+    return node;
+  }};
+  const messages = context.AgentMessages;
+  const row = messages.promptRow(nativeDocument, messages.automaticPrompt(delivery(request)));
+  return {
+    trigger: withClass(row, 'agent-coord-row-trigger'),
+    panel: withClass(row, 'agent-coord-popover'),
+    listeners,
+    enter() { row.listeners.pointerenter({pointerType: 'mouse'}); },
+    leave() { row.listeners.pointerleave({pointerType: 'mouse'}); },
+    detach() { for (const node of descendants(row)) node.isConnected = false; },
+    fireTimer(delay) {
+      assert.equal(timer?.delay, delay);
+      const {callback} = timer;
+      timer = null;
+      callback();
+    },
+  };
+}
+
+test('removing the message row before the 280 ms hover timer avoids native popover errors and listeners', () => {
+  const popover = nativePromptPopover();
+  popover.enter();
+  popover.detach();
+  assert.doesNotThrow(() => popover.fireTimer(280));
+  assert.equal(popover.panel.matches(':popover-open'), false);
+  assert.equal(popover.trigger['aria-expanded'], 'false');
+  assert.equal(popover.listeners.size, 0);
+});
+
+test('the hover timer cannot open a popover whose trigger was removed', () => {
+  const popover = nativePromptPopover();
+  popover.enter();
+  popover.trigger.isConnected = false;
+  popover.fireTimer(280);
+  assert.equal(popover.panel.matches(':popover-open'), false);
+  assert.equal(popover.listeners.size, 0);
+});
+
+test('viewport events remove both listeners when a previously opened message row is detached', () => {
+  for (const event of ['scroll:true', 'resize:false']) {
+    const popover = nativePromptPopover();
+    popover.enter();
+    popover.fireTimer(280);
+    assert.equal(popover.trigger['aria-expanded'], 'true');
+    assert.deepEqual([...popover.listeners.keys()], ['scroll:true', 'resize:false']);
+    popover.detach();
+    popover.listeners.get(event)();
+    assert.equal(popover.listeners.size, 0);
+    assert.equal(popover.trigger['aria-expanded'], 'false');
+  }
+});
+
+test('delayed dismissal of a detached message row clears its listeners without calling native hide', () => {
+  const popover = nativePromptPopover();
+  popover.enter();
+  popover.fireTimer(280);
+  popover.leave();
+  popover.detach();
+  assert.doesNotThrow(() => popover.fireTimer(220));
+  assert.equal(popover.listeners.size, 0);
+  assert.equal(popover.trigger['aria-expanded'], 'false');
 });
 
 test('the timeline folds carded prompts, renders other automatic prompts as rows, and passes the exact prompt to cards', () => {

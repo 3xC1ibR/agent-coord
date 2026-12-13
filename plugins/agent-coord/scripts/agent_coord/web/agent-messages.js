@@ -329,8 +329,15 @@
         Object.assign(panel.style, {top: rect.bottom + gap + "px", bottom: "auto", maxHeight: below + "px"});
       } else Object.assign(panel.style, {top: "auto", bottom: view.innerHeight - rect.top + gap + "px", maxHeight: above + "px"});
     };
-    const follow = () => { if (isOpen()) place(); };
+    const follow = () => {
+      if (!panel.isConnected) closed();
+      else if (isOpen()) place();
+    };
     const show = pin => {
+      if (!panel.isConnected || !trigger.isConnected) {
+        closed();
+        return;
+      }
       clearTimeout(timer);
       pinned ||= pin;
       if (!isOpen()) { if (native) panel.showPopover(); else panel.hidden = false; }
@@ -340,11 +347,12 @@
       view?.addEventListener("resize", follow);
     };
     const hide = () => {
-      clearTimeout(timer);
-      if (isOpen()) { if (native) panel.hidePopover(); else panel.hidden = true; }
+      if (!native) panel.hidden = true;
+      else if (panel.isConnected && isOpen()) panel.hidePopover();
       closed();
     };
     function closed() {
+      clearTimeout(timer);
       pinned = false;
       trigger.setAttribute("aria-expanded", "false");
       view?.removeEventListener("scroll", follow, true);
