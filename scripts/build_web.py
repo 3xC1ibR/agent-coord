@@ -76,6 +76,7 @@ WORKSPACE_JS_FILES: tuple[str, ...] = (
     "openui.js",
     "image-attachments.js",
     "turn-work.js",
+    "background-activity.js",
     "slash-commands.js",
     "views.js",
     "view-drops.js",

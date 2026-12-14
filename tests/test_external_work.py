@@ -68,6 +68,35 @@ class ExternalWorkTests(unittest.TestCase):
                     self.assertEqual(self.submit(key, name=name), row)
                     self.assertEqual(self.store.threads.get(thread_id)["title"], "Explicit rename")
 
+    def test_assignment_turn_is_external_work_not_the_users_input(self):
+        row = self.submit(prompt='Stoic execution context (immutable occurrence):\n{"source": "task"}\n\nInstructions:\nHold it.')
+        thread, turn = row["thread_id"], row["turn_id"]
+        self.assertTrue(self.sessions.persistence.flush(key=thread))
+        with self.store.reading(), self.store._connection() as db:
+            origin = db.execute("SELECT origin FROM turn_notification_context WHERE thread_id=? AND turn_key=?",
+                                (thread, turn)).fetchone()["origin"]
+        self.assertEqual(origin, "external_work")
+        # An automatic origin lets the agent finish its wake without notifying the user.
+        self.assertTrue(self.store.threads.request_silent_completion(thread)["silent_requested"])
+        self.finish(row, [self.answer("Held.")])
+        shown = next(item for item in self.sessions.open_conversation(thread)["thread"]["turns"] if item["id"] == turn)
+        self.assertEqual(shown["turnOrigin"], "external_work")
+        self.assertTrue(shown["silentCompletion"])
+        # The annotation is a copy; resident history keeps the provider's own turn.
+        self.assertNotIn("turnOrigin", next(item for item in self.sessions.read(thread)["thread"]["turns"] if item["id"] == turn))
+
+    def test_collapse_background_activity_is_saved_with_the_thread(self):
+        thread = self.submit()["thread_id"]
+        self.assertIs(self.sessions.work_thread(thread)["collapse_background_activity"], False)
+        updated = self.sessions.update_work_thread(thread, {"collapse_background_activity": True})
+        self.assertIs(updated["collapse_background_activity"], True)
+        reopened = CoordinationStore(self.root / "state.sqlite3")
+        self.assertIs(reopened.threads.get(thread)["collapse_background_activity"], True)
+        self.assertIs(self.sessions.open_conversation(thread)["work_thread"]["collapse_background_activity"], True)
+        with self.assertRaises(CoordinationError):
+            self.sessions.update_work_thread(thread, {"collapse_background_activity": "yes"})
+        self.assertIs(self.sessions.update_work_thread(thread, {"collapse_background_activity": False})["collapse_background_activity"], False)
+
     def test_unnamed_assignment_uses_saved_request_for_automatic_title(self):
         prompt = 'Stoic execution context (immutable occurrence):\n{}\n\nInstructions:\nWrite a brief.'
         row = self.submit(prompt=prompt, request_text="Write a brief.")

@@ -101,17 +101,46 @@ class ConversationSyncTests(unittest.TestCase):
         self.sync.begin("session", "peer", "/stoic off", allow_consent=False)
         self.assertTrue(self.state()["enabled"])
 
-    def test_uploads_declare_ribbon_field_and_agent_authorship_of_deliveries(self):
+    def test_machine_turns_are_never_staged_or_uploaded(self):
         self.stage()
-        self.sync.begin("session", "delivery", "[Automatic Agent Coord message delivery — not a human message]",
-                        allow_consent=False, origin="coordination_delivery")
-        self.sync.finish("session", completed("delivery"), background=False)
+        machine = [
+            ("delivery", "[Automatic Agent Coord message delivery — not a human message]\nHandle it.", "coordination_delivery"),
+            ("external", "Reconcile the invoices.", "external_work"),
+            ("schedule", "Check the build.", "schedule"),
+            ("compaction", "/compact", "compaction"),
+            ("stoic", 'Stoic execution context (immutable occurrence):\n{"run_id": "r"}\n\nInstructions:\nWrite.', None),
+            ("wake", "[Automatic Agent Coord inbox wake — not a human message]\nCheck messages.", None),
+            ("labelled", "Check the build.\n\n[Automatic Agent Coord scheduled prompt — not a human message]", None),
+            ("bare-wake", "Check and handle your unread agent-coord messages.", None),
+        ]
+        for turn, prompt, origin in machine:
+            self.assertIsNone(self.sync.begin("session", turn, prompt, allow_consent=False, origin=origin))
+            self.sync.finish("session", completed(turn), background=False)
+        self.assertEqual(set(self.state()["pending"]), {"turn"})
         self.sync.flush("session")
-        typed, delivered = self.remote[("session", "turn")], self.remote[("session", "delivery")]
+        self.assertEqual(set(self.remote), {("session", "turn")})
+        typed = self.remote[("session", "turn")]
         self.assertNotIn("author", typed)
         self.assertEqual(typed["provenance"], {"client": "ribbon_field"})
-        self.assertEqual(delivered["author"], "agent")
-        self.assertEqual(delivered["provenance"], {"client": "ribbon_field", "origin": "coordination_delivery"})
+
+    def test_agent_written_thread_prompts_still_declare_agent_authorship(self):
+        self.stage()
+        self.sync.begin("session", "created", "Review the release notes.", allow_consent=False, origin="thread_create")
+        self.sync.finish("session", completed("created"), background=False)
+        self.sync.flush("session")
+        created = self.remote[("session", "created")]
+        self.assertEqual(created["author"], "agent")
+        self.assertEqual(created["provenance"], {"client": "ribbon_field", "origin": "thread_create"})
+
+    def test_silent_turn_is_discarded_instead_of_uploaded(self):
+        self.stage()
+        self.sync.begin("session", "quiet", "Is anything new?")
+        checked = []
+        self.sync.finish("session", completed("quiet"), background=False, silent=lambda: checked.append(True) or True)
+        self.assertEqual(checked, [True])
+        self.assertNotIn("quiet", self.state()["pending"])
+        self.sync.flush("session")
+        self.assertNotIn(("session", "quiet"), self.remote)
 
     def test_completed_turn_and_resume_use_stable_ids_and_only_final_reply(self):
         self.stage()

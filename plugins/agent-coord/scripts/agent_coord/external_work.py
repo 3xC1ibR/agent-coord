@@ -438,7 +438,7 @@ class ExternalWorkRuntime:
                 body = {"message": inputs["prompt"], "requestId": submission}
                 stage = "submit"
                 receipt = sessions.submissions.run(holder, body, lambda: sessions.send(
-                    holder, body, start_only=True, literal=True))
+                    holder, body, start_only=True, literal=True, input_origin="external_work"))
                 turn_id = (receipt.get("turn") or {}).get("id")
                 if not isinstance(turn_id, str) or not turn_id:
                     raise CoordinationError("The provider did not return an assignment turn ID.")
@@ -570,8 +570,9 @@ class ExternalWorkRuntime:
                         (self.store.clock(), *key)).rowcount
                 if not admitted:
                     return
-                if request_text is not None:
-                    self.store.threads.capture_request(thread_id, request_text)
+                # External work is not the user's input, so the send does not record the
+                # request; the saved request (or the prompt) names the new conversation.
+                self.store.threads.capture_request(thread_id, request_text if request_text is not None else prompt)
                 if quiet:
                     # Before the turn starts, so its completion is already quiet.
                     self.store.threads.update(thread_id, quiet=True, return_thread=False,
@@ -581,7 +582,7 @@ class ExternalWorkRuntime:
                 body = {"message": prompt, "requestId": key[1]}
                 stage = "submit"
                 receipt = self.sessions.submissions.run(thread_id, body, lambda: self.sessions.send(
-                    thread_id, body, start_only=True, literal=True))
+                    thread_id, body, start_only=True, literal=True, input_origin="external_work"))
                 turn_id = (receipt.get("turn") or {}).get("id")
                 if not isinstance(turn_id, str) or not turn_id:
                     raise CoordinationError("The provider did not return an assignment turn ID.")

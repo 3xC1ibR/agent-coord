@@ -161,6 +161,40 @@ class AutoCompactionTests(AutoCompactionCase):
         saved = self.store.transcripts.read_window(self.thread)["turns"][-1]
         self.assertTrue(any(item["type"] == "contextCompaction" for item in saved["items"]))
 
+    def write_checkpoint(self, brain, content, created_at):
+        logs = brain / self.provider.native[self.thread] / ".system_generated" / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        steps = [{"step_index": index, "type": "PLANNER_RESPONSE", "content": "x" * 2048} for index in range(1500)]
+        steps.append({"step_index": 1500, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE",
+                      "created_at": created_at, "content": content})
+        steps.append({"step_index": 1501, "type": "USER_INPUT", "content": "after"})
+        (logs / "transcript_full.jsonl").write_text("".join(__import__("json").dumps(step) + "\n" for step in steps))
+
+    def test_compaction_item_carries_the_native_summary_once(self):
+        brain = self.root / "brain"
+        self.provider.brain_roots = [brain]
+        self.turn(used=THRESHOLD)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.write_checkpoint(brain, "# Resuming from a compaction\n\n<summary>\nShipped the release.\n</summary>", stamp)
+        self.finish_compaction(used=60_000)
+        saved = self.store.transcripts.read_window(self.thread)["turns"][-1]
+        item = next(item for item in saved["items"] if item["type"] == "contextCompaction")
+        self.assertEqual(item["detail"], "Antigravity reported 60,000 context tokens.")
+        self.assertEqual(item["summary"], "# Resuming from a compaction\n\nShipped the release.")
+        self.assertEqual(item["summaryCreatedAt"], stamp)
+        self.assertEqual(self.provider.compaction_started, {})
+
+    def test_an_earlier_checkpoint_is_not_attributed_to_a_new_compaction(self):
+        brain = self.root / "brain"
+        self.provider.brain_roots = [brain]
+        self.turn(used=THRESHOLD)
+        self.write_checkpoint(brain, "# An older summary", "2026-01-01T00:00:00Z")
+        self.finish_compaction(used=60_000)
+        saved = self.store.transcripts.read_window(self.thread)["turns"][-1]
+        item = next(item for item in saved["items"] if item["type"] == "contextCompaction")
+        self.assertNotIn("summary", item)
+        self.assertEqual(item["detail"], "Antigravity reported 60,000 context tokens.")
+
     def test_disabled_with_zero(self):
         with patch.dict(os.environ, {AUTO_COMPACT_ENVIRONMENT: "0"}):
             self.turn(used=1_500_000)

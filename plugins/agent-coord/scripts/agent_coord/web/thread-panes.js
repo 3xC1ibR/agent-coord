@@ -753,7 +753,9 @@ function createPaneConversation({id, thread, document, state, api, onFocus, onDr
     const text = workText(item);
     row.append(globalThis.TurnWork ? TurnWork.toolSummary(make, item, text) : el("summary", "tool-summary", item.tool || item.type || "Tool"));
     if (item.statusReason) row.append(el("p", null, item.statusReason));
-    if (text) row.append(el("pre", "tool-output", text));
+    if (item.type === "contextCompaction" && globalThis.TurnWork) {
+      row.append(...TurnWork.workBody(make, item, text, globalThis.messageMarkdown?.render ? markdown => globalThis.messageMarkdown.render(markdown) : null));
+    } else if (text) row.append(el("pre", "tool-output", text));
     return row;
   }
 

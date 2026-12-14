@@ -44,7 +44,7 @@ from .antigravity_setup import (
     supports_native_compaction,
     supports_steering,
 )
-from . import antigravity_compaction_settings
+from . import antigravity_checkpoints, antigravity_compaction_settings
 from .antigravity_skills import prepare_skills
 from .native_prompt import NativePromptState
 from .context import client_environment, cli_path, coordination_bootstrap
@@ -413,6 +413,10 @@ class AntigravityRPC:
         # floor (an ineffective or failed attempt; wait for growth past it).
         self.context_used = {}
         self.auto_compaction = {}
+        # Wall-clock start of each compaction turn, to match its native checkpoint.
+        self.compaction_started = {}
+        # Brain directories holding native transcripts (tests substitute their own).
+        self.brain_roots = antigravity_checkpoints.brain_roots(provider_directory(store) / "profile")
         self.prompt_futures = {}
         self.turn_events = {}
         self._replay_collectors = {}
@@ -1156,10 +1160,13 @@ class AntigravityRPC:
                 {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
             if compact:
                 turn["trigger"] = {"kind": "contextCompaction"}
+                self.compaction_started[turn["id"]] = time.time()
             delivery = params.get("_coordination_delivery", False)
+            # A runtime origin (delivery, wake, schedule, external work) marks input no person typed.
+            input_origin = params.get("_input_origin") or ("coordination_delivery" if delivery else None)
             notice = None if compact else self.conversation_sync.begin(thread_id, turn["id"],
                 "\n".join(part["text"] for part in params["input"] if part["type"] == "text"),
-                allow_consent=not delivery, origin=params.get("_input_origin", "coordination_delivery") if delivery else None)
+                allow_consent=not input_origin, origin=input_origin)
             if notice:
                 prompt.insert(0, {"type": "text", "text": notice})
             with self.lock:
@@ -1382,6 +1389,8 @@ class AntigravityRPC:
                 finish("failed", f"Antigravity stopped the prompt ({reason}). Review the response and native session before continuing.",
                        reason=reason, execution=execution)
             elif compact:
+                # File reads stay outside the lock; a missing transcript leaves only the token count.
+                checkpoint = self._compaction_checkpoint(thread_id, turn_id)
                 with self.lock:
                     if self.turns.get(thread_id) is not turn:
                         return
@@ -1389,6 +1398,9 @@ class AntigravityRPC:
                     usage = turn["trigger"].get("contextTokens")
                     if usage is not None:
                         item["detail"] = f"Antigravity reported {usage:,} context tokens."
+                    if checkpoint:
+                        item["summary"] = checkpoint["summary"]
+                        item["summaryCreatedAt"] = checkpoint["createdAt"]
                     turn["items"].append(item)
                 self._emit("item/completed", thread_id, turnId=turn_id, item=item)
                 finish("completed", reason=reason, execution="ended")
@@ -1522,9 +1534,32 @@ class AntigravityRPC:
         if connection:
             connection.close()
         self._persist_session_state(thread_id)
+        self.compaction_started.pop(turn["id"], None)
         if turn.get("trigger", {}).get("kind") != "contextCompaction":
-            self.conversation_sync.finish(thread_id, turn)
+            self.conversation_sync.finish(thread_id, turn,
+                                          silent=lambda: self._silent_turn(thread_id, turn["id"]))
         self._emit("turn/completed", thread_id, turn=copy.deepcopy(turn))
+
+    def _compaction_checkpoint(self, thread_id, turn_id):
+        """The summary Antigravity resumes from after this compaction, when its transcript has one."""
+        with self.lock:
+            native_id = self.native.get(thread_id)
+            since = self.compaction_started.pop(turn_id, None)
+        try:
+            return antigravity_checkpoints.latest_summary(self.brain_roots, native_id, since=since)
+        except Exception:
+            logging.getLogger(__name__).warning("Could not read the Antigravity compaction summary", exc_info=True)
+            return None
+
+    def _silent_turn(self, thread_id, turn_id):
+        """True when the agent recorded ``agent-coord turn silent`` for this turn."""
+        try:
+            with self.store.reading(), self.store._connection() as db:
+                row = db.execute("""SELECT silent_requested FROM turn_notification_context
+                    WHERE thread_id=? AND turn_key=?""", (thread_id, turn_id)).fetchone()
+            return bool(row and row[0])
+        except Exception:
+            return False
 
     def _message(self, thread_id, message):
         method, params = message.get("method"), message.get("params", {})

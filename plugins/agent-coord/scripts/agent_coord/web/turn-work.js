@@ -24,8 +24,24 @@
     if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
     if (item.type === "fileChange") return (item.changes || []).map(c => c.path + "\n" + (c.diff || "")).join("\n\n");
     if (item.type === "plan") return item.text || "";
-    if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
+    if (item.type === "contextCompaction") return [item.detail || COMPACTION_NOTE, item.summary || ""].filter(Boolean).join("\n\n");
     return JSON.stringify(item, null, 2);
+  }
+  const COMPACTION_NOTE = "Earlier context is summarized so the conversation can continue.";
+  // The disclosure header carries the token count once; the body carries the summary.
+  function compactionPreview(item) {
+    const reported = String(item.detail || "").match(/^Antigravity reported ([\d,]+) context tokens\.$/);
+    return reported ? reported[1] + " context tokens" : item.detail || COMPACTION_NOTE;
+  }
+  /* The expanded content of a work item. `render` turns Markdown into sanitized HTML. */
+  function workBody(make, item, text = itemText(item), render = null) {
+    if (item.type !== "contextCompaction") return [make("pre", text)];
+    if (typeof item.summary === "string" && item.summary.trim()) {
+      const body = make("div", null, "compaction-summary text markdown");
+      if (render) body.innerHTML = render(item.summary); else body.textContent = item.summary;
+      return [body];
+    }
+    return item.detail ? [make("p", COMPACTION_NOTE, "compaction-note")] : [];
   }
 
   // A finished turn's work collapses into one drawer anchored at its first work
@@ -46,6 +62,7 @@
     const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");
     const shell = command.match(/^((?:\/[^\s]+\/)?(?:bash|zsh|sh|fish|pwsh))(?:\s|$)/)?.[1];
     const label = terminal ? "Terminal" + (shell ? " (cmd: " + shell + ")" : "") : item.tool || LABELS[item.type] || item.type;
+    if (item.type === "contextCompaction") return {label, preview: compactionPreview(item), terminal};
     const preview = (command || (item.type === "fileChange" ? (item.changes || []).map(c => c.path).join(", ") :
       item.type === "mcpToolCall" ? JSON.stringify(item.arguments || {}) : text)).replace(/\s+/g, " ");
     return {label, preview, terminal};
@@ -113,7 +130,7 @@
       received() { failures = 0; refresh(); }};
   }
 
-  const TurnWork = {activity, browserTransport, finished, isMessage, groupable, itemText, counts, presentation, toolSummary, workSummary, workGroup};
+  const TurnWork = {activity, browserTransport, finished, isMessage, groupable, itemText, counts, presentation, toolSummary, workSummary, workGroup, workBody};
   globalThis.TurnWork = TurnWork;
   if (typeof module !== "undefined") module.exports = TurnWork;
 })();

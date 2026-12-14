@@ -209,6 +209,9 @@ class ThreadStore:
             if "quiet" not in columns:
                 # Additive: an older runtime sharing the database ignores it.
                 db.execute("ALTER TABLE work_threads ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0")
+            if "collapse_background_activity" not in columns:
+                # A view preference saved with the thread, so every device shows the same timeline.
+                db.execute("ALTER TABLE work_threads ADD COLUMN collapse_background_activity INTEGER NOT NULL DEFAULT 0")
             if "turn_key" not in columns:
                 db.execute("ALTER TABLE work_threads ADD COLUMN turn_key TEXT")
             if "seen_completion_id" not in columns:
@@ -338,6 +341,8 @@ class ThreadStore:
         result["pinned"] = bool(row["pinned"])
         # A quiet thread reports only failures and requests that need the user.
         result["quiet"] = bool(row.get("quiet"))
+        # Wakes, deliveries, silent turns and compactions fold into rows in this thread's timeline.
+        result["collapse_background_activity"] = bool(row.get("collapse_background_activity"))
         latest = (inventory.latest.get(row["thread_id"]) if inventory is not None else
                   db.execute("SELECT * FROM thread_checkpoints WHERE thread_id = ? ORDER BY id DESC LIMIT 1", (row["thread_id"],)).fetchone())
         result["checkpoint"] = context_lifecycle.checkpoint_record(latest) if latest else None
@@ -532,7 +537,8 @@ class ThreadStore:
                                         AND t.snoozed_until = snooze_notifications.snoozed_until)""",
                               (self.store.clock(), notification_id, self.store.clock())).rowcount == 1
 
-    def update(self, thread_id: str, *, title=None, domain=UNSET, attention=None, pinned=UNSET, quiet=UNSET, seen=False,
+    def update(self, thread_id: str, *, title=None, domain=UNSET, attention=None, pinned=UNSET, quiet=UNSET,
+               collapse_background_activity=UNSET, seen=False,
                seen_checkpoint_id=None, seen_completion_id=None, auto_handle=False, handled=False,
                handled_checkpoint_id=None, handled_completion_id=None, handled_attention_key=None,
                repository_id=UNSET, project_id=UNSET, workspace_project_id=UNSET,
@@ -549,6 +555,8 @@ class ThreadStore:
             raise CoordinationError("Pinned must be true or false.")
         if quiet is not UNSET and not isinstance(quiet, bool):
             raise CoordinationError("Quiet must be true or false.")
+        if collapse_background_activity is not UNSET and not isinstance(collapse_background_activity, bool):
+            raise CoordinationError("Collapse background activity must be true or false.")
         if not isinstance(auto_handle, bool):
             raise CoordinationError("Auto-handle must be true or false.")
         if auto_handle and not seen:
@@ -625,6 +633,9 @@ class ThreadStore:
                 db.execute("UPDATE work_threads SET pinned = ? WHERE thread_id = ?", (int(pinned), thread_id))
             if quiet is not UNSET:
                 db.execute("UPDATE work_threads SET quiet = ? WHERE thread_id = ?", (int(quiet), thread_id))
+            if collapse_background_activity is not UNSET:
+                db.execute("UPDATE work_threads SET collapse_background_activity = ? WHERE thread_id = ?",
+                           (int(collapse_background_activity), thread_id))
             if audited:
                 self.record_state_change(db, thread_id, before, origin=origin, reason=reason)
         if out_receipt is not None:

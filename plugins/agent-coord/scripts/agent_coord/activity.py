@@ -457,8 +457,8 @@ class ActivityStore:
             origin = (context or {}).get("origin")
             details["trigger"] = {"user": "human", "coordination": "inbox",
                                   "dispatch": "inbox", "schedule": "schedule",
-                                  "agent": "agent"}.get(origin, "unknown")
-            if origin in {"user", "coordination", "dispatch", "schedule", "agent"}:
+                                  "agent": "agent", "external_work": "external_work"}.get(origin, "unknown")
+            if origin in {"user", "coordination", "dispatch", "schedule", "agent", "external_work"}:
                 details["origin"] = origin
             # The scheduler binds its accepted native turn before ThreadStore
             # receives the event. Match that exact turn, never thread ancestry.

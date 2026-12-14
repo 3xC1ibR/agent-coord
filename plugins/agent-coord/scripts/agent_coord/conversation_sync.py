@@ -28,6 +28,28 @@ ENABLE_PROMPT = re.compile(
 DISABLE_PROMPT = re.compile(
     r"^\s*(?:(?:<command-name>)?[/$]stoic(?:</command-name>)?\s+off\b|stop\s+using\s+stoic\b)", re.I)
 DEFERRED = "Stoic conversation sync is deferred; check its local sync state."
+# Runtime origins of input no person typed. Their turns never reach Stoic: the
+# user's own words feed KES, and machine wakes would only add noise to it.
+MACHINE_ORIGINS = frozenset({
+    "external_work", "coordination_delivery", "coordination", "dispatch", "schedule", "compaction", "inbox_wake",
+})
+STOIC_EXECUTION_PREFIX = "Stoic execution context (immutable occurrence):"
+AUTOMATIC_PROMPT_PREFIX = "[Automatic Agent Coord "
+SCHEDULED_PROMPT_LABEL = "[Automatic Agent Coord scheduled prompt — not a human message]"
+WAKE_PROMPTS = frozenset({
+    "Check and handle your unread agent-coord messages.",
+    "Automatic agent-message delivery. Handle the coordination messages supplied with this turn. "
+    "If their bodies are missing, retrieve them with agent-coord inbox --unread.",
+})
+
+
+def machine_prompt(prompt, origin=None):
+    """True for a runtime-generated prompt: its origin or its own envelope says no person typed it."""
+    if origin in MACHINE_ORIGINS:
+        return True
+    text = (prompt or "").strip()
+    return (text.startswith((STOIC_EXECUTION_PREFIX, AUTOMATIC_PROMPT_PREFIX))
+            or text.endswith(SCHEDULED_PROMPT_LABEL) or text in WAKE_PROMPTS)
 
 
 def _now():
@@ -113,8 +135,11 @@ class ConversationSync:
 
         ``origin`` names the runtime source of a prompt no person typed, such
         as ``coordination_delivery``. The upload then declares agent authorship,
-        so Stoic keeps the turn out of the person's semantic memory.
+        so Stoic keeps the turn out of the person's semantic memory. Machine
+        wakes (deliveries, schedules, external work, compaction) are never staged.
         """
+        if machine_prompt(prompt, origin):
+            return None
         try:
             directory = self._directory(session_id)
             enable = allow_consent and ENABLE_PROMPT.match(prompt)
@@ -149,8 +174,13 @@ class ConversationSync:
             logging.getLogger(__name__).warning(DEFERRED)
             return DEFERRED
 
-    def finish(self, session_id, turn, *, background=True):
-        """Persist completion before returning to the provider event handler."""
+    def finish(self, session_id, turn, *, background=True, silent=False):
+        """Persist completion before returning to the provider event handler.
+
+        A turn its agent completed silently (``agent-coord turn silent``) is
+        discarded rather than uploaded. ``silent`` may be a callable, evaluated
+        only when this session has a staged turn.
+        """
         try:
             directory = self._directory(session_id)
             if not directory.exists():
@@ -162,7 +192,9 @@ class ConversationSync:
                 reply = next((item.get("text", "") for item in reversed(turn.get("items", []))
                               if item.get("type") == "agentMessage"), "")
                 if data:
-                    if turn.get("status") == "completed" and reply.strip():
+                    if callable(silent):
+                        silent = silent()
+                    if turn.get("status") == "completed" and reply.strip() and not silent:
                         data.setdefault("reply", reply)
                         data.setdefault("reply_at", _now())
                     else:

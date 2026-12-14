@@ -57,6 +57,7 @@ from .image_inputs import compact_command, message_images
 from .navigation import NavigationStore, window_id
 from .organization import OrganizationStore, app_agent_creators, describe_creators
 from . import notification_policy
+from .notification_policy import annotate_turn_origins
 from .session_close import (archived_rollout_reported_missing, is_external_codex_session, stop_terminal_session,
                             verify_terminal_handoff)
 from .session_defaults import session_defaults
@@ -3159,10 +3160,11 @@ class BrowserSessions:
             return result
 
     def _update_work_thread(self, thread_id: str, body: dict, *, minimal_receipt: bool) -> dict:
-        if set(body) - {"attention", "title", "domain", "pinned", "quiet", "seen", "seen_checkpoint_id", "seen_completion_id",
+        if set(body) - {"attention", "title", "domain", "pinned", "quiet", "collapse_background_activity",
+                        "seen", "seen_checkpoint_id", "seen_completion_id",
                         "auto_handle", "handled", "handled_checkpoint_id", "handled_completion_id", "handled_attention_key",
                         "repository_id", "project_id", "workspace_project_id", "snoozed_until", "resume_snooze"}:
-            raise CoordinationError("Thread update accepts attention, title, domain, pinned, quiet, read and handled markers, snoozed_until, resume_snooze, repository_id, and project_id.")
+            raise CoordinationError("Thread update accepts attention, title, domain, pinned, quiet, collapse_background_activity, read and handled markers, snoozed_until, resume_snooze, repository_id, and project_id.")
         associations = {key: body[key] for key in ("repository_id", "project_id") if key in body}
         self.store.threads.organization.validate_assignments(**associations)
         if "attention" in body and not isinstance(body["attention"], str):
@@ -3217,7 +3219,7 @@ class BrowserSessions:
             out_receipt=out_receipt,
             **({"domain": body["domain"]} if "domain" in body else {}),
             **{key: body[key] for key in ("snoozed_until", "resume_snooze") if key in body},
-            **{key: body[key] for key in ("pinned", "quiet", "workspace_project_id") if key in body},
+            **{key: body[key] for key in ("pinned", "quiet", "collapse_background_activity", "workspace_project_id") if key in body},
             **associations,
         )
         if "title" in body or "domain" in body:
@@ -4566,6 +4568,7 @@ class BrowserSessions:
             with self.store._connection() as db:
                 parents = family_parents(db, creators, supervision_overrides(db))
                 sidecars = self._read_sidecars_snapshot(db, thread_id, is_browser_session=is_browser)
+            detail["thread"] = annotate_turn_origins(db_reader=self.store, thread_id=thread_id, thread=detail["thread"])
             detail["agent_tree"] = agent_tree(
                 self,
                 thread_id,
@@ -4847,8 +4850,12 @@ class BrowserSessions:
     def send(self, thread_id: str, body: dict, *, start_only: bool = False, automatic: bool = False,
              preserve_text: bool = False, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
-             admission=None, agent_user_prompt=False) -> dict:
+             admission=None, agent_user_prompt=False, input_origin: str | None = None) -> dict:
         """Send input to a thread.
+
+        ``input_origin`` names the runtime source of a literal prompt no person
+        typed, such as ``external_work``. The turn is then recorded with that
+        origin instead of as the user's own input.
 
         ``admission``, when given, is called immediately before a new turn is
         submitted to the provider. An exception it raises proves that nothing
@@ -4861,7 +4868,7 @@ class BrowserSessions:
                                   preserve_text=preserve_text, literal=literal, submission=submission, recovery=recovery,
                                   completed_turn_id=completed_turn_id, coordination_delivery=coordination_delivery,
                                   accepted_input=accepted_input, provenance_label=provenance_label, admission=admission,
-                                  agent_user_prompt=agent_user_prompt)
+                                  agent_user_prompt=agent_user_prompt, input_origin=input_origin)
             except BrowserBusyError:
                 raise
             except Exception as exc:
@@ -4887,7 +4894,9 @@ class BrowserSessions:
     def _send(self, thread_id: str, body: dict, *, start_only: bool, automatic: bool,
               preserve_text: bool, submission: dict, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
               coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
-              admission=None, agent_user_prompt=False) -> dict:
+              admission=None, agent_user_prompt=False, input_origin: str | None = None) -> dict:
+        if input_origin is not None and input_origin not in notification_policy.AUTOMATIC_ORIGINS:
+            raise CoordinationError("Unsupported input origin.")
         # A new user turn must not overtake deferred completion/disconnect
         # bookkeeping and then be overwritten by that older state.
         if "quiet" in body and not isinstance(body["quiet"], bool):
@@ -5155,7 +5164,9 @@ class BrowserSessions:
                 params["serviceTier"] = record["service_tier"]
             params.update(self._permission_options(record, turn=True))
             try:
-                if provenance_label == SCHEDULED_PROMPT_LABEL:
+                if input_origin:
+                    context = {"origin": input_origin, "owner_thread_id": thread_id}
+                elif provenance_label == SCHEDULED_PROMPT_LABEL:
                     context = {"origin": "schedule", "owner_thread_id": thread_id}
                 elif automatic or recovery:
                     context = notification_policy.automatic_context(self.store, thread_id)
@@ -5175,6 +5186,10 @@ class BrowserSessions:
                             params['_coordination_delivery'] = True
                         with self.lock:
                             self.delivery_inflight[thread_id] = {'token': token, 'batch': batch, 'turn_id': None}
+                    if record["client"] == "antigravity" and context["origin"] != "user":
+                        # Antigravity stages Stoic conversation sync itself; a
+                        # machine origin keeps the turn out of that upload.
+                        params.setdefault("_input_origin", context["origin"])
                     if agent_user_prompt and record["client"] == "antigravity":
                         # Retained older transports also recognize the consent guard.
                         params["_coordination_delivery"] = True
@@ -5217,7 +5232,8 @@ class BrowserSessions:
                 if thread_id in self.active:
                     self.active[thread_id] = result["turn"]["id"]
             # Some app-server versions omit input items from turn/started.
-            self._record_accepted_input(thread_id, result["turn"]["id"], context, user_input=not automatic and not recovery,
+            self._record_accepted_input(thread_id, result["turn"]["id"], context,
+                                        user_input=not automatic and not recovery and not input_origin,
                                         original_request=message or "\n".join("[Image]" for _ in images),
                                         publish_changed=True, quiet=mark_quiet)
             if accepted_input is not None:

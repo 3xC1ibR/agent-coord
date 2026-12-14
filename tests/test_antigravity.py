@@ -160,6 +160,32 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(data["reply"], "Finished")
         self.assertNotIn("AGENTS.md", data["prompt"])
 
+    def test_external_work_and_silent_turns_never_sync_to_stoic(self):
+        from test_conversation_sync import token
+        thread = self.create()
+        provider = self.sessions.antigravity
+        provider.conversation_sync = ConversationSync(self.root / "sync")
+        with patch.dict(os.environ, {"STOIC_API_TOKEN": token()}), \
+                patch.object(provider.conversation_sync, "flush"):
+            self.sessions.send(thread, {"message": "$stoic keep this conversation"})
+            self.complete(thread)
+            wake = 'Stoic execution context (immutable occurrence):\n{"source": "job"}\n\nInstructions:\nBrief the user.'
+            self.sessions.send(thread, {"message": wake}, start_only=True, literal=True, input_origin="external_work")
+            external = provider.turns[thread]["id"]
+            self.complete(thread)
+            self.sessions.send(thread, {"message": "Plain words no person typed"}, start_only=True, literal=True,
+                               input_origin="external_work")
+            unlabelled = provider.turns[thread]["id"]
+            self.complete(thread)
+            self.sessions.send(thread, {"message": "A human question"})
+            human = provider.turns[thread]["id"]
+            with patch.object(provider, "_silent_turn", return_value=True):
+                self.complete(thread)
+            state = provider.conversation_sync._read(provider.conversation_sync._directory(thread))
+        self.assertEqual(len(state["pending"]), 1, "only the consenting human turn waits for upload")
+        for turn in (external, unlabelled, human):
+            self.assertNotIn(turn, state["pending"])
+
     def test_stoic_coordination_prompt_does_not_enable_sync(self):
         thread = self.create()
         provider = self.sessions.antigravity

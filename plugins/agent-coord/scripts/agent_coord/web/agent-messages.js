@@ -8,6 +8,9 @@
   // defined in message_delivery.py, browser_wake.py, zellij_wake.py and
   // runtime_recovery.py; keep these recognizers strict so human text stays a user message.
   const DELIVERY_LABEL = "[Automatic Agent Coord message delivery — not a human message]";
+  const SCHEDULED_LABEL = "[Automatic Agent Coord scheduled prompt — not a human message]";
+  /* Prompt kinds drawn with the background-activity icon set rather than a glyph. */
+  const ICON_KINDS = ["stoic", "external", "schedule"];
   const DELIVERY_GUIDANCE = "Handle the coordination messages supplied here.";
   const TERMINAL_DELIVERY_PROMPT = "Automatic agent-message delivery. Handle the coordination messages supplied with this turn. " +
     "If their bodies are missing, retrieve them with agent-coord inbox --unread.";
@@ -58,11 +61,20 @@
       tone: failed ? "failed" : "attention", line: [title, agent, wait, queued].filter(Boolean).join(" · "),
       summary: nonEmpty(event.detail)};
   }
-  /* Recognize a runtime-generated user turn: {kind, title, entries, raw}, or null for human text. */
-  function automaticPrompt(item) {
+  /*
+   * Recognize a runtime-generated user turn: {kind, title, entries, raw}, or null for human text.
+   * A Stoic wake is kind "stoic" with its parsed fields; any other prompt the server marked as
+   * external work (`turn.turnOrigin`) is kind "external".
+   */
+  function automaticPrompt(item, turn = null) {
     if (item?.type !== "userMessage") return null;
     const raw = promptText(item), text = raw.trim();
+    const stoic = root.BackgroundActivity?.stoicWake(raw);
+    if (stoic) return {kind: "stoic", title: stoic.label, entries: [], raw, stoic};
     if ([WAKE_PROMPT, AUTOMATIC_WAKE_PROMPT, TERMINAL_DELIVERY_PROMPT].includes(text)) return {kind: "wake", entries: [], raw};
+    // The user wrote a scheduled prompt in advance; the runtime delivers it, so it is not a live message.
+    if (text.endsWith(SCHEDULED_LABEL)) return {kind: "schedule", title: "Scheduled prompt", entries: [], raw,
+      words: text.slice(0, -SCHEDULED_LABEL.length).trim()};
     const lines = text.split("\n");
     if (lines[0] === DELIVERY_LABEL) {
       if (!lines[1]?.startsWith(DELIVERY_GUIDANCE)) return null;
@@ -78,7 +90,11 @@
       return {kind: entries.every(eventOf) ? "event" : "delivery", entries, raw};
     }
     const header = lines[0].match(AUTOMATIC_HEADER);
-    return header && lines.length > 1 ? {kind: "automatic", title: header[1], entries: [], raw} : null;
+    if (header && lines.length > 1) return {kind: "automatic", title: header[1], entries: [], raw};
+    // Only the turn's first prompt carries its origin; a later steer is the user's own words.
+    if (turn?.turnOrigin === "external_work" && (turn.items || []).find(entry => entry.type === "userMessage") === item)
+      return {kind: "external", title: "External assignment", entries: [], raw};
+    return null;
   }
   /* True when the conversation's durable message cards already show everything the prompt carried. */
   function represented(prompt, turn, messages) {
@@ -259,8 +275,28 @@
     return section;
   }
   const ROW_TITLES = {wake: "Agent Coord inbox wake", event: "Agent Coord event", delivery: "Agent Coord message"};
+  /* A Stoic wake's title, local times and instructions; record IDs stay in the exact prompt. */
+  function stoicDetails(document, wake) {
+    const nodes = [];
+    if (wake.title) nodes.push(make(document, "p", wake.title, "agent-coord-stoic-title"));
+    const meta = root.BackgroundActivity.stoicMeta(wake);
+    if (meta.length) {
+      const list = make(document, "dl", null, "agent-coord-stoic-meta");
+      for (const [term, value] of meta) list.append(make(document, "dt", term), make(document, "dd", value));
+      nodes.push(list);
+    }
+    if (wake.instructions) {
+      const instructions = make(document, "details", null, "agent-message-raw");
+      instructions.append(make(document, "summary", "Instructions"), make(document, "p", wake.instructions, "agent-coord-body plain"));
+      nodes.push(instructions);
+    }
+    return nodes;
+  }
   function rowLabel(prompt, titleOf) {
     const {kind, entries} = prompt;
+    if (kind === "stoic") return {title: prompt.stoic.label, detail: prompt.stoic.title};
+    if (kind === "schedule") return {title: prompt.title, detail: (prompt.words.split("\n")[0] || "").slice(0, 120)};
+    if (kind === "external") return {title: prompt.title, detail: (prompt.raw.trim().split("\n")[0] || "").slice(0, 120)};
     if (kind === "automatic") return {title: prompt.title, detail: ""};
     if (kind === "wake") return {title: ROW_TITLES.wake, detail: "Unread messages"};
     if (kind === "event") {
@@ -288,7 +324,10 @@
     trigger.type = "button";
     trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-expanded", "false");
-    const icon = make(document, "span", prompt.kind === "automatic" ? "↻" : "↙", "agent-message-icon");
+    const iconKind = ICON_KINDS.includes(prompt.kind);
+    const icon = make(document, "span", iconKind ? null : prompt.kind === "automatic" ? "↻" : "↙",
+      "agent-message-icon" + (iconKind ? " background-icon" : ""));
+    if (iconKind) icon.dataset.kind = prompt.kind;
     icon.setAttribute("aria-hidden", "true");
     const title = make(document, "span", null, "agent-coord-row-title");
     if (label.sender) {
@@ -305,6 +344,8 @@
     // One message is introduced by its own sender heading; a batch or a bare prompt needs the row's title.
     if (prompt.entries.length !== 1) panel.append(make(document, "p", label.title, "agent-coord-popover-title"));
     if (prompt.entries.length) for (const entry of prompt.entries) panel.append(entryDetails(document, entry, titleOf));
+    else if (prompt.kind === "stoic") panel.append(...stoicDetails(document, prompt.stoic));
+    else if (prompt.kind === "schedule") panel.append(make(document, "p", prompt.words, "agent-coord-body plain"));
     else {
       const lines = prompt.raw.trim().split("\n");
       panel.append(make(document, "p", (AUTOMATIC_HEADER.test(lines[0]) ? lines.slice(1) : lines).join("\n"), "agent-coord-body plain"));
@@ -455,6 +496,6 @@
     if (prompt) details.append(raw(document, "Delivered prompt", prompt, "agent-message-prompt:" + message.id));
     return article;
   }
-  root.AgentMessages = {entries, card, isWakePrompt, automaticPrompt, represented, deliveredPrompts, promptRow};
+  root.AgentMessages = {entries, card, isWakePrompt, automaticPrompt, represented, deliveredPrompts, promptRow, rowLabel};
   if (typeof module !== "undefined" && module.exports) module.exports = root.AgentMessages;
 })(globalThis);

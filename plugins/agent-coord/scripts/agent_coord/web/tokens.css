@@ -108,6 +108,8 @@
   --monitor-header-height: 72px;
   --icon-xs: 12px;
   --icon-sm: 16px;
+  /* A compaction summary scrolls inside its disclosure instead of stretching the transcript. */
+  --compaction-summary-max-height: 60vh;
   --icon-md: 20px;
   --dot-xs: 4px;
   --dot-sm: 6px;

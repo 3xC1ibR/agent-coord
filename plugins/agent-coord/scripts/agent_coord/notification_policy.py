@@ -6,7 +6,9 @@ import json
 from .organization import app_agent_creators
 
 
-AUTOMATIC_ORIGINS = {"schedule", "coordination", "dispatch", "compaction"}
+# Turns no person started. ``external_work`` is an assignment from an outside
+# system such as a Stoic task reminder or scheduled job.
+AUTOMATIC_ORIGINS = {"schedule", "coordination", "dispatch", "compaction", "external_work"}
 
 
 def initialize(db):
@@ -125,6 +127,36 @@ def prior_responses(db, contexts):
 
 def uses_prior_receipts(context, completion):
     return context and (context["silent_completed"] or not completion and context["origin"] in AUTOMATIC_ORIGINS)
+
+
+def annotate_turn_origins(*, db_reader, thread_id, thread):
+    """Return the thread with each shown turn no person started marked by
+    ``turnOrigin``, and each turn its agent completed silently by ``silentCompletion``.
+
+    The conversation view folds those turns on request. Only the turns in the
+    payload are read, so the cost follows the history window, not the thread.
+    Turns are copied: the payload can share objects with resident history.
+    """
+    turns = (thread or {}).get("turns")
+    keys = [turn["id"] for turn in turns or () if isinstance(turn, dict) and isinstance(turn.get("id"), str)]
+    if not keys:
+        return thread
+    # One bounded statement; ThreadStore creates the table when the store opens.
+    with db_reader.reading(), db_reader._connection() as db:
+        rows = {row["turn_key"]: (row["origin"], row["silent_completed"]) for row in db.execute(
+            """SELECT turn_key, origin, silent_completed FROM turn_notification_context
+               WHERE thread_id=? AND turn_key IN (SELECT value FROM json_each(?))""",
+            (thread_id, json.dumps(keys)))}
+    annotated = []
+    for turn in turns:
+        origin, silent = rows.get(turn.get("id") if isinstance(turn, dict) else None, (None, 0))
+        marks = {}
+        if origin in AUTOMATIC_ORIGINS:
+            marks["turnOrigin"] = origin
+        if silent:
+            marks["silentCompletion"] = True
+        annotated.append({**turn, **marks} if marks else turn)
+    return {**thread, "turns": annotated}
 
 
 def record_context(db, thread_id, turn_id, context):

@@ -5175,8 +5175,23 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     if (item.type === "commandExecution") return [item.command, item.aggregatedOutput, item.exitCode != null ? "Exit code: " + item.exitCode : ""].filter(Boolean).join("\n\n");
     if (item.type === "fileChange") return (item.changes || []).map((c) => c.path + "\n" + (c.diff || "")).join("\n\n");
     if (item.type === "plan") return item.text || "";
-    if (item.type === "contextCompaction") return item.detail || "Earlier context is summarized so the conversation can continue.";
+    if (item.type === "contextCompaction") return [item.detail || COMPACTION_NOTE, item.summary || ""].filter(Boolean).join("\n\n");
     return JSON.stringify(item, null, 2);
+  }
+  const COMPACTION_NOTE = "Earlier context is summarized so the conversation can continue.";
+  function compactionPreview(item) {
+    const reported = String(item.detail || "").match(/^Antigravity reported ([\d,]+) context tokens\.$/);
+    return reported ? reported[1] + " context tokens" : item.detail || COMPACTION_NOTE;
+  }
+  function workBody(make, item, text = itemText2(item), render = null) {
+    if (item.type !== "contextCompaction") return [make("pre", text)];
+    if (typeof item.summary === "string" && item.summary.trim()) {
+      const body = make("div", null, "compaction-summary text markdown");
+      if (render) body.innerHTML = render(item.summary);
+      else body.textContent = item.summary;
+      return [body];
+    }
+    return item.detail ? [make("p", COMPACTION_NOTE, "compaction-note")] : [];
   }
   const groupable = (item, turn) => finished(turn) && !isMessage(item) && item.type !== "contextCompaction";
   function counts(turn, deferred = null) {
@@ -5192,6 +5207,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     const command = String(item.command || item.arguments?.command || item.arguments?.cmd || "");
     const shell = command.match(/^((?:\/[^\s]+\/)?(?:bash|zsh|sh|fish|pwsh))(?:\s|$)/)?.[1];
     const label = terminal ? "Terminal" + (shell ? " (cmd: " + shell + ")" : "") : item.tool || LABELS[item.type] || item.type;
+    if (item.type === "contextCompaction") return { label, preview: compactionPreview(item), terminal };
     const preview = (command || (item.type === "fileChange" ? (item.changes || []).map((c) => c.path).join(", ") : item.type === "mcpToolCall" ? JSON.stringify(item.arguments || {}) : text)).replace(/\s+/g, " ");
     return { label, preview, terminal };
   }
@@ -5263,9 +5279,161 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       }
     };
   }
-  const TurnWork2 = { activity, browserTransport, finished, isMessage, groupable, itemText: itemText2, counts, presentation, toolSummary, workSummary, workGroup };
+  const TurnWork2 = { activity, browserTransport, finished, isMessage, groupable, itemText: itemText2, counts, presentation, toolSummary, workSummary, workGroup, workBody };
   globalThis.TurnWork = TurnWork2;
   if (typeof module !== "undefined") module.exports = TurnWork2;
+})();
+(() => {
+  const STOIC_PREFIX = "Stoic execution context (immutable occurrence):";
+  const STOIC_INSTRUCTIONS = "\n\nInstructions:\n";
+  const STOIC_TASK = /^A Stoic task reminder fired for the (.+?) role\.$/;
+  const SCHEDULED_LABEL = "[Automatic Agent Coord scheduled prompt — not a human message]";
+  const STOIC_SOURCES = { task: "Stoic task reminder", job: "Stoic scheduled job", review: "Stoic review" };
+  const STOIC_FIELDS = /* @__PURE__ */ new Set(["Task ID", "Project ID", "Title", "Status", "Due", "Reminder"]);
+  const KIND_NAMES = {
+    stoic: ["Stoic wake", "Stoic wakes"],
+    coordination: ["message", "messages"],
+    schedule: ["scheduled prompt", "scheduled prompts"],
+    compaction: ["compaction", "compactions"],
+    external: ["external assignment", "external assignments"],
+    silent: ["silent turn", "silent turns"]
+  };
+  const promptText = (item) => (item?.content || []).map((part) => part?.text || "").join("\n");
+  const firstLine = (text) => (String(text || "").split("\n").find((line) => line.trim()) || "").trim();
+  const clip = (text, length = 80) => text.length > length ? text.slice(0, length - 1).trimEnd() + "…" : text;
+  function localTime(value) {
+    if (typeof value !== "string" || !value) return null;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return null;
+    return date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+  function stoicWake(text) {
+    const raw = String(text || "").trim();
+    let context = {}, instructions;
+    if (raw.startsWith(STOIC_PREFIX)) {
+      const rest = raw.slice(STOIC_PREFIX.length).replace(/^[ \t]*\n/, "");
+      const split = rest.indexOf(STOIC_INSTRUCTIONS);
+      try {
+        const parsed = JSON.parse((split >= 0 ? rest.slice(0, split) : rest).trim());
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) context = parsed;
+      } catch {
+      }
+      instructions = split >= 0 ? rest.slice(split + STOIC_INSTRUCTIONS.length) : "";
+    } else if (STOIC_TASK.test(firstLine(raw))) instructions = raw;
+    else return null;
+    const lines = instructions.split("\n");
+    const task = firstLine(instructions).match(STOIC_TASK);
+    const fields = {};
+    for (const line of lines) {
+      const match = line.match(/^([A-Z][A-Za-z ]{1,20}): (.+)$/);
+      if (match && STOIC_FIELDS.has(match[1]) && !(match[1] in fields)) fields[match[1]] = match[2].trim();
+    }
+    const source = typeof context.source === "string" ? context.source : task ? "task" : null;
+    const title = task ? fields.Title || "" : firstLine(instructions);
+    const body = task ? lines.filter((line) => {
+      const name = line.match(/^([A-Z][A-Za-z ]{1,20}): /)?.[1];
+      return !(name && STOIC_FIELDS.has(name));
+    }).join("\n").replace(/\n{3,}/g, "\n\n").trim() : instructions.trim();
+    return {
+      source,
+      label: STOIC_SOURCES[source] || "Stoic event",
+      title: clip(title),
+      role: task?.[1] || null,
+      fields,
+      scheduledAt: typeof context.scheduled_at === "string" ? context.scheduled_at : null,
+      instructions: body,
+      context
+    };
+  }
+  function stoicMeta(wake) {
+    const rows = [];
+    const scheduled = localTime(wake.scheduledAt) || localTime(wake.fields.Reminder);
+    if (scheduled) rows.push(["Scheduled", scheduled]);
+    if (wake.role) rows.push(["Role", wake.role]);
+    if (wake.fields.Status) rows.push(["Status", wake.fields.Status]);
+    if (wake.fields.Due && wake.fields.Due !== "none") rows.push(["Due", localTime(wake.fields.Due) || wake.fields.Due]);
+    return rows;
+  }
+  function isCompaction(turn) {
+    if (turn?.trigger?.kind === "contextCompaction") return true;
+    const items = (turn?.items || []).filter((item) => item.type !== "userMessage");
+    return items.length > 0 && items.every((item) => item.type === "contextCompaction");
+  }
+  function describeTurn(turn, { automatic = null, label = null } = {}) {
+    if (!turn) return null;
+    const silent = turn.silentCompletion === true;
+    const trigger = (turn.items || []).find((item) => item.type === "userMessage");
+    const text = trigger ? promptText(trigger) : "";
+    const prompt = trigger && automatic ? automatic(trigger, turn) : null;
+    let result = null;
+    if (isCompaction(turn)) {
+      const compaction = (turn.items || []).find((item) => item.type === "contextCompaction");
+      result = { kind: "compaction", title: "Conversation compaction", detail: compaction?.detail || "" };
+    } else if (prompt?.kind === "stoic" || trigger && stoicWake(text)) {
+      const wake = prompt?.stoic || stoicWake(text);
+      result = { kind: "stoic", title: wake.label, detail: wake.title };
+    } else if (turn.turnOrigin === "schedule" || text.trim().endsWith(SCHEDULED_LABEL)) {
+      const words = text.trim().slice(0, text.trim().endsWith(SCHEDULED_LABEL) ? -SCHEDULED_LABEL.length : void 0);
+      result = { kind: "schedule", title: "Scheduled prompt", detail: clip(firstLine(words)) };
+    } else if (prompt) {
+      const named = label ? label(prompt) : { title: prompt.title || "Agent Coord prompt", detail: "" };
+      result = { kind: prompt.kind === "external" ? "external" : "coordination", title: named.title, detail: named.detail || "" };
+    } else if (turn.turnOrigin === "external_work") {
+      result = { kind: "external", title: "External assignment", detail: clip(firstLine(text)) };
+    } else if (["coordination", "dispatch"].includes(turn.turnOrigin)) {
+      result = { kind: "coordination", title: "Agent Coord wake", detail: "" };
+    } else if (silent) {
+      result = { kind: "silent", title: "Silent turn", detail: "" };
+    }
+    if (result) result.silent = silent;
+    return result;
+  }
+  function staysVisible(item, description) {
+    return item?.type === "agentMessage" && !description.silent;
+  }
+  function runs(nodes, describe) {
+    const result = [];
+    for (const node2 of nodes) {
+      const description = describe(node2);
+      const last = result.at(-1);
+      if (!description) result.push({ node: node2 });
+      else if (last?.members) last.members.push({ node: node2, description });
+      else result.push({ members: [{ node: node2, description }] });
+    }
+    return result;
+  }
+  function runSummary(members) {
+    const events = [], seen = /* @__PURE__ */ new Set();
+    for (const { description } of members) {
+      const key = description.key ?? description;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      events.push(description);
+    }
+    const silent = events.some((event) => event.silent);
+    if (events.length === 1) {
+      const [event] = events;
+      const detail2 = [event.detail, event.silent && event.kind !== "silent" ? "Silent" : null].filter(Boolean).join(" · ");
+      return { kind: event.kind, title: event.title, detail: detail2, count: 1, silent };
+    }
+    const counts = /* @__PURE__ */ new Map();
+    for (const event of events) counts.set(event.kind, (counts.get(event.kind) || 0) + 1);
+    const detail = [...counts].map(([kind, count]) => {
+      const [one, many] = KIND_NAMES[kind] || ["event", "events"];
+      return count + " " + (count === 1 ? one : many);
+    }).join(" · ");
+    const kinds = new Set(counts.keys());
+    return {
+      kind: kinds.size === 1 ? events[0].kind : "mixed",
+      title: events.length + " background events",
+      detail,
+      count: events.length,
+      silent
+    };
+  }
+  const BackgroundActivity2 = { stoicWake, stoicMeta, localTime, describeTurn, staysVisible, runs, runSummary, isCompaction };
+  globalThis.BackgroundActivity = BackgroundActivity2;
+  if (typeof module !== "undefined") module.exports = BackgroundActivity2;
 })();
 (() => {
   const commands = [
@@ -8076,7 +8244,9 @@ function createPaneConversation({ id, thread, document: document2, state: state2
     const text = workText(item);
     row.append(globalThis.TurnWork ? TurnWork.toolSummary(make, item, text) : el("summary", "tool-summary", item.tool || item.type || "Tool"));
     if (item.statusReason) row.append(el("p", null, item.statusReason));
-    if (text) row.append(el("pre", "tool-output", text));
+    if (item.type === "contextCompaction" && globalThis.TurnWork) {
+      row.append(...TurnWork.workBody(make, item, text, globalThis.messageMarkdown?.render ? (markdown) => globalThis.messageMarkdown.render(markdown) : null));
+    } else if (text) row.append(el("pre", "tool-output", text));
     return row;
   }
   function deferredWorkGroup(item, turn, turnIndex) {
@@ -11252,6 +11422,8 @@ else globalThis.PermissionMenu = PermissionMenu;
   const WAKE_PROMPT = "Check and handle your unread agent-coord messages.";
   const AUTOMATIC_WAKE_PROMPT = "[Automatic Agent Coord inbox wake — not a human message]\n" + WAKE_PROMPT + " This prompt was generated by the runtime because agent messages are pending.";
   const DELIVERY_LABEL = "[Automatic Agent Coord message delivery — not a human message]";
+  const SCHEDULED_LABEL = "[Automatic Agent Coord scheduled prompt — not a human message]";
+  const ICON_KINDS = ["stoic", "external", "schedule"];
   const DELIVERY_GUIDANCE = "Handle the coordination messages supplied here.";
   const TERMINAL_DELIVERY_PROMPT = "Automatic agent-message delivery. Handle the coordination messages supplied with this turn. If their bodies are missing, retrieve them with agent-coord inbox --unread.";
   const AUTOMATIC_HEADER = /^\[(Automatic [^\]\n]{3,120})\]$/;
@@ -11316,10 +11488,19 @@ else globalThis.PermissionMenu = PermissionMenu;
       summary: nonEmpty(event.detail)
     };
   }
-  function automaticPrompt(item) {
+  function automaticPrompt(item, turn = null) {
     if (item?.type !== "userMessage") return null;
     const raw2 = promptText(item), text = raw2.trim();
+    const stoic = root.BackgroundActivity?.stoicWake(raw2);
+    if (stoic) return { kind: "stoic", title: stoic.label, entries: [], raw: raw2, stoic };
     if ([WAKE_PROMPT, AUTOMATIC_WAKE_PROMPT, TERMINAL_DELIVERY_PROMPT].includes(text)) return { kind: "wake", entries: [], raw: raw2 };
+    if (text.endsWith(SCHEDULED_LABEL)) return {
+      kind: "schedule",
+      title: "Scheduled prompt",
+      entries: [],
+      raw: raw2,
+      words: text.slice(0, -SCHEDULED_LABEL.length).trim()
+    };
     const lines = text.split("\n");
     if (lines[0] === DELIVERY_LABEL) {
       if (!lines[1]?.startsWith(DELIVERY_GUIDANCE)) return null;
@@ -11339,7 +11520,10 @@ else globalThis.PermissionMenu = PermissionMenu;
       return { kind: entries2.every(eventOf) ? "event" : "delivery", entries: entries2, raw: raw2 };
     }
     const header = lines[0].match(AUTOMATIC_HEADER);
-    return header && lines.length > 1 ? { kind: "automatic", title: header[1], entries: [], raw: raw2 } : null;
+    if (header && lines.length > 1) return { kind: "automatic", title: header[1], entries: [], raw: raw2 };
+    if (turn?.turnOrigin === "external_work" && (turn.items || []).find((entry) => entry.type === "userMessage") === item)
+      return { kind: "external", title: "External assignment", entries: [], raw: raw2 };
+    return null;
   }
   function represented(prompt, turn, messages) {
     if (prompt.entries.length) {
@@ -11520,8 +11704,27 @@ else globalThis.PermissionMenu = PermissionMenu;
     return section;
   }
   const ROW_TITLES = { wake: "Agent Coord inbox wake", event: "Agent Coord event", delivery: "Agent Coord message" };
+  function stoicDetails(document2, wake) {
+    const nodes = [];
+    if (wake.title) nodes.push(make(document2, "p", wake.title, "agent-coord-stoic-title"));
+    const meta = root.BackgroundActivity.stoicMeta(wake);
+    if (meta.length) {
+      const list = make(document2, "dl", null, "agent-coord-stoic-meta");
+      for (const [term, value] of meta) list.append(make(document2, "dt", term), make(document2, "dd", value));
+      nodes.push(list);
+    }
+    if (wake.instructions) {
+      const instructions = make(document2, "details", null, "agent-message-raw");
+      instructions.append(make(document2, "summary", "Instructions"), make(document2, "p", wake.instructions, "agent-coord-body plain"));
+      nodes.push(instructions);
+    }
+    return nodes;
+  }
   function rowLabel(prompt, titleOf) {
     const { kind, entries: entries2 } = prompt;
+    if (kind === "stoic") return { title: prompt.stoic.label, detail: prompt.stoic.title };
+    if (kind === "schedule") return { title: prompt.title, detail: (prompt.words.split("\n")[0] || "").slice(0, 120) };
+    if (kind === "external") return { title: prompt.title, detail: (prompt.raw.trim().split("\n")[0] || "").slice(0, 120) };
     if (kind === "automatic") return { title: prompt.title, detail: "" };
     if (kind === "wake") return { title: ROW_TITLES.wake, detail: "Unread messages" };
     if (kind === "event") {
@@ -11543,7 +11746,14 @@ else globalThis.PermissionMenu = PermissionMenu;
     trigger.type = "button";
     trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-expanded", "false");
-    const icon = make(document2, "span", prompt.kind === "automatic" ? "↻" : "↙", "agent-message-icon");
+    const iconKind = ICON_KINDS.includes(prompt.kind);
+    const icon = make(
+      document2,
+      "span",
+      iconKind ? null : prompt.kind === "automatic" ? "↻" : "↙",
+      "agent-message-icon" + (iconKind ? " background-icon" : "")
+    );
+    if (iconKind) icon.dataset.kind = prompt.kind;
     icon.setAttribute("aria-hidden", "true");
     const title = make(document2, "span", null, "agent-coord-row-title");
     if (label.sender) {
@@ -11559,6 +11769,8 @@ else globalThis.PermissionMenu = PermissionMenu;
     panel.setAttribute("aria-label", label.title);
     if (prompt.entries.length !== 1) panel.append(make(document2, "p", label.title, "agent-coord-popover-title"));
     if (prompt.entries.length) for (const entry of prompt.entries) panel.append(entryDetails(document2, entry, titleOf));
+    else if (prompt.kind === "stoic") panel.append(...stoicDetails(document2, prompt.stoic));
+    else if (prompt.kind === "schedule") panel.append(make(document2, "p", prompt.words, "agent-coord-body plain"));
     else {
       const lines = prompt.raw.trim().split("\n");
       panel.append(make(document2, "p", (AUTOMATIC_HEADER.test(lines[0]) ? lines.slice(1) : lines).join("\n"), "agent-coord-body plain"));
@@ -11711,7 +11923,7 @@ else globalThis.PermissionMenu = PermissionMenu;
     if (prompt) details.append(raw(document2, "Delivered prompt", prompt, "agent-message-prompt:" + message.id));
     return article;
   }
-  root.AgentMessages = { entries, card, isWakePrompt, automaticPrompt, represented, deliveredPrompts, promptRow };
+  root.AgentMessages = { entries, card, isWakePrompt, automaticPrompt, represented, deliveredPrompts, promptRow, rowLabel };
   if (typeof module !== "undefined" && module.exports) module.exports = root.AgentMessages;
 })(globalThis);
 (function(root) {
@@ -18039,6 +18251,18 @@ async function toggleThreadQuiet(thread) {
   if (state.detail?.work_thread.thread_id === id) state.detail.work_thread.quiet = updated.quiet;
   await refreshList();
 }
+async function toggleBackgroundActivity(thread) {
+  const id = thread.thread_id;
+  const current = state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : thread;
+  const updated = await api(threadPath(id), { collapse_background_activity: !current.collapse_background_activity });
+  const value = !!updated.collapse_background_activity;
+  state.sessions = state.sessions.map((item) => item.thread_id === id ? { ...item, collapse_background_activity: value } : item);
+  if (state.detail?.work_thread.thread_id === id) {
+    state.detail.work_thread.collapse_background_activity = value;
+    renderThread();
+    renderTimeline();
+  }
+}
 async function updateThreadAttention(thread, body) {
   const id = thread.thread_id;
   if (state.updatingThreads.has(id)) return false;
@@ -19408,6 +19632,7 @@ function renderThread() {
   $("handle-response").disabled = !headerWork || state.updatingThreads.has(work.thread_id);
   $("organize-thread").textContent = work.project_id ? "Change group" : "Add to group";
   $("quiet-thread").textContent = work.quiet ? "Turn off quiet" : "Make quiet";
+  $("collapse-background").textContent = work.collapse_background_activity ? "Show background activity" : "Collapse background activity";
   const signature = JSON.stringify(work);
   if ($("checkpoint").dataset.signature === signature) return;
   const sameThread = $("checkpoint").dataset.thread === work.thread_id;
@@ -19770,6 +19995,7 @@ function renderStatus() {
   $("session-name").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !headerDraftWork;
   $("quiet-thread").disabled = !headerWork;
+  $("collapse-background").disabled = !headerWork;
   $("move-thread").textContent = isSessionDraft() ? "Choose working directory…" : "Move working directory…";
   $("move-thread").disabled = !headerDraftWork || !!threadMoveUnavailable(work) || state.detailRefreshing;
   $("move-thread").title = threadMoveUnavailable(work);
@@ -20594,6 +20820,61 @@ async function reviewFailedProgress(threadId, turnId) {
     if (state.selected === threadId) renderTimeline();
   }
 }
+function markBackgroundNodes(fragment, firstNode, turn, turns, description, backgroundOf) {
+  if (!description) return;
+  const trigger = (turn.items || []).find((item) => item.type === "userMessage");
+  const triggerKey = trigger ? String(trigger.id || "search-item-" + (turn.items || []).indexOf(trigger)) : null;
+  const marked = {
+    ...description,
+    key: "turn:" + (turn.id ?? turns.indexOf(turn)),
+    at: trigger ? messageTimestamp(trigger, turn)?.date : null
+  };
+  for (let index = firstNode; index < fragment.childNodes.length; index++) {
+    const child = fragment.childNodes[index];
+    const classes = child.classList;
+    if (classes?.contains("message") && classes.contains("agent") && !description.silent) continue;
+    if (classes?.contains("message") && classes.contains("user") && child.dataset?.searchItem !== triggerKey) continue;
+    backgroundOf.set(child, marked);
+  }
+}
+let backgroundTimeFormat = null;
+function foldBackgroundActivity(fragment, backgroundOf, conversation, open) {
+  const nodes = [...fragment.childNodes];
+  const runs = BackgroundActivity.runs(nodes, (child) => backgroundOf.get(child));
+  if (!runs.some((run) => run.members)) return;
+  const previous = conversation.backgroundNodes || /* @__PURE__ */ new Map(), current = /* @__PURE__ */ new Map();
+  backgroundTimeFormat ||= new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const result = runs.map((run) => {
+    if (run.node) return run.node;
+    const id = "background:" + run.members[0].description.key;
+    const summary = BackgroundActivity.runSummary(run.members);
+    const row = previous.get(id) || node("details", null, "background-activity");
+    if (!previous.has(id)) {
+      row.dataset.id = id;
+      row.open = open.has(id);
+    }
+    row.dataset.kind = summary.kind;
+    current.set(id, row);
+    const header = node("summary", null, "background-activity-summary");
+    const icon = node("span", null, "background-icon");
+    icon.dataset.kind = summary.kind;
+    icon.setAttribute("aria-hidden", "true");
+    header.append(icon, node("span", summary.title, "background-activity-title"));
+    if (summary.detail) header.append(node("span", summary.detail, "background-activity-detail"));
+    const at = run.members.map((member) => member.description.at).filter((date) => date && !Number.isNaN(date.getTime())).at(-1);
+    if (at) {
+      const time = node("time", backgroundTimeFormat.format(at), "message-time");
+      time.dateTime = at.toISOString();
+      header.append(time);
+    }
+    header.setAttribute("aria-label", [summary.title, summary.detail].filter(Boolean).join(" · ") + ". Background activity");
+    row.replaceChildren(header, ...run.members.map((member) => member.node));
+    return row;
+  });
+  conversation.backgroundNodes = current;
+  if (Array.isArray(fragment.childNodes)) fragment.childNodes = result;
+  else fragment.replaceChildren(...result);
+}
 function renderTimeline() {
   if (state.responseActions?.deferRender(state.selected, renderTimeline)) return;
   if (state.timelineRender) {
@@ -20670,6 +20951,15 @@ function renderTimeline() {
     return content + ":" + (item.text?.length ?? -1) + ":" + (item.aggregatedOutput?.length ?? -1) + ":" + (item.outputRetention?.characters ?? -1);
   };
   const previousMessages = conversation.messageNodes || /* @__PURE__ */ new Map(), messageNodes = /* @__PURE__ */ new Map();
+  const collapseBackground = !!state.detail?.work_thread?.collapse_background_activity && !!globalThis.BackgroundActivity;
+  const backgroundOf = /* @__PURE__ */ new Map(), turnBackground = /* @__PURE__ */ new Map();
+  const describeBackground = (turn) => {
+    if (!turnBackground.has(turn)) turnBackground.set(turn, BackgroundActivity.describeTurn(turn, {
+      automatic: (item, owner) => AgentMessages.automaticPrompt(item, owner),
+      label: (prompt) => AgentMessages.rowLabel(prompt, titleOf)
+    }));
+    return turnBackground.get(turn);
+  };
   let previousMessageMinute = null;
   const client = state.detail?.work_thread?.client;
   const disclosureListeners = conversation.disclosureListeners ||= /* @__PURE__ */ new WeakSet();
@@ -20677,16 +20967,26 @@ function renderTimeline() {
     if (entry.message) {
       const expandAbridged = entry.message.body_abridged && typeof refreshAgentMessages === "function" ? () => refreshAgentMessages().catch(() => {
       }) : null;
-      fragment.append(AgentMessages.card(document, entry.message, {
+      const card = AgentMessages.card(document, entry.message, {
         open: openAgentMessage,
         expanded: open.has("agent-message:" + entry.message.id),
         prompt: deliveredPrompts.get(entry.message.id),
         titleOf,
         onExpandAbridged: expandAbridged
-      }));
+      });
+      fragment.append(card);
+      if (collapseBackground) backgroundOf.set(card, {
+        key: "message:" + entry.message.id,
+        kind: "coordination",
+        title: (entry.message.direction === "sent" ? "Message to " : "Message from ") + (entry.message.counterpart?.title || "an agent"),
+        detail: "",
+        silent: false,
+        at: new Date(entry.message.created_at * 1e3)
+      });
       continue;
     }
     const turn = entry.turn;
+    const firstNode = fragment.childNodes.length;
     for (const item of entry.item ? [entry.item] : entry.end ? [] : turn.items || []) {
       if (item.type === "deferredTurnWork" && ["completed", "failed", "interrupted"].includes(turn.status)) {
         const group = TurnWork.workGroup(node, turn, turn.id || turns.indexOf(turn), TurnWork.counts(turn, item));
@@ -20727,7 +21027,7 @@ function renderTimeline() {
         }));
         continue;
       }
-      const automatic = globalThis.AgentMessages?.automaticPrompt(item);
+      const automatic = globalThis.AgentMessages?.automaticPrompt(item, turn);
       if (automatic && AgentMessages.represented(automatic, turn, messages)) continue;
       if (automatic) {
         const key = JSON.stringify(["automatic", turn.id ?? turns.indexOf(turn), item.id ?? (turn.items || []).indexOf(item)]);
@@ -20819,7 +21119,7 @@ function renderTimeline() {
           const summary = TurnWork.toolSummary(node, item, text);
           detail.append(summary);
           if (item.statusReason) detail.append(node("p", item.statusReason));
-          detail.append(node("pre", text));
+          detail.append(...TurnWork.workBody(node, item, text, (markdown) => messageMarkdown.render(markdown)));
           const stored = storedOutputControl(item, turn);
           if (stored) detail.append(stored);
           if (item.abridged) detail.append(completeOutputControl(turn));
@@ -20852,9 +21152,11 @@ function renderTimeline() {
       turn !== turns.at(-1) || state.detail?.running ? "Earlier turn stopped." : "Turn stopped.",
       "empty"
     ));
+    if (collapseBackground) markBackgroundNodes(fragment, firstNode, turn, turns, describeBackground(turn), backgroundOf);
     if (!entry.item) appendForks(turnIndexes.get(turn));
   }
   appendForks(null, true);
+  if (collapseBackground) foldBackgroundActivity(fragment, backgroundOf, conversation, open);
   if (state.outgoing) {
     state.outgoing.settle(state.selected, state.detail);
     for (const old of el.querySelectorAll("article[data-outgoing]")) old.remove();
@@ -21619,6 +21921,7 @@ $("move-thread-form").onsubmit = (event) => {
 };
 $("organize-thread").onclick = () => action(onHeaderThread(organizeThread, { draft: true }), $("organize-thread"));
 $("quiet-thread").onclick = () => action(onHeaderThread(toggleThreadQuiet), $("quiet-thread"));
+$("collapse-background").onclick = () => action(onHeaderThread(toggleBackgroundActivity), $("collapse-background"));
 let roleThread = null;
 async function openRoleDialog(thread) {
   if (!thread) return;

@@ -28,8 +28,9 @@ import test_conversation_open as conversation_open
 # SQL statements one warm open of the 100-turn conversation executes on the
 # thread that serves it, in the steady state. The counts were 87 and 89 when
 # this benchmark was introduced on 2026-11-25. Raise a ceiling only together
-# with the change that needs the additional statements.
-STATEMENT_CEILING = {"resident": 129, "saved": 133}
+# with the change that needs the additional statements. 2026-12-14: +1 for the
+# turn origins and silent completions of the shown turns (annotate_turn_origins).
+STATEMENT_CEILING = {"resident": 130, "saved": 134}
 # The fastest request needs enough repetitions to include one the host did not delay.
 TIMED_OPENS = 100
 COUNTED_OPENS = 35

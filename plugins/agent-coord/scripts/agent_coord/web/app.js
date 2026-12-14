@@ -566,6 +566,18 @@ async function toggleThreadQuiet(thread) {
   if (state.detail?.work_thread.thread_id === id) state.detail.work_thread.quiet = updated.quiet;
   await refreshList();
 }
+async function toggleBackgroundActivity(thread) {
+  // Saved with the thread, so the Mac app, browsers and phones show the same timeline.
+  const id = thread.thread_id;
+  const current = state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : thread;
+  const updated = await api(threadPath(id), {collapse_background_activity: !current.collapse_background_activity});
+  const value = !!updated.collapse_background_activity;
+  state.sessions = state.sessions.map(item => item.thread_id === id ? {...item, collapse_background_activity: value} : item);
+  if (state.detail?.work_thread.thread_id === id) {
+    state.detail.work_thread.collapse_background_activity = value;
+    renderThread(); renderTimeline();
+  }
+}
 async function updateThreadAttention(thread, body) {
   const id = thread.thread_id;
   if (state.updatingThreads.has(id)) return false;
@@ -1822,6 +1834,7 @@ function renderThread() {
   $("handle-response").disabled = !headerWork || state.updatingThreads.has(work.thread_id);
   $("organize-thread").textContent = work.project_id ? "Change group" : "Add to group";
   $("quiet-thread").textContent = work.quiet ? "Turn off quiet" : "Make quiet";
+  $("collapse-background").textContent = work.collapse_background_activity ? "Show background activity" : "Collapse background activity";
   const signature = JSON.stringify(work);
   if ($("checkpoint").dataset.signature === signature) return;
   const sameThread = $("checkpoint").dataset.thread === work.thread_id;
@@ -2134,6 +2147,7 @@ function renderStatus() {
   $("session-name").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !headerDraftWork;
   $("quiet-thread").disabled = !headerWork;
+  $("collapse-background").disabled = !headerWork;
   $("move-thread").textContent = isSessionDraft() ? "Choose working directory…" : "Move working directory…";
   $("move-thread").disabled = !headerDraftWork || !!threadMoveUnavailable(work) || state.detailRefreshing;
   $("move-thread").title = threadMoveUnavailable(work);
@@ -2965,6 +2979,59 @@ async function reviewFailedProgress(threadId, turnId) {
   } catch (error) { showError(error); }
   finally { state.reviewingFailure.delete(threadId); if (state.selected === threadId) renderTimeline(); }
 }
+// Background nodes of one turn: everything it rendered except the user's own
+// words and, unless the agent finished silently, the agent's replies.
+function markBackgroundNodes(fragment, firstNode, turn, turns, description, backgroundOf) {
+  if (!description) return;
+  const trigger = (turn.items || []).find(item => item.type === "userMessage");
+  const triggerKey = trigger ? String(trigger.id || "search-item-" + (turn.items || []).indexOf(trigger)) : null;
+  const marked = {...description, key: "turn:" + (turn.id ?? turns.indexOf(turn)),
+    at: trigger ? messageTimestamp(trigger, turn)?.date : null};
+  for (let index = firstNode; index < fragment.childNodes.length; index++) {
+    const child = fragment.childNodes[index];
+    const classes = child.classList;
+    if (classes?.contains("message") && classes.contains("agent") && !description.silent) continue;
+    if (classes?.contains("message") && classes.contains("user") && child.dataset?.searchItem !== triggerKey) continue;
+    backgroundOf.set(child, marked);
+  }
+}
+let backgroundTimeFormat = null;
+// Consecutive background nodes become one quiet disclosure row; opening it
+// shows them exactly as an unfolded timeline would.
+function foldBackgroundActivity(fragment, backgroundOf, conversation, open) {
+  const nodes = [...fragment.childNodes];
+  const runs = BackgroundActivity.runs(nodes, child => backgroundOf.get(child));
+  if (!runs.some(run => run.members)) return;
+  const previous = conversation.backgroundNodes || new Map(), current = new Map();
+  backgroundTimeFormat ||= new Intl.DateTimeFormat([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+  const result = runs.map(run => {
+    if (run.node) return run.node;
+    const id = "background:" + run.members[0].description.key;
+    const summary = BackgroundActivity.runSummary(run.members);
+    const row = previous.get(id) || node("details", null, "background-activity");
+    if (!previous.has(id)) { row.dataset.id = id; row.open = open.has(id); }
+    row.dataset.kind = summary.kind;
+    current.set(id, row);
+    const header = node("summary", null, "background-activity-summary");
+    const icon = node("span", null, "background-icon");
+    icon.dataset.kind = summary.kind;
+    icon.setAttribute("aria-hidden", "true");
+    header.append(icon, node("span", summary.title, "background-activity-title"));
+    if (summary.detail) header.append(node("span", summary.detail, "background-activity-detail"));
+    const at = run.members.map(member => member.description.at).filter(date => date && !Number.isNaN(date.getTime())).at(-1);
+    if (at) {
+      const time = node("time", backgroundTimeFormat.format(at), "message-time");
+      time.dateTime = at.toISOString();
+      header.append(time);
+    }
+    header.setAttribute("aria-label", [summary.title, summary.detail].filter(Boolean).join(" · ") + ". Background activity");
+    row.replaceChildren(header, ...run.members.map(member => member.node));
+    return row;
+  });
+  conversation.backgroundNodes = current;
+  if (Array.isArray(fragment.childNodes)) fragment.childNodes = result;
+  else fragment.replaceChildren(...result);
+}
 function renderTimeline() {
   if (state.responseActions?.deferRender(state.selected, renderTimeline)) return;
   if (state.timelineRender) { clearTimeout(state.timelineRender.timer); state.timelineRender = null; }
@@ -3049,6 +3116,16 @@ function renderTimeline() {
     return content + ":" + (item.text?.length ?? -1) + ":" + (item.aggregatedOutput?.length ?? -1) + ":" + (item.outputRetention?.characters ?? -1);
   };
   const previousMessages = conversation.messageNodes || new Map(), messageNodes = new Map();
+  // Background activity (wakes, deliveries, silent turns, compactions) folds
+  // into rows when the thread asks for it; see background-activity.js.
+  const collapseBackground = !!state.detail?.work_thread?.collapse_background_activity && !!globalThis.BackgroundActivity;
+  const backgroundOf = new Map(), turnBackground = new Map();
+  const describeBackground = turn => {
+    if (!turnBackground.has(turn)) turnBackground.set(turn, BackgroundActivity.describeTurn(turn, {
+      automatic: (item, owner) => AgentMessages.automaticPrompt(item, owner),
+      label: prompt => AgentMessages.rowLabel(prompt, titleOf)}));
+    return turnBackground.get(turn);
+  };
   let previousMessageMinute = null;
   const client = state.detail?.work_thread?.client;
   const disclosureListeners = conversation.disclosureListeners ||= new WeakSet();
@@ -3056,11 +3133,16 @@ function renderTimeline() {
     if (entry.message) {
       const expandAbridged = entry.message.body_abridged && typeof refreshAgentMessages === "function"
         ? () => refreshAgentMessages().catch(() => {}) : null;
-      fragment.append(AgentMessages.card(document, entry.message, {open: openAgentMessage, expanded: open.has("agent-message:" + entry.message.id),
-        prompt: deliveredPrompts.get(entry.message.id), titleOf, onExpandAbridged: expandAbridged}));
+      const card = AgentMessages.card(document, entry.message, {open: openAgentMessage, expanded: open.has("agent-message:" + entry.message.id),
+        prompt: deliveredPrompts.get(entry.message.id), titleOf, onExpandAbridged: expandAbridged});
+      fragment.append(card);
+      if (collapseBackground) backgroundOf.set(card, {key: "message:" + entry.message.id, kind: "coordination",
+        title: (entry.message.direction === "sent" ? "Message to " : "Message from ") + (entry.message.counterpart?.title || "an agent"),
+        detail: "", silent: false, at: new Date(entry.message.created_at * 1000)});
       continue;
     }
     const turn = entry.turn;
+    const firstNode = fragment.childNodes.length;
     for (const item of entry.item ? [entry.item] : entry.end ? [] : turn.items || []) {
       if (item.type === "deferredTurnWork" && ["completed", "failed", "interrupted"].includes(turn.status)) {
         const group = TurnWork.workGroup(node, turn, turn.id || turns.indexOf(turn), TurnWork.counts(turn, item));
@@ -3093,7 +3175,7 @@ function renderTimeline() {
           dismiss: id => action(async () => { await api(sessionPath(state.selected) + "/dispatch", {id, action: "dismiss"}); await refreshDetail(); })}));
         continue;
       }
-      const automatic = globalThis.AgentMessages?.automaticPrompt(item);
+      const automatic = globalThis.AgentMessages?.automaticPrompt(item, turn);
       if (automatic && AgentMessages.represented(automatic, turn, messages)) continue;
       if (automatic) {
         // Runtime-generated prompts are system rows, not the user's words. Reuse
@@ -3187,7 +3269,7 @@ function renderTimeline() {
           const summary = TurnWork.toolSummary(node, item, text);
           detail.append(summary);
           if (item.statusReason) detail.append(node("p", item.statusReason));
-          detail.append(node("pre", text));
+          detail.append(...TurnWork.workBody(node, item, text, markdown => messageMarkdown.render(markdown)));
           const stored = storedOutputControl(item, turn);
           if (stored) detail.append(stored);
           if (item.abridged) detail.append(completeOutputControl(turn));
@@ -3218,10 +3300,12 @@ function renderTimeline() {
     }
     if (!entry.item && turn.status === "interrupted") fragment.append(node("p",
       turn !== turns.at(-1) || state.detail?.running ? "Earlier turn stopped." : "Turn stopped.", "empty"));
+    if (collapseBackground) markBackgroundNodes(fragment, firstNode, turn, turns, describeBackground(turn), backgroundOf);
     if (!entry.item) appendForks(turnIndexes.get(turn));
   }
   // Retain navigation even when the provider cannot return the boundary turn.
   appendForks(null, true);
+  if (collapseBackground) foldBackgroundActivity(fragment, backgroundOf, conversation, open);
   if (state.outgoing) {
     state.outgoing.settle(state.selected, state.detail);
     for (const old of el.querySelectorAll("article[data-outgoing]")) old.remove();
@@ -3925,6 +4009,7 @@ $("move-thread-form").onsubmit = event => {
 };
 $("organize-thread").onclick = () => action(onHeaderThread(organizeThread, {draft: true}), $("organize-thread"));
 $("quiet-thread").onclick = () => action(onHeaderThread(toggleThreadQuiet), $("quiet-thread"));
+$("collapse-background").onclick = () => action(onHeaderThread(toggleBackgroundActivity), $("collapse-background"));
 // Roles: the user names positions and appoints the conversations that hold them.
 let roleThread = null;
 async function openRoleDialog(thread) {
