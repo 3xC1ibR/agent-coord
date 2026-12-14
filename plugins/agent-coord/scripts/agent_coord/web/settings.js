@@ -97,12 +97,97 @@
   globalThis.NewSessionDefaults = {read, write, mount};
 })();
 
+/* The Antigravity automatic-compaction threshold, saved on the Mac for every device. */
+(() => {
+  "use strict";
+  const format = value => Number(value).toLocaleString("en-US");
+  // Accepts "750000", "750,000", "750 000" and "750_000"; anything else is null.
+  function parse(text) {
+    const digits = String(text ?? "").trim().replace(/[\s,_]/g, "");
+    return /^\d{1,9}$/.test(digits) ? Number(digits) : null;
+  }
+  function mount({document, api, settings, report}) {
+    const $ = id => document.getElementById(id);
+    const section = $("antigravity-compaction-settings"), enabled = $("antigravity-compaction-enabled");
+    const tokens = $("antigravity-compaction-tokens"), status = $("antigravity-compaction-status");
+    const reset = $("antigravity-compaction-default");
+    const OFF = "Off. Conversations compact only when you ask.";
+    let saved = settings, saving = false;
+    const invalid = message => {
+      tokens.setAttribute("aria-invalid", "true");
+      status.classList.add("settings-field-error");
+      status.textContent = message;
+    };
+    function render(message) {
+      const override = saved.environment_tokens;
+      section.hidden = false;
+      tokens.removeAttribute("aria-invalid");
+      status.classList.remove("settings-field-error");
+      // While saving, the controls keep showing the user's pending choice.
+      if (!saving) {
+        enabled.checked = override == null ? saved.enabled : override > 0;
+        tokens.value = format(override || saved.threshold_tokens);
+      }
+      enabled.disabled = saving || override != null;
+      tokens.disabled = saving || override != null || !saved.enabled;
+      reset.disabled = saving || override != null || (saved.enabled && !saved.custom);
+      if (override != null) {
+        status.textContent = override ? "This Mac’s AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS variable sets the threshold to " + format(override) + " tokens."
+          : "This Mac’s AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS variable turns automatic compaction off.";
+      } else if (message) status.textContent = message;
+      else if (!saved.enabled) status.textContent = OFF;
+      else status.textContent = saved.custom ? "The default is " + format(saved.default_tokens) + " tokens." : "Using the default.";
+    }
+    async function save(change, message) {
+      saving = true; render("Saving…");
+      try {
+        saved = await api("antigravity/compaction", change);
+        saving = false; render(typeof message === "function" ? message(saved) : message);
+        return true;
+      } catch (error) {
+        saving = false; render("Not saved. The previous setting still applies.");
+        status.classList.add("settings-field-error");
+        report(error);
+        return false;
+      }
+    }
+    function commit() {
+      if (saving || tokens.disabled) return;
+      const value = parse(tokens.value), {minimum_tokens: low, maximum_tokens: high} = saved;
+      if (value === null || value < low || value > high)
+        return invalid("Enter a number from " + format(low) + " to " + format(high) + ".");
+      if (value === saved.threshold_tokens) return render();
+      save({threshold_tokens: value}, "Saved. Compacts at " + format(value) + " tokens on every device.");
+    }
+    tokens.addEventListener("change", commit);
+    tokens.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); commit(); } });
+    enabled.onchange = () => save({enabled: enabled.checked},
+      next => next.enabled ? "On. Compacts at " + format(next.threshold_tokens) + " tokens." : OFF);
+    reset.onclick = () => save({enabled: true, threshold_tokens: null},
+      next => "Saved. Using the default of " + format(next.default_tokens) + " tokens.");
+    render();
+    return {render, commit};
+  }
+  globalThis.AntigravityCompactionSettings = {parse, format, mount};
+})();
+
 /* The same preferences surface is used by the browser and native Settings window. */
 (() => {
   "use strict";
   if (typeof document === "undefined" || !document.getElementById("close-settings")) return;
   const $ = id => document.getElementById(id);
-  const report = error => { $("settings-error").textContent = error.message || String(error); $("settings-error").hidden = false; };
+  let token = null;
+  // Settings failures reach the runtime's alert ledger as well as the banner;
+  // an error response the server already recorded is not reported again.
+  const alerts = typeof createErrorAlertReporter === "function" ? createErrorAlertReporter({
+    context: () => ({page: location.pathname}),
+    send: alert => token && fetch("/api/browser/diagnostics/errors", {method: "POST", cache: "no-store", keepalive: true,
+      headers: {"Content-Type": "application/json", "X-Agent-Coord-Token": token}, body: JSON.stringify(alert)}),
+  }) : null;
+  const report = error => {
+    alerts?.toast(error);
+    $("settings-error").textContent = error.message || String(error); $("settings-error").hidden = false;
+  };
   const desktop = window.agentCoordDesktop;
   $("close-settings").onclick = () => {
     if (desktop?.closeSettings) desktop.closeSettings().catch(report);
@@ -121,15 +206,19 @@
     const response = await fetch("/api/browser/config", {cache: "no-store"});
     if (!response.ok) throw Error("Could not load Settings. Reload to try again.");
     const config = await response.json();
+    token = config.token;
     async function request(prefix, path, body) {
       const options = {cache: "no-store"};
       if (body !== undefined) Object.assign(options, {method: "POST", headers: {"Content-Type": "application/json", "X-Agent-Coord-Token": config.token}, body: JSON.stringify(body)});
       const response = await fetch(prefix + path, options), data = await response.json();
-      if (!response.ok) throw Error(data.error || "Could not update Settings.");
+      if (!response.ok) throw Object.assign(Error(data.error || "Could not update Settings."), {status: response.status, path,
+        alertRecorded: response.headers?.get?.("X-Agent-Coord-Alert-Recorded") === "1"});
       return data;
     }
     const api = (path, body) => request("/api/browser/", path, body);
     NewSessionDefaults.mount({document, api, config, report}).catch(report);
+    if (config.antigravityCompaction)
+      AntigravityCompactionSettings.mount({document, api, settings: config.antigravityCompaction, report});
     window.agentCoordJev.mountSettings($("jev-settings"), config);
     if (!config.remote) {
       const metrics = await api("launch-metrics");

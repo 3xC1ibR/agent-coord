@@ -158,6 +158,8 @@ class ThreadStore:
             db.execute("BEGIN IMMEDIATE")
             self.workspace_projects.initialize(db)
             notification_policy.initialize(db)
+            from .antigravity_compaction_settings import initialize as initialize_antigravity_compaction
+            initialize_antigravity_compaction(db)
             from .stall_notifications import initialize as initialize_stalls
             initialize_stalls(db)
             checkpoint_columns = {row["name"] for row in db.execute("PRAGMA table_info(thread_checkpoints)")}

@@ -204,6 +204,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-14 | Settings gains an Antigravity section: a checkbox turns automatic compaction on or off and a labelled text field (thousands separators, tabular figures) sets the token threshold, with Use default; validation and save failures appear in the section's status line in the danger color | The threshold is saved on the Mac and shared by every device; existing Settings controls, no new component. Turning compaction off keeps the chosen threshold for when it returns. |
 | 2026-12-14 | Whole-message Copy moves from a long-press menu to a quiet icon beside each message's time | The long press suppressed text selection and the selection Discuss action the user relies on; a visible control needs no gesture and leaves native selection alone. Supersedes the 2026-12-13 entry. |
 | 2026-12-13 | A long press on a conversation message opens Copy in the thread action menu; touch adds Select text | Phones had no way to copy a whole message: native selection stops at Markdown blocks, and code blocks were the only copy control. Select text restores the selection the press replaces. |
 | 2026-12-13 | Conversation asks move into a right-hand Inspector and a modal bottom sheet on compact layouts | The user chose the Inspector so the transcript and composer stay clear while decisions have space for the full rationale. |

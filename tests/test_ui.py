@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -1118,6 +1119,30 @@ class BrowserHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(preferences, {"distinguish_standing": False}),
                          (200, {"distinguish_standing": False}))
         self.assertFalse(self.request(config)[1]["notificationPreferences"]["distinguish_standing"])
+
+    def test_antigravity_compaction_threshold_persists_validates_and_resets(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS", None)
+        config = "/api/browser/config"
+        route = "/api/browser/antigravity/compaction"
+        initial = self.request(config)[1]["antigravityCompaction"]
+        self.assertEqual((initial["enabled"], initial["threshold_tokens"], initial["custom"], initial["environment_tokens"]),
+                         (True, 750_000, False, None))
+        self.assertEqual(self.request(route)[1], initial)
+        for body in ({"threshold_tokens": 99_999}, {"threshold_tokens": 1_048_577}, {"threshold_tokens": -1},
+                     {"threshold_tokens": "500000"}, {"threshold_tokens": True}, {"threshold_tokens": 500_000.0},
+                     {"threshold_tokens": 500_000, "extra": 1}, {}, {"enabled": 1}):
+            self.assertEqual(self.request(route, body)[0], 400, body)
+        status, saved = self.request(route, {"threshold_tokens": 500_000})
+        self.assertEqual((status, saved["threshold_tokens"], saved["custom"]), (200, 500_000, True))
+        self.assertEqual(self.request(config)[1]["antigravityCompaction"]["threshold_tokens"], 500_000)
+        off = self.request(route, {"enabled": False})[1]
+        self.assertEqual((off["enabled"], off["threshold_tokens"], off["effective_tokens"]), (False, 500_000, 0))
+        self.assertFalse(self.request(config)[1]["antigravityCompaction"]["enabled"])
+        reset = self.request(route, {"enabled": True, "threshold_tokens": None})[1]
+        self.assertEqual((reset["enabled"], reset["threshold_tokens"], reset["custom"]), (True, 750_000, False))
 
     def test_thread_state_changes_over_http_are_recorded_as_the_users(self):
         status, created = self.request("/api/browser/sessions", {"name": "Audited"})

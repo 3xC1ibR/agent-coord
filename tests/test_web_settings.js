@@ -194,3 +194,115 @@ test("browser Settings preserves the workspace and unloads previews when its dia
   assert.equal(nativeOpened, true);
   assert.equal(dialog.open, false);
 });
+
+function compactionServer(settings) {
+  let current = {...settings};
+  return async (path, body) => {
+    if ("threshold_tokens" in body) current = {...current, threshold_tokens: body.threshold_tokens ?? current.default_tokens, custom: body.threshold_tokens !== null};
+    if ("enabled" in body) current = {...current, enabled: body.enabled};
+    return {...current};
+  };
+}
+function compactionFixture(settings, respond = compactionServer(settings)) {
+  const env = {};
+  vm.runInNewContext(settingsSource, env);
+  const nodes = new Map(), calls = [], reports = [];
+  class Element extends EventTarget {
+    constructor() { super(); this.hidden = true; this.value = ""; this.checked = false; this.disabled = false; this.textContent = ""; this.attributes = {}; this.classes = new Set(); }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    removeAttribute(key) { delete this.attributes[key]; }
+    get classList() { const classes = this.classes; return {add: name => classes.add(name), remove: name => classes.delete(name)}; }
+  }
+  const $ = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
+  const api = async (path, body) => { calls.push(JSON.parse(JSON.stringify({path, body}))); return respond(path, body); };
+  env.AntigravityCompactionSettings.mount({document: {getElementById: $}, api, settings, report: error => reports.push(error)});
+  return {$, calls, reports, Settings: env.AntigravityCompactionSettings};
+}
+const compactionDefaults = {enabled: true, threshold_tokens: 750000, custom: false, default_tokens: 750000, minimum_tokens: 100000, maximum_tokens: 1048576, environment_tokens: null};
+
+test("Antigravity compaction shows the 750,000-token default and saves a custom value", async () => {
+  const f = compactionFixture(compactionDefaults);
+  assert.equal(f.$("antigravity-compaction-settings").hidden, false);
+  assert.equal(f.$("antigravity-compaction-enabled").checked, true);
+  assert.equal(f.$("antigravity-compaction-tokens").value, "750,000");
+  assert.equal(f.$("antigravity-compaction-default").disabled, true);
+  assert.match(f.$("antigravity-compaction-status").textContent, /default/);
+  f.$("antigravity-compaction-tokens").value = "500 000";
+  f.$("antigravity-compaction-tokens").dispatchEvent(new Event("change")); await settle();
+  assert.deepEqual(f.calls, [{path: "antigravity/compaction", body: {threshold_tokens: 500000}}]);
+  assert.equal(f.$("antigravity-compaction-tokens").value, "500,000");
+  assert.equal(f.$("antigravity-compaction-default").disabled, false);
+  assert.match(f.$("antigravity-compaction-status").textContent, /Saved\. Compacts at 500,000 tokens/);
+  f.$("antigravity-compaction-default").onclick(); await settle();
+  assert.deepEqual(f.calls.at(-1).body, {enabled: true, threshold_tokens: null});
+  assert.equal(f.$("antigravity-compaction-tokens").value, "750,000");
+  assert.equal(f.$("antigravity-compaction-default").disabled, true);
+});
+
+test("Antigravity compaction rejects out-of-range input without saving", async () => {
+  const f = compactionFixture(compactionDefaults);
+  for (const value of ["99,999", "1048577", "lots", "", "-5", "1.5e6"]) {
+    f.$("antigravity-compaction-tokens").value = value;
+    f.$("antigravity-compaction-tokens").dispatchEvent(new Event("change")); await settle();
+    assert.equal(f.$("antigravity-compaction-tokens").attributes["aria-invalid"], "true", value);
+    assert.match(f.$("antigravity-compaction-status").textContent, /from 100,000 to 1,048,576/);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.Settings.parse("1_048_576"), 1048576);
+});
+
+test("Antigravity compaction turns off and back on with the previous threshold", async () => {
+  const f = compactionFixture({...compactionDefaults, threshold_tokens: 400000, custom: true});
+  f.$("antigravity-compaction-enabled").checked = false;
+  await f.$("antigravity-compaction-enabled").onchange();
+  assert.deepEqual(f.calls.at(-1).body, {enabled: false});
+  assert.equal(f.$("antigravity-compaction-tokens").disabled, true);
+  assert.equal(f.$("antigravity-compaction-tokens").value, "400,000");
+  assert.equal(f.$("antigravity-compaction-default").disabled, false);
+  assert.match(f.$("antigravity-compaction-status").textContent, /^Off\./);
+  f.$("antigravity-compaction-enabled").checked = true;
+  await f.$("antigravity-compaction-enabled").onchange();
+  assert.deepEqual(f.calls.at(-1).body, {enabled: true});
+  assert.equal(f.$("antigravity-compaction-tokens").value, "400,000");
+  assert.match(f.$("antigravity-compaction-status").textContent, /On\. Compacts at 400,000 tokens/);
+  assert.equal(f.$("antigravity-compaction-tokens").disabled, false);
+});
+
+test("Antigravity compaction keeps the saved value and reports a failed save", async () => {
+  const f = compactionFixture(compactionDefaults, async () => { throw Error("Could not update Settings."); });
+  f.$("antigravity-compaction-tokens").value = "600000";
+  f.$("antigravity-compaction-tokens").dispatchEvent(new Event("change")); await settle();
+  assert.equal(f.reports.length, 1);
+  assert.equal(f.$("antigravity-compaction-tokens").value, "750,000");
+  assert.equal(f.$("antigravity-compaction-tokens").disabled, false);
+  assert.match(f.$("antigravity-compaction-status").textContent, /Not saved/);
+  assert.equal(f.$("antigravity-compaction-status").classes.has("settings-field-error"), true);
+});
+
+test("Antigravity compaction is read-only while an environment variable overrides it", () => {
+  const f = compactionFixture({...compactionDefaults, environment_tokens: 0});
+  assert.equal(f.$("antigravity-compaction-enabled").checked, false);
+  assert.equal(f.$("antigravity-compaction-enabled").disabled, true);
+  assert.equal(f.$("antigravity-compaction-tokens").disabled, true);
+  assert.match(f.$("antigravity-compaction-status").textContent, /AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS/);
+});
+
+test("Settings mounts the Antigravity control only when the backend provides it, and records failures", async () => {
+  const absent = fixture(); await settle();
+  assert.equal(absent.$("antigravity-compaction-settings").hidden, true);
+  const failing = fixture({ok: false}); await settle();
+  assert.equal(failing.$("settings-error").hidden, false);
+});
+
+test("Antigravity compaction keeps the user's pending choice on screen while saving", async () => {
+  let finish;
+  const f = compactionFixture(compactionDefaults, (path, body) => new Promise(resolve => { finish = () => resolve({...compactionDefaults, enabled: body.enabled}); }));
+  f.$("antigravity-compaction-enabled").checked = false;
+  const saving = f.$("antigravity-compaction-enabled").onchange();
+  assert.equal(f.$("antigravity-compaction-enabled").checked, false);
+  assert.equal(f.$("antigravity-compaction-enabled").disabled, true);
+  assert.equal(f.$("antigravity-compaction-status").textContent, "Saving…");
+  finish(); await saving;
+  assert.equal(f.$("antigravity-compaction-enabled").checked, false);
+  assert.equal(f.$("antigravity-compaction-enabled").disabled, false);
+});

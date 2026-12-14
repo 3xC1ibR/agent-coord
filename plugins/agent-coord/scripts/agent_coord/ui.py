@@ -56,6 +56,7 @@ from .session_defaults import session_defaults
 from .speech import Speech, spoken_text
 from .jev_settings import JevSettings
 from . import notification_policy
+from . import antigravity_compaction_settings
 from .provider_limits import ProviderLimits
 from .coordination_metrics import CoordinationMetrics
 from . import external_work_control, launch_metrics
@@ -1068,7 +1069,9 @@ def _handler(
                                           "compositeOpen": True,
                                           "ordinaryTransferReceipts": bool(getattr(self.server, "transfer_receiver", None)),
                                           "completionCursor": store.threads.completion_cursor(),
-                                          "notificationPreferences": notification_policy.preferences(store)})
+                                          "notificationPreferences": notification_policy.preferences(store),
+                                          # Settings shows the Antigravity compaction control only when present.
+                                          "antigravityCompaction": antigravity_compaction_settings.settings(store)})
             elif route == "performance":
                 from .database_writer import performance_snapshot
                 self._json(HTTPStatus.OK, performance_snapshot(browser_sessions))
@@ -1152,6 +1155,8 @@ def _handler(
                     extra_workspaces=getattr(browser_sessions, "extra_workspaces", ()),
                 )
                 self._json(HTTPStatus.OK, store.threads.project_scratchpad(directory))
+            elif route == "antigravity/compaction":
+                self._json(HTTPStatus.OK, antigravity_compaction_settings.settings(store))
             elif route == "speech/settings":
                 self._json(HTTPStatus.OK, speech.settings())
             elif route == "jev/settings":
@@ -1874,6 +1879,10 @@ def _handler(
                         result = store.asks.answer(ask_id, answer=body.get("answer"), option=body.get("option"))
                     browser_sessions._publish("browser/changed", {"threadId": result["session_id"]})
                     self._json(HTTPStatus.OK, result)
+                    return
+                if route == ["api", "browser", "antigravity", "compaction"]:
+                    # Every paired device shares this one value; the provider reads it live.
+                    self._json(HTTPStatus.OK, antigravity_compaction_settings.configure(store, body))
                     return
                 if route == ["api", "browser", "notifications", "preferences"]:
                     result = notification_policy.configure_preferences(store, body)

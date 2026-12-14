@@ -168,12 +168,25 @@ input is the user's own `/compact`.
 
 agy has no automatic compaction setting, and each turn re-reads the whole
 context from the 5-hour Gemini quota. After an ordinary Antigravity turn
-completes with the last reported context at or above 400,000 tokens, RF runs the
-native `/compact` before any queued work. Set
-`AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS` in the runtime environment to
-change the threshold; `0` disables it. Compaction is skipped when the runtime
-does not advertise `/compact`, the thread is archived, a review is active, or a
-close is queued.
+completes with the last reported context at or above the threshold (750,000
+tokens by default), RF runs the native `/compact` before any queued work.
+
+The user sets the threshold, or turns automatic compaction off, under
+Settings > Antigravity. The value is stored in the coordination database
+(`antigravity_compaction_settings`), so the Mac app, browsers and paired phones
+share it, and the provider reads it at each check: a saved change applies to the
+next completed turn without restarting the runtime. The field accepts 100,000 to
+1,048,576 tokens. `GET /api/browser/antigravity/compaction` returns the setting
+(also included as `antigravityCompaction` in `/api/browser/config`); `POST` with
+`enabled`, `threshold_tokens` (a number, `0` to turn compaction off, or `null`
+for the default), or both changes it. Turning compaction off keeps the chosen
+threshold for when it is turned back on.
+
+An explicitly set `AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS` in the runtime
+environment overrides the saved setting (`0` disables compaction); Settings
+then shows the overriding value read-only. Compaction is skipped when the
+runtime does not advertise `/compact`, the thread is archived, a review is
+active, or a close is queued.
 
 While it runs, composer messages are queued instead of steering, and queued
 messages and inbox wakes wait; they then run on the compacted context. A failed

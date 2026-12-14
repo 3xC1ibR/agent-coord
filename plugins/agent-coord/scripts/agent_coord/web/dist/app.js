@@ -17227,9 +17227,102 @@ if (typeof module !== "undefined") module.exports = AgentTree;
 })();
 (() => {
   "use strict";
+  const format = (value) => Number(value).toLocaleString("en-US");
+  function parse(text) {
+    const digits = String(text ?? "").trim().replace(/[\s,_]/g, "");
+    return /^\d{1,9}$/.test(digits) ? Number(digits) : null;
+  }
+  function mount({ document: document2, api: api2, settings, report }) {
+    const $2 = (id) => document2.getElementById(id);
+    const section = $2("antigravity-compaction-settings"), enabled = $2("antigravity-compaction-enabled");
+    const tokens = $2("antigravity-compaction-tokens"), status = $2("antigravity-compaction-status");
+    const reset = $2("antigravity-compaction-default");
+    const OFF = "Off. Conversations compact only when you ask.";
+    let saved = settings, saving = false;
+    const invalid = (message) => {
+      tokens.setAttribute("aria-invalid", "true");
+      status.classList.add("settings-field-error");
+      status.textContent = message;
+    };
+    function render(message) {
+      const override = saved.environment_tokens;
+      section.hidden = false;
+      tokens.removeAttribute("aria-invalid");
+      status.classList.remove("settings-field-error");
+      if (!saving) {
+        enabled.checked = override == null ? saved.enabled : override > 0;
+        tokens.value = format(override || saved.threshold_tokens);
+      }
+      enabled.disabled = saving || override != null;
+      tokens.disabled = saving || override != null || !saved.enabled;
+      reset.disabled = saving || override != null || saved.enabled && !saved.custom;
+      if (override != null) {
+        status.textContent = override ? "This Mac’s AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS variable sets the threshold to " + format(override) + " tokens." : "This Mac’s AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS variable turns automatic compaction off.";
+      } else if (message) status.textContent = message;
+      else if (!saved.enabled) status.textContent = OFF;
+      else status.textContent = saved.custom ? "The default is " + format(saved.default_tokens) + " tokens." : "Using the default.";
+    }
+    async function save(change, message) {
+      saving = true;
+      render("Saving…");
+      try {
+        saved = await api2("antigravity/compaction", change);
+        saving = false;
+        render(typeof message === "function" ? message(saved) : message);
+        return true;
+      } catch (error) {
+        saving = false;
+        render("Not saved. The previous setting still applies.");
+        status.classList.add("settings-field-error");
+        report(error);
+        return false;
+      }
+    }
+    function commit() {
+      if (saving || tokens.disabled) return;
+      const value = parse(tokens.value), { minimum_tokens: low, maximum_tokens: high } = saved;
+      if (value === null || value < low || value > high)
+        return invalid("Enter a number from " + format(low) + " to " + format(high) + ".");
+      if (value === saved.threshold_tokens) return render();
+      save({ threshold_tokens: value }, "Saved. Compacts at " + format(value) + " tokens on every device.");
+    }
+    tokens.addEventListener("change", commit);
+    tokens.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commit();
+      }
+    });
+    enabled.onchange = () => save(
+      { enabled: enabled.checked },
+      (next) => next.enabled ? "On. Compacts at " + format(next.threshold_tokens) + " tokens." : OFF
+    );
+    reset.onclick = () => save(
+      { enabled: true, threshold_tokens: null },
+      (next) => "Saved. Using the default of " + format(next.default_tokens) + " tokens."
+    );
+    render();
+    return { render, commit };
+  }
+  globalThis.AntigravityCompactionSettings = { parse, format, mount };
+})();
+(() => {
+  "use strict";
   if (typeof document === "undefined" || !document.getElementById("close-settings")) return;
   const $2 = (id) => document.getElementById(id);
+  let token = null;
+  const alerts = typeof createErrorAlertReporter === "function" ? createErrorAlertReporter({
+    context: () => ({ page: location.pathname }),
+    send: (alert) => token && fetch("/api/browser/diagnostics/errors", {
+      method: "POST",
+      cache: "no-store",
+      keepalive: true,
+      headers: { "Content-Type": "application/json", "X-Agent-Coord-Token": token },
+      body: JSON.stringify(alert)
+    })
+  }) : null;
   const report = (error) => {
+    alerts?.toast(error);
     $2("settings-error").textContent = error.message || String(error);
     $2("settings-error").hidden = false;
   };
@@ -17251,15 +17344,22 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     const response = await fetch("/api/browser/config", { cache: "no-store" });
     if (!response.ok) throw Error("Could not load Settings. Reload to try again.");
     const config = await response.json();
+    token = config.token;
     async function request(prefix, path, body) {
       const options = { cache: "no-store" };
       if (body !== void 0) Object.assign(options, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Coord-Token": config.token }, body: JSON.stringify(body) });
       const response2 = await fetch(prefix + path, options), data = await response2.json();
-      if (!response2.ok) throw Error(data.error || "Could not update Settings.");
+      if (!response2.ok) throw Object.assign(Error(data.error || "Could not update Settings."), {
+        status: response2.status,
+        path,
+        alertRecorded: response2.headers?.get?.("X-Agent-Coord-Alert-Recorded") === "1"
+      });
       return data;
     }
     const api2 = (path, body) => request("/api/browser/", path, body);
     NewSessionDefaults.mount({ document, api: api2, config, report }).catch(report);
+    if (config.antigravityCompaction)
+      AntigravityCompactionSettings.mount({ document, api: api2, settings: config.antigravityCompaction, report });
     window.agentCoordJev.mountSettings($2("jev-settings"), config);
     if (!config.remote) {
       const metrics = await api2("launch-metrics");

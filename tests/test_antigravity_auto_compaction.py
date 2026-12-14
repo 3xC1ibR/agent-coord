@@ -11,6 +11,7 @@ from test_antigravity import FakeACP, RetainedACP, successor_backend
 from test_codex_app_server import FakeCodex
 from agent_coord.antigravity import (AUTO_COMPACT_ENVIRONMENT, DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS,
                                      AntigravityRPC, auto_compact_threshold)
+from agent_coord import antigravity_compaction_settings
 from agent_coord.codex_app_server import BrowserBusyError, BrowserSessions
 from agent_coord.store import CoordinationStore, CoordinationError
 
@@ -96,10 +97,55 @@ class AutoCompactionCase(unittest.TestCase):
 
 class AutoCompactionTests(AutoCompactionCase):
     def test_threshold_configuration(self):
-        self.assertEqual(auto_compact_threshold(), 400_000)
-        for raw, expected in (("0", 0), ("250_000", 250_000), ("-5", 0), ("nonsense", 400_000), (" ", 400_000)):
+        self.assertEqual(DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS, 750_000)
+        self.assertEqual(auto_compact_threshold(), 750_000)
+        self.assertEqual(auto_compact_threshold(self.store), 750_000)
+        for raw, expected in (("0", 0), ("250_000", 250_000), ("-5", 0), ("nonsense", 750_000), (" ", 750_000)):
             with patch.dict(os.environ, {AUTO_COMPACT_ENVIRONMENT: raw}):
                 self.assertEqual(auto_compact_threshold(), expected, raw)
+
+    def test_saved_setting_applies_live_and_environment_overrides_it(self):
+        antigravity_compaction_settings.configure(self.store, {"threshold_tokens": 200_000})
+        self.assertEqual(auto_compact_threshold(self.store), 200_000)
+        with patch.dict(os.environ, {AUTO_COMPACT_ENVIRONMENT: "300000"}):
+            self.assertEqual(auto_compact_threshold(self.store), 300_000)
+            self.assertEqual(antigravity_compaction_settings.settings(self.store)["environment_tokens"], 300_000)
+        # A saved change reaches the running provider without a restart.
+        self.turn(used=250_000)
+        self.assertEqual(len(self.compactions()), 1)
+        self.finish_compaction(used=60_000)
+        antigravity_compaction_settings.configure(self.store, {"threshold_tokens": 0})
+        self.turn(used=1_500_000)
+        self.assertEqual(len(self.compactions()), 1)
+        # Turning compaction off keeps the chosen threshold for when it returns.
+        self.assertEqual(antigravity_compaction_settings.configure(self.store, {"enabled": True})["effective_tokens"], 200_000)
+        antigravity_compaction_settings.configure(self.store, {"enabled": False})
+        self.assertEqual(auto_compact_threshold(self.store), 0)
+        self.assertEqual(antigravity_compaction_settings.settings(self.store)["threshold_tokens"], 200_000)
+        reset = antigravity_compaction_settings.configure(self.store, {"enabled": True, "threshold_tokens": None})
+        self.assertEqual((reset["enabled"], reset["custom"], reset["threshold_tokens"]), (True, False, THRESHOLD))
+        self.assertEqual(auto_compact_threshold(self.store), THRESHOLD)
+
+    def test_saved_setting_survives_a_new_store_instance(self):
+        antigravity_compaction_settings.configure(self.store, {"threshold_tokens": 1_048_576})
+        reopened = CoordinationStore(self.root / "coordination.sqlite3")
+        self.assertEqual(antigravity_compaction_settings.settings(reopened)["threshold_tokens"], 1_048_576)
+        self.assertTrue(antigravity_compaction_settings.settings(reopened)["custom"])
+
+    def test_invalid_saved_values_are_rejected(self):
+        for value in (1, 99_999, 1_048_577, -1, True, "750000", 7.5e5):
+            with self.assertRaises(CoordinationError, msg=value):
+                antigravity_compaction_settings.configure(self.store, {"threshold_tokens": value})
+        for body in ({}, {"enabled": "yes"}, {"enabled": True, "threshold_tokens": 0}, {"threshold": 500_000}):
+            with self.assertRaises(CoordinationError, msg=body):
+                antigravity_compaction_settings.configure(self.store, body)
+        self.assertEqual(auto_compact_threshold(self.store), THRESHOLD)
+
+    def test_unreadable_setting_keeps_the_last_value_read(self):
+        antigravity_compaction_settings.configure(self.store, {"threshold_tokens": 0})
+        self.assertEqual(auto_compact_threshold(self.store), 0)
+        with patch.object(self.store, "reading", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(auto_compact_threshold(self.store), 0)
 
     def test_compacts_only_at_or_above_threshold(self):
         self.turn(used=THRESHOLD - 1)
@@ -137,7 +183,8 @@ class AutoCompactionTests(AutoCompactionCase):
         self.finish_compaction(used=50_000)
         self.wait_for(lambda: any(any("Next step" in part.get("text", "") for part in prompt) for prompt in self.prompts()),
                       "the queued message to start")
-        self.assertEqual(self.sessions.queue.list(self.thread), [])
+        # The queue retires its row after the prompt is sent, not before.
+        self.wait_for(lambda: self.sessions.queue.list(self.thread) == [], "the queue to drain")
         self.assertEqual(len(self.compactions()), 1)
 
     def test_queued_message_waits_for_compaction(self):

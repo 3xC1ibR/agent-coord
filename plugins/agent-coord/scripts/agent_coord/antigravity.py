@@ -44,6 +44,7 @@ from .antigravity_setup import (
     supports_native_compaction,
     supports_steering,
 )
+from . import antigravity_compaction_settings
 from .antigravity_skills import prepare_skills
 from .native_prompt import NativePromptState
 from .context import client_environment, cli_path, coordination_bootstrap
@@ -59,19 +60,19 @@ BROWSER_MARKER = "RIBBON_FIELD_AUTH_URL="
 SIGN_IN = "Sign in to Antigravity with agent-coord antigravity login on this machine, then try again."
 # agy has no automatic compaction setting. Long sessions otherwise grow toward
 # the model's 1M-2M window, and every turn re-reads that context from quota.
-DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS = 400_000
-AUTO_COMPACT_ENVIRONMENT = "AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS"
+# The user sets the threshold in Settings; antigravity_compaction_settings
+# stores it and owns the default (750,000 tokens) and the environment override.
+DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS = antigravity_compaction_settings.DEFAULT_TOKENS
+AUTO_COMPACT_ENVIRONMENT = antigravity_compaction_settings.ENVIRONMENT
 
 
-def auto_compact_threshold():
-    """Context tokens that trigger automatic compaction after a turn; 0 disables it."""
-    raw = os.environ.get(AUTO_COMPACT_ENVIRONMENT, "").strip().replace("_", "")
-    if not raw:
-        return DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return DEFAULT_ANTIGRAVITY_AUTO_COMPACT_TOKENS
+def auto_compact_threshold(store=None):
+    """Context tokens that trigger automatic compaction after a turn; 0 disables it.
+
+    An explicitly set environment variable wins; otherwise the saved setting in
+    the store applies, read live so a saved change needs no restart.
+    """
+    return antigravity_compaction_settings.threshold(store)
 EXECUTION_ERROR_PREFIX = "Agent execution error: "
 EXECUTION_ERROR_GUIDANCE = (
     "\n\nRibbon Field reset the Antigravity connection. Send a message to continue in the same "
@@ -675,6 +676,10 @@ class AntigravityRPC:
     def _context_usage(self, thread_id, update):
         if any(type(update.get(key)) is not int or update[key] < 0 for key in ("used", "size")):
             return
+        # Read the saved threshold outside the provider lock, and only when a
+        # compaction result is waiting to be measured.
+        threshold = (auto_compact_threshold(self.store)
+                     if self.auto_compaction.get(thread_id, {}).get("measure") else None)
         with self.lock:
             self.context_used[thread_id] = update["used"]
             state = self.auto_compaction.get(thread_id)
@@ -682,7 +687,8 @@ class AntigravityRPC:
             if state and state.get("measure") and not compacting:
                 # The first occupancy after compaction measures its result.
                 state["measure"] = False
-                threshold = auto_compact_threshold()
+                if threshold is None:
+                    threshold = auto_compact_threshold(self.store)
                 state["floor"] = update["used"] if threshold and update["used"] >= threshold else None
         native_id = self.native.get(thread_id)
         if not native_id:
@@ -1036,7 +1042,7 @@ class AntigravityRPC:
         context above the threshold, waits until the context grows by another
         quarter of the threshold, so compaction never repeats back to back.
         """
-        threshold = auto_compact_threshold()
+        threshold = auto_compact_threshold(self.store)
         with self.lock:
             used = self.context_used.get(thread_id)
             state = self.auto_compaction.get(thread_id, {})
