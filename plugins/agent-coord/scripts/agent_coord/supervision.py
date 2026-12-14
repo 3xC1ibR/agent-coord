@@ -141,9 +141,35 @@ def effective_supervisor(db, thread_id):
     return creator(db, thread_id)
 
 
+WATCH_OWNER_STATES = ("active", "paused", "attention")
+
+
+def watch_owner(db, thread_id):
+    """The owner of the live watch that runtime-created this dedicated sidecar thread, or None.
+
+    The runtime creates a dedicated sidecar without a create request or supervisor row, so
+    nobody supervises it by record. A reused thread (dedicated = 0) keeps its own supervisor,
+    and a detached or complete watch no longer owns its sidecar.
+    """
+    if not _exists(db, "sidecar_watches") or "dedicated" not in _columns(db, "sidecar_watches"):
+        return None
+    marks = ",".join("?" for _ in WATCH_OWNER_STATES)
+    row = db.execute(f"""SELECT owner_id FROM sidecar_watches
+        WHERE sidecar_id = ? AND dedicated = 1 AND state IN ({marks})
+        ORDER BY created_at DESC, id LIMIT 1""", (thread_id, *WATCH_OWNER_STATES)).fetchone()
+    return row[0] if row else None
+
+
 def authorizes(db, session_id, thread_id) -> bool:
     """Integration seam for recovery, failure reports and interactive control."""
-    return session_id is not None and effective_supervisor(db, thread_id) == session_id
+    if session_id is None:
+        return False
+    if effective_supervisor(db, thread_id) == session_id:
+        return True
+    # A supervisor row (explicit transfer or the user) or a completed creator always prevails.
+    if _row(db, thread_id) is not None or creator(db, thread_id) is not None:
+        return False
+    return watch_owner(db, thread_id) == session_id
 
 
 def retired_supervisor(db, session_id, thread_id) -> bool:

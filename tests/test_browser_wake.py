@@ -310,6 +310,30 @@ class BrowserWakeTests(unittest.TestCase):
         self.assertEqual(self.turns(thread), [])
         self.assertEqual(len(self.attempts()), 1)
 
+    def test_dedicated_sidecar_watch_owner_recovers_the_paused_sidecar_thread(self):
+        from agent_coord.sidecars import Sidecars
+        thread = self.create()
+        first = self.message(thread)
+        self.sessions.rpc.fail_turn = True
+        self.sessions.inbox_wake.process_once()
+        self.sessions.rpc.fail_turn = False
+        Sidecars(self.store)
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO sidecar_watches
+                (id, owner_id, target_id, sidecar_id, cwd, purpose, mode, context_mode, continuous,
+                 max_reviews, max_interventions, assignment_json, state, dedicated, created_at)
+                VALUES ('watch-1', 'sender', 'target', ?, '/', 'review', 'notify', 'stateless', 1, 0, 0, '{}',
+                        'active', 1, 1.0)""", (thread,))
+        with self.assertRaisesRegex(CoordinationError, "supervisor"):
+            self.sessions.inbox_wake.recover_wake(thread, first["id"], "stranger")
+        with self.store._connection() as db:
+            db.execute("UPDATE sidecar_watches SET state = 'detached'")
+        with self.assertRaisesRegex(CoordinationError, "supervisor"):
+            self.sessions.inbox_wake.recover_wake(thread, first["id"], "sender")
+        with self.store._connection() as db:
+            db.execute("UPDATE sidecar_watches SET state = 'active'")
+        self.assertEqual(self.sessions.inbox_wake.recover_wake(thread, first["id"], "sender")["state"], "ready")
+
     def test_turnless_failure_recovery_preserves_original_and_wakes_later_work(self):
         thread = self.create()
         first = self.message(thread)
