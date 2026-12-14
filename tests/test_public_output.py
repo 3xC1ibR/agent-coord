@@ -356,6 +356,18 @@ class PublicOutputTests(unittest.TestCase):
         self.assertIn(b'"reset"', wire)
         self.assertNotIn(b"SENTINEL", wire)
 
+    def test_turn_completion_retracts_a_resident_item_with_a_new_hidden_phase(self):
+        self.request(self.route())
+        turn = self.begin()
+        self.emit("item/started", turn, item={"id": "a", "type": "agentMessage", "text": "Visible"})
+        baseline = self.request(self.route())[1]
+        self.emit("turn/completed", turn, turn={"id": turn, "status": "completed", "items": [
+            {"id": "a", "type": "agentMessage", "phase": "analysis", "text": "HIDDEN_SENTINEL"}]})
+        self.assertEqual(self.request(self.route())[1]["turns"][-1]["messages"], [])
+        records = self.sessions.public_output.events_after(self.thread, baseline["cursor"], timeout=0)
+        self.assertEqual(records[0]["type"], "reset")
+        self.assertNotIn("SENTINEL", json.dumps(records))
+
     def test_snapshot_uses_recent_local_window_and_never_provider_or_full_read(self):
         with patch.object(self.sessions.store.transcripts, "read_window", return_value={"turns": [
             {"id": "saved", "status": "completed", "items": [

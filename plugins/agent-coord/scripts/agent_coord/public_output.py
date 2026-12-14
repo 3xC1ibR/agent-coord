@@ -289,6 +289,10 @@ class PublicOutput:
                     status = _status(turn.get("status"))
                     current = state.turn(turn_id)
                     if status not in {"failed", "interrupted"}:
+                        for item in turn.get("items") or []:
+                            if (isinstance(item, dict) and item.get("type") == "agentMessage"
+                                    and item.get("phase") not in PHASES):
+                                state.message(turn_id, item, completed=True)
                         items = _public_items(turn)
                         resident = set(current["messages"])
                         had_evictions = current["evicted"]
