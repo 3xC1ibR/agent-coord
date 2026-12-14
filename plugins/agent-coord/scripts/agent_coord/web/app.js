@@ -2614,6 +2614,7 @@ class OutgoingMessages {
     const body = document.createElement("div");
     body.className = "text";
     body.textContent = entry.text;
+    globalThis.MessageActions?.remember(message, entry.text || "");
     if (entry.images) {
       const images = document.createElement("p");
       images.className = "outgoing-images";
@@ -3120,6 +3121,8 @@ function renderTimeline() {
         message.tabIndex = -1;
         const body = node("div", null, item.type === "agentMessage" ? "text markdown" : "text");
         if (item.type === "agentMessage") {
+          // A response copies as its Markdown source, which pastes faithfully anywhere.
+          globalThis.MessageActions?.remember(message, text);
           body.innerHTML = messageMarkdown.render(text);
           globalThis.ResponseActions?.enhance(body);
           if (body.querySelector?.(".openui-block")) {
@@ -3131,6 +3134,7 @@ function renderTimeline() {
         else {
           const display = globalThis.ThreadMentions?.displayMessage(text) || {text, refs: []};
           body.textContent = display.text;
+          globalThis.MessageActions?.remember(message, display.text);
           if (display.refs.length) {
             const references = node("div", null, "message-thread-references");
             for (const ref of display.refs) {
@@ -3229,6 +3233,7 @@ function renderTimeline() {
     });
   } else if (globalThis.ResponseActions) ResponseActions.commit(el, fragment);
   else el.replaceChildren(fragment);
+  state.messageActions?.reconcile();
   conversation.toolNodes = toolNodes;
   conversation.messageNodes = messageNodes;
   const disclosureThread = state.selected;
@@ -5652,7 +5657,11 @@ async function boot() {
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({timeline: $("timeline"), input: $("message"), composer: $("composer"),
     canDiscuss: () => !!state.selected && !$("conversation").hidden && !$("composer").hidden && !$("message").disabled,
-    onHold: () => state.timelineScroll.hold(), onError: showError});
+    onHold: () => state.timelineScroll.hold(), onError: showError,
+    holds: () => !!state.messageActions?.isOpen()});
+  // A long press on a message opens Copy; live updates wait until its menu closes.
+  state.messageActions = new MessageActions({timeline: $("timeline"), onError: showError,
+    onClose: () => state.responseActions.update()});
   if (!state.paneMode) {
     let storage; try { storage = localStorage; } catch { /* Optional preference. */ }
     state.dispatchDock = new DispatchUI.Dock({document, view: window, storage,

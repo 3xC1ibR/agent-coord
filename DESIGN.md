@@ -129,6 +129,7 @@ Auxiliary report sections use whitespace rather than card outlines.
 | Table with row links | Comparable records and drilldown |
 | Inline status/error | Loading, coverage, retry feedback |
 | Response actions | Quiet Copy button on code blocks and selection-only Discuss, preserving drafts and native reading position |
+| Message actions | A long press (about half a second, still within 10px) on a request or response opens the thread action menu at the press: Copy, plus Select text on touch, which gives up the native selection callout for the gesture. Copy takes a response's Markdown source and the displayed words of a request, reads Copied, then closes. Links, buttons, disclosures, images and embedded interfaces keep their own press; scrolling, a second finger or a drag cancels; mouse right-click stays native. Live updates wait while the menu is open |
 | Inline title edit | Enter or focus leaving the title saves; Escape discards; failures remain visible beside the draft |
 | HTML output viewer | Existing file-link action opens a full-height preview using the auxiliary-page dialog pattern; closing preserves the conversation and draft underneath |
 | Native confirmation dialog | Clear local Activity history |
@@ -203,6 +204,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-13 | A long press on a conversation message opens Copy in the thread action menu; touch adds Select text | Phones had no way to copy a whole message: native selection stops at Markdown blocks, and code blocks were the only copy control. Select text restores the selection the press replaces. |
 | 2026-12-13 | Conversation asks move into a right-hand Inspector and a modal bottom sheet on compact layouts | The user chose the Inspector so the transcript and composer stay clear while decisions have space for the full rationale. |
 | 2026-12-12 | A provider's own subagent (Codex, Claude Code, Antigravity) stands beneath the conversation that spawned it as a dashed read-only card; rows, the sidebar and the breadcrumb name it Subagent, counts read "1 agent · 2 subagents", and the header's origin line reads "Subagent of <parent> · Read only" | Codex subagents that registered themselves stood as empty top-level threads and opened to a blank view. A subagent cannot be addressed, so it must not look like an app agent, which can. Finished subagents close and stay behind Show closed. |
 | 2026-12-12 | With no project open, a workspace that already has projects or conversations shows "Choose a project" with the host's projects as quiet choices; the first-run explanation appears only in an empty workspace | A phone whose saved projects failed to restore showed first-run onboarding above Pinned threads. |

@@ -911,7 +911,14 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
 .response-code-actions button, .response-discuss { min-height: var(--response-action-size); padding: 0 var(--response-action-gap); }
 .markdown .response-code pre { grid-column: 1; grid-row: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; overflow-x: auto; }
 .response-discuss { position: fixed; z-index: var(--response-action-layer); background: var(--surface); border: 1px solid var(--line-strong); user-select: none; -webkit-user-select: none; }
-.response-copy-buffer { position: fixed; left: var(--response-copy-buffer-offset); top: 0; }
+.response-copy-buffer { position: fixed; left: var(--response-copy-buffer-offset); top: 0; font-size: var(--text-lg); }
+/* A long press on a message replaces the native callout for that gesture only. */
+.message.message-pressing { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.conversation .message[data-message-menu] { border-color: var(--line-strong); }
+.message.agent[data-message-menu] { background: var(--tint); box-shadow: 0 0 0 var(--space-2) var(--tint); border-radius: var(--radius-sm); }
+@media (pointer: coarse) {
+  .message-action-menu button { min-height: var(--hit-target); }
+}
 @media (pointer: coarse) {
   .response-code-actions button, .response-discuss, .jump-to-latest { min-height: var(--response-action-touch-size); }
 }
