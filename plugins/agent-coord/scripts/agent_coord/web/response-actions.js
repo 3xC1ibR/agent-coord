@@ -2,8 +2,8 @@
 (function(root) {
   "use strict";
   class ResponseActions {
-    constructor({timeline, input, composer, canDiscuss, onHold, onError}) {
-      Object.assign(this, {timeline, input, composer, canDiscuss, onHold, onError});
+    constructor({timeline, input, composer, canDiscuss, onHold, onError, holds}) {
+      Object.assign(this, {timeline, input, composer, canDiscuss, onHold, onError, holds});
       this.document = timeline.ownerDocument;
       this.view = this.document.defaultView;
       this.button = this.document.createElement("button");
@@ -81,7 +81,7 @@
         this.thread = thread; this.pending = null; this.pointing = false; this.selection = null; this.button.hidden = true;
         return false;
       }
-      if (this.pointing || this.selecting() || this.copying) { this.pending = render; this.onHold?.(); return true; }
+      if (this.pointing || this.selecting() || this.copying || this.holds?.()) { this.pending = render; this.onHold?.(); return true; }
       this.pending = null;
       return false;
     }
@@ -91,7 +91,7 @@
       this.button.hidden = !selected || !this.canDiscuss();
       if (this.selecting() || this.pointing) this.onHold?.();
       if (!this.button.hidden) this.position();
-      if (!this.pointing && !this.selecting() && !this.copying && this.pending) {
+      if (!this.pointing && !this.selecting() && !this.copying && !this.holds?.() && this.pending) {
         const render = this.pending; this.pending = null;
         this.view.requestAnimationFrame(render);
       }

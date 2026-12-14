@@ -4630,6 +4630,25 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   position: fixed;
   left: var(--response-copy-buffer-offset);
   top: 0;
+  font-size: var(--text-lg);
+}
+.message.message-pressing {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.conversation .message[data-message-menu] {
+  border-color: var(--line-strong);
+}
+.message.agent[data-message-menu] {
+  background: var(--tint);
+  box-shadow: 0 0 0 var(--space-2) var(--tint);
+  border-radius: var(--radius-sm);
+}
+@media (pointer: coarse) {
+  .message-action-menu button {
+    min-height: var(--hit-target);
+  }
 }
 @media (pointer: coarse) {
   .response-code-actions button,
