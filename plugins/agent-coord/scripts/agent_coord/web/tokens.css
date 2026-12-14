@@ -288,6 +288,11 @@
   --response-action-radius: var(--radius-md);
   --response-action-layer: var(--layer-popover);
   --response-copy-buffer-offset: -10000px;
+  /* Whole-message Copy beside a message's time. */
+  --message-copy-icon: var(--icon-sm);
+  --message-copy-size: var(--control-2xs);
+  --message-copy-gap: var(--space-1);
+  --message-footer-line: calc(var(--text-xs) * var(--leading-normal));
 
   --schedule-gap: var(--space-2);
   --schedule-action-height: var(--hit-target);

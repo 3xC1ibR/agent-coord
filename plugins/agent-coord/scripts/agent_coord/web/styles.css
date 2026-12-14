@@ -912,15 +912,28 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
 .markdown .response-code pre { grid-column: 1; grid-row: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; overflow-x: auto; }
 .response-discuss { position: fixed; z-index: var(--response-action-layer); background: var(--surface); border: 1px solid var(--line-strong); user-select: none; -webkit-user-select: none; }
 .response-copy-buffer { position: fixed; left: var(--response-copy-buffer-offset); top: 0; font-size: var(--text-lg); }
-/* A long press on a message replaces the native callout for that gesture only. */
-.message.message-pressing { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.conversation .message[data-message-menu] { border-color: var(--line-strong); }
-.message.agent[data-message-menu] { background: var(--tint); box-shadow: 0 0 0 var(--space-2) var(--tint); border-radius: var(--radius-sm); }
-@media (pointer: coarse) {
-  .message-action-menu button { min-height: var(--hit-target); }
+/* A message's time and its Copy icon share one row; the icon never changes the row's height. */
+.message-footer { display: flex; align-items: center; gap: var(--message-copy-gap); margin-top: var(--space-1); }
+.message-footer > .message-time { margin-top: 0; }
+.message-copy {
+  position: relative; display: inline-grid; place-items: center; flex: none;
+  /* The target overhangs its glyph on every side, so the glyph, not the target, sets the row's height and spacing. */
+  width: var(--message-copy-size); height: var(--message-copy-size);
+  margin-block: calc((var(--message-footer-line) - var(--message-copy-size)) / 2); margin-inline: calc((var(--message-copy-icon) - var(--message-copy-size)) / 2);
+  padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted);
+  -webkit-user-select: none; user-select: none; touch-action: manipulation;
 }
+/* Touch keeps :hover after a tap, so only a hovering pointer gets the hover tint. */
+.message-copy:hover:not(:disabled) { background: transparent; border-color: transparent; }
+@media (hover: hover) { .message-copy:hover:not(:disabled) { background: var(--tint); color: var(--ink); } }
+.message-copy:focus-visible { outline-offset: 0; color: var(--ink); }
+.message-copy svg { width: var(--message-copy-icon); height: var(--message-copy-icon); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.message-copy:not([data-copied]) svg[data-icon="copied"], .message-copy[data-copied] svg[data-icon="copy"] { display: none; }
+.message-copy[data-copied] { color: var(--ink); }
 @media (pointer: coarse) {
   .response-code-actions button, .response-discuss, .jump-to-latest { min-height: var(--response-action-touch-size); }
+  /* A full touch target that overhangs the row's margins instead of spacing messages apart. */
+  .message-copy { --message-copy-size: var(--hit-target); }
 }
 
 /* Existing session attributes use the same quiet controls as the composer. */
@@ -974,6 +987,8 @@ body:has(#conversation:not([hidden])) .sidebar .session.selected { font-weight: 
 }
 .conversation .message { font-size: var(--chat-message-size); line-height: var(--chat-message-leading); margin-bottom: var(--chat-reading-gap); }
 .conversation .message-time { font-family: inherit; font-size: var(--chat-meta-size); line-height: var(--chat-title-leading); margin-top: var(--chat-menu-gap); }
+.conversation .message-footer { --message-footer-line: calc(var(--chat-meta-size) * var(--chat-title-leading)); margin-top: var(--chat-menu-gap); }
+.conversation .message-footer > .message-time { margin-top: 0; }
 .conversation .message.user {
   width: fit-content; max-width: var(--chat-request-width); margin-left: auto;
   padding: var(--chat-message-padding); border-radius: var(--chat-radius);

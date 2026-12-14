@@ -140,8 +140,9 @@ test("conversation renders and refreshes agent Markdown while user text stays li
   assert.equal(timeline.childNodes[0].childNodes[0].textContent, "**literal**");
   assert.equal(timeline.childNodes[0].childNodes[0].innerHTML, undefined);
   assert.match(timeline.childNodes[1].childNodes[0].innerHTML, /<strong>Result<\/strong>/);
-  assert.equal(timeline.childNodes[0].childNodes[1].dateTime, "2026-10-26T16:00:00.000Z");
-  assert.equal(timeline.childNodes[1].childNodes[1].dateTime, "2026-10-26T16:01:00.000Z");
+  assert.equal(timeline.childNodes[0].childNodes[1].className, "message-footer", "the time sits in the message footer");
+  assert.equal(timeline.childNodes[0].childNodes[1].childNodes[0].dateTime, "2026-10-26T16:00:00.000Z");
+  assert.equal(timeline.childNodes[1].childNodes[1].childNodes[0].dateTime, "2026-10-26T16:01:00.000Z");
   agent.text += "\n```\n\nFinished.";
   vm.runInContext("renderTimeline()", context);
   assert.match(timeline.childNodes[1].childNodes[0].innerHTML, /<\/pre><p>Finished\.<\/p>/);

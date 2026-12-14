@@ -2369,6 +2369,14 @@ function messageTimeLabel(item, turn) {
   label.title = timing.label + " · " + messageTimeFormats.title.format(timing.date);
   return label;
 }
+// A message's time and its Copy control share one quiet row beneath the message.
+function messageFooter(time, text) {
+  const footer = node("div", null, "message-footer");
+  footer.append(time);
+  const copy = globalThis.ResponseActions?.messageCopy(document, text);
+  if (copy) footer.append(copy);
+  return footer;
+}
 function forkRelations(work) {
   const relations = [];
   if (work?.forked_from) relations.push({label: "Forked from", thread: work.forked_from, turnId: work.forked_from_turn_id, createdAt: work.created_at});
@@ -2614,7 +2622,6 @@ class OutgoingMessages {
     const body = document.createElement("div");
     body.className = "text";
     body.textContent = entry.text;
-    globalThis.MessageActions?.remember(message, entry.text || "");
     if (entry.images) {
       const images = document.createElement("p");
       images.className = "outgoing-images";
@@ -2627,7 +2634,13 @@ class OutgoingMessages {
     const statusText = {sent: "Sent", sending: "Sending…", queued: "Queued during update",
       uncertain: "Delivery unconfirmed · Check the conversation before sending again.", failed: "Not sent · " + entry.error};
     status.textContent = statusText[entry.status];
-    message.append(body, status);
+    // The status takes the time's place beside Copy; a message that did not send can be copied and sent again.
+    const footer = document.createElement("div");
+    footer.className = "message-footer";
+    footer.append(status);
+    const copy = globalThis.ResponseActions?.messageCopy(document, entry.text || "");
+    if (copy) footer.append(copy);
+    message.append(body, footer);
     return message;
   }
 
@@ -3107,7 +3120,7 @@ function renderTimeline() {
         if (reused?.signature === signature) {
           if (reused.node.dataset.openuiKey)
             reused.node.dataset.openuiStreaming = String(!["completed", "failed", "interrupted"].includes(turn.status));
-          const previousTime = reused.node.querySelector?.(":scope > .message-time");
+          const previousTime = reused.node.querySelector?.(":scope > .message-footer > .message-time");
           if (previousTime && previousTime.outerHTML !== time.outerHTML) previousTime.replaceWith(time);
           messageNodes.set(key, reused);
           fragment.append(reused.node);
@@ -3120,9 +3133,10 @@ function renderTimeline() {
         message.dataset.searchItem = item.id || "search-item-" + (turn.items || []).indexOf(item);
         message.tabIndex = -1;
         const body = node("div", null, item.type === "agentMessage" ? "text markdown" : "text");
+        // A response copies as its Markdown source, which pastes faithfully anywhere;
+        // a request copies as the words it displays.
+        let copyText = text;
         if (item.type === "agentMessage") {
-          // A response copies as its Markdown source, which pastes faithfully anywhere.
-          globalThis.MessageActions?.remember(message, text);
           body.innerHTML = messageMarkdown.render(text);
           globalThis.ResponseActions?.enhance(body);
           if (body.querySelector?.(".openui-block")) {
@@ -3134,7 +3148,7 @@ function renderTimeline() {
         else {
           const display = globalThis.ThreadMentions?.displayMessage(text) || {text, refs: []};
           body.textContent = display.text;
-          globalThis.MessageActions?.remember(message, display.text);
+          copyText = display.text;
           if (display.refs.length) {
             const references = node("div", null, "message-thread-references");
             for (const ref of display.refs) {
@@ -3158,7 +3172,7 @@ function renderTimeline() {
           if (images.length) ChatImageAttachments.appendPreviews(document, body, images);
         }
         message.setAttribute("aria-label", item.type === "userMessage" ? "You" : (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex"));
-        message.append(body, time);
+        message.append(body, messageFooter(time, copyText));
         fragment.append(message);
       } else {
         // Streaming changes one item at a time. Reuse unchanged tool rows,
@@ -3233,7 +3247,6 @@ function renderTimeline() {
     });
   } else if (globalThis.ResponseActions) ResponseActions.commit(el, fragment);
   else el.replaceChildren(fragment);
-  state.messageActions?.reconcile();
   conversation.toolNodes = toolNodes;
   conversation.messageNodes = messageNodes;
   const disclosureThread = state.selected;
@@ -5657,11 +5670,7 @@ async function boot() {
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({timeline: $("timeline"), input: $("message"), composer: $("composer"),
     canDiscuss: () => !!state.selected && !$("conversation").hidden && !$("composer").hidden && !$("message").disabled,
-    onHold: () => state.timelineScroll.hold(), onError: showError,
-    holds: () => !!state.messageActions?.isOpen()});
-  // A long press on a message opens Copy; live updates wait until its menu closes.
-  state.messageActions = new MessageActions({timeline: $("timeline"), onError: showError,
-    onClose: () => state.responseActions.update()});
+    onHold: () => state.timelineScroll.hold(), onError: showError});
   if (!state.paneMode) {
     let storage; try { storage = localStorage; } catch { /* Optional preference. */ }
     state.dispatchDock = new DispatchUI.Dock({document, view: window, storage,

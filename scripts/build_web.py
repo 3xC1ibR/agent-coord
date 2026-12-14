@@ -85,7 +85,6 @@ WORKSPACE_JS_FILES: tuple[str, ...] = (
     "roll-up.js",
     "conversation-scroll.js",
     "response-actions.js",
-    "message-actions.js",
     "mobile-chat.js",
     "model-picker.js",
     "permission-menu.js",

@@ -273,6 +273,10 @@
   --response-action-radius: var(--radius-md);
   --response-action-layer: var(--layer-popover);
   --response-copy-buffer-offset: -10000px;
+  --message-copy-icon: var(--icon-sm);
+  --message-copy-size: var(--control-2xs);
+  --message-copy-gap: var(--space-1);
+  --message-footer-line: calc(var(--text-xs) * var(--leading-normal));
   --schedule-gap: var(--space-2);
   --schedule-action-height: var(--hit-target);
   --schedule-form-inset: 100px;
@@ -4632,29 +4636,71 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   top: 0;
   font-size: var(--text-lg);
 }
-.message.message-pressing {
-  -webkit-touch-callout: none;
+.message-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--message-copy-gap);
+  margin-top: var(--space-1);
+}
+.message-footer > .message-time {
+  margin-top: 0;
+}
+.message-copy {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--message-copy-size);
+  height: var(--message-copy-size);
+  margin-block: calc((var(--message-footer-line) - var(--message-copy-size)) / 2);
+  margin-inline: calc((var(--message-copy-icon) - var(--message-copy-size)) / 2);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
   -webkit-user-select: none;
   user-select: none;
+  touch-action: manipulation;
 }
-.conversation .message[data-message-menu] {
-  border-color: var(--line-strong);
+.message-copy:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
 }
-.message.agent[data-message-menu] {
-  background: var(--tint);
-  box-shadow: 0 0 0 var(--space-2) var(--tint);
-  border-radius: var(--radius-sm);
-}
-@media (pointer: coarse) {
-  .message-action-menu button {
-    min-height: var(--hit-target);
+@media (hover: hover) {
+  .message-copy:hover:not(:disabled) {
+    background: var(--tint);
+    color: var(--ink);
   }
+}
+.message-copy:focus-visible {
+  outline-offset: 0;
+  color: var(--ink);
+}
+.message-copy svg {
+  width: var(--message-copy-icon);
+  height: var(--message-copy-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.message-copy:not([data-copied]) svg[data-icon=copied],
+.message-copy[data-copied] svg[data-icon=copy] {
+  display: none;
+}
+.message-copy[data-copied] {
+  color: var(--ink);
 }
 @media (pointer: coarse) {
   .response-code-actions button,
   .response-discuss,
   .jump-to-latest {
     min-height: var(--response-action-touch-size);
+  }
+  .message-copy {
+    --message-copy-size: var(--hit-target);
   }
 }
 .status-location {
@@ -4798,6 +4844,13 @@ body:has(#conversation:not([hidden])) .sidebar .session.selected {
   font-size: var(--chat-meta-size);
   line-height: var(--chat-title-leading);
   margin-top: var(--chat-menu-gap);
+}
+.conversation .message-footer {
+  --message-footer-line: calc(var(--chat-meta-size) * var(--chat-title-leading));
+  margin-top: var(--chat-menu-gap);
+}
+.conversation .message-footer > .message-time {
+  margin-top: 0;
 }
 .conversation .message.user {
   width: fit-content;

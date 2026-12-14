@@ -9622,9 +9622,15 @@ class ConversationScroll {
 if (typeof module !== "undefined" && module.exports) module.exports = { ConversationScroll };
 (function(root) {
   "use strict";
+  const MESSAGE_COPIED_MS = 1500;
+  const MESSAGE_COPY_LABEL = "Copy message";
+  const MESSAGE_COPY_FAILED = "Couldn’t copy this message. Select the text and copy it instead.";
+  const SVG = "http://www.w3.org/2000/svg";
+  const MESSAGE_COPY_ICONS = { copy: ["M9 9h10v10H9z", "M15 9V5H5v10h4"], copied: ["m5 12.5 4.5 4.5L19 7.5"] };
+  const messageSources = /* @__PURE__ */ new WeakMap();
   class ResponseActions2 {
-    constructor({ timeline, input, composer, canDiscuss, onHold, onError, holds }) {
-      Object.assign(this, { timeline, input, composer, canDiscuss, onHold, onError, holds });
+    constructor({ timeline, input, composer, canDiscuss, onHold, onError }) {
+      Object.assign(this, { timeline, input, composer, canDiscuss, onHold, onError });
       this.document = timeline.ownerDocument;
       this.view = this.document.defaultView;
       this.button = this.document.createElement("button");
@@ -9662,9 +9668,37 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
       this.document.addEventListener("scroll", () => this.position(), { capture: true, passive: true });
       this.view.visualViewport?.addEventListener("resize", () => this.position());
       timeline.addEventListener("click", (event) => {
-        const button = event.target.closest("button[data-copy-block]");
-        if (button && timeline.contains(button)) this.copy(button);
+        const button = event.target.closest("button[data-copy-block], button.message-copy");
+        if (!button || !timeline.contains(button)) return;
+        if (button.matches(".message-copy")) this.copyMessage(button);
+        else this.copy(button);
       });
+    }
+    /* A quiet icon button beside a message's time that copies the whole message. */
+    static messageCopy(doc, text) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "message-copy";
+      button.setAttribute("aria-label", MESSAGE_COPY_LABEL);
+      button.title = MESSAGE_COPY_LABEL;
+      for (const [state2, paths] of Object.entries(MESSAGE_COPY_ICONS)) {
+        const icon = doc.createElementNS(SVG, "svg");
+        icon.setAttribute("viewBox", "0 0 24 24");
+        icon.setAttribute("aria-hidden", "true");
+        icon.setAttribute("focusable", "false");
+        icon.dataset.icon = state2;
+        for (const d of paths) {
+          const path = doc.createElementNS(SVG, "path");
+          path.setAttribute("d", d);
+          icon.append(path);
+        }
+        button.append(icon);
+      }
+      messageSources.set(button, typeof text === "string" ? text : "");
+      return button;
+    }
+    static messageText(button) {
+      return messageSources.get(button) ?? "";
     }
     // Collect desired nodes without detaching live messages (and their ranges).
     static buffer() {
@@ -9722,7 +9756,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
         this.button.hidden = true;
         return false;
       }
-      if (this.pointing || this.selecting() || this.copying || this.holds?.()) {
+      if (this.pointing || this.selecting() || this.copying) {
         this.pending = render;
         this.onHold?.();
         return true;
@@ -9736,7 +9770,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
       this.button.hidden = !selected || !this.canDiscuss();
       if (this.selecting() || this.pointing) this.onHold?.();
       if (!this.button.hidden) this.position();
-      if (!this.pointing && !this.selecting() && !this.copying && !this.holds?.() && this.pending) {
+      if (!this.pointing && !this.selecting() && !this.copying && this.pending) {
         const render = this.pending;
         this.pending = null;
         this.view.requestAnimationFrame(render);
@@ -9780,13 +9814,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
       this.copying = true;
       button.disabled = true;
       try {
-        if (this.view.navigator.clipboard?.writeText) {
-          try {
-            await this.view.navigator.clipboard.writeText(text);
-          } catch {
-            this.copyFallback(text);
-          }
-        } else this.copyFallback(text);
+        await this.writeText(text);
         button.dataset.copyLabel = "Copied";
         this.status.textContent = "Code block copied.";
         this.view.setTimeout(() => {
@@ -9801,63 +9829,43 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
         this.update();
       }
     }
-    copyFallback(text) {
-      const doc = this.document, selected = this.view.getSelection(), focus = doc.activeElement;
-      const ranges = selected ? Array.from({ length: selected.rangeCount }, (_, i) => selected.getRangeAt(i).cloneRange()) : [];
-      const area = doc.createElement("textarea");
-      area.className = "response-copy-buffer";
-      area.value = text;
-      area.setAttribute("aria-hidden", "true");
-      doc.body.append(area);
+    async copyMessage(button) {
+      if (button.dataset.copying !== void 0) return;
+      const text = ResponseActions2.messageText(button);
+      if (!text) return;
+      this.copying = true;
+      button.dataset.copying = "";
       try {
-        area.focus({ preventScroll: true });
-        area.select();
-        if (!doc.execCommand("copy")) throw new Error("Clipboard unavailable");
+        await this.writeText(text);
+      } catch (error) {
+        this.onError(new Error(MESSAGE_COPY_FAILED), error);
+        return;
       } finally {
-        area.remove();
-        focus?.focus({ preventScroll: true });
-        if (selected) {
-          selected.removeAllRanges();
-          for (const range of ranges) if (range.startContainer.isConnected) selected.addRange(range);
-        }
+        delete button.dataset.copying;
+        this.copying = false;
+        this.update();
       }
+      button.dataset.copied = "";
+      button.title = "Copied";
+      this.status.textContent = "Message copied.";
+      this.view.clearTimeout(button.copiedTimer);
+      button.copiedTimer = this.view.setTimeout(() => {
+        delete button.dataset.copied;
+        button.title = MESSAGE_COPY_LABEL;
+      }, MESSAGE_COPIED_MS);
     }
-  }
-  if (typeof module !== "undefined" && module.exports) module.exports = { ResponseActions: ResponseActions2 };
-  else root.ResponseActions = ResponseActions2;
-})(globalThis);
-(function(root) {
-  "use strict";
-  const PRESS_DELAY_MS = 480;
-  const MOVE_TOLERANCE_PX = 10;
-  const CONFIRMATION_MS = 650;
-  const CLICK_SUPPRESSION_MS = 600;
-  const MENU_GAP_PX = 12;
-  const VIEWPORT_EDGE_PX = 8;
-  const INTERACTIVE = "a,button,input,textarea,select,summary,label,img,video,audio,iframe,[contenteditable],[role=button],[role=link],.openui-block";
-  const COPY_FAILED = "Couldn’t copy this message. Select the text and copy it instead.";
-  const sources = /* @__PURE__ */ new WeakMap();
-  class MessageActions2 {
-    /* The exact text a message copies: Markdown source for responses, displayed text for the user's words. */
-    static remember(message, text) {
-      if (message) sources.set(message, typeof text === "string" ? text : "");
-    }
-    static textOf(message) {
-      if (sources.has(message)) return sources.get(message);
-      return message?.querySelector?.(":scope > .text")?.textContent || "";
-    }
-    static async writeText(view, text) {
-      if (view.navigator?.clipboard?.writeText) {
+    async writeText(text) {
+      if (this.view.navigator?.clipboard?.writeText) {
         try {
-          await view.navigator.clipboard.writeText(text);
+          await this.view.navigator.clipboard.writeText(text);
           return;
         } catch {
         }
       }
-      MessageActions2.copyWithSelection(view.document, view, text);
+      this.copyFallback(text);
     }
-    static copyWithSelection(doc, view, text) {
-      const selected = view.getSelection?.(), focus = doc.activeElement;
+    copyFallback(text) {
+      const doc = this.document, selected = this.view.getSelection(), focus = doc.activeElement;
       const ranges = selected ? Array.from({ length: selected.rangeCount }, (_, i) => selected.getRangeAt(i).cloneRange()) : [];
       const area = doc.createElement("textarea");
       area.className = "response-copy-buffer";
@@ -9872,271 +9880,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
         if (!doc.execCommand("copy")) throw new Error("Clipboard unavailable");
       } finally {
         area.remove();
-        focus?.focus?.({ preventScroll: true });
+        focus?.focus({ preventScroll: true });
         if (selected) {
           selected.removeAllRanges();
-          for (const range of ranges) if (range.startContainer?.isConnected) selected.addRange(range);
+          for (const range of ranges) if (range.startContainer.isConnected) selected.addRange(range);
         }
       }
     }
-    constructor({ timeline, onError, onClose }) {
-      Object.assign(this, { timeline, onError, onClose });
-      this.document = timeline.ownerDocument;
-      this.view = this.document.defaultView;
-      this.press = null;
-      this.menu = null;
-      this.touches = /* @__PURE__ */ new Set();
-      this.suppressUntil = 0;
-      this.status = this.document.createElement("span");
-      this.status.className = "sr-only";
-      this.status.setAttribute("role", "status");
-      this.document.body.append(this.status);
-      const doc = this.document, view = this.view;
-      doc.addEventListener("pointerdown", (event) => this.pointerDown(event), true);
-      timeline.addEventListener("pointerdown", (event) => this.begin(event));
-      doc.addEventListener("pointermove", (event) => this.move(event), { passive: true });
-      doc.addEventListener("pointerup", (event) => this.release(event), true);
-      doc.addEventListener("pointercancel", (event) => this.release(event, true), true);
-      timeline.addEventListener("contextmenu", (event) => this.contextMenu(event));
-      timeline.addEventListener("click", (event) => this.click(event), true);
-      doc.addEventListener("keydown", (event) => this.keyDown(event));
-      doc.addEventListener("selectionchange", () => this.selectionChanged());
-      doc.addEventListener("scroll", () => this.dismissForLayout(), { capture: true, passive: true });
-      view.addEventListener("resize", () => this.dismissForLayout());
-      view.visualViewport?.addEventListener("resize", () => this.dismissForLayout());
-      view.addEventListener("blur", () => this.cancel());
-    }
-    isOpen() {
-      return !!this.menu;
-    }
-    now() {
-      return this.view.performance?.now?.() ?? Date.now();
-    }
-    pointerDown(event) {
-      if (event.pointerType === "touch") {
-        if (event.isPrimary !== false) this.touches.clear();
-        this.touches.add(event.pointerId);
-        if (this.touches.size > 1) this.cancel();
-      }
-      this.dismissing = false;
-      if (this.menu && !this.menu.panel.contains(event.target)) {
-        this.close();
-        this.dismissing = true;
-      }
-    }
-    begin(event) {
-      if (this.dismissing) {
-        this.dismissing = false;
-        return;
-      }
-      if (this.press || this.menu || event.isPrimary === false || this.touches.size > 1) return;
-      if (event.pointerType === "mouse" && event.button !== 0) return;
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
-      if (!target || target.closest(INTERACTIVE)) return;
-      const message = target.closest(".message.user, .message.agent");
-      if (!message || !this.timeline.contains(message) || !MessageActions2.textOf(message)) return;
-      if (this.hasSelection()) return;
-      const touch = event.pointerType !== "mouse";
-      if (touch) message.classList.add("message-pressing");
-      this.press = {
-        message,
-        pointerId: event.pointerId,
-        pointerType: event.pointerType || "mouse",
-        x: event.clientX,
-        y: event.clientY,
-        timer: this.view.setTimeout(() => this.fire(), PRESS_DELAY_MS)
-      };
-    }
-    move(event) {
-      const press = this.press;
-      if (!press || event.pointerId !== press.pointerId) return;
-      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > MOVE_TOLERANCE_PX) this.cancel();
-    }
-    release(event, cancelled = false) {
-      if (event.pointerType === "touch") this.touches.delete(event.pointerId);
-      const press = this.press;
-      if (press && event.pointerId === press.pointerId) this.cancel();
-      else if (this.menu?.pressId === event.pointerId) {
-        this.menu.pressId = null;
-        if (!cancelled) this.suppressUntil = this.now() + CLICK_SUPPRESSION_MS;
-      }
-    }
-    contextMenu(event) {
-      if (this.menu?.pressType && this.menu.pressType !== "mouse") {
-        event.preventDefault();
-        return;
-      }
-      if (this.press && this.press.pointerType !== "mouse") {
-        event.preventDefault();
-        this.fire();
-      }
-    }
-    click(event) {
-      if (this.now() > this.suppressUntil) return;
-      this.suppressUntil = 0;
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    keyDown(event) {
-      if (event.key === "Escape" && this.menu) {
-        event.preventDefault();
-        this.close({ focus: true });
-      }
-    }
-    hasSelection() {
-      const selection = this.view.getSelection?.();
-      return !!selection && !selection.isCollapsed && (this.timeline.contains(selection.anchorNode) || this.timeline.contains(selection.focusNode));
-    }
-    selectionChanged() {
-      if (!this.hasSelection()) return;
-      this.cancel();
-      if (this.menu) this.close();
-    }
-    dismissForLayout() {
-      this.cancel();
-      if (this.menu) this.close();
-    }
-    cancel() {
-      const press = this.press;
-      if (!press) return;
-      this.press = null;
-      this.view.clearTimeout(press.timer);
-      if (this.menu?.message !== press.message) press.message.classList.remove("message-pressing");
-    }
-    fire() {
-      const press = this.press;
-      if (!press) return;
-      this.press = null;
-      this.view.clearTimeout(press.timer);
-      if (!press.message.isConnected || !this.timeline.contains(press.message)) {
-        press.message.classList.remove("message-pressing");
-        return;
-      }
-      this.open(press);
-    }
-    open({ message, x, y, pointerType, pointerId }) {
-      this.close();
-      const doc = this.document, text = MessageActions2.textOf(message);
-      if (!text) {
-        message.classList.remove("message-pressing");
-        return;
-      }
-      const panel = doc.createElement("div");
-      panel.className = "thread-action-menu message-action-menu";
-      panel.setAttribute("role", "menu");
-      panel.setAttribute("aria-label", "Message actions");
-      const item = (label, run) => {
-        const button = doc.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        button.setAttribute("role", "menuitem");
-        button.addEventListener("click", (event) => {
-          event.stopPropagation();
-          run(button);
-        });
-        panel.append(button);
-        return button;
-      };
-      const touch = pointerType !== "mouse";
-      this.menu = {
-        panel,
-        message,
-        text,
-        pressId: pointerId ?? null,
-        pressType: pointerType,
-        timer: null,
-        focus: doc.activeElement
-      };
-      item("Copy", (button) => this.copy(button));
-      if (touch) item("Select text", () => this.selectText());
-      panel.addEventListener("keydown", (event) => this.menuKey(event));
-      message.dataset.messageMenu = "open";
-      if (touch) message.classList.add("message-pressing");
-      doc.body.append(panel);
-      this.place(panel, x, y, touch);
-      if (!touch) panel.querySelector("button")?.focus({ preventScroll: true });
-    }
-    place(panel, x, y, touch) {
-      const viewport = this.view.visualViewport;
-      const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-      const width = viewport?.width || this.view.innerWidth, height = viewport?.height || this.view.innerHeight;
-      const size = panel.getBoundingClientRect();
-      const minX = left + VIEWPORT_EDGE_PX, maxX = left + width - size.width - VIEWPORT_EDGE_PX;
-      const minY = top + VIEWPORT_EDGE_PX, maxY = top + height - size.height - VIEWPORT_EDGE_PX;
-      let menuX = touch ? x - size.width / 2 : x, menuY = touch ? y - size.height - MENU_GAP_PX : y;
-      if (touch && menuY < minY) menuY = y + MENU_GAP_PX * 2;
-      if (!touch && menuY > maxY) menuY = y - size.height;
-      panel.style.left = Math.max(minX, Math.min(menuX, maxX)) + "px";
-      panel.style.top = Math.max(minY, Math.min(menuY, maxY)) + "px";
-    }
-    menuKey(event) {
-      const buttons = [...this.menu.panel.querySelectorAll("button")].filter((button) => !button.disabled);
-      const index = buttons.indexOf(this.document.activeElement);
-      let next;
-      if (event.key === "ArrowDown") next = (index + 1) % buttons.length;
-      if (event.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
-      if (event.key === "Home") next = 0;
-      if (event.key === "End") next = buttons.length - 1;
-      if (next !== void 0) {
-        event.preventDefault();
-        buttons[next]?.focus({ preventScroll: true });
-      }
-      if (event.key === "Tab") this.close({ focus: true });
-    }
-    async copy(button) {
-      const menu = this.menu;
-      if (!menu || button.disabled) return;
-      button.disabled = true;
-      try {
-        await MessageActions2.writeText(this.view, menu.text);
-      } catch (error) {
-        if (this.menu === menu) this.close();
-        this.onError?.(new Error(COPY_FAILED), error);
-        return;
-      }
-      this.status.textContent = "Message copied.";
-      if (this.menu !== menu) return;
-      button.textContent = "Copied";
-      menu.timer = this.view.setTimeout(() => {
-        if (this.menu === menu) this.close({ focus: true });
-      }, CONFIRMATION_MS);
-    }
-    selectText() {
-      const menu = this.menu;
-      if (!menu) return;
-      const body = menu.message.querySelector(":scope > .text");
-      this.close();
-      if (!body?.isConnected) return;
-      const range = this.document.createRange(), selection = this.view.getSelection();
-      range.selectNodeContents(body);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-    /* After each conversation render: a menu or press on a replaced row closes. */
-    reconcile() {
-      if (this.press && !this.press.message.isConnected) this.cancel();
-      if (this.menu && !this.menu.message.isConnected) this.close();
-    }
-    close({ focus = false } = {}) {
-      const menu = this.menu;
-      if (!menu) return;
-      this.menu = null;
-      this.view.clearTimeout(menu.timer);
-      menu.panel.remove();
-      menu.message.classList.remove("message-pressing");
-      delete menu.message.dataset.messageMenu;
-      if (focus && menu.pressType === "mouse" && menu.focus?.isConnected && menu.focus !== this.document.body)
-        menu.focus.focus({ preventScroll: true });
-      this.onClose?.();
-    }
   }
-  MessageActions2.PRESS_DELAY_MS = PRESS_DELAY_MS;
-  MessageActions2.MOVE_TOLERANCE_PX = MOVE_TOLERANCE_PX;
-  MessageActions2.CONFIRMATION_MS = CONFIRMATION_MS;
-  MessageActions2.COPY_FAILED = COPY_FAILED;
-  if (typeof module !== "undefined" && module.exports) module.exports = { MessageActions: MessageActions2 };
-  else root.MessageActions = MessageActions2;
+  ResponseActions2.MESSAGE_COPIED_MS = MESSAGE_COPIED_MS;
+  ResponseActions2.MESSAGE_COPY_FAILED = MESSAGE_COPY_FAILED;
+  if (typeof module !== "undefined" && module.exports) module.exports = { ResponseActions: ResponseActions2 };
+  else root.ResponseActions = ResponseActions2;
 })(globalThis);
 class MobileChat {
   constructor({ document: doc = document, view = window, onBack, onLayout, onContextLayout }) {
@@ -20140,6 +19895,13 @@ function messageTimeLabel(item, turn) {
   label.title = timing.label + " · " + messageTimeFormats.title.format(timing.date);
   return label;
 }
+function messageFooter(time, text) {
+  const footer = node("div", null, "message-footer");
+  footer.append(time);
+  const copy = globalThis.ResponseActions?.messageCopy(document, text);
+  if (copy) footer.append(copy);
+  return footer;
+}
 function forkRelations(work) {
   const relations = [];
   if (work?.forked_from) relations.push({ label: "Forked from", thread: work.forked_from, turnId: work.forked_from_turn_id, createdAt: work.created_at });
@@ -20388,7 +20150,6 @@ class OutgoingMessages {
     const body = document2.createElement("div");
     body.className = "text";
     body.textContent = entry.text;
-    globalThis.MessageActions?.remember(message, entry.text || "");
     if (entry.images) {
       const images = document2.createElement("p");
       images.className = "outgoing-images";
@@ -20406,7 +20167,12 @@ class OutgoingMessages {
       failed: "Not sent · " + entry.error
     };
     status.textContent = statusText[entry.status];
-    message.append(body, status);
+    const footer = document2.createElement("div");
+    footer.className = "message-footer";
+    footer.append(status);
+    const copy = globalThis.ResponseActions?.messageCopy(document2, entry.text || "");
+    if (copy) footer.append(copy);
+    message.append(body, footer);
     return message;
   }
   append(document2, container, id) {
@@ -20883,7 +20649,7 @@ function renderTimeline() {
         if (reused?.signature === signature) {
           if (reused.node.dataset.openuiKey)
             reused.node.dataset.openuiStreaming = String(!["completed", "failed", "interrupted"].includes(turn.status));
-          const previousTime = reused.node.querySelector?.(":scope > .message-time");
+          const previousTime = reused.node.querySelector?.(":scope > .message-footer > .message-time");
           if (previousTime && previousTime.outerHTML !== time.outerHTML) previousTime.replaceWith(time);
           messageNodes.set(key, reused);
           fragment.append(reused.node);
@@ -20896,8 +20662,8 @@ function renderTimeline() {
         message.dataset.searchItem = item.id || "search-item-" + (turn.items || []).indexOf(item);
         message.tabIndex = -1;
         const body = node("div", null, item.type === "agentMessage" ? "text markdown" : "text");
+        let copyText = text;
         if (item.type === "agentMessage") {
-          globalThis.MessageActions?.remember(message, text);
           body.innerHTML = messageMarkdown.render(text);
           globalThis.ResponseActions?.enhance(body);
           if (body.querySelector?.(".openui-block")) {
@@ -20908,7 +20674,7 @@ function renderTimeline() {
         } else {
           const display = globalThis.ThreadMentions?.displayMessage(text) || { text, refs: [] };
           body.textContent = display.text;
-          globalThis.MessageActions?.remember(message, display.text);
+          copyText = display.text;
           if (display.refs.length) {
             const references = node("div", null, "message-thread-references");
             for (const ref of display.refs) {
@@ -20938,7 +20704,7 @@ function renderTimeline() {
           if (images.length) ChatImageAttachments.appendPreviews(document, body, images);
         }
         message.setAttribute("aria-label", item.type === "userMessage" ? "You" : state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex");
-        message.append(body, time);
+        message.append(body, messageFooter(time, copyText));
         fragment.append(message);
       } else {
         const key = JSON.stringify([turn.id ?? turns.indexOf(turn), item.id ?? (turn.items || []).indexOf(item)]);
@@ -21011,7 +20777,6 @@ function renderTimeline() {
     });
   } else if (globalThis.ResponseActions) ResponseActions.commit(el, fragment);
   else el.replaceChildren(fragment);
-  state.messageActions?.reconcile();
   conversation.toolNodes = toolNodes;
   conversation.messageNodes = messageNodes;
   const disclosureThread = state.selected;
@@ -23728,13 +23493,7 @@ async function boot() {
     composer: $("composer"),
     canDiscuss: () => !!state.selected && !$("conversation").hidden && !$("composer").hidden && !$("message").disabled,
     onHold: () => state.timelineScroll.hold(),
-    onError: showError,
-    holds: () => !!state.messageActions?.isOpen()
-  });
-  state.messageActions = new MessageActions({
-    timeline: $("timeline"),
-    onError: showError,
-    onClose: () => state.responseActions.update()
+    onError: showError
   });
   if (!state.paneMode) {
     let storage;

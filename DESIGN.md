@@ -129,7 +129,7 @@ Auxiliary report sections use whitespace rather than card outlines.
 | Table with row links | Comparable records and drilldown |
 | Inline status/error | Loading, coverage, retry feedback |
 | Response actions | Quiet Copy button on code blocks and selection-only Discuss, preserving drafts and native reading position |
-| Message actions | A long press (about half a second, still within 10px) on a request or response opens the thread action menu at the press: Copy, plus Select text on touch, which gives up the native selection callout for the gesture. Copy takes a response's Markdown source and the displayed words of a request, reads Copied, then closes. Links, buttons, disclosures, images and embedded interfaces keep their own press; scrolling, a second finger or a drag cancels; mouse right-click stays native. Live updates wait while the menu is open |
+| Message Copy | A muted Copy icon (`--message-copy-icon`) follows each request's and response's time, or its delivery status on an outgoing message, in one `.message-footer` row; it stays when a same-minute time is hidden. It copies a response's Markdown source or a request's displayed words, shows a check mark for 1.5 seconds and reports failures through the error notice. On coarse pointers its 44px target overhangs the row's margins rather than spacing messages apart. Messages take no press, hold or callout gestures: native selection and Discuss stay intact |
 | Inline title edit | Enter or focus leaving the title saves; Escape discards; failures remain visible beside the draft |
 | HTML output viewer | Existing file-link action opens a full-height preview using the auxiliary-page dialog pattern; closing preserves the conversation and draft underneath |
 | Native confirmation dialog | Clear local Activity history |
@@ -204,6 +204,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-14 | Whole-message Copy moves from a long-press menu to a quiet icon beside each message's time | The long press suppressed text selection and the selection Discuss action the user relies on; a visible control needs no gesture and leaves native selection alone. Supersedes the 2026-12-13 entry. |
 | 2026-12-13 | A long press on a conversation message opens Copy in the thread action menu; touch adds Select text | Phones had no way to copy a whole message: native selection stops at Markdown blocks, and code blocks were the only copy control. Select text restores the selection the press replaces. |
 | 2026-12-13 | Conversation asks move into a right-hand Inspector and a modal bottom sheet on compact layouts | The user chose the Inspector so the transcript and composer stay clear while decisions have space for the full rationale. |
 | 2026-12-12 | A provider's own subagent (Codex, Claude Code, Antigravity) stands beneath the conversation that spawned it as a dashed read-only card; rows, the sidebar and the breadcrumb name it Subagent, counts read "1 agent · 2 subagents", and the header's origin line reads "Subagent of <parent> · Read only" | Codex subagents that registered themselves stood as empty top-level threads and opened to a blank view. A subagent cannot be addressed, so it must not look like an app agent, which can. Finished subagents close and stay behind Show closed. |
