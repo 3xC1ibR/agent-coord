@@ -556,6 +556,8 @@ class BrowserSessions:
         self.watchdog = TurnWatchdog(self)
         from .session_control import SessionControl
         self.session_control = SessionControl(store)
+        from .public_output import PublicOutput
+        self.public_output = PublicOutput(self)
         from .desktop_runtime import install_session_admission
         install_session_admission(self)
         from .external_work import ExternalWorkRuntime
@@ -722,6 +724,8 @@ class BrowserSessions:
             event = {"seq": self.sequence, "method": method, "params": params, **extra}
             self.events.append(event)
             self._limit_event_replay_locked((event,))
+            if hasattr(self, "public_output"):
+                self.public_output.observe((event,))
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -739,6 +743,8 @@ class BrowserSessions:
                 assigned.append({"seq": self.sequence, **raw})
             self.events.extend(assigned)
             self._limit_event_replay_locked(assigned)
+            if hasattr(self, "public_output"):
+                self.public_output.observe(assigned)
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -779,6 +785,8 @@ class BrowserSessions:
             if events[-1]["seq"] > self.sequence:
                 self.sequence = events[-1]["seq"]
             self._limit_event_replay_locked(events)
+            if hasattr(self, "public_output"):
+                self.public_output.observe(events)
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -809,6 +817,8 @@ class BrowserSessions:
             if events[-1]["seq"] > self.sequence:
                 self.sequence = events[-1]["seq"]
             self._limit_event_replay_locked(events)
+            if hasattr(self, "public_output"):
+                self.public_output.observe(events)
             self.events_changed.notify_all()
         with self.changed:
             self.changed.notify_all()
@@ -1919,7 +1929,11 @@ class BrowserSessions:
             if method == "item/commandExecution/outputDelta":
                 self._append_output_locked(params["threadId"], turn_id, item, params["delta"])
             elif method == "item/agentMessage/delta":
+                # Causal offsets travel with buffered publications. A public
+                # snapshot can already contain a delta before that batch flushes.
+                params["publicTextStartOffset"] = len(item.get("text") or "")
                 item["text"] = (item.get("text") or "") + params["delta"]
+                params["publicTextEndOffset"] = len(item["text"])
         if method in {"turn/started", "turn/completed"}:
             thread["status"] = {"type": "active" if method == "turn/started" else "idle"}
         if method == "turn/completed" or (method == "item/completed" and turn.get("status") != "inProgress" and params["threadId"] not in self.active):

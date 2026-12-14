@@ -800,7 +800,7 @@ def _handler(
                                  "activity", "activity/settings", "activity/history", "workspaces/scratchpad"} or route.startswith(("threads/", "sessions/", "projects/", "conversations/")):
                         # Sidecar receipts still perform explicit stale-request
                         # reconciliation; they have a separate mutation boundary.
-                        with (nullcontext() if route.endswith("/sidecars") else store.reading()):
+                        with (nullcontext() if route.endswith(("/sidecars", "/public-output/events")) else store.reading()):
                             self._browser_get(parsed)
                     else:
                         self._browser_get(parsed)
@@ -903,6 +903,58 @@ def _handler(
             batch["serverSentAt"] = time.time() * 1000
             self.wfile.write(f"id: {cursor}\ndata: {json.dumps(batch)}\n\n".encode())
             self.wfile.flush()
+
+        def _public_output(self, route, query):
+            """One exact conversation; never serialize a raw event or error."""
+            parts = route.split("/")
+            if (len(parts) not in {3, 4} or parts[0] != "sessions" or parts[2] != "public-output"
+                    or (len(parts) == 4 and parts[3] != "events")):
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Public output route not found."})
+                return
+            thread_id = unquote(parts[1])
+            stream = len(parts) == 4
+            try:
+                if set(query) - ({"after"} if stream else set()) or any(len(v) != 1 for v in query.values()):
+                    raise ValueError
+                if not stream:
+                    result = browser_sessions.public_output.snapshot(thread_id)
+                else:
+                    cursor = self.headers.get("Last-Event-ID") or query.get("after", [None])[0]
+                    if cursor is None or not cursor.isascii() or not cursor.isdecimal():
+                        raise ValueError
+                    cursor = int(cursor)
+                    if not 0 <= cursor <= 9_007_199_254_740_991:
+                        raise ValueError
+                    browser_sessions.public_output.ensure(thread_id)
+            except (CoordinationError, ValueError):
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "Choose one available Codex or Claude conversation and a valid cursor."})
+                return
+            if not stream:
+                self._json(HTTPStatus.OK, result)
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            try:
+                self.wfile.write(b"retry: 1500\n\n")
+                self.wfile.flush()
+                while not browser_sessions.closed and self._authorized():
+                    records = browser_sessions.public_output.events_after(thread_id, cursor)
+                    if browser_sessions.closed or not self._authorized():
+                        return
+                    for record in records:
+                        cursor = record["cursor"]
+                        self.wfile.write(f"id: {cursor}\ndata: {json.dumps(record)}\n\n".encode())
+                        if record["type"] == "reset":
+                            self.wfile.flush()
+                            return
+                    if not records:
+                        self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+            except (OSError, ValueError, CoordinationError, sqlite3.OperationalError):
+                self.close_connection = True
 
         def _gzip_selected(self, content_type: str, length: int) -> bool:
             return (length >= _COMPRESSIBLE_BYTES and content_type.startswith("application/json")
@@ -1299,6 +1351,8 @@ def _handler(
                     self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=selected)
                 else:
                     self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)
+            elif "public-output" in route.split("/"):
+                self._public_output(route, query)
             elif route.startswith("sessions/") and route.endswith("/output") and "/items/" in route:
                 # A complete command output, streamed from its file in bounded chunks.
                 parts = route.split("/")
