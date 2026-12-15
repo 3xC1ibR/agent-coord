@@ -143,6 +143,9 @@ def classify(source: str, error_class: str, http_status: int | None, message: An
         return "validation"
     if error_class in {"OSError", "SubmissionUncertainError"} or error_class.endswith(("TypeError", "ReferenceError", "RangeError")):
         return "defect"
+    # Settings can request voices before the optional local speech server starts.
+    if text.startswith(("Cannot load Kokoro voices.", "Cannot reach Kokoro.")):
+        return "validation"
     if text[:1].isupper() and (_VALIDATION_OPENING.search(text) or _VALIDATION_PHRASE.search(text)):
         return "validation"
     return "defect"

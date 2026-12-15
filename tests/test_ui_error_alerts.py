@@ -302,6 +302,20 @@ class AlertHTTPTests(unittest.TestCase):
         self.assertEqual((alert["route"], alert["http_method"], alert["http_status"], alert["sample_thread_id"]),
                          ("/api/browser/sessions/{id}", "POST", 400, thread))
 
+    def test_stopped_kokoro_is_recorded_as_validation_on_a_fresh_database(self):
+        with patch("agent_coord.speech.build_opener") as opener:
+            opener.return_value.open.side_effect = ConnectionRefusedError()
+            for route, body, prefix in (("voices", None, "Cannot load Kokoro voices."),
+                                        ("audio", {"test": True}, "Cannot reach Kokoro.")):
+                status, result, marked = self.request("/api/browser/speech/" + route, body)
+                self.assertEqual((status, marked), (400, "1"))
+                self.assertTrue(result["error"].startswith(prefix))
+        listing = self.recorded()
+        self.assertEqual(listing["untriaged_defects"], 0)
+        self.assertEqual([alert["severity"] for alert in listing["alerts"]], ["validation", "validation"])
+        self.assertEqual(alerts.classify("server_api", "CoordinationError", 400,
+                                         "Kokoro returned an invalid voice list."), "defect")
+
     def test_contention_and_correctable_input_are_recorded_without_becoming_defects(self):
         thread = self.sessions.create({})["session"]["thread_id"]
         with patch.object(self.sessions, "update", side_effect=BrowserBusyError("Stop the running turn before archiving this session.")):

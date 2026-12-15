@@ -4015,20 +4015,20 @@ class BrowserSessions:
     ) -> dict:
         """Read a conversation; ``recent`` / ``before_seq`` returns a bounded window."""
         self._refresh_provider_outputs(thread_id)
-        if not self.store.threads.is_browser_session(thread_id):
-            return self._read_external_snapshot(
-                self.work_thread(thread_id),
-                recent=recent or before_seq is not None,
-                before_seq=before_seq,
-                limit=limit,
-            )
-        if recent or snapshot or before_seq is not None:
-            return self._read_snapshot(
-                thread_id,
-                recent=recent or before_seq is not None,
-                before_seq=before_seq,
-                limit=limit,
-            )
+        is_browser = self.store.threads.is_browser_session(thread_id)
+        windowed = recent or before_seq is not None
+        if not is_browser or windowed or snapshot:
+            if is_browser:
+                detail = self._read_snapshot(thread_id, recent=windowed, before_seq=before_seq, limit=limit)
+            else:
+                detail = self._read_external_snapshot(
+                    self.work_thread(thread_id), recent=windowed, before_seq=before_seq, limit=limit,
+                )
+            if windowed:
+                detail["thread"] = annotate_turn_origins(
+                    db_reader=self.store, thread_id=thread_id, thread=detail["thread"],
+                )
+            return detail
         with self._thread_lock(thread_id):
             with self.lock:
                 revision = self.turn_revisions.get(thread_id, 0)
@@ -4046,8 +4046,6 @@ class BrowserSessions:
             with self.lock:
                 active_turn = self.active.get(thread_id)
                 running = thread_id in self.active
-            if recent:
-                thread = recent_view(thread, live_turn=active_turn, before_seq=before_seq, limit=limit)
             thread = self.reviews.public_history(thread_id, thread)
             return {"session": record, "thread": thread, "work_thread": self.work_thread(thread_id), "requests": self.pending_requests(thread_id),
                     "acceptedMessages": self.submissions.accepted(thread_id, thread, active_turn=active_turn),

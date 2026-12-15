@@ -601,6 +601,10 @@ class BrowserHTTPTests(unittest.TestCase):
         self.sessions._remember_thread({"id": thread, "turns": turns, "status": {"type": "idle"}})
         self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread))
 
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO turn_notification_context (thread_id, turn_key, origin, silent_completed)
+                          VALUES (?, 'turn-2', 'schedule', 1)""", (thread,))
+
         for resident in (True, False):
             with self.subTest(resident=resident):
                 if not resident:
@@ -622,6 +626,11 @@ class BrowserHTTPTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 self.assertEqual([t["id"] for t in page2["thread"]["turns"]], ["turn-2", "turn-3"])
+                scheduled, user = page2["thread"]["turns"]
+                self.assertEqual(scheduled["turnOrigin"], "schedule")
+                self.assertIs(scheduled["silentCompletion"], True)
+                self.assertNotIn("turnOrigin", user)
+                self.assertNotIn("silentCompletion", user)
                 self.assertEqual(page2["thread"]["earlierTurns"], 2)
                 self.assertEqual(page2["thread"]["beforeSeq"], 2)
 
