@@ -302,6 +302,19 @@ class NotificationHTTPTests(unittest.TestCase):
                 if line.startswith("data: "):
                     return json.loads(line[6:])
 
+    def test_event_stream_writes_complete_data_before_resume_cursor(self):
+        self.complete("first")
+        self.sessions._publish("item/agentMessage/delta", {"threadId": "terminal", "delta": "x" * 65536})
+        with urllib.request.urlopen(self.url + "/api/browser/events?after=0:0", timeout=3) as response:
+            self.assertEqual(response.readline(), b"retry: 1500\n")
+            self.assertEqual(response.readline(), b"\n")
+            data = response.readline()
+            self.assertTrue(data.startswith(b"data: "))
+            batch = json.loads(data[6:])
+            self.assertGreater(len(data), 65536)
+            self.assertEqual(response.readline(), f"id: {batch['seq']}:{batch['completionSeq']}\n".encode())
+            self.assertEqual(response.readline(), b"\n")
+
     def test_fresh_page_stream_skips_prior_output_and_delivers_events_after_config(self):
         method = "item/commandExecution/outputDelta"
         self.sessions._publish(method, {"threadId": "background", "delta": "x" * (1024 * 1024)})

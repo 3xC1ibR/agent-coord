@@ -94,10 +94,10 @@ test("usage-only event batches avoid overview refetches while turn events still 
     scheduleList() { refreshes++; }});
   vm.runInContext(app.slice(app.indexOf("function connect()"), app.indexOf("function newProject()")), context);
   context.connect();
-  events.onmessage({data: JSON.stringify({events: [{method: "thread/usage/updated", params: {}},
+  events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, events: [{method: "thread/usage/updated", params: {}},
     {method: "thread/tokenUsage/updated", params: {}}]})});
   assert.equal(refreshes, 0);
-  events.onmessage({data: JSON.stringify({events: [{method: "turn/completed", params: {}}]})});
+  events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, events: [{method: "turn/completed", params: {}}]})});
   assert.equal(refreshes, 1);
 });
 

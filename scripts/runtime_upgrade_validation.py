@@ -196,6 +196,21 @@ def receipt_violations(outcomes, inputs):
     return violations, arrivals
 
 
+def event_batches(response):
+    """Read complete browser SSE blocks from either side of an upgrade."""
+    data = event_id = None
+    for line in response:
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"data: "):
+            data = line[6:]
+        elif line.startswith(b"id: "):
+            event_id = line[4:].decode()
+        elif not line:
+            if data is not None:
+                yield json.loads(data), event_id
+            data = event_id = None
+
+
 class EventCursor:
     """Tracks one SSE consumer's view: resets, ordering, and the stream thread's text."""
 
@@ -387,16 +402,11 @@ class Validation(live.Acceptance):
                     headers["Last-Event-ID"] = cursor.last_id
                 request = urllib.request.Request(url + "api/browser/events", headers=headers)
                 with urllib.request.urlopen(request, timeout=5) as response:
-                    event_id = None
-                    while not self.stopped.is_set():
-                        line = response.readline()
-                        if not line:
-                            raise ConnectionError("event stream ended")
-                        line = line.decode().rstrip("\n")
-                        if line.startswith("id: "):
-                            event_id = line[4:]
-                        elif line.startswith("data: "):
-                            cursor.feed(json.loads(line[6:]), event_id)
+                    for batch, event_id in event_batches(response):
+                        cursor.feed(batch, event_id)
+                        if self.stopped.is_set():
+                            return
+                    raise ConnectionError("event stream ended")
             except Exception as error:  # reconnect with the saved cursor, as EventSource does
                 cursor.reconnects.append({"at": time.monotonic(), "error": str(error)[:200]})
                 self.stopped.wait(.2)

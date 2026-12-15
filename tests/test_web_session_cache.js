@@ -36,7 +36,10 @@ function setup() {
     renderTitle() {}, renderList() {}, renderThread() {}, renderRequests() {}, renderQueuedMessages() {}, renderStatus() {},
     refreshList: async () => {}, loadSessionModels() {}, sessionPath: id => "sessions/" + id, threadPath: id => "threads/" + id,
     scheduleDetail: () => { c.scheduled = (c.scheduled || 0) + 1; }, scheduleList() {}, showError() {},
-    window: {addEventListener() {}}, EventSource: function (url) { c.events = this; this.url = url; },
+    window: new EventTarget(), EventSource: class extends EventTarget {
+      constructor(url) { super(); c.events = this; this.url = url; }
+      close() { this.closed = true; }
+    },
     renderTimeline() {
       c.renders = (c.renders || 0) + 1;
       c.state.timelineThread = c.state.selected;
@@ -566,6 +569,65 @@ test("a new page subscribes from its configuration snapshot and supports older b
   assert.equal(c.events.url, "/api/browser/events?after=0&completion_after=17&images=references");
 });
 
+function streamSetup() {
+  const c = setup();
+  c.state.config = {eventCursor: 10, completionCursor: 3};
+  c.activity = [];
+  c.state.transport = {received: () => c.activity.push("received"), failed: () => c.activity.push("failed"),
+    status: () => "reconnecting"};
+  c.scheduleDetail = () => c.activity.push("detail");
+  c.scheduleList = () => c.activity.push("list");
+  c.resetConversationRecovery = () => {};
+  vm.runInContext(source.slice(source.indexOf("function connect("), source.indexOf("function newProject(")), c);
+  c.connect();
+  return c;
+}
+
+test("truncated JSON closes the source and replays from the last validated cursor pair", async () => {
+  const c = streamSetup(), original = c.events;
+  c.state.selected = "one";
+  c.agentCoordEventsConnected = true;
+  original.onmessage({data: '{"seq":11,"completionSeq":4,"events":[]}'});
+  assert.doesNotThrow(() => original.onmessage({lastEventId: "12:5",
+    data: '{"seq":12,"completionSeq":5,"events":[{"method":"item/agentMessage'}));
+  assert.equal(original.closed, true);
+  assert.equal(c.agentCoordEventsConnected, false);
+  assert.equal(c.$("connection").dataset.state, "reconnecting");
+  assert.deepEqual(c.activity, ["received", "failed", "list", "detail"]);
+  assert.deepEqual(c.state.config, {eventCursor: 11, completionCursor: 4});
+  original.onmessage({data: '{"seq":13,"completionSeq":6,"events":[]}'});
+  await c.runTimer(1500);
+  assert.notEqual(c.events, original);
+  assert.equal(c.events.url, "/api/browser/events?after=11&completion_after=4&images=references");
+  c.events.onopen();
+  assert.equal(c.agentCoordEventsConnected, true);
+  assert.equal(c.$("connection").dataset.state, "connected");
+  c.events.onmessage({data: '{"seq":12,"completionSeq":5,"events":[]}'});
+  assert.deepEqual(c.state.config, {eventCursor: 12, completionCursor: 5});
+  original.onerror();
+  assert.equal(c.agentCoordEventsConnected, true);
+});
+
+test("a corrupt first batch preserves the configuration and refreshes only the list without a selection", async () => {
+  for (const data of ['{"events":[', 'null', '{"seq":18,"events":[]}', '{"seq":18,"completionSeq":9,"events":{}}']) {
+    const c = streamSetup();
+    c.events.onmessage({data, lastEventId: "18:9"});
+    assert.deepEqual(c.activity, ["failed", "list"]);
+    await c.runTimer(1500);
+    assert.equal(c.events.url, "/api/browser/events?after=10&completion_after=3&images=references");
+  }
+});
+
+test("a replacement connection or page exit cancels pending malformed stream recovery", () => {
+  const c = streamSetup();
+  c.events.onmessage({data: "{"});
+  c.connect();
+  assert.equal(c.timers.size, 0);
+  c.events.onmessage({data: "{"});
+  c.window.dispatchEvent(new Event("pagehide"));
+  assert.equal(c.timers.size, 0);
+});
+
 test("opening an unknown conversation projects its thread and history in one read", async () => {
   const c = setup();
   c.state.config.conversationSnapshotControls = true;
@@ -585,7 +647,7 @@ test("an SSE reset invalidates an outstanding cached refresh", async () => {
   vm.runInContext(source.slice(source.indexOf("function connect("), source.indexOf("function newProject(")), c);
   c.connect();
   const {opening, gate} = await startRefresh(c, "one");
-  c.events.onmessage({data: JSON.stringify({reset: true, events: []})});
+  c.events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, reset: true, events: []})});
   gate.resolve(fixture("one", "obsolete")); await opening;
   assert.equal(c.state.detail.thread.turns[0].items[0].text, "Saved answer");
   assert.equal(c.state.detailRefreshing, false);
@@ -596,7 +658,7 @@ test("a completion notification without an item event invalidates an outstanding
   vm.runInContext(source.slice(source.indexOf("function connect("), source.indexOf("function newProject(")), c);
   c.connect();
   const {opening, gate} = await startRefresh(c, "one");
-  c.events.onmessage({data: JSON.stringify({completions: [{thread_id: "one"}], events: []})});
+  c.events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, completions: [{thread_id: "one"}], events: []})});
   gate.resolve(fixture("one", "obsolete")); await opening;
   assert.equal(c.state.detail.thread.turns[0].items[0].text, "Saved answer");
   assert.ok(c.scheduled > 0);
@@ -622,7 +684,7 @@ test("another conversation's completion and snooze notify without rereading the 
   c.notifications.receive = rows => notifications.push(...rows);
   vm.runInContext(source.slice(source.indexOf("function connect("), source.indexOf("function newProject(")), c);
   c.connect();
-  const deliver = id => c.events.onmessage({data: JSON.stringify({events: [],
+  const deliver = id => c.events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, events: [],
     completions: [{thread_id: id}], snoozes: [{thread_id: id}]})});
   deliver("two");
   assert.equal(details, 0);
@@ -644,7 +706,7 @@ test("only changes in reported approvals invalidate a conversation across window
   c.connect();
   const entry = c.state.conversations.get("one"), initial = entry.revision;
   const approval = {thread_id: "one", request_key: "native-1", status: "approval"};
-  const deliver = fields => c.events.onmessage({data: JSON.stringify({events: [], ...fields})});
+  const deliver = fields => c.events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, events: [], ...fields})});
   deliver({approvals: [approval]});
   deliver({}); // Provider deltas can arrive between notification polls.
   deliver({approvals: [approval]});
@@ -666,7 +728,7 @@ test("an approval notification recovers missing controls without an item event",
   c.$("message").value = "Keep this draft";
   const request = {key: "approval", method: "item/commandExecution/requestApproval", params: {reason: "Bash"}};
   c.replies.set("one", {...fixture("one"), requests: [request]});
-  c.events.onmessage({data: JSON.stringify({approvals: [{thread_id: "one", request_key: "approval"}], events: []})});
+  c.events.onmessage({data: JSON.stringify({seq: 1, completionSeq: 0, approvals: [{thread_id: "one", request_key: "approval"}], events: []})});
   assert.ok(c.scheduled > 0, "notification must recover the authoritative pending request");
   await c.refreshDetail();
   assert.equal(c.state.detail.requests[0].key, "approval");

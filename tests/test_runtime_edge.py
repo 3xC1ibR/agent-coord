@@ -31,6 +31,9 @@ from agent_coord.codex_app_server import CodexRPC  # noqa: E402
 from agent_coord.runtime_edge import EdgeProxy  # noqa: E402
 from test_desktop_runtime import write_fake_provider  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from runtime_upgrade_validation import event_batches  # noqa: E402
+
 
 class _UpstreamStub:
     def __init__(self, csrf_token: str = "upstream-csrf-1"):
@@ -626,24 +629,17 @@ else:
                 try:
                     req = urllib.request.Request(edge_url + "api/browser/events", headers=headers)
                     with urllib.request.urlopen(req, timeout=5) as resp:
-                        event_id = None
-                        while not stop_traffic.is_set():
-                            line = resp.readline()
-                            if not line:
-                                break
-                            decoded = line.decode("utf-8").rstrip("\n")
-                            if decoded.startswith("id: "):
-                                event_id = decoded[4:]
-                            elif decoded.startswith("data: "):
-                                batch = json.loads(decoded[6:])
-                                if batches > 0 and batch.get("reset"):
-                                    sse_resets += 1
-                                batches += 1
-                                for ev in batch.get("events", []):
-                                    if isinstance(ev.get("seq"), int):
-                                        sse_events.append(ev["seq"])
-                                if event_id:
-                                    last_id = event_id
+                        for batch, event_id in event_batches(resp):
+                            if batches > 0 and batch.get("reset"):
+                                sse_resets += 1
+                            batches += 1
+                            for ev in batch.get("events", []):
+                                if isinstance(ev.get("seq"), int):
+                                    sse_events.append(ev["seq"])
+                            if event_id:
+                                last_id = event_id
+                            if stop_traffic.is_set():
+                                return
                 except OSError:
                     stop_traffic.wait(0.02)
 

@@ -152,6 +152,18 @@ class PublicOutputTests(unittest.TestCase):
         self.emit("turn/completed", turn, thread=thread, turn={"id": turn, "status": "interrupted"})
         self.assertEqual(self.sessions.public_output.events_after(thread, records[-1]["cursor"], timeout=0)[0]["status"], "interrupted")
 
+    def test_public_stream_writes_complete_data_before_resume_cursor(self):
+        baseline = self.request(self.route())[1]
+        self.begin()
+        with self.stream(baseline["cursor"]) as response:
+            self.assertEqual(response.readline(), b"retry: 1500\n")
+            self.assertEqual(response.readline(), b"\n")
+            data = response.readline()
+            self.assertTrue(data.startswith(b"data: "))
+            record = json.loads(data[6:])
+            self.assertEqual(response.readline(), f"id: {record['cursor']}\n".encode())
+            self.assertEqual(response.readline(), b"\n")
+
     def test_reconnect_last_event_id_overrides_query_and_restart_resets(self):
         baseline = self.request(self.route())[1]
         turn = self.begin()

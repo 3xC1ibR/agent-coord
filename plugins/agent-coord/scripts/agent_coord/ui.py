@@ -896,13 +896,17 @@ def _handler(
             finally:
                 broadcaster.unsubscribe()
 
+        def _write_event(self, payload: dict, cursor: str | int) -> None:
+            # A connection can break mid-payload. Send the resume ID only after the entire data line.
+            self.wfile.write(f"data: {json.dumps(payload)}\nid: {cursor}\n\n".encode())
+
         def _event_batch(self, batch: dict, image_references: bool = False) -> None:
             if image_references:
                 from .conversation_images import externalize_event
                 batch["events"] = [externalize_event(event) for event in batch["events"]]
             cursor = f"{batch['seq']}:{batch['completionSeq']}"
             batch["serverSentAt"] = time.time() * 1000
-            self.wfile.write(f"id: {cursor}\ndata: {json.dumps(batch)}\n\n".encode())
+            self._write_event(batch, cursor)
             self.wfile.flush()
 
         def _public_output(self, route, query):
@@ -947,7 +951,7 @@ def _handler(
                         return
                     for record in records:
                         cursor = record["cursor"]
-                        self.wfile.write(f"id: {cursor}\ndata: {json.dumps(record)}\n\n".encode())
+                        self._write_event(record, cursor)
                         if record["type"] == "reset":
                             self.wfile.flush()
                             return

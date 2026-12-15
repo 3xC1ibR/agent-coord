@@ -71,6 +71,14 @@ class EventCursorTests(unittest.TestCase):
                    for s, d in deltas]
         return {"seq": max([*seqs, *(s for s, _ in deltas)], default=0), "reset": reset, "events": events}
 
+    def test_stream_reader_pairs_both_field_orders_and_discards_incomplete_frames(self):
+        frames = (b'retry: 1500\n\nid: 1:0\ndata: {"seq":1}\n\n'
+                  b'data: {"seq":2}\nid: 2:1\n\n')
+        for tail in (b'data: {"seq":', b'data: {"seq":3}\nid: 3:2\n', b'id: 3:2\ndata: {"seq":'):
+            with self.subTest(tail=tail):
+                records = validation.event_batches((frames + tail).splitlines(keepends=True))
+                self.assertEqual(list(records), [({"seq": 1}, "1:0"), ({"seq": 2}, "2:1")])
+
     def test_first_batch_reset_is_tolerated_but_later_resets_count(self):
         cursor = validation.EventCursor("t")
         cursor.feed(self.batch(1, 2, reset=True), "2:0", now=0)

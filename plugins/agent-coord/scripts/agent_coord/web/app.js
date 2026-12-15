@@ -3728,15 +3728,15 @@ function scheduleDetail() {
   }, 100);
 }
 function connect() {
-  if (state.eventStream) {
-    try { state.eventStream.close(); } catch { /* Previous stream already closed. */ }
-  }
+  state.disconnectEvents?.();
+  let retryTimer;
   const events = state.eventStream = new EventSource(base + "events?after=" + (state.config.eventCursor ?? 0)
     + "&completion_after=" + state.config.completionCursor + "&images=references");
   if (state.updateSubmissions) {
     // Broadcast only invalidation to this window and its same-origin panes.
     // Receipt contents are read using the selected conversation's own route.
     const changed = event => {
+      if (state.eventStream !== events) return;
       let watchKeys;
       if (event.data) {
         try { watchKeys = JSON.parse(event.data).watchKeys; }
@@ -3748,6 +3748,7 @@ function connect() {
     events.addEventListener("open", changed);
   }
   events.onopen = () => {
+    if (state.eventStream !== events) return;
     globalThis.agentCoordEventsConnected = true;
     state.transport?.received();
     resetConversationRecovery();
@@ -3758,7 +3759,8 @@ function connect() {
     scheduleList();
     if (state.selected) scheduleDetail();
   };
-  events.onerror = () => {
+  const interrupted = events.onerror = () => {
+    if (state.eventStream !== events) return;
     globalThis.agentCoordEventsConnected = false;
     state.transport?.failed();
     $("connection").textContent = state.transport?.status() === "offline" ? "Network offline" : "Reconnecting…";
@@ -3766,10 +3768,27 @@ function connect() {
     $("connection").dataset.state = "reconnecting";
   };
   let resumeCursor;
+  function recoverStream() {
+    // A dispatched but unreadable frame may already have advanced Last-Event-ID.
+    // Discard that source and match the server's retry delay on a fresh one.
+    interrupted();
+    events.close();
+    state.eventStream = null;
+    if (resumeCursor) Object.assign(state.config, resumeCursor);
+    retryTimer = setTimeout(connect, 1500);
+    scheduleList();
+    if (state.selected) scheduleDetail();
+  }
   let previousApprovals = new Map();
   events.onmessage = message => {
+    if (state.eventStream !== events) return;
+    let batch;
+    try { batch = JSON.parse(message.data); }
+    catch { return recoverStream(); }
+    if (!Number.isSafeInteger(batch?.seq) || batch.seq < 0
+        || !Number.isSafeInteger(batch.completionSeq) || batch.completionSeq < 0
+        || !Array.isArray(batch.events)) return recoverStream();
     state.transport?.received();
-    const batch = JSON.parse(message.data);
     resumeCursor = {eventCursor: batch.seq, completionCursor: batch.completionSeq};
     Object.assign(state.config, resumeCursor);
     state.frontendRefresh?.observe(batch.frontendAssetVersion);
@@ -3826,9 +3845,9 @@ function connect() {
       scheduleDetail();
     }
   };
-  window.addEventListener("pagehide", event => {
+  function pageHidden(event) {
     globalThis.agentCoordEventsConnected = false;
-    events.close();
+    state.disconnectEvents();
     if (event.persisted && state.updateSubmissions) {
       // The page cache restores the same document with its old stream closed.
       window.addEventListener("pageshow", restored => {
@@ -3838,7 +3857,15 @@ function connect() {
         }
       }, {once: true});
     }
-  }, {once: true});
+  }
+  window.addEventListener("pagehide", pageHidden, {once: true});
+  state.disconnectEvents = () => {
+    window.removeEventListener("pagehide", pageHidden);
+    clearTimeout(retryTimer);
+    state.eventStream?.close();
+    state.eventStream = null;
+    state.disconnectEvents = null;
+  };
 }
 window.agentCoordReconnectEvents = (nextConfig, {closed = false} = {}) => {
   if (!state.config) return false;

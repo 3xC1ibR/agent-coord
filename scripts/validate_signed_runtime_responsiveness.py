@@ -34,7 +34,7 @@ import uuid
 
 from measure_backend_latency import BUDGETS
 from release_workload_receipt import MIN_ARCHIVE_ITEMS, MIN_ARCHIVE_TURNS, database_bytes
-from runtime_upgrade_validation import EventCursor, Validation, process_command, processes_mentioning, runtime
+from runtime_upgrade_validation import EventCursor, Validation, event_batches, process_command, processes_mentioning, runtime
 
 
 METRIC_NAMES = {
@@ -1265,16 +1265,10 @@ def qualify_ci(app_bundle: Path, report_path: Path) -> int:
                 try:
                     req = urllib.request.Request(edge_url + "api/browser/events", headers=headers)
                     with urllib.request.urlopen(req, timeout=5) as resp:
-                        event_id = None
-                        while not stop_workers.is_set():
-                            line = resp.readline()
-                            if not line:
-                                break
-                            text = line.decode("utf-8", errors="replace").rstrip("\n")
-                            if text.startswith("id: "):
-                                event_id = text[4:]
-                            elif text.startswith("data: "):
-                                sse_cursor.feed(json.loads(text[6:]), event_id)
+                        for batch, event_id in event_batches(resp):
+                            sse_cursor.feed(batch, event_id)
+                            if stop_workers.is_set():
+                                return
                 except OSError:
                     stop_workers.wait(0.02)
 
