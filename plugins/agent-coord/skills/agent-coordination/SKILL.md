@@ -66,7 +66,10 @@ Use `-` for UTF-8 stdin, including trailing newlines. The provider receives the
 literal text in a user turn. The creation receipt records the caller and turn ID.
 Use the same request ID and arguments on retry. This form excludes orchestration,
 required replies, interactive control and completion subscriptions. Ribbon Field
-settings and sync consent require their own controls. Use scoped terminal delegates for bounded
+settings and sync consent require their own controls. To give a new thread fixed
+system instructions or a provider primary agent, add `--system-instructions-file PATH`
+and `--primary-agent NAME` (check support first with `thread roles --client --cwd`);
+they cannot change after creation. Use scoped terminal delegates for bounded
 background work. [Delegation and supervision](references/delegation.md)
 
 - For recurring or future prompts, read [schedules](references/schedules.md).

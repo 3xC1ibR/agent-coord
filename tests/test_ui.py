@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import urllib.request
 import urllib.error
 from http import HTTPStatus
@@ -557,6 +558,27 @@ class BrowserHTTPTests(unittest.TestCase):
         with response:
             content = response.read().decode()
             return response.status, json.loads(content) if response.headers.get_content_type() == "application/json" else content
+
+    def test_thread_instructions_are_validated_pinned_and_read_only_over_http(self):
+        status, roles = self.request("/api/browser/roles?client=kimi&cwd=" + urllib.parse.quote(str(self.root)))
+        self.assertEqual(status, 200)
+        self.assertFalse(roles["supports_system_instructions"])
+        self.assertEqual(self.request("/api/browser/roles")[0], 200)  # Workspace roles keep their route.
+        self.assertTrue(self.request("/api/browser/config")[1]["threadInstructions"])
+        starts = sum(method == "thread/start" for method, _ in self.sessions.rpc.calls)
+        status, error = self.request("/api/browser/sessions", {"client": "kimi", "system_instructions": "Review only."})
+        self.assertEqual(status, 400)
+        self.assertIn("Kimi Code does not support", error["error"])
+        self.assertEqual(sum(method == "thread/start" for method, _ in self.sessions.rpc.calls), starts)
+        status, created = self.request("/api/browser/sessions", {"system_instructions": "Review only. Marker 5521."})
+        self.assertEqual(status, 201)
+        thread = created["session"]["thread_id"]
+        self.assertNotIn("Marker 5521", json.dumps(self.request("/api/browser/sessions")[1]))
+        detail = self.request("/api/browser/sessions/" + thread + "?limit=1", headers={"X-Agent-Coord-History-View": "recent"})[1]
+        self.assertEqual(detail["session"]["instruction_binding"]["system_instructions"], "Review only. Marker 5521.")
+        status, error = self.request("/api/browser/sessions/" + thread, {"system_instructions": "Changed."})
+        self.assertEqual(status, 400)
+        self.assertIn("fixed when it is created", error["error"])
 
     def test_failed_turn_review_reconciles_native_state_without_replaying_input(self):
         identity = self.sessions.create({"name": "Failure review"})["session"]["thread_id"]

@@ -33,6 +33,8 @@ def move_work_thread(sessions, thread_id, cwd, *, expected_settings=None):
         record = sessions._record(thread_id)
         if record["client"] not in {"codex", "claude"}:
             raise CoordinationError("This provider keeps its original workspace. Start a new conversation in the destination project.")
+        from . import instruction_bindings
+        instruction_bindings.verify_move(instruction_bindings.load(sessions.store, thread_id), directory, sessions.store)
         # Refresh provider activity, rather than trusting only the saved flag.
         sessions.read(thread_id)
         sessions._await_persistence(thread_id)

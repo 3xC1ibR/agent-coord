@@ -27,7 +27,7 @@ ENVIRONMENT_FIELDS = frozenset({
     "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
     "PATH", "HOME", "SHELL", "TERM", "LANG", "LC_ALL", "TMPDIR",
 })
-PATH_ARGUMENTS = frozenset({"cwd", "ui_cwd", "workspace", "path", "transcript_path", "instructions_file", "bin_dir"})
+PATH_ARGUMENTS = frozenset({"cwd", "ui_cwd", "workspace", "path", "transcript_path", "instructions_file", "system_instructions_file", "bin_dir"})
 _OPERATIONS = {}
 _OWNER_LOCKS = {}
 _OWNER_LOCKS_GUARD = threading.Lock()
@@ -523,7 +523,7 @@ def _read_only_cli(arguments):
     return (arguments.command in {"activity", "status", "list", "conflicts"}
             or arguments.command == "diagnostics" and arguments.ack is None
             or arguments.command == "thread" and (
-                arguments.thread_command in {"list", "show", "metadata", "close-status"}
+                arguments.thread_command in {"list", "show", "metadata", "close-status", "roles"}
                 or arguments.thread_command == "usage" and not arguments.backfill))
 
 

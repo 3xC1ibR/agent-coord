@@ -42,9 +42,20 @@
       try { storage?.setItem(key, value); } catch { /* One full store must not prevent draft recovery. */ }
     }
   }
+  // Draft thread instructions: bounded text and an agent name only.
+  function instructionBinding(value) {
+    if (!value || typeof value !== "object") return null;
+    const result = {};
+    const text = value.system_instructions;
+    if (typeof text === "string" && text.trim() && new TextEncoder().encode(text).length <= 32768) result.system_instructions = text;
+    const agent = value.primary_agent;
+    if (typeof agent === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(agent)) result.primary_agent = agent;
+    return Object.keys(result).length ? result : null;
+  }
   function sessionDraft(value) {
     if (!value?.session || typeof value.draftId !== "string") return null;
-    return {...pick(value, ["draftId", "createdId", "commandFeedback"]),
+    const binding = instructionBinding(value.binding);
+    return {...pick(value, ["draftId", "createdId", "commandFeedback"]), ...(binding ? {binding} : {}),
       session: pick(value.session, ["cwd", "client", "model", "effort", "yolo", "project_id", "repository_id", "workspace_project_id", "name"]),
       work_thread: {...tab(value.work_thread), thread_id: "new-session", browser_session: true, links: []},
       thread: {turns: []}, requests: [], queuedMessages: [], running: false};

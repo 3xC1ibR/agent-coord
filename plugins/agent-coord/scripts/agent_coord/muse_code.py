@@ -34,6 +34,7 @@ from .acp import (
 )
 from .native_prompt import NativePromptState
 from .context import client_environment, coordination_bootstrap
+from . import instruction_bindings
 from .muse_items import apply_native_delta, native_item_view
 from .muse_setup import (SCHEMA_FINGERPRINT, TESTED_VERSION, host_config, installed_version, resolve_runtime,
                          supports_native_compaction)
@@ -553,6 +554,25 @@ class MuseConnection(ACPConnection):
             shutil.rmtree(self.persistent_config, ignore_errors=True)
 
 
+
+def settings_developer_prompt() -> str:
+    """The user's Muse ``run.developer_prompt`` setting, which a session prompt replaces."""
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config").expanduser() / "muse/settings.json"
+    try:
+        settings = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return ""
+    run = settings.get("run") if isinstance(settings, dict) else None
+    value = run.get("developer_prompt") if isinstance(run, dict) else settings.get("run.developer_prompt") if isinstance(settings, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
+def developer_prompt(store, thread_id, binding) -> str:
+    """Settings developer text, then the coordination prefix and the thread's instructions."""
+    composed = instruction_bindings.compose(store, thread_id, binding)
+    configured = settings_developer_prompt()
+    return configured + "\n\n" + composed if configured else composed
+
 class MuseRPC:
     def __init__(self, store, on_event, *, connection_factory=MuseConnection):
         self.store, self.on_event, self.connection_factory = store, on_event, connection_factory
@@ -1062,6 +1082,11 @@ class MuseRPC:
         self.terminal_turns[thread_id] = {t["id"] for t in saved_turns
                                           if t.get("status") != "inProgress"}
         profile = options["permission_mode"]
+        binding = instruction_bindings.load(self.store, thread_id)
+        # Bound threads send one nonblank developer prompt on every start and
+        # resume; Muse keeps settings text otherwise, so unbound threads omit it.
+        session_config = ({"config": {"developerPrompt": developer_prompt(self.store, thread_id, binding)}}
+                          if binding is not None else {})
         try:
             initialized = connection.initialize()
             server = (initialized or {}).get("serverInfo") if isinstance(initialized, dict) else None
@@ -1073,7 +1098,7 @@ class MuseRPC:
                 self._replay_collectors[thread_id] = collector
                 try:
                     result = self._command(connection, "session/resume", sessionId=saved_native,
-                                           excludeItems=False, permissionProfile=profile)
+                                           excludeItems=False, permissionProfile=profile, **session_config)
                 finally:
                     self._replay_collectors.pop(thread_id, None)
                 if result["session"].get("activeTurnId"):
@@ -1105,6 +1130,7 @@ class MuseRPC:
                           "permissionProfile": profile}
                 if options.get("model"):
                     params["modelId"] = options["model"]
+                params.update(session_config)
                 result = self._command(connection, "session/start", **params)
             session = result["session"]
             native_id = session["sessionId"]
@@ -1418,7 +1444,10 @@ class MuseRPC:
             if initial:
                 # Explicit identity also works in native tools that sanitize their environment.
                 command = shlex.join(["env", f"AGENT_COORD_SESSION_ID={thread_id}", f"AGENT_COORD_DB={self.store.database_path}", "agent-coord"])
-                context = coordination_bootstrap(self.store, thread_id, command=command)
+                # A bound thread already carries the static prefix in its developer prompt.
+                context = coordination_bootstrap(
+                    self.store, thread_id, command=command,
+                    include_thread_instructions=instruction_bindings.load(self.store, thread_id) is None)
                 if not self.options[thread_id]["yolo"] and not self.store.database_path.resolve().is_relative_to(Path(params["cwd"]).resolve()):
                     context += "\n" + MUSE_ESCALATION_NOTE
                 inputs.insert(0, {"type": "text", "text": context})

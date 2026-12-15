@@ -1997,6 +1997,7 @@ function renderSessionSettings() {
     directoryChoice.hidden = !isSessionDraft() || !!state.newSessionDraft?.createdId;
     directoryChoice.title = "Working directory: " + (session?.cwd || "");
   }
+  renderThreadInstructions(session);
   const group = state.organization?.projects?.find(group => group.id === work?.project_id);
   $("status-group").hidden = !work?.project_id;
   const groupLabel = group?.name || work?.project_name || "Group";
@@ -2017,6 +2018,61 @@ function renderSessionSettings() {
   $("command-feedback").title = permissions ? feedback : "";
   $("command-feedback").hidden = !browserSession || !feedback;
   renderModelPicker();
+}
+// New Session's Instructions control and a bound thread's read-only indicator.
+function renderThreadInstructions(session) {
+  const trigger = $("draft-instructions"), pinned = $("status-instructions");
+  const supported = !!state.config?.threadInstructions && globalThis.ThreadInstructions;
+  const draft = isSessionDraft() && !state.newSessionDraft?.createdId ? state.newSessionDraft : null;
+  if (trigger) {
+    trigger.hidden = !supported || !draft;
+    if (supported && draft) {
+      const binding = ThreadInstructions.normalized(draft.binding);
+      const key = (draft.session.client || "codex") + "\n" + (draft.session.cwd || "");
+      if ((binding.system_instructions || binding.primary_agent) && draft.bindingCheck?.key !== key) {
+        // Provider or folder changed: recheck support before anything is sent.
+        const check = draft.bindingCheck = {key, problem: null};
+        state.threadInstructions.check(draft).then(problem => { check.problem = problem; },
+          error => { check.problem = error.message; }).finally(() => { if (state.newSessionDraft === draft) renderStatus(); });
+      }
+      const problem = binding.system_instructions || binding.primary_agent ? draft.bindingCheck?.problem : null;
+      const label = ThreadInstructions.label(binding, problem);
+      if (trigger.textContent !== label) trigger.textContent = label;
+      trigger.classList.toggle("is-set", !!(binding.system_instructions || binding.primary_agent) && !problem);
+      trigger.classList.toggle("has-problem", !!problem);
+      trigger.title = problem || (label === "Instructions…" ? "Add system instructions or choose an agent for this thread" : "Thread instructions: " + label);
+      trigger.setAttribute("aria-label", trigger.title);
+    }
+  }
+  if (pinned) {
+    const summary = !draft && session?.instruction_binding;
+    pinned.hidden = !supported || !summary;
+    const label = summary ? ThreadInstructions.pinnedLabel(summary) : "";
+    if (pinned.textContent !== label) pinned.textContent = label;
+    pinned.title = summary ? "Fixed thread instructions · " + label : "";
+    pinned.setAttribute("aria-label", pinned.title);
+  }
+}
+async function editDraftInstructions() {
+  const draft = isSessionDraft() && !state.newSessionDraft.createdId ? state.newSessionDraft : null;
+  if (!draft) return;
+  await state.threadInstructions.edit(draft, {onSave: binding => {
+    draft.binding = binding;
+    draft.bindingCheck = {key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null};
+    renderStatus();
+    navigation?.remember?.();
+  }});
+}
+async function newSessionWithInstructions({client, binding}) {
+  // Start or reuse a fresh draft; the selection is copied, never linked.
+  if (state.newSessionDraft?.createdId) state.newSessionDraft = null;
+  await newSession();
+  const draft = state.newSessionDraft;
+  if (!draft || draft.createdId) return;
+  if (client && draft.session.client !== client) selectDraftModel({client, model: null});
+  draft.binding = {...binding};
+  draft.bindingCheck = null;
+  renderStatus();
 }
 async function sessionPermissionCatalog(session) {
   const client = session.client || state.detail?.work_thread?.client || "codex";
@@ -4028,6 +4084,8 @@ async function submitThreadMove() {
     state.threadMoveSubmitting = null;
   }
 }
+$("draft-instructions").onclick = () => action(editDraftInstructions);
+$("status-instructions").onclick = () => action(() => state.threadInstructions.inspect(state.selected, state.detail?.session?.client));
 $("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd}));
 $("move-thread").onclick = () => action(onHeaderThread(openThreadMove, {draft: true}));
 $("move-thread-form").onsubmit = event => {
@@ -4477,6 +4535,13 @@ async function sendSessionDraft(text, images, mentions = [], {quiet = false} = {
   const cwd = state.projectCwd || draft.session.cwd, draftId = draft.draftId || "new-session";
   if (!draft.createdId) {
     const settings = {...draft.session};
+    const binding = globalThis.ThreadInstructions ? ThreadInstructions.normalized(draft.binding) : {};
+    if (binding.system_instructions || binding.primary_agent) {
+      // Never drop a selection silently: an unsupported choice stops the send.
+      const problem = await state.threadInstructions.check(draft);
+      if (problem) throw new Error(problem);
+      Object.assign(settings, binding);
+    }
     if (settings.permission_mode) delete settings.yolo;
     if (quiet) settings.quiet = true;
     const result = await api("sessions", settings);
@@ -5778,6 +5843,7 @@ async function boot() {
   window.addEventListener("focus", refreshTimeFormats);
   const historyNavigation = new agentCoordNavigation.HistoryNavigation(window);
   state.permissionMenu = new PermissionMenu({document, view: window});
+  state.threadInstructions = new ThreadInstructions({document, api, onNewThread: options => action(() => newSessionWithInstructions(options))});
   state.resizeComposer = setupComposerSizing($("message"));
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({timeline: $("timeline"), input: $("message"), composer: $("composer"),
@@ -5878,6 +5944,10 @@ async function boot() {
     getThread: id => state.sessions.find(thread => thread.thread_id === id) ||
       (state.detail?.work_thread?.thread_id === id ? state.detail.work_thread : null),
     getDraft: () => {
+      const pending = isSessionDraft() && !state.newSessionDraft.createdId && globalThis.ThreadInstructions
+        ? ThreadInstructions.normalized(state.newSessionDraft.binding) : {};
+      if (pending.system_instructions || pending.primary_agent)
+        throw new Error("Scheduled prompts start threads without custom instructions. Send now, or clear the instructions first.");
       const current = state.detail?.session;
       const settings = current ? {...current} : {...sessionContext(), client: "codex"};
       const thread = state.detail?.work_thread;

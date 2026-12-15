@@ -31,6 +31,7 @@ from .context import client_environment
 from .browser_persistence import BrowserPersistence
 from .claude_usage import ClaudeUsage, message_times, native_id as usage_native_id
 from .store import CoordinationError
+from . import instruction_bindings
 from .permission_modes import CLAUDE_MODES, legacy_mode, validate_mode
 
 
@@ -53,6 +54,10 @@ def _prompt_arguments(command, directory, thread_id, instructions):
     if executable:
         metadata = Path(executable).stat()
         if not _supports_prompt_file(tuple(command), (executable, metadata.st_ino, metadata.st_mtime_ns)):
+            if instruction_bindings.contains_thread_instructions(instructions):
+                # Inline arguments are visible in the process list.
+                raise CoordinationError("This Claude Code version cannot read a private system prompt file. "
+                                        "Update Claude Code to use thread system instructions.")
             return ["--append-system-prompt", instructions]
     if not thread_id or Path(thread_id).name != thread_id or thread_id in {".", ".."}:
         raise CoordinationError("Invalid Claude prompt file identity.")
@@ -128,6 +133,9 @@ class ClaudeConnection:
         # probes never connect browser tools.
         if not options.get("probe") and _claude_chrome_default_enabled(os.environ):
             args += ["--chrome"]
+        if options.get("primaryAgent") and not options.get("probe"):
+            # Repeated on creation, --resume and --fork-session launches.
+            args += ["--agent", options["primaryAgent"]]
         if options.get("developerInstructions"):
             args += _prompt_arguments(command, store.database_path.parent / "prompts",
                                       self.thread_id, options["developerInstructions"])
@@ -370,16 +378,31 @@ class ClaudeRPC:
             if self.closed or options is None or thread_id in self.connections or thread_id in self.turns:
                 return False
             options = dict(options)
-        options["developerInstructions"] = self.store.threads.instructions(thread_id)
-        self._connection(thread_id, options)
+        self._connection(thread_id, self._bound_options(thread_id, options))
         return True
+
+    def _bound_options(self, thread_id, options):
+        """Apply the thread's pinned instructions and primary agent from storage."""
+        binding = instruction_bindings.load(self.store, thread_id)
+        options = dict(options)
+        options["developerInstructions"] = instruction_bindings.compose(self.store, thread_id, binding)
+        options["instructionRevision"] = binding.revision if binding else None
+        options["primaryAgent"] = binding.primary_agent if binding else None
+        if binding is not None:
+            instruction_bindings.verify_primary_agent(binding, options["cwd"], self.store)
+        return options
 
     def _open_connection(self, thread_id, options):
         current = self.connections.get(thread_id)
         # Retained processes may still have the previous build's startup prefix.
         # A compatible upgrade must not retire a healthy session for that alone.
-        previous = {**self.options.get(thread_id, {}), "developerInstructions": None}
-        if current and (current.process.poll() is not None or previous != {**options, "developerInstructions": None}):
+        # The pinned revision is compared instead: a bound thread never reuses
+        # a process started with a different prompt file or primary agent.
+        def comparable(values):
+            return {key: value for key, value in {**values, "developerInstructions": None}.items()
+                    if value is not None or key not in {"instructionRevision", "primaryAgent"}}
+        previous = comparable(self.options.get(thread_id, {}))
+        if current and (current.process.poll() is not None or previous != comparable(options)):
             current.close()
             self.connections.pop(thread_id, None)
             current = None
@@ -572,6 +595,9 @@ class ClaudeRPC:
         if method == "thread/start":
             thread_id = str(uuid.uuid4())
             options = self._options(params)
+            # The new thread has no stored binding yet; use the prepared one.
+            options["instructionRevision"] = params.get("instructionRevision")
+            options["primaryAgent"] = params.get("primaryAgent")
             self._connection(thread_id, options)
             with self.store._connection() as db:
                 db.execute("INSERT INTO claude_sessions (thread_id,native_id) VALUES (?,?)", (thread_id, thread_id))
@@ -618,8 +644,7 @@ class ClaudeRPC:
         if method in {"turn/start", "thread/compact/start"}:
             if thread_id in self.turns:
                 raise CoordinationError("A Claude turn is already running.")
-            options = {**self.options.get(thread_id, {}), **self._options(params)}
-            options["developerInstructions"] = self.store.threads.instructions(thread_id)
+            options = self._bound_options(thread_id, {**self.options.get(thread_id, {}), **self._options(params)})
             connection = self._connection(thread_id, options)
             user = {"id": params.get("_coordination_input_id") or str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
             with self.lock:

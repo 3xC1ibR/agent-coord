@@ -22,7 +22,7 @@
     "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
-    "styles.css": "904b30134aeff2a645746c8ded9027a552cf9a1bae773b52103ca313c3ba92e6",
+    "styles.css": "b65b5bbc55f849541acbf3e05b15ef8779211f3eb449b4c7ba8a8d3fa0ce5445",
     "theme.css": "3b6a12a9961a64e17ce62fbf1ee8d363e9a71f3e4eea05eb023ab909f91bb26d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
     "thread-mentions.css": "cbd7a5919a2b604cec9e634420431f42cc778fb9ae7f4b811969731d05da4c6b",
@@ -69,7 +69,7 @@
     "activity.js": "b0be380c1def5c59672d3e1c3bbc3a2d2a6f1fc3403238ecc65eab2b8177475f",
     "agent-messages.js": "d91630b3b5ddbdb6cf3325a749294ca3cb69eb899a2ac2114009a4b6ecafe206",
     "agent-tree.js": "1a806cb8c6cce22ffe47afafdf15a98ae359616cb265d3c48c395160743d1e20",
-    "app.js": "9ca16232a46deaf96c996be2ba8f4c5884e04c267d2b3dedb0e244ba3cd9861d",
+    "app.js": "45714109b0249a6cbf8c085ce9f44fc5836896ccefa39018c9b34f029157e586",
     "asks.js": "e4aaea32cfaeb5c937a3586296fb54d0789055ce93fdeaa57e22ada82c2d99d9",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "3ca005902e37951c22c0dfe65378c199b47cb1a20b3d88eb3ab7c693516f7185",
@@ -111,6 +111,7 @@
     "thread-actions.js": "66383fc55b40cea1291ef8aca2bf9d30989d8f3c790fac223f3cb2b6b56f7bfd",
     "thread-groups.js": "a3c1a79c9d8d39e55d981e3ba4be087913ca144cf4ae7fc6e829c5f7662958d2",
     "thread-hover.js": "bf02f473a0757c04801acaebfc7169113c2613e49ef5323c7668550a61830854",
+    "thread-instructions.js": "a5803cbec2ecf4ec830b72bba28688676e8050c66d4b1fccaf73dcdd7d5e9fa5",
     "thread-mentions.js": "e1a5b9c8505802fe2528096d5e1a9db00df348525dafbc3f9c8c25b98a3bfd85",
     "thread-panes.js": "86c07dddcbaff810b800b7128792980bce4fb670f7a4dad4bbbc2d7ec252ba9b",
     "thread-tabs.js": "0e6c7782951ad9afc05b79ad3d65cca0ff9bd9aed5243cfc5b6c3dbbbbaf9431",
@@ -174,18 +175,19 @@
     "context-lifecycle.js",
     "agent-tree.js",
     "settings.js",
+    "thread-instructions.js",
     "app.js",
     "thread-hover.js",
     "filter-menu.js"
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 354444,
-      "sha256": "691d70922c68958ab1a7f41511fa391f2c6ba98d28a5238f9cff39372cb16226"
+      "bytes": 356771,
+      "sha256": "ea9de6a101b3c53443510d4ec0dbd8f59852053b1d5410f7173ae92142ba0ea2"
     },
     "dist/app.js": {
-      "bytes": 1216649,
-      "sha256": "830710569dc0d619730821be3f71b400741ac7711727c31984948f6f7ab8d503"
+      "bytes": 1231911,
+      "sha256": "15f004f74eec5d79f2821dc00e8fce6d3271d1abab05a8abb8a523c95944631f"
     }
   },
   "version": 1

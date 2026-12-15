@@ -110,6 +110,7 @@ WORKSPACE_JS_FILES: tuple[str, ...] = (
     "context-lifecycle.js",
     "agent-tree.js",
     "settings.js",
+    "thread-instructions.js",
     "app.js",
     "thread-hover.js",
     "filter-menu.js",

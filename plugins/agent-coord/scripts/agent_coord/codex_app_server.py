@@ -38,6 +38,7 @@ from .output_retention import (RECEIVED_DIGEST_FIELD, RETAINED_FIELDS, RETENTION
                                is_display, mark_stored, oversized, promote_checkpoint, retain_item, retain_turn,
                                frame_outputs, unmark_stored, unstored_output_items, stale_output_refresh)
 from .browser_persistence import BrowserPersistence
+from . import instruction_bindings
 from .thread_usage import codex_totals
 from .app_agent_failures import notify_agent_failure
 from .message_delivery import MessageDelivery, SCHEDULED_PROMPT_LABEL, label_automatic_prompt
@@ -489,6 +490,7 @@ class BrowserSessions:
                 connection.execute("ALTER TABLE browser_sessions ADD COLUMN permission_mode TEXT")
             if "service_tier" not in columns:
                 connection.execute("ALTER TABLE browser_sessions ADD COLUMN service_tier TEXT")
+            instruction_bindings.ensure_schema(connection)
             ensure_history_schema(connection)
         migrate_if_needed(store)
         self.navigation = NavigationStore(store)
@@ -656,7 +658,14 @@ class BrowserSessions:
         state = getattr(provider, "permission_state", None)
         record["permission_mode_effective"] = (self.permission_effective.get(thread_id) if record["client"] == "codex"
                                                else state(thread_id) if state else None)
+        record["instruction_binding"] = self._binding_summary(thread_id, record.get("instruction_revision"))
         return record
+
+    def _binding_summary(self, thread_id, revision):
+        """Safe binding metadata; unbound rows need no further read."""
+        if not revision:
+            return None
+        return instruction_bindings.summary(instruction_bindings.load(self.store, thread_id))
 
     def _record(self, thread_id: str) -> dict:
         with self.store.reading(), self.store._connection() as connection:
@@ -2736,7 +2745,10 @@ class BrowserSessions:
                          "running" if row["thread_id"] in self.active else
                          "idle" if row["thread_id"] in self.loaded else "saved"}
                         for row in rows]
-        return [item for item in snapshot if self.allows_thread(item["thread_id"], cwd=item["cwd"])]
+        visible = [item for item in snapshot if self.allows_thread(item["thread_id"], cwd=item["cwd"])]
+        for item in visible:
+            item["instruction_binding"] = self._binding_summary(item["thread_id"], item.get("instruction_revision"))
+        return visible
 
     def pending_requests(self, thread_id: str) -> list[dict]:
         self._record(thread_id)
@@ -3508,7 +3520,8 @@ class BrowserSessions:
             if source["browser_session"]:
                 settings = self._record(thread_id)
                 record.update({key: settings[key] for key in ("model", "effort", "yolo", "service_tier", "permission_mode")})
-            params = {"threadId": thread_id, **self._options(record)}
+            binding = instruction_bindings.load(self.store, thread_id)
+            params = {"threadId": thread_id, **self._options(record, binding=binding)}
             if latest.get("id"):
                 params["lastTurnId"] = latest["id"]
             baseline = None
@@ -3552,6 +3565,7 @@ class BrowserSessions:
                            (child_id, record["cwd"], name, result.get("model") or record.get("model"),
                             result.get("reasoningEffort", record.get("effort")), int(record["yolo"]), now, now, source["client"],
                             result.get("serviceTier") or record.get("service_tier"), selected_mode(record)))
+                instruction_bindings.copy_to_fork(db, self.store, thread_id, child_id, now)
             self._capture_settings(child_id, result)
             self._remember_thread(result["thread"])
             self.store.end_session(child_id)
@@ -3592,12 +3606,20 @@ class BrowserSessions:
             return copied
         return None
 
-    def _options(self, record: dict) -> dict:
+    def _options(self, record: dict, *, binding=None) -> dict:
+        # A creation or fork supplies its prepared binding before the thread
+        # has an identity; every later open loads the pinned revision.
+        binding = binding if binding is not None else instruction_bindings.load(self.store, record.get("thread_id"))
         options: dict = {
             "cwd": record["cwd"], **self._permission_options(record),
             "config": {"sandbox_workspace_write.writable_roots": [str(self.store.database_path.parent)]},
-            "developerInstructions": self.store.threads.instructions(record.get("thread_id")),
+            "developerInstructions": instruction_bindings.compose(self.store, record.get("thread_id"), binding),
         }
+        if binding is not None and record.get("client", "codex") != "codex":
+            # Adapter-only fields; the Codex app server receives the composed text alone.
+            options["instructionRevision"] = binding.revision
+            if binding.primary_agent:
+                options["primaryAgent"] = binding.primary_agent
         if "permissions" in options:
             # A named native profile owns its filesystem/network rules.
             options["config"].pop("sandbox_workspace_write.writable_roots", None)
@@ -3753,6 +3775,8 @@ class BrowserSessions:
             raise CoordinationError("Choose an existing directory within this UI's workspace.")
         if record["client"] in {"kimi", "muse"} and directory != record["cwd"]:
             raise CoordinationError(record["client"].capitalize() + " sessions keep their original workspace. Start a new session in the new directory.")
+        if directory != record["cwd"]:
+            instruction_bindings.verify_move(instruction_bindings.load(self.store, thread_id), directory, self.store)
         if validate_only:
             return record
         with self.store._connection() as db:
@@ -3931,15 +3955,33 @@ class BrowserSessions:
             self._validate_settings(record["model"], record["effort"], client)
         if workspace_project is not None:
             associations["workspace_project_id"] = workspace_project["id"]
+        self._creation_binding(body, record)
         return record, associations
+
+    def instruction_roles(self, client: str = "codex", cwd: str | None = None) -> dict:
+        """Provider capability, primary agents and folder rules for a new thread."""
+        self._provider(client)
+        directory = str(Path(cwd or self.cwd or os.getcwd()).expanduser().resolve())
+        if not Path(directory).is_dir() or not self.allows_workspace(directory):
+            raise CoordinationError("Choose an existing directory within this UI's workspace.")
+        return instruction_bindings.roles(client, directory, self.store)
+
+    def _creation_binding(self, body: dict, record: dict):
+        """Validate optional thread instructions before any provider starts."""
+        if body.get("system_instructions") is None and body.get("primary_agent") is None:
+            return None
+        return instruction_bindings.prepare(record["client"], record["cwd"],
+                                            system_instructions=body.get("system_instructions"),
+                                            primary_agent=body.get("primary_agent"), store=self.store)
 
     def create(self, body: dict, *, on_created=None, on_validated=None) -> dict:
         record, associations = self._creation_settings(body)
         if on_validated is not None:
             on_validated(record)
         repository, name, client, yolo = (record[key] for key in ("cwd", "name", "client", "yolo"))
+        binding = self._creation_binding(body, record)
         provider = self._provider(client)
-        result = provider.request("thread/start", self._options(record))
+        result = provider.request("thread/start", self._options(record, binding=binding))
         thread_id = result["thread"]["id"]
         if on_created is not None:
             on_created(thread_id)
@@ -3947,6 +3989,7 @@ class BrowserSessions:
         with self.store._connection() as connection:
             connection.execute("INSERT INTO browser_sessions (thread_id, cwd, name, model, effort, yolo, created_at, updated_at, client, service_tier, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                (thread_id, repository, name, record["model"], record["effort"], int(yolo), now, now, client, record["service_tier"], record["permission_mode"]))
+            instruction_bindings.insert(connection, self.store, thread_id, binding, now)
         try:
             self._capture_settings(thread_id, result)
             self.store.register(session_id=thread_id, client=client, cwd=repository, name=name,
@@ -3957,6 +4000,8 @@ class BrowserSessions:
             try:
                 with self.store._connection() as connection:
                     connection.execute("DELETE FROM browser_sessions WHERE thread_id = ?", (thread_id,))
+                    connection.execute("DELETE FROM thread_instruction_bindings WHERE thread_id = ?", (thread_id,))
+                instruction_bindings.forget(self.store)
             except sqlite3.Error:
                 logging.getLogger(__name__).warning("Could not remove incomplete browser session %s", thread_id)
             raise
@@ -5379,6 +5424,9 @@ class BrowserSessions:
         with self._thread_lock(thread_id):
             self._await_persistence(thread_id)
             record = self._record(thread_id)
+            if {"system_instructions", "primary_agent", "instruction_binding"}.intersection(body):
+                raise CoordinationError("A thread's system instructions and primary agent are fixed when it is created. "
+                                        "Start a new thread to use different ones.")
             if {"model", "effort", "yolo", "service_tier", "permission_mode"}.intersection(body):
                 record = self._change_settings(thread_id, body)
             if "name" in body:

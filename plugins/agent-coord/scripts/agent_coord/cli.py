@@ -281,7 +281,18 @@ def _parser() -> argparse.ArgumentParser:
                                        help="Resume the creator when the assignment finishes or needs attention.")
     creation_subscription.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=None,
                               help="Resume the creator when the initial request's turn ends (enabled for agent assignments).")
+    instructions = create_agent.add_mutually_exclusive_group()
+    instructions.add_argument("--system-instructions", metavar="TEXT",
+                              help="Fixed system instructions for this thread. Text given here is visible in the "
+                                   "process list; use --system-instructions-file for private text.")
+    instructions.add_argument("--system-instructions-file", metavar="PATH",
+                              help="Read fixed UTF-8 system instructions for this thread from a file.")
+    create_agent.add_argument("--primary-agent", metavar="NAME",
+                              help="Provider-native primary agent for this thread; see agent-coord thread roles.")
     create_agent.add_argument("prompt", help="Exact initial user request; use - to read stdin.")
+    thread_roles = thread_commands.add_parser("roles", help="Show whether a provider supports thread system instructions and primary agents in a folder.")
+    thread_roles.add_argument("--client", choices=["codex", "claude", "antigravity", "kimi", "muse"], default="codex")
+    thread_roles.add_argument("--cwd", default=caller_directory())
     settings = thread_commands.add_parser("settings", help="Inspect app settings or queue an idle settings change.")
     settings.add_argument("--session-id", required=True, help="Target app conversation.")
     settings.add_argument("--from-session", help="Requester; defaults to the current caller.")
@@ -822,6 +833,22 @@ def _artifact_retention(arguments: argparse.Namespace) -> Any:
         raise CoordinationError(str(error)) from error
 
 
+def creation_binding(store, arguments):
+    """Stage CLI instructions privately; the queued request carries only their digest."""
+    from . import instruction_bindings
+    text = arguments.system_instructions
+    if arguments.system_instructions_file is not None:
+        text = instruction_bindings.read_instruction_file(arguments.system_instructions_file)
+    text = instruction_bindings.normalize_text(text)
+    if text is None and arguments.system_instructions is not None or (
+            text is None and arguments.system_instructions_file is not None):
+        raise CoordinationError("System instructions must contain text.")
+    binding = instruction_bindings.stage(store, text) if text is not None else {}
+    if arguments.primary_agent is not None:
+        binding["primary_agent"] = arguments.primary_agent
+    return binding
+
+
 def run(arguments: argparse.Namespace, *, store=None) -> Any:
     bind_command_caller(arguments)
     command = arguments.command
@@ -999,6 +1026,12 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
         if arguments.thread_command == "dispatch-history":
             from .dispatch_runtime import routing_history
             return routing_history(store, arguments.session_id, after=arguments.after, limit=arguments.limit)
+        if arguments.thread_command == "roles":
+            from . import instruction_bindings
+            directory = Path(arguments.cwd).expanduser().resolve()
+            if not directory.is_dir():
+                raise CoordinationError("Choose an existing directory.")
+            return instruction_bindings.roles(arguments.client, str(directory), store)
         if arguments.thread_command in {"create", "settings", "models", "provider-limits", "move", "resume", "interrupt", "request-status", "cancel-request"}:
             control = AppControl(store)
             operation = arguments.thread_command
@@ -1022,7 +1055,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             elif operation == "settings":
                 payload = {key: getattr(arguments, key) for key in ("model", "effort", "yolo") if getattr(arguments, key) is not None}
                 if not payload:
-                    return control.settings(arguments.session_id)
+                    return control.settings(arguments.session_id, include_instructions=True)
             else:
                 payload = {"cwd": arguments.cwd, "client": arguments.client}
                 if operation == "create":
@@ -1037,6 +1070,9 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                     if arguments.subscribe is not None:
                         payload["subscribe"] = arguments.subscribe
                     payload.update({key: getattr(arguments, key) for key in ("model", "effort", "mode", "workspace_project_id") if getattr(arguments, key) is not None})
+                    binding = creation_binding(store, arguments)
+                    if binding:
+                        payload["instruction_binding"] = binding
             receipt = control.request(operation, arguments.from_session, payload,
                                       thread_id=getattr(arguments, "session_id", None), request_id=arguments.request_id)
             return control.status(receipt["request_id"], wait=arguments.wait)

@@ -15,6 +15,8 @@ from .organization import CREATION_MODE_SQL
 from .workspaces import matches_workspace
 
 LEASE_SECONDS = 60
+QUEUED_STATES = {"queued_create-user-thread", "queued_resume", "queued_interrupt", "queued_wake_resume", "queued_sidecar",
+                 "queued_session", "queued_schedule", "queued_bound_create", "queued_bound_create-user-thread"}
 TERMINAL = {"completed", "failed", "uncertain", "cancelled"}
 SETTINGS = ("cwd", "model", "effort", "yolo")
 
@@ -66,7 +68,7 @@ class AppControl:
                 WHERE operation = 'sidecar' AND status NOT IN ('completed', 'cancelled')
                 AND json_extract(payload_json, '$.target_id') = ?""", (thread_id,))]
 
-    def settings(self, thread_id):
+    def settings(self, thread_id, *, include_instructions=False):
         session = self.store.get_session(thread_id)
         with self.store.reading(), self.store._connection() as db:
             row = None
@@ -82,6 +84,11 @@ class AppControl:
         with self.store.reading(), self.store._connection() as db:
             result["permissions"] = permission_settings(db, result, session["execution"])
         result["url"] = NavigationStore(self.store).link(thread=thread_id)["url"]
+        from . import instruction_bindings
+        # Request receipts persist this result; only the explicit settings read includes the text.
+        result["instruction_binding"] = (instruction_bindings.detail(self.store, thread_id) if include_instructions
+                                         else instruction_bindings.summary(instruction_bindings.load(self.store, thread_id))
+                                         if result.get("instruction_revision") else None)
         return result
 
     def request(self, operation, sender_session_id, payload, *, thread_id=None, request_id=None):
@@ -237,6 +244,8 @@ class AppControl:
             # provider creation marks the thread quiet before the request exists.
             if not payload.get("quiet", False):
                 payload.pop("quiet", None)
+            if "instruction_binding" in payload:
+                payload["instruction_binding"] = self._validate_binding(payload)
         identifier = request_id or str(uuid.uuid4())
         if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 160:
             raise CoordinationError("Request ID must contain 1–160 characters.")
@@ -265,6 +274,9 @@ class AppControl:
                 # Pre-recovery app workers treat unknown queued operations as
                 # creation. Keep recovery invisible to their queued-only scan.
                 queued = "queued_" + operation if operation in {"create-user-thread", "resume", "interrupt", "sidecar", "session", "schedule"} else "queued"
+                if operation in {"create", "create-user-thread"} and "instruction_binding" in payload:
+                    # Workers without instruction support would create an unbound thread.
+                    queued = "queued_bound_" + operation
                 if operation == "resume" and "expected_message_id" in payload:
                     queued = "queued_wake_resume"  # Earlier workers only understand failed-turn recovery.
                 db.execute("""INSERT INTO app_control_requests
@@ -274,6 +286,19 @@ class AppControl:
         if conflict:
             raise CoordinationError("Request ID already belongs to a different app request.")
         return self.status(identifier)
+
+    def _validate_binding(self, payload):
+        """Check a queued binding summary against the provider before queuing."""
+        from . import instruction_bindings
+        binding = payload["instruction_binding"]
+        allowed = {"system_instructions_digest", "system_instructions_characters", "system_instructions_bytes", "primary_agent"}
+        if not isinstance(binding, dict) or not binding or set(binding) - allowed:
+            raise CoordinationError("Invalid thread instruction fields.")
+        text = (instruction_bindings.staged_text(self.store, binding["system_instructions_digest"])
+                if "system_instructions_digest" in binding else None)
+        instruction_bindings.prepare(payload.get("client", "codex"), payload["cwd"], system_instructions=text,
+                                     primary_agent=binding.get("primary_agent"), store=self.store)
+        return binding
 
     def _reconcile(self):
         cutoff = self.store.clock() - LEASE_SECONDS
@@ -307,7 +332,7 @@ class AppControl:
             if not row:
                 raise CoordinationError("App request not found.")
             result = {key: row[key] for key in ("request_id", "operation", "status", "thread_id", "error")}
-            if result["status"] in {"queued_create-user-thread", "queued_resume", "queued_interrupt", "queued_wake_resume", "queued_sidecar", "queued_session", "queued_schedule"}:
+            if result["status"] in QUEUED_STATES:
                 result["status"] = "queued"
             result["result"] = json.loads(row["result_json"]) if row["result_json"] else None
             if result["status"] == "queued":
@@ -326,7 +351,7 @@ class AppControl:
                 raise CoordinationError("App request not found.")
             if row[0] == "running":
                 raise CoordinationError("The app request is already executing. Inspect request-status before acting again.")
-            db.execute("UPDATE app_control_requests SET status = 'cancelled', updated_at = ? WHERE request_id = ? AND status IN ('queued', 'queued_create-user-thread', 'queued_resume', 'queued_interrupt', 'queued_wake_resume', 'queued_sidecar', 'queued_session', 'queued_schedule')",
+            db.execute("UPDATE app_control_requests SET status = 'cancelled', updated_at = ? WHERE request_id = ? AND status IN ('queued', 'queued_create-user-thread', 'queued_resume', 'queued_interrupt', 'queued_wake_resume', 'queued_sidecar', 'queued_session', 'queued_schedule', 'queued_bound_create', 'queued_bound_create-user-thread')",
                        (self.store.clock(), request_id))
         return self.status(request_id)
 
@@ -338,7 +363,10 @@ class AppControl:
                 OR (operation = 'interrupt' AND status = 'queued_interrupt')
                 OR (operation = 'session' AND status = 'queued_session') OR (operation = 'sidecar' AND status = 'queued_sidecar')
                 OR (operation = 'create-user-thread' AND status = 'queued_create-user-thread')
-                OR (operation = 'schedule' AND status = 'queued_schedule') ORDER BY created_at, rowid""")]
+                OR (operation = 'schedule' AND status = 'queued_schedule')
+                OR (operation = 'create' AND status = 'queued_bound_create')
+                OR (operation = 'create-user-thread' AND status = 'queued_bound_create-user-thread')
+                ORDER BY created_at, rowid""")]
 
     def claim(self, request_id, owner):
         with self.store._connection() as db:
@@ -347,7 +375,9 @@ class AppControl:
                 OR (operation = 'interrupt' AND status = 'queued_interrupt')
                 OR (operation = 'session' AND status = 'queued_session') OR (operation = 'sidecar' AND status = 'queued_sidecar')
                 OR (operation = 'create-user-thread' AND status = 'queued_create-user-thread')
-                OR (operation = 'schedule' AND status = 'queued_schedule'))""",
+                OR (operation = 'schedule' AND status = 'queued_schedule')
+                OR (operation = 'create' AND status = 'queued_bound_create')
+                OR (operation = 'create-user-thread' AND status = 'queued_bound_create-user-thread'))""",
                                    (owner, self.store.clock(), request_id)).rowcount)
 
     def identified(self, request_id, thread_id):
@@ -543,6 +573,14 @@ class AppControlWorker:
                 terminal = payload.pop("subscribe_terminal", False)
                 mode = payload.pop("mode", None)
                 payload.pop("interactive", None)
+                binding = payload.pop("instruction_binding", None)
+                if binding is not None:
+                    from . import instruction_bindings
+                    if "system_instructions_digest" in binding:
+                        payload["system_instructions"] = instruction_bindings.staged_text(
+                            self.control.store, binding["system_instructions_digest"])
+                    if binding.get("primary_agent") is not None:
+                        payload["primary_agent"] = binding["primary_agent"]
                 # Fail invalid settings before entering the uncertain provider boundary.
                 self.sessions._creation_settings(payload)
                 provider_started = True

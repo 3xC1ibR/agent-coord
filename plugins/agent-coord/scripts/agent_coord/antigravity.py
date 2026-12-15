@@ -48,6 +48,7 @@ from . import antigravity_checkpoints, antigravity_compaction_settings
 from .antigravity_skills import prepare_skills
 from .native_prompt import NativePromptState
 from .context import client_environment, cli_path, coordination_bootstrap
+from . import instruction_bindings
 from .conversation_sync import ConversationSync
 from .message_delivery import MessageDelivery
 from .provider_notices import notice_prefix, turn_notice
@@ -219,6 +220,12 @@ class AntigravityConnection(ACPConnection):
         if command is None:
             runtime = options.get("runtime") or resolve_runtime(store)
             command = runtime.command(profile, skip_permissions=skip_permissions)
+            if options.get("primaryAgent"):
+                if runtime.kind != "cli":
+                    raise CoordinationError("This thread's primary agent needs the agy command-line runtime. "
+                                            "Sign in to agy, then reopen the thread.")
+                # agy fixes the agent when it creates the session; resumes keep it.
+                command += ["--agent", options["primaryAgent"]]
             harness = runtime.harness
             self.runtime_identity = runtime.identity
             self.skips_permissions = runtime.kind == "cli" and skip_permissions
@@ -393,6 +400,8 @@ class AntigravityRPC:
         self.connections, self.options, self.turns, self.requests, self.native = {}, {}, {}, {}, {}
         self.completed = {}
         self.resolved_models = {}
+        self.pending_bindings = {}
+        self.append_texts = {}
         self.catalog = None
         self.permission_catalogs = {}
         self.effective_permissions = {}
@@ -890,7 +899,28 @@ class AntigravityRPC:
             "model": options.get("model") or resolved,
         }
 
+    def _bound_options(self, thread_id, options):
+        """Add the pinned revision and agent; return the append text for bound threads."""
+        options = {key: value for key, value in options.items() if key not in {"instructionRevision", "primaryAgent"}}
+        binding = instruction_bindings.load(self.store, thread_id)
+        if binding is not None:
+            instruction_bindings.verify_primary_agent(binding, options["cwd"], self.store)
+            text = instruction_bindings.compose(self.store, thread_id, binding)
+            revision, agent = binding.revision, binding.primary_agent
+        elif thread_id in self.pending_bindings:
+            revision, agent, text = self.pending_bindings[thread_id]
+        else:
+            return options, None
+        options["instructionRevision"] = revision
+        if agent:
+            options["primaryAgent"] = agent
+        return options, text
+
+    def bound_append(self, thread_id):
+        return self.append_texts.get(thread_id)
+
     def _connection(self, thread_id, options, *, _fallback=False):
+        options, append = self._bound_options(thread_id, options)
         current = self.connections.get(thread_id)
         # Callers start turns only while idle, so a process from an older
         # runtime (for example ACP 1.3.0 before agy acp was installed) can be
@@ -926,9 +956,18 @@ class AntigravityRPC:
             method = "session/new"
             saved_native = (row["native_session_id"] or row["native_id"]) if row else None
             collector = None
+            caps = initialized.get("agentCapabilities") or {}
+            append_meta = None
+            if append is not None:
+                supported = (((caps.get("_meta") or {}).get("antigravity") or {}).get("systemPrompt") or {}).get("append")
+                if supported is not True:
+                    raise CoordinationError("This Antigravity runtime can't apply thread instructions. "
+                                            "Update agy, then reopen the thread.")
+                # Sent on every resume or load, never on session/new: agy saves
+                # new-session text permanently and accumulates later edits.
+                append_meta = {"antigravity": {"systemPrompt": {"append": append}}}
             if saved_native:
                 self.native[thread_id] = saved_native
-                caps = initialized["agentCapabilities"]
                 if "resume" in caps.get("sessionCapabilities", {}):
                     method = "session/resume"
                 elif caps.get("loadSession"):
@@ -936,6 +975,8 @@ class AntigravityRPC:
                 else:
                     raise CoordinationError("This Antigravity runtime cannot resume saved sessions. Update it before continuing.")
                 params["sessionId"] = saved_native
+                if append_meta is not None:
+                    params["_meta"] = append_meta
                 collector = ACPReplayCollector(thread_id, provider="antigravity", unknown_empty_tool_result=True)
                 self._replay_collectors[thread_id] = collector
             try:
@@ -943,6 +984,15 @@ class AntigravityRPC:
             finally:
                 self._replay_collectors.pop(thread_id, None)
             native_id = saved_native if saved_native else session["sessionId"]
+            if not saved_native and append_meta is not None:
+                # Apply the text to the new, empty session for this process.
+                reopen = ("session/resume" if "resume" in caps.get("sessionCapabilities", {})
+                          else "session/load" if caps.get("loadSession") else None)
+                if reopen is None:
+                    raise CoordinationError("This Antigravity runtime can't apply thread instructions. "
+                                            "Update agy, then reopen the thread.")
+                connection.request(reopen, {"cwd": options["cwd"], "mcpServers": [], "sessionId": native_id,
+                                            "_meta": append_meta})
             connection.native_session_id = native_id
             # Save identity before settings requests; a failed selection must
             # never silently create a replacement native conversation.
@@ -993,6 +1043,10 @@ class AntigravityRPC:
                 connection.request("session/set_mode", {"sessionId": native_id, "modeId": native_mode})
             self.effective_permissions[thread_id] = mode
             self.options[thread_id] = dict(options)
+            if append is not None:
+                self.append_texts[thread_id] = append
+            else:
+                self.append_texts.pop(thread_id, None)
             self._persist_session_state(thread_id)
             if thread_id in self.initial_prompt.pending:
                 self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
@@ -1115,7 +1169,14 @@ class AntigravityRPC:
         if method == "thread/start":
             thread_id = str(uuid.uuid4())
             options = self._options(params)
-            self._connection(thread_id, options)
+            if params.get("instructionRevision"):
+                # The prepared binding is saved only after this call returns.
+                self.pending_bindings[thread_id] = (params["instructionRevision"], params.get("primaryAgent"),
+                                                    params.get("developerInstructions") or "")
+            try:
+                self._connection(thread_id, options)
+            finally:
+                self.pending_bindings.pop(thread_id, None)
             return {"thread": self._history(thread_id), "model": self.resolved_models.get(thread_id), "reasoningEffort": None}
         if method == "thread/resume":
             self.options[thread_id] = self._options(params)
@@ -1152,7 +1213,9 @@ class AntigravityRPC:
                 if skills is None:
                     skills = self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
                 prompt.append({"type": "text", "text": coordination_bootstrap(
-                    self.store, thread_id, skill_path=skills.coordination_skill, provider_guidance=skills.guidance)})
+                    self.store, thread_id, skill_path=skills.coordination_skill, provider_guidance=skills.guidance,
+                    # A bound thread already carries the static prefix in its system prompt.
+                    include_thread_instructions=self.bound_append(thread_id) is None)})
             elif changes:
                 prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
             prompt.extend(self._prompt_parts(params["input"]))

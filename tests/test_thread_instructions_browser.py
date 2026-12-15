@@ -1,0 +1,129 @@
+"""In the actual workspace, New Session offers thread instructions beside Folder, and a bound
+thread shows its fixed instructions read-only, on a desktop and a phone, in light and dark themes."""
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex
+from test_browser_providers import claude_factory
+from agent_coord import instruction_bindings
+from agent_coord.jev_settings import JevSettings
+from agent_coord.ui import make_ui_server
+
+TEXT = "You review changes for correctness and test coverage. Don't edit files."
+VIEWPORTS = {
+    "desktop": {"viewport": {"width": 1280, "height": 860}},
+    "phone": {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True},
+}
+
+
+@unittest.skipUnless(sync_playwright, "Playwright is required for browser verification")
+class ThreadInstructionsBrowserTests(unittest.TestCase):
+    def setUp(self):
+        instruction_bindings.forget()
+        self.addCleanup(instruction_bindings.forget)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        (self.root / ".git").mkdir()
+        (self.root / "AGENTS.md").write_text("Shared rules.")
+        (self.root / "CLAUDE.md").write_text("Claude rules.")
+        agents = self.root / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "reviewer.md").write_text("---\nname: reviewer\ndescription: Reviews changes.\n---\nReview only.\n")
+        environment = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root / "claude-config")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.store = CoordinationStore(self.root / "state.sqlite3")
+        self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex, claude_factory=claude_factory)
+        self.addCleanup(self.sessions.close)
+        self.bound = self.sessions.create({"client": "claude", "name": "Review pass", "cwd": str(self.root),
+                                           "system_instructions": TEXT, "primary_agent": "reviewer"})["session"]["thread_id"]
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=self.bound))
+        JevSettings(self.store.database_path).configure({"action": "dismiss"})
+
+    def start_workspace(self):
+        server = make_ui_server(self.store, host="127.0.0.1", port=0, cwd=str(self.root), browser_sessions=self.sessions)
+        for component in (server.app_control, self.sessions.inbox_wake, self.sessions.sidecars):
+            component.close()
+        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
+        self.addCleanup(worker.join, 2); self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        driver = sync_playwright().start()
+        self.addCleanup(driver.stop)
+        browser = driver.chromium.launch()
+        self.addCleanup(browser.close)
+        return f"http://127.0.0.1:{server.server_address[1]}/", browser
+
+    def capture(self, page, name):
+        artifacts = os.environ.get("THREAD_INSTRUCTIONS_ARTIFACTS")
+        if artifacts:
+            Path(artifacts).mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(Path(artifacts) / f"{name}.png"), animations="disabled")
+
+    def page(self, browser, origin, scheme, options, fragment=""):
+        context = browser.new_context(color_scheme=scheme, **options)
+        self.addCleanup(context.close)
+        page = context.new_page()
+        failures = []
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        page.goto(origin + fragment)
+        return page, failures
+
+    def test_new_session_instructions_and_bound_thread_inspection(self):
+        origin, browser = self.start_workspace()
+        for layout, options in VIEWPORTS.items():
+            for scheme in ("light", "dark"):
+                with self.subTest(layout=layout, scheme=scheme):
+                    page, failures = self.page(browser, origin, scheme, options)
+                    page.locator("#welcome-new").wait_for()
+                    page.evaluate("NewSessionDefaults.write({client: 'claude', model: null, effort: null, yolo: false})")
+                    page.locator("#welcome-new").click()
+                    trigger = page.locator("#draft-instructions")
+                    trigger.wait_for()
+                    self.assertEqual(trigger.inner_text(), "Instructions…")
+                    if layout == "phone":
+                        self.assertGreaterEqual(trigger.bounding_box()["height"], 44)
+                    self.capture(page, f"{layout}-{scheme}-new-session")
+                    trigger.click()
+                    dialog = page.locator(".thread-instructions-dialog")
+                    dialog.locator("textarea").wait_for()
+                    self.assertIn("CLAUDE.md", dialog.locator(".thread-instructions-rules").inner_text())
+                    dialog.locator("textarea").fill(TEXT)
+                    dialog.locator("select").select_option("reviewer")
+                    self.capture(page, f"{layout}-{scheme}-dialog")
+                    dialog.get_by_role("button", name="Save").click()
+                    page.locator("#draft-instructions", has_text="reviewer + instructions").wait_for()
+                    self.capture(page, f"{layout}-{scheme}-new-session-set")
+                    self.assertEqual(failures, [])
+
+                    page, failures = self.page(browser, origin, scheme, options, "#" + self.bound)
+                    if layout == "desktop":
+                        pinned = page.locator("#status-instructions")
+                        pinned.wait_for()
+                        self.assertEqual(pinned.inner_text(), "reviewer + instructions")
+                        self.capture(page, f"{layout}-{scheme}-bound-thread")
+                        pinned.click()
+                    else:
+                        page.locator("#timeline").wait_for()
+                        page.locator("#status-instructions:not([hidden])").wait_for(state="attached")
+                        page.evaluate("document.getElementById('status-instructions').click()")
+                    dialog = page.locator(".thread-instructions-dialog")
+                    dialog.locator(".thread-instructions-text").wait_for()
+                    self.assertEqual(dialog.locator(".thread-instructions-text").text_content(), TEXT)
+                    self.assertEqual(dialog.locator("textarea, input, select").count(), 0)
+                    self.capture(page, f"{layout}-{scheme}-bound-dialog")
+                    dialog.get_by_role("button", name="New thread with these instructions").click()
+                    page.locator("#draft-instructions", has_text="reviewer + instructions").wait_for()
+                    self.assertEqual(failures, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

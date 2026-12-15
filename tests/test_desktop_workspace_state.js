@@ -488,3 +488,16 @@ test("tightened 120 ms debounce and incremental IndexedDB draft, mention and ima
   assert.equal(await afterFinalKeystroke.helper.restore(newerSnapshot), true);
   assert.equal(afterFinalKeystroke.nodes.get("message").value, "alpha final keystroke");
 });
+
+test("a New Session draft restores its bounded thread instructions and drops invalid fields", async () => {
+  const first = populated();
+  first.state.newSessionDraft.binding = {system_instructions: "Review only. Marker 4410.", primary_agent: "reviewer", extra: "must-not-persist"};
+  first.state.projectDrafts.get("/other").detail.binding = {system_instructions: "x".repeat(40000), primary_agent: "bad name!"};
+  const snapshot = first.helper.capture();
+  const f = fixture({snapshot}), s = f.boot();
+  s.selected = "child"; f.helper.ready();
+  assert.equal(await f.helper.restore(snapshot), true);
+  assert.deepEqual(s.newSessionDraft.binding, {system_instructions: "Review only. Marker 4410.", primary_agent: "reviewer"});
+  assert.equal(s.projectDrafts.get("/other").detail.binding, undefined, "oversized text and invalid names are not restored");
+  assert.ok(!JSON.stringify(snapshot).includes("must-not-persist"));
+});

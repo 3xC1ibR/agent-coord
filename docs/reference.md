@@ -631,6 +631,43 @@ and provider authentication still apply. Use `-` as the prompt to read stdin.
 No Bead or scope is required to create a conversation. Coding assignments follow
 the target repository's issue, scope, and validation rules.
 
+#### Thread instructions and primary agents
+
+A new conversation can carry fixed system instructions, a provider primary
+agent, or both. They are saved privately with the thread when it is created and
+cannot be changed afterwards; start a new thread to use different ones.
+
+```bash
+agent-coord thread roles --client claude --cwd /absolute/workspace
+agent-coord thread create --cwd /absolute/workspace --client claude \
+  --system-instructions-file ./reviewer-instructions.md --primary-agent reviewer \
+  --request-id <unique-request-key> --wait 30 'Review the open change.'
+agent-coord thread settings --session-id <thread-id>
+```
+
+`--system-instructions TEXT` and `--system-instructions-file PATH` are mutually
+exclusive; prefer the file form, because command arguments are visible to other
+processes. Text is limited to 32,768 UTF-8 bytes. `thread roles` lists what the
+provider supports, its primary agents for the folder, and the folder's own rule
+files, which the provider reads separately. `thread settings` returns the text;
+lists, receipts and logs carry only a summary (revision, sizes and agent name).
+
+| Provider | System instructions | Primary agent |
+| --- | --- | --- |
+| Codex | `developerInstructions` on start, resume and fork | Not supported |
+| Claude Code | `--append-system-prompt-file`, rebuilt on every launch | `--agent NAME` from `.claude/agents` |
+| Antigravity | `systemPrompt.append` on every session resume or load | `--agent NAME` from `.agents/agents` or the profile |
+| Muse Code | `developerPrompt`, after the settings developer prompt | Not supported |
+| Kimi Code | Not supported | Not supported |
+
+The binding is reapplied whenever the provider reopens the thread, and forks
+copy it. A move or `/cd` that would leave the primary agent unavailable is
+refused. Scheduled prompts, sidecars, reviewers and adopted provider sessions
+never inherit a binding. Over HTTP, `GET /api/browser/roles?client=&cwd=`
+returns the same catalog, `POST /api/browser/sessions` accepts
+`system_instructions` and `primary_agent`, and `GET /api/browser/sessions/<id>`
+is the only response that includes the text.
+
 Creation runs inside the app's existing provider infrastructure. A completed
 receipt includes `thread_id`, `result.session_id`, effective model, effort and
 permissions, `result.url`, the initial coordination `message_id`, and

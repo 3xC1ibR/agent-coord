@@ -1063,6 +1063,7 @@ def _handler(
                                           "scheduleWindows": True,
                                           # The asks view checks this before offering kinds, notes, snooze and the log.
                                           "askKinds": True,
+                                          "threadInstructions": 1,
                                           "askReopen": True,
                                           # Records the user's reply to an open ask, for the mark every device shows.
                                           "askReplies": True,
@@ -1218,6 +1219,11 @@ def _handler(
                     self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=selected)
                 else:
                     self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)
+            elif route == "roles" and "client" in query:
+                # Thread instruction catalog for New Session: provider support,
+                # discovered primary agents and folder rule files.
+                self._json(HTTPStatus.OK, browser_sessions.instruction_roles(
+                    query.get("client", ["codex"])[-1], query.get("cwd", [None])[-1]))
             elif route == "roles":
                 from .workspace_roles import list_roles
                 self._json(HTTPStatus.OK, list_roles(store, browser_sessions.cwd))
@@ -1432,6 +1438,12 @@ def _handler(
                         from .thread_control import ThreadControl
                         work = result["work_thread"]
                         work["close_when_done"] = ThreadControl(store).status(work["thread_id"])
+                    session_record = result.get("session") or {}
+                    if session_record.get("instruction_binding"):
+                        # Read-only inspection of the pinned text on single-thread reads only.
+                        from . import instruction_bindings
+                        session_record["instruction_binding"] = instruction_bindings.detail(
+                            store, session_record["thread_id"])
                 self._json(HTTPStatus.OK, self._conversation_images(result, unquote(route[9:])))
             elif route == "events":
                 try:
