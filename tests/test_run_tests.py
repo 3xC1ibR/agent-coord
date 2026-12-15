@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 RUNNER = Path(__file__).resolve().parents[1] / "scripts/run_tests.py"
 spec = importlib.util.spec_from_file_location("run_tests", RUNNER)
@@ -137,6 +138,53 @@ class Cases(unittest.TestCase):
         parallel = self.run_cases(2, interpreter=flags,
                                   extra=("--compare", str(self.root / "report-1.json")))
         self.assertEqual(runner.differences(serial, parallel), [])
+
+    def test_discovery_and_workers_isolate_inherited_profiles_and_remove_private_homes(self):
+        inherited = self.root / "inherited"
+        inherited.mkdir()
+        keys = ("AGENT_COORD_APP_PROMPT", "AGENT_COORD_DB", "AGENT_COORD_SESSION_ID", "AGENT_COORD_CLIENT",
+                "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_ENV_FILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+                "GEMINI_HOME", "KIMI_CODE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+        records = self.root / "homes"
+        self.write("test_home.py", f'''import os, unittest
+from pathlib import Path
+from unittest.mock import patch
+home = Path.home()
+assert home != Path({str(inherited)!r}) and not any(home.iterdir())
+assert home.stat().st_mode & 0o077 == 0
+assert not set({keys!r}).intersection(os.environ)
+with open({str(records)!r}, "a") as output:
+    print(home, file=output)
+(home / "discovery").touch()
+
+class Cases(unittest.TestCase):
+    def test_profile(self):
+        self.assertTrue((Path.home() / "discovery").exists())
+        with patch.dict(os.environ, KIMI_CODE_HOME=str(home / "synthetic")):
+            self.assertEqual(Path(os.environ["KIMI_CODE_HOME"]), home / "synthetic")
+''')
+        self.write("test_second.py", "from test_home import Cases\n")
+        with patch.dict(os.environ, {key: str(inherited) for key in (*keys, "HOME")}):
+            self.run_cases(1)
+            self.run_cases(2, extra=("--compare", str(self.root / "report-1.json")))
+            self.run_cases(2, extra=("--worker", "0"))
+        homes = records.read_text().splitlines()
+        self.assertEqual(len(homes), 5)  # Serial, parallel discovery, two workers, direct worker.
+        self.assertEqual(len(set(homes)), len(homes))
+        self.assertFalse(any(Path(home).exists() for home in homes))
+        self.assertEqual(list(inherited.iterdir()), [])
+
+    def test_worker_discovery_drift_including_replaced_home_fails_the_audit(self):
+        for key in ("HOME", "OTHER_SETTING"):
+            with self.subTest(key=key):
+                self.write("test_environment.py", f'''import os, sys, unittest
+if "--worker" in sys.argv:
+    os.environ[{key!r}] = os.environ["HOME"] + "/replaced"
+class Cases(unittest.TestCase):
+    def test_ok(self): pass
+''')
+                report = self.run_cases(expected=1)
+                self.assertIn("suite 0 environment changed", report["integrity_errors"])
 
     def test_environment_capture_is_immutable_when_tests_change_import_paths(self):
         self.write("test_paths.py", '''import unittest, sys

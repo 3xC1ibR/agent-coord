@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run intact unittest discovery suites in processes and audit equivalence.
 
-No extra packages or environment substitution. --jobs 1 runs the full discovery
+Discovery and each worker use a private home. --jobs 1 runs the full discovery
 suite in order; larger values isolate each top-level discovery suite in a child.
 A class may declare requires_exclusive_execution=True for controlled wall-clock
 measurements; its intact module runs after all parallel workers finish.
@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,7 +40,7 @@ def requires_exclusive_execution(suite):
     return bool(getattr(suite, "requires_exclusive_execution", False))
 
 
-def environment():
+def environment(home):
     packages = {}
     for name in ("cryptography", "http-ece", "pywebpush"):
         try:
@@ -47,7 +48,12 @@ def environment():
         except importlib.metadata.PackageNotFoundError:
             packages[name] = None
     # Hash the inherited environment rather than disclosing tokens in reports.
-    inherited = json.dumps(sorted(os.environ.items())).encode()
+    # Only the exact HOME assigned to this process varies by design. An import
+    # that replaces or deletes HOME must still change the environment digest.
+    variables = dict(os.environ)
+    if variables.get("HOME") == home:
+        variables["HOME"] = None
+    inherited = json.dumps(sorted(variables.items())).encode()
     return {"executable": sys.executable, "version": sys.version,
             "prefix": sys.prefix, "base_prefix": sys.base_prefix,
             "flags": list(sys.flags), "xoptions": dict(sys._xoptions),
@@ -189,16 +195,31 @@ def main(argv=None):
     # sys.warnoptions; do not silently relax the repository's warning policy.
     if "error::ResourceWarning" not in sys.warnoptions:
         parser.error("invoke python with -W error::ResourceWarning")
+    # Workers put their homes under the parent's temporary results directory
+    # so even a killed worker leaves nothing behind after parent cleanup.
+    directory = args.report.resolve().parent if args.worker is not None else None
+    with tempfile.TemporaryDirectory(prefix="unittest-home-", dir=directory) as home, patch.dict(os.environ, HOME=home):
+        for key in (
+            "AGENT_COORD_APP_PROMPT", "AGENT_COORD_DB", "AGENT_COORD_SESSION_ID", "AGENT_COORD_CLIENT",
+            "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_ENV_FILE",
+            "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME", "KIMI_CODE_HOME",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+        ):
+            os.environ.pop(key, None)
+        return run_discovery(args, began, home)
+
+
+def run_discovery(args, began, home):
     sources = source_files(args.start_directory) if args.worker is None else None
     suite = unittest.defaultTestLoader.discover(str(args.start_directory), pattern=args.pattern)
     if args.worker is not None:
-        inherited = environment()
+        inherited = environment(home)
         data = run_suite(list(suite)[args.worker])
         data["environment"] = inherited
         args.report.write_text(json.dumps(data, indent=2) + "\n")
         return 0 if data["successful"] else 1
 
-    report = {"schema": 1, "jobs": args.jobs, "environment": environment(),
+    report = {"schema": 1, "jobs": args.jobs, "environment": environment(home),
               "sources": sources, "discovered": test_ids(suite),
               "started": [], "events": [], "units": [], "integrity_errors": []}
     args.report.parent.mkdir(parents=True, exist_ok=True)
