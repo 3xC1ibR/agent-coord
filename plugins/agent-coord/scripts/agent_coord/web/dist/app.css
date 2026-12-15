@@ -14376,3 +14376,82 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
 :root[data-theme=dark] .remote-access-dialog {
   box-shadow: var(--shadow-lg);
 }
+:root[data-display=eink] {
+  --paper: #fff;
+  --ink: #000;
+  --surface: var(--paper);
+  --panel: #eee;
+  --tint: var(--panel);
+  --hover-bg: var(--panel);
+  --muted: #333;
+  --line: #888;
+  --line-strong: var(--muted);
+  --hover-line: var(--ink);
+  --accent: var(--ink);
+  --accent-hover: var(--muted);
+  --on-accent: var(--paper);
+  --user-message-bg: var(--paper);
+  --user-message-line: var(--ink);
+  --warm: var(--ink);
+  --danger: var(--ink);
+  --responded: var(--ink);
+  --dot-idle: var(--muted);
+  --sb-bg: var(--paper);
+  --sb-hover: var(--panel);
+  --sb-ink: var(--ink);
+  --sb-muted: var(--muted);
+  --sb-line: var(--line);
+  --sb-accent: var(--ink);
+  --sb-primary-bg: var(--ink);
+  --sb-primary-ink: var(--paper);
+  --mobile-chat-title-size: var(--text-lg);
+  --mobile-chat-message-size: 18px;
+  --chat-message-size: var(--mobile-chat-message-size);
+  --chat-meta-size: var(--text-md);
+  --chat-code-size: var(--text-lg);
+  --reader-weight: 500;
+  --reader-body-weight: 450;
+}
+:root[data-display=eink] *,
+:root[data-display=eink] *::before,
+:root[data-display=eink] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
+}
+:root[data-display=eink] #timeline .message.user {
+  border: var(--rule-width) solid var(--ink);
+  border-inline-start-width: var(--space-1);
+}
+:root[data-display=eink] #timeline .message > .text {
+  font-size: var(--chat-message-size);
+  font-weight: var(--reader-body-weight);
+  line-height: var(--leading-normal);
+}
+:root[data-display=eink] .markdown code {
+  font-size: var(--chat-code-size);
+}
+:root[data-display=eink] .markdown :is(h1, h2, h3) {
+  font-size: var(--text-xl);
+}
+:root[data-display=eink] .thread-list {
+  --tl-line: var(--space-6);
+  --tl-line-2: var(--space-5);
+  --tl-row-pad: var(--space-3);
+}
+:root[data-display=eink] .thread-list .tl-open {
+  font-size: var(--text-lg);
+  font-weight: var(--reader-weight);
+}
+:root[data-display=eink] .thread-list .tl-unread .tl-open {
+  font-weight: bold;
+  text-decoration: underline;
+}
+:root[data-display=eink] .thread-list .tl-summary {
+  color: var(--muted);
+  font-size: var(--text-base);
+}
+:root[data-display=eink] .thread-list [data-section=attention] .tl-row {
+  border-inline-start: var(--marker-width) solid var(--ink);
+}

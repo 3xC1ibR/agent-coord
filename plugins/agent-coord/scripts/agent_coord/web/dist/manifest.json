@@ -23,7 +23,7 @@
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
     "styles.css": "b65b5bbc55f849541acbf3e05b15ef8779211f3eb449b4c7ba8a8d3fa0ce5445",
-    "theme.css": "3b6a12a9961a64e17ce62fbf1ee8d363e9a71f3e4eea05eb023ab909f91bb26d",
+    "theme.css": "22ed5b90db70714d6434d1f752d6bb1fa7978e76a430f0de9fdda4293e7acc7d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
     "thread-mentions.css": "cbd7a5919a2b604cec9e634420431f42cc778fb9ae7f4b811969731d05da4c6b",
     "thread-panes.css": "c942c8a14cc703077bf819299cc285bcc0ed009aa51f07517c005077e7b07deb",
@@ -182,8 +182,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 356771,
-      "sha256": "ea9de6a101b3c53443510d4ec0dbd8f59852053b1d5410f7173ae92142ba0ea2"
+      "bytes": 359111,
+      "sha256": "858b1fe024d4d1015f5fc0d82ee2facd518133e4a0939fa5522c8561a09706a6"
     },
     "dist/app.js": {
       "bytes": 1232023,

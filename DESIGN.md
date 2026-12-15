@@ -272,3 +272,10 @@ Use labelled native inputs, 44 px segmented buttons for compact integer ratings,
 and a range with a numeric input for wide ratings. Optional values stay unset
 until chosen, and optional ratings can be cleared. Resolved values are plain
 definition rows; the existing Answer action commits the form. The Inspector keeps the current answer available while its rationale, options and fields scroll.
+
+### E-ink display · 2026-12-15
+
+For a recognized Palma or a browser opting into E-ink, override the display
+without changing saved theme preferences. Use black on white, distinguish
+requests by a rule and unread rows by weight and shape, enlarge transcript and
+list text, and suppress animation. Retain the same navigation and composer.
