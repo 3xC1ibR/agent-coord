@@ -47,5 +47,6 @@ class BootstrapTests(unittest.TestCase):
             store.register(session_id="one", client="codex", cwd=directory, name="New session")
             text = coordination_bootstrap(store, "one", command="agent-coord")
             self.assertIn("Read applicable AGENTS.md", text)
-            self.assertTrue(text.endswith("Thread context (saved data): {}"))
+            # The placeholder title is omitted; its source tells the agent to name the thread.
+            self.assertTrue(text.endswith('Thread context (saved data): {"title_source": "auto"}'))
             self.assertNotIn("Current coordination state:", text)

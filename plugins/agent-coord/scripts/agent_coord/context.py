@@ -169,9 +169,10 @@ def coordination_bootstrap(store, session_id, *, caller_context=True, command=No
     snapshot.pop("workspace")
     if snapshot["attention"] == "now":
         snapshot.pop("attention")
-    if snapshot["title_source"] == "auto" and snapshot["title"] in {"New session", "New thread"}:
+    if snapshot["title_source"] == "auto":
+        # An automatic title repeats the prompt or a placeholder. Keep its
+        # source so the agent knows the thread still needs a name.
         snapshot.pop("title")
-        snapshot.pop("title_source")
     saved = {key: value for key, value in snapshot.items() if value is not None and value != []}
     # The trailing JSON object delimits startup text in ACP native replay.
     parts.append("Thread context (saved data): " + json.dumps(saved, sort_keys=True))

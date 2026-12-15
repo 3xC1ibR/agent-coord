@@ -1968,8 +1968,11 @@ thread does not stop its agent or release its write scope.
 Checkpoints accept an optional `title` (1–160 characters). Agents choose a
 specific, short name at the first meaningful checkpoint, then omit it from
 later checkpoints, including new assignments. Checkpoints can name only an
-automatic title; established agent and user names stay unchanged. Use
-`thread update --title` or the app's Rename action for a deliberate rename.
+automatic title; established agent and user names stay unchanged. An agent
+whose thread still has an automatic title and needs no checkpoint names it with
+`thread update --if-auto --title '<title>'`, which records an `agent` name and
+leaves an established name unchanged. Use `thread update --title` or the app's
+Rename action for a deliberate rename.
 The separate checkpoint `summary` describes durable assignment state: lead with
 a concise objective or substantial result, then preserve useful progress detail.
 Update it at the start of each assignment or when that state materially changes;

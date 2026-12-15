@@ -363,6 +363,8 @@ def _parser() -> argparse.ArgumentParser:
     thread_update = thread_commands.add_parser("update")
     thread_update.add_argument("--session-id", help="Caller session; defaults to AGENT_COORD_SESSION_ID or CODEX_THREAD_ID.")
     thread_update.add_argument("--title")
+    thread_update.add_argument("--if-auto", action="store_true",
+                               help="Apply --title only while the title is automatic, recording it as the agent's name.")
     thread_update.add_argument("--workspace-project", dest="workspace_project_id", default=argparse.SUPPRESS, metavar="ID_OR_NAME_OR_ROOT", help="Assign a top-level Project without changing execution cwd.")
     domain_options = thread_update.add_mutually_exclusive_group()
     domain_options.add_argument("--domain", default=argparse.SUPPRESS, help="Set a protected assignment domain.")
@@ -1115,7 +1117,10 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             return control.status(arguments.session_id)
         # An agent session's command is the agent's change; otherwise a person ran it.
         requester = caller_session()
+        if arguments.if_auto and arguments.title is None:
+            raise CoordinationError("--if-auto requires --title.")
         return store.threads.update(arguments.session_id, title=arguments.title, attention=arguments.attention,
+                                    if_auto=arguments.if_auto,
                                     **{key: getattr(arguments, key) for key in ("domain", "quiet", "workspace_project_id") if hasattr(arguments, key)},
                                     **associations, origin=("agent" if requester else "human", "cli", requester))
     if command == "session-control":

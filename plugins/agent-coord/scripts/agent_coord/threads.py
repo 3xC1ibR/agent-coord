@@ -543,7 +543,9 @@ class ThreadStore:
                handled_checkpoint_id=None, handled_completion_id=None, handled_attention_key=None,
                repository_id=UNSET, project_id=UNSET, workspace_project_id=UNSET,
                snoozed_until=UNSET, resume_snooze=UNSET, return_thread=True,
-               _live_blocked=False, out_receipt: dict | None = None, origin=None, reason=None) -> dict | None:
+               _live_blocked=False, out_receipt: dict | None = None, origin=None, reason=None,
+               if_auto=False) -> dict | None:
+        """Apply a person's change. With if_auto, an agent names only an automatic title."""
         self.get(thread_id)
         if title is not None:
             title = _text(title, "Thread title", 160)
@@ -615,7 +617,10 @@ class ThreadStore:
             if workspace_project_id is not UNSET:
                 self.workspace_projects.assign(db, thread_id, workspace_project_id)
             self.organization.update(db, thread_id, repository_id=repository_id, project_id=project_id)
-            if title is not None:
+            if title is not None and if_auto:
+                db.execute("UPDATE work_threads SET title = ?, title_source = 'agent' WHERE thread_id = ? AND title_source = 'auto'",
+                           (title, thread_id))
+            elif title is not None:
                 db.execute("UPDATE work_threads SET title = ?, title_source = 'user' WHERE thread_id = ?", (title, thread_id))
             if domain is not UNSET:
                 self._save_domain(db, thread_id, domain, "user")
@@ -1185,5 +1190,8 @@ class ThreadStore:
             "When another session is active, declare the smallest write scope and stop on conflict. "
             "Peer delivery receipts are automatic. Reply only when reply_required=true. "
             "Apply deferred constraints within their conditions and expiry. Retry with the same request ID and arguments. "
-            "Checkpoints are optional. Save durable decisions and handoffs, preserve user choices."
+            "Checkpoints are optional. Save durable decisions and handoffs, preserve user choices. "
+            "When the saved thread context shows title_source auto, name the thread on this turn with a specific "
+            "3-6 word title describing its purpose: run agent-coord thread update --if-auto --title '<title>', "
+            "or include title in your first checkpoint. Omit title afterward and never replace a user title."
         )

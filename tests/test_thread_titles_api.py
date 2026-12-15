@@ -70,6 +70,38 @@ class ThreadTitleAPITests(unittest.TestCase):
         instructions = options["developerInstructions"]
         self.assertIn("Checkpoints are optional", instructions)
         self.assertIn("preserve user choices", instructions)
+        # Every provider is told to name an automatically titled thread.
+        self.assertIn("title_source auto", instructions)
+        self.assertIn("thread update --if-auto --title", instructions)
+        self.assertIn("never replace a user title", instructions)
+
+    def test_conditional_agent_rename_names_only_an_automatic_title(self):
+        from unittest.mock import patch
+        from agent_coord.cli import _parser, run
+        from agent_coord.store import CoordinationError
+
+        def rename(*arguments):
+            with patch("agent_coord.cli.caller_session", return_value="terminal"):
+                return run(_parser().parse_args(["thread", "update", "--session-id", "terminal", *arguments]),
+                           store=self.store)
+
+        self.store.register(session_id="terminal", client="claude", cwd=str(self.root))
+        self.store.threads.start_turn("terminal", prompt="Why did the nightly export fail twice this week?")
+        self.assertEqual(self.store.threads.get("terminal")["title_source"], "auto")
+        rename("--if-auto", "--title", "Nightly export failures")
+        thread = self.store.threads.get("terminal")
+        self.assertEqual((thread["title"], thread["title_source"]), ("Nightly export failures", "agent"))
+        # A later conditional rename keeps the established name.
+        rename("--if-auto", "--title", "Another name")
+        self.assertEqual(self.store.threads.get("terminal")["title"], "Nightly export failures")
+        # An unconditional rename is a deliberate choice and stays user-owned.
+        rename("--title", "Export incident review")
+        thread = self.store.threads.get("terminal")
+        self.assertEqual((thread["title"], thread["title_source"]), ("Export incident review", "user"))
+        rename("--if-auto", "--title", "Agent override")
+        self.assertEqual(self.store.threads.get("terminal")["title"], "Export incident review")
+        with self.assertRaisesRegex(CoordinationError, "--if-auto requires --title"):
+            rename("--if-auto")
 
 
 if __name__ == "__main__":

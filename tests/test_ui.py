@@ -447,6 +447,29 @@ class BrowserHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(route, {"title": "Revised title"},
                                       {"Prefer": "return=minimal"})[1]["title"], "Revised title")
 
+    def test_truncated_request_body_is_a_validation_response(self):
+        import socket
+        from agent_coord.ui_error_alerts import classify
+        thread = self.sessions.create({})["session"]["thread_id"]
+        body = b'{"seen": true, "seen_checkpoint_id": 0'
+        reported = []
+        alerts = self.server.RequestHandlerClass.error_alerts
+        with patch.object(alerts, "report", side_effect=lambda **fields: reported.append(fields) or True), \
+                socket.create_connection(self.server.server_address, timeout=4) as connection:
+            connection.sendall((f"POST /api/browser/threads/{thread} HTTP/1.1\r\nHost: 127.0.0.1:{self.server.server_address[1]}\r\n"
+                                f"Content-Type: application/json\r\nX-Agent-Coord-Token: {self.token}\r\n"
+                                f"Content-Length: {len(body) + 40}\r\nConnection: close\r\n\r\n").encode() + body)
+            connection.shutdown(socket.SHUT_WR)  # The page closed before the rest of the upload.
+            response = b""
+            while chunk := connection.recv(65536):
+                response += chunk
+        head, _, payload = response.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.0 400") or head.startswith(b"HTTP/1.1 400"), head)
+        self.assertEqual(json.loads(payload), {"error": "Request body is incomplete."})
+        self.assertEqual(len(reported), 1)
+        self.assertEqual(classify(reported[0]["source"], reported[0]["error_class"],
+                                  reported[0]["http_status"], reported[0]["message"]), "validation")
+
     def test_recording_a_visit_reuses_the_thread_list_and_renaming_rebuilds_it(self):
         thread = self.sessions.create({})["session"]["thread_id"]
         self.sessions.activity.configure(True)

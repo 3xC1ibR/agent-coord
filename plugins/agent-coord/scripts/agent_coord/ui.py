@@ -1574,6 +1574,11 @@ def _handler(
                 self.connection.settimeout(10)
                 raw_body = self.rfile.read(length)
                 self._body_read = True
+                if len(raw_body) < length:
+                    # A page closing during a keepalive upload ends the body
+                    # early. Its request is incomplete, not a server defect.
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": "Request body is incomplete."})
+                    return
                 body = json.loads(raw_body)
                 if not isinstance(body, dict):
                     raise ValueError("Expected a JSON object.")

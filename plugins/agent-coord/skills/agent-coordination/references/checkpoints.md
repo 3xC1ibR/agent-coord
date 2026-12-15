@@ -59,11 +59,14 @@ any required next step to its actual owner; do not invent follow-up tasks.
 Skip unchanged checkpoints. The command preserves history and the original
 request; it does not mark a Bead complete or close the thread.
 
-At the first meaningful checkpoint, include an optional `title`: a specific
-3–6 word name that makes the thread recognizable in the overview. Use the
-thread's purpose, not a progress report or a copy of the opening message.
-The saved context includes `title` and `title_source` (`auto`, `agent`, or
-`user`). Replace an `auto` title when you understand the work. Omit `title`
+When the saved context shows `title_source` `auto`, name the thread on that
+turn: a specific 3–6 word name that makes the thread recognizable in the
+overview. Use the thread's purpose, not a progress report or a copy of the
+opening message. Include `title` in the first checkpoint, or run
+`agent-coord thread update --if-auto --title '<title>'` when the turn needs no
+checkpoint. `--if-auto` applies the name only while the title is still
+automatic and records it as `agent`. The saved context omits an automatic
+title and shows `title_source` (`auto`, `agent`, or `user`). Omit `title`
 on later checkpoints, including new assignments, to keep the conversation name
 stable. Routine checkpoints can name only an `auto` title; they preserve established
 `agent` and `user` names. Use `thread update --title` for a deliberate rename.
