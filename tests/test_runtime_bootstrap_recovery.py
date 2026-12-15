@@ -10,6 +10,8 @@ import threading
 import time
 import unittest
 import uuid
+import zlib
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent_coord import desktop_runtime as runtime
@@ -106,6 +108,64 @@ class RuntimeRestartTests(unittest.TestCase):
         self.runtime.setUp()
         self.addCleanup(self.runtime.tearDown)
         self.runtime.env["RIBBON_FAKE_PERSIST"] = "1"
+
+    def retained_turn(self):
+        from agent_coord.browser_wake import BrowserInboxWake
+        from agent_coord.coordinator_projection import pack
+        from agent_coord.store import CoordinationStore
+        fixture = self.runtime
+        store = CoordinationStore(fixture.database)
+        store.register(session_id="interrupted", client="codex", cwd=str(fixture.root))
+        store.threads.start_turn("interrupted", turn_id="turn-1")
+        BrowserInboxWake(SimpleNamespace(store=store))
+        transport = runtime.runtime_directory(fixture.database) / "provider-transport"
+        transport.mkdir()
+        identity = uuid.uuid4()
+        runtime.atomic_json(transport / "owner.json", {
+            "instance": identity.hex, "boot_id": str(uuid.uuid4()), "protocol": 1,
+            "url": "http://127.0.0.1:1/", "token": "fixture",
+        })
+        state = pack({"browser": {"active": {"interrupted": "turn-1"}}})
+        with store._connection() as db:
+            db.execute("""CREATE TABLE coordinator_projection (
+                singleton INTEGER PRIMARY KEY, version INTEGER, transport_instance TEXT, cursor INTEGER, state BLOB)""")
+            db.execute("INSERT INTO coordinator_projection VALUES (1,1,?,0,?)",
+                       (identity.hex, zlib.compress(json.dumps(state).encode())))
+        return store, transport / "retired" / str(identity)
+
+    def test_previous_boot_launch_archives_and_pauses_without_replay(self):
+        fixture = self.runtime
+        store, archive = self.retained_turn()
+        # Simulate the kernel identity in the isolated payload on every platform.
+        source = fixture.resources / "backend/agent_coord/provider_transport.py"
+        source.write_text(source.read_text() + f"\ndef boot_identity(): return '{uuid.uuid4()}'\n")
+        self.assertEqual(fixture.launch()["status"], "serving")
+        self.assertTrue((archive / "coordinator.sqlite3").exists())
+        self.assertEqual(runtime.read_json(archive / "owner.json")["state"], "interrupted")
+        with store.reading(), store._connection() as db:
+            pause = db.execute("SELECT paused, error FROM browser_inbox_wake WHERE thread_id='interrupted'").fetchone()
+            self.assertEqual(pause[0], 1)
+            self.assertIn("previous system boot", pause[1])
+        self.assertFalse((fixture.root / "provider.pid").exists())
+
+    def test_standalone_stop_can_write_under_its_own_reservation(self):
+        store, archive = self.retained_turn()
+        with patch("agent_coord.provider_transport.boot_identity", return_value=str(uuid.uuid4())):
+            self.assertEqual(runtime.main(["--db", str(self.runtime.database), "--runtime-command", "stop"]), 0)
+        self.assertTrue((archive / "coordinator.sqlite3").exists())
+        with store.reading(), store._connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM coordinator_projection").fetchone()[0], 0)
+
+    def test_same_or_unverified_boot_leaves_owner_for_explicit_maintenance(self):
+        _, archive = self.retained_turn()
+        directory = runtime.runtime_directory(self.runtime.database)
+        path = directory / "provider-transport/owner.json"
+        record = runtime.read_json(path)
+        for current in (record["boot_id"].upper(), None):
+            with patch("agent_coord.provider_transport.boot_identity", return_value=current):
+                runtime.recover_previous_boot(directory, self.runtime.database)
+            self.assertEqual(runtime.read_json(path), record)
+            self.assertFalse(archive.exists())
 
     def completed_message(self, status, thread, message):
         fixture = self.runtime

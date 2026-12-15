@@ -1481,6 +1481,7 @@ class Runtime:
         store = CoordinationStore(self.database)
         if not self.trial:
             from .provider_transport import Client
+            recover_previous_boot(self.directory, self.database)
             store.provider_transport = Client.connect(self.directory / "provider-transport", self.instance)
 
         # Server construction can itself unwind and close already restored adapters.
@@ -1751,6 +1752,25 @@ class Runtime:
         # The standby cannot access the database until prepare_candidate.
         with suppress(RuntimeError, OSError):
             self._supervisor_call({"op": "abort_candidate"}, timeout=1)
+
+
+def recover_previous_boot(directory, database):
+    """Recover only a proven reboot, before contacting a possibly reused port."""
+    from .provider_transport import PROTOCOL, boot_identity, retire_dead_owner
+    transport = directory / "provider-transport"
+    path = transport / "owner.json"
+    if not path.exists() or not owner_available(transport):
+        return
+    record = read_json(path)
+    if record.get("protocol") != PROTOCOL or not record.get("boot_id"):
+        return
+    current = boot_identity()
+    if not current or uuid.UUID(current) == uuid.UUID(record["boot_id"]):
+        return
+    # Retirement rechecks the exact record and boot under the transport lock.
+    # Preserve commands and pause interrupted work before starting a new owner.
+    retire_dead_owner(transport, record,
+                      lambda archive, reason: interrupt_stopped_projection(database, archive, reason))
 
 
 def stop_retained_transport(target, database=None):
@@ -2318,15 +2338,16 @@ def main(argv=None):
                 return 0
             proof_path = directory / "stop-proof.json"
             proof = read_json(proof_path) if proof_path.exists() else {}
-            if args.runtime_command == "stop" and owner_available(directory):
-                maintenance_owner = lock_file(directory / "owner.lock")
-                try:
+            if args.runtime_command == "stop":
+                from .runtime_requests import owner_operation
+                # Projection writes must recognize this command's reservation.
+                with owner_operation(args.db) as owned:
+                    if not owned:
+                        raise RuntimeOwnerUnavailableError("Stop is waiting for handover discovery.")
                     stop_edge(directory)
                     if (directory / "provider-transport/owner.json").exists():
                         stop_retained_transport(directory, args.db)
                         clear_stopped_projection(args.db)
-                finally:
-                    os.close(maintenance_owner)
                 if confirm_stopped(directory, args.db, proof.get("instance")):
                     print(json.dumps({"status": "stopped", "instance": proof.get("instance")}))
                     return 0
