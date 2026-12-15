@@ -219,7 +219,8 @@ class WorkspaceRoleTests(unittest.TestCase):
         self.store.threads.update("c1", attention="archived")
         self.process()
         self.assertTrue(self.by_user("g1"))
-        with self.assertRaisesRegex(CoordinationError, "has no supervisor to replace"):
+        # The top-level lead has no supervising session, so the user may place it anywhere except under its own agents.
+        with self.assertRaisesRegex(CoordinationError, "cannot be supervised by one of its own agents"):
             workspace_roles.assign_supervisor(self.store, thread_id="lead", holder="c2", workspace=str(self.root))
         attach(self.store, "c2", "next")
         with self.assertRaisesRegex(CoordinationError, "cannot be supervised by one of its own agents"):
@@ -338,6 +339,39 @@ class WorkspaceRoleTests(unittest.TestCase):
         held = {r["name"]: r["holder_session_id"] for r in workspace_roles.list_roles(self.store, str(self.root))["data"]}
         self.assertEqual(held, {"Lead": "lead", "Reviewer": "other"})
         self.assertNotEqual(mine, lead)
+
+    def test_the_user_places_a_top_level_conversation_under_any_live_session(self):
+        # "other" was started by the user: no supervision record and no creating session.
+        self.assertIsNone(self.supervisor("other"))
+        self.assertFalse(self.by_user("other"))
+        result = workspace_roles.assign_supervisor(self.store, thread_id="other", holder="lead", workspace=str(self.root))
+        self.assertEqual((result["moved_thread_ids"], result["deferred_thread_ids"]), (["other"], []))
+        self.assertEqual(self.supervisor("other"), "lead")
+        self.assertFalse(self.by_user("other"))
+        self.assertEqual(self.rows("""SELECT from_kind, to_kind, requester_kind, mode FROM supervision_transfers
+            WHERE thread_ids_json = ?""", '["other"]'), [("user", "session", "user", "assignment")])
+        # The audit's non-nullable session columns name the target when the thread had no record.
+        self.assertEqual(self.rows("SELECT from_session_id FROM supervision_transfer_threads WHERE thread_id = 'other'"), [("lead",)])
+        with self.store._connection() as db:
+            self.assertIsNone(supervision.creator(db, "other"))
+        # Once supervised, the ordinary replacement path still applies.
+        moved = workspace_roles.assign_supervisor(self.store, thread_id="other", holder="next", workspace=str(self.root))
+        self.assertEqual((moved["moved_thread_ids"], self.supervisor("other")), (["other"], "next"))
+
+    def test_a_busy_top_level_conversation_moves_under_its_assigned_supervisor_when_idle(self):
+        self.store.register(session_id="solo", client="codex", cwd=str(self.root))
+        self.store.threads.ensure("solo")
+        self.store.touch("solo", turn_active=True)
+        result = workspace_roles.assign_supervisor(self.store, thread_id="solo", holder="lead", workspace=str(self.root))
+        self.assertEqual((result["moved_thread_ids"], result["deferred_thread_ids"]), ([], ["solo"]))
+        self.assertEqual(self.rows("SELECT from_kind, from_session_id, to_session_id FROM supervision_pending_moves"),
+                         [("user", None, "lead")])
+        self.assertIsNone(self.supervisor("solo"))
+        self.assertEqual(self.process(), 0)
+        self.store.touch("solo", turn_active=False)
+        self.assertEqual(self.process(), 1)
+        self.assertEqual(self.supervisor("solo"), "lead")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM supervision_pending_moves"), [(0,)])
 
 
 if __name__ == "__main__":

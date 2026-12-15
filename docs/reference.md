@@ -1930,7 +1930,12 @@ agent-coord checkpoint --json '{
 agent-coord thread show --session-id <id>
 agent-coord thread list
 agent-coord thread update --session-id <id> --attention later
+agent-coord thread update --session-id <id> --pin
+agent-coord thread update --session-id <id> --unpin
 ```
+
+`--pin` keeps a thread in the Pinned section at the top of the list; `--unpin`
+removes it. A pinned sub-agent stays in Pinned until it is unpinned.
 
 The first checkpoint requires `phase` and `summary`. Later updates preserve
 every omitted field, including the next step. Set `next_step` to `null` to clear
@@ -1998,6 +2003,15 @@ agent-coord thread update --session-id <id> --repository <repository-id>
 agent-coord thread update --session-id <id> --no-repository --no-project
 agent-coord thread list --repository <repository-id> --no-project
 ```
+
+When the user asks to nest top-level threads under another conversation, `thread
+attach --parent <id> --thread <id>` records the parent as their supervisor. It
+accepts threads the user started at top level, threads with no supervisor, and
+independent creations whose creator already supervises them; it refuses closed
+threads and threads another session supervises. Nothing is woken, resumed or
+stopped. The app's **Assign supervisor…** action does the same for one thread.
+Mutating `thread`, `workspace-project`, `project` and `repository` commands that
+the running app executes refresh open interface windows at once.
 
 Assigning, changing, or clearing a thread's group also updates all its descendants:
 app agents created in orchestration mode and attached terminal delegates, recursively.

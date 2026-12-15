@@ -389,6 +389,30 @@ class CliTests(unittest.TestCase):
             input=input_text,
         )
 
+    def test_thread_update_pins_and_unpins_a_thread(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "state.sqlite3"
+            self._run(database, "register", "--session-id", "one", "--client", "codex", "--cwd", directory)
+            pinned = self._run(database, "thread", "update", "--session-id", "one", "--pin")
+            self.assertEqual(pinned.returncode, 0, pinned.stderr)
+            self.assertTrue(json.loads(pinned.stdout)["pinned"])
+            unpinned = self._run(database, "thread", "update", "--session-id", "one", "--unpin")
+            self.assertEqual(unpinned.returncode, 0, unpinned.stderr)
+            self.assertFalse(json.loads(unpinned.stdout)["pinned"])
+            both = self._run(database, "thread", "update", "--session-id", "one", "--pin", "--unpin")
+            self.assertNotEqual(both.returncode, 0)
+            self.assertIn("not allowed with argument", both.stderr)
+        self.assertNotIn("pinned", vars(_parser().parse_args(["thread", "update", "--title", "Kept"])))
+        self.assertTrue(vars(_parser().parse_args(["thread", "update", "--pin"]))["pinned"])
+
+    def test_thread_attach_help_describes_user_started_threads(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            _parser().parse_args(["thread", "attach", "--help"])
+        text = " ".join(output.getvalue().split())
+        self.assertIn("whether the user or the parent started them", text)
+        self.assertIn("need not have started the threads", text)
+        self.assertNotIn("Session that started the threads", text)
+
     def test_inbox_wait_delivers_existing_message_immediately(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "state.sqlite3"

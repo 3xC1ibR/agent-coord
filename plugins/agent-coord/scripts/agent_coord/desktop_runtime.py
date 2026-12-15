@@ -1173,7 +1173,8 @@ class Runtime:
                     return {**self.identity(), "failure": {
                         "type": "RuntimeRequestUnavailable" if sessions.admission.notice else "CoordinationError",
                         "message": sessions.admission.message("Runtime maintenance is pausing new coordination requests.")}}
-                return {**self.identity(), **execute_request(sessions.store, body)}
+                return {**self.identity(), **execute_request(sessions.store, body,
+                    changed=lambda params: sessions._publish("browser/changed", params))}
         with self.mutex:
             sessions = self.server.browser_sessions
             if action == "cancel-update-authorization":

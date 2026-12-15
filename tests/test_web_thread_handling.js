@@ -219,3 +219,15 @@ test("inbox row menus offer Dismiss from Attention and Mark as read only where t
   await menu.find(entry => entry.label === "Mark as read").run();
   assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(["threads/one", {seen: true, auto_handle: true, seen_checkpoint_id: 12, seen_completion_id: 8}]));
 });
+
+test("supervisor assignment is offered on every open app conversation", () => {
+  const c = cardSetup(response({links: [], status: "idle", browser_session: true}));
+  const labels = thread => Array.from(c.threadMenuItems(thread), entry => entry.label);
+  const app = {...response({links: [], status: "idle"}), browser_session: true};
+  assert.ok(labels(app).includes("Assign supervisor…"), "a user-started top-level conversation can be placed under another");
+  assert.ok(labels({...app, supervisor_thread_id: "lead"}).includes("Change supervisor…"));
+  assert.ok(labels({...app, created_by_thread_id: "lead"}).includes("Change supervisor…"));
+  assert.ok(labels({...app, browser_session: false, supervised_by_user: true}).includes("Assign supervisor…"));
+  assert.deepEqual(labels({...app, browser_session: false}).filter(label => /supervisor/.test(label)), []);
+  assert.deepEqual(labels({...app, attention: "archived"}).filter(label => /supervisor/.test(label)), []);
+});

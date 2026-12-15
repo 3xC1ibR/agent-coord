@@ -527,8 +527,27 @@ def _read_only_cli(arguments):
                 or arguments.thread_command == "usage" and not arguments.backfill))
 
 
-def execute_request(store, body):
-    """Called only after the runtime authenticates the local request and instance."""
+def browser_change(arguments):
+    """The browser/changed parameters a successful CLI mutation implies, or None for commands the interface does not show."""
+    if arguments.command == "thread":
+        if arguments.thread_command in {"update", "close", "cancel-close"}:
+            thread_id = getattr(arguments, "session_id", None)
+            return {"threadId": thread_id} if thread_id else {}
+        if arguments.thread_command in {"attach", "adopt", "transfer-supervision"}:
+            return {}
+        return None
+    if arguments.command in {"workspace-project", "project", "repository"}:
+        subcommand = getattr(arguments, arguments.command.replace("-", "_") + "_command", None)
+        return None if subcommand == "list" else {}
+    return None
+
+
+def execute_request(store, body, *, changed=None):
+    """Called only after the runtime authenticates the local request and instance.
+
+    changed, when given, receives the browser/changed parameters of a successful
+    CLI mutation the interface displays; read-only requests never call it.
+    """
     try:
         request = body.get("request", body)
         if not isinstance(request, dict) or set(request) != {"kind", "payload", "context"}:
@@ -541,13 +560,13 @@ def execute_request(store, body):
         if input_text is not None and not isinstance(input_text, str):
             raise CoordinationError("Runtime stdin must be text.")
         with client_context(environment=environment, directory=directory, session=session, input_text=input_text):
-            result = _execute(store, request["kind"], payload)
+            result = _execute(store, request["kind"], payload, changed=changed)
         return {"result": result}
     except Exception as error:
         return {"failure": failure(error)}
 
 
-def _execute(store, kind, payload):
+def _execute(store, kind, payload, *, changed=None):
     if kind == "cli":
         from . import cli
         argv = payload.get("argv")
@@ -582,7 +601,10 @@ def _execute(store, kind, payload):
         if _read_only_cli(arguments):
             with store.reading():
                 return cli.run(arguments, store=store)
-        return cli.run(arguments, store=store)
+        result = cli.run(arguments, store=store)
+        if changed is not None and (params := browser_change(arguments)) is not None:
+            changed(params)
+        return result
     if kind == "hook":
         from . import hook
         value = payload.get("input")

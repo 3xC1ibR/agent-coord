@@ -329,8 +329,9 @@ def _parser() -> argparse.ArgumentParser:
         supervision_change.add_argument("--reason", required=True, help="Why supervision moves; saved in the transfer audit and notices.")
     supervision_record = thread_commands.add_parser("supervision", help="Show an app agent's creator, current supervisor and supervision transfers.")
     supervision_record.add_argument("--thread", required=True, help="App agent thread.")
-    attach = thread_commands.add_parser("attach", help="User request: place top-level threads another session started under that session; never wakes or stops them.")
-    attach.add_argument("--parent", required=True, help="Session that started the threads.")
+    attach_help = "User request: place top-level threads, whether the user or the parent started them, under the parent session; never wakes or stops them."
+    attach = thread_commands.add_parser("attach", help=attach_help, description=attach_help)
+    attach.add_argument("--parent", required=True, help="Session that becomes the supervising parent; it need not have started the threads.")
     attach.add_argument("--thread", dest="thread_ids", action="append", required=True, help="Thread to place under the parent; repeat for each thread.")
     attach.add_argument("--request-id", required=True, help="Idempotency key; repeating it returns the recorded change.")
     attach.add_argument("--reason", required=True, help="Why the threads move; saved in the supervision audit.")
@@ -376,6 +377,11 @@ def _parser() -> argparse.ArgumentParser:
                                help="Notify and request attention only for failures, stalls and requests that need the user.")
     quiet_options.add_argument("--no-quiet", dest="quiet", action="store_const", const=False, default=argparse.SUPPRESS,
                                help="Restore ordinary notifications and attention.")
+    pin_options = thread_update.add_mutually_exclusive_group()
+    pin_options.add_argument("--pin", dest="pinned", action="store_const", const=True, default=argparse.SUPPRESS,
+                             help="Keep the thread in the Pinned section at the top of the list.")
+    pin_options.add_argument("--unpin", dest="pinned", action="store_const", const=False, default=argparse.SUPPRESS,
+                             help="Remove the thread from the Pinned section.")
     for field in ("repository", "project"):
         options = thread_update.add_mutually_exclusive_group()
         options.add_argument("--" + field, dest=field + "_id", default=argparse.SUPPRESS, metavar="ID")
@@ -1121,7 +1127,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             raise CoordinationError("--if-auto requires --title.")
         return store.threads.update(arguments.session_id, title=arguments.title, attention=arguments.attention,
                                     if_auto=arguments.if_auto,
-                                    **{key: getattr(arguments, key) for key in ("domain", "quiet", "workspace_project_id") if hasattr(arguments, key)},
+                                    **{key: getattr(arguments, key) for key in ("domain", "quiet", "pinned", "workspace_project_id") if hasattr(arguments, key)},
                                     **associations, origin=("agent" if requester else "human", "cli", requester))
     if command == "session-control":
         from .session_control import SessionControl
@@ -1476,7 +1482,7 @@ def mutation_receipt(arguments, result):
     receipt = {"status": "ok", "command": arguments.command}
     if isinstance(result, dict):
         fields = ("session_id", "thread_id", "id", "activity", "bead_id", "write_scope", "lease_mode",
-                  "title", "attention", "project_id", "repository_id", "recipient_session_id",
+                  "title", "attention", "pinned", "quiet", "project_id", "repository_id", "recipient_session_id",
                   "classification", "reply_required", "in_reply_to", "acknowledged_at", "acknowledged", "message_ids", "sender_session_id",
                   "recipient_wake", "request_id", "idempotent")
         receipt.update({key: result[key] for key in fields if key in result})

@@ -863,8 +863,8 @@ function threadMenuItems(thread, {inbox = false} = {}) {
   if (thread.browser_session && thread.attention !== "archived") items.push({label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread))});
   if (thread.browser_session && thread.attention !== "archived") items.push({label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread))});
   if (thread.browser_session && thread.attention !== "archived") items.push({label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread))});
-  if (thread.attention !== "archived" && (thread.supervised_by_user || thread.supervisor_thread_id || thread.created_by_thread_id))
-    items.push({label: "Change supervisor…", run: () => openSupervisorDialog(thread)});
+  if (thread.attention !== "archived" && (thread.browser_session || thread.supervised_by_user || thread.supervisor_thread_id || thread.created_by_thread_id))
+    items.push({label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread)});
   if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
     // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.

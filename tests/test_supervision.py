@@ -281,6 +281,24 @@ class SupervisionTransferTests(unittest.TestCase):
             self.assertFalse(supervision.retired_supervisor(db, "lead", "c1"))
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name = 'agent_supervisors'").fetchone())
 
+    def test_the_user_moves_a_top_level_thread_but_not_another_sessions_agent(self):
+        with self.store._connection() as db:
+            supervision.ensure_schema(db)
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self.assertRaisesRegex(CoordinationError, "supervised by lead, not the user"):
+                supervision.move(self.store, db, source=None, target="successor", thread_ids=["c1"], mode="assignment",
+                                 requester="successor", requester_kind="user", reason="User choice.", request_id="user-1")
+            db.execute("ROLLBACK")
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = supervision.move(self.store, db, source=None, target="successor", thread_ids=["other"], mode="assignment",
+                                   requester="successor", requester_kind="user", reason="User choice.", request_id="user-2")
+            self.assertEqual((row["from_kind"], row["to_kind"], row["from_session_id"]), ("user", "session", "successor"))
+        self.assertEqual(self.supervisor("other"), "successor")
+        self.assertEqual(self.db_value("SELECT from_session_id FROM supervision_transfer_threads WHERE thread_id = 'other'"),
+                         [("successor",)])
+
 
 if __name__ == "__main__":
     unittest.main()

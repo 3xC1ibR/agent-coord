@@ -253,7 +253,11 @@ def _defer(store, db, thread_id, *, source, target, role_id, mode, reason):
 
 
 def assign_supervisor(store, *, thread_id, holder, workspace=None):
-    """User-only: make a live session the supervisor of one agent; a busy agent moves when idle."""
+    """User-only: make a live session the supervisor of one conversation; a busy agent moves when idle.
+
+    A conversation the user started at top level has no supervising session; the
+    user supervises it, so it may be placed under any live session.
+    """
     _prepare(store)
     with store._connection() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -263,12 +267,8 @@ def assign_supervisor(store, *, thread_id, holder, workspace=None):
             raise CoordinationError("A closed or ended session cannot supervise agents.")
         if supervision._archived(db, thread_id):
             raise CoordinationError("Reopen the agent before changing its supervisor.")
-        if supervision.supervised_by_user(db, thread_id):
-            source = None
-        else:
-            source = supervision.effective_supervisor(db, thread_id)
-            if source is None:
-                raise CoordinationError("This conversation has no supervisor to replace.")
+        # None means the user supervises: an explicit user record, or no supervising session at all.
+        source = supervision.effective_supervisor(db, thread_id)
         if holder == source or holder == thread_id:
             raise CoordinationError("Choose a different supervisor.")
         if supervision.descends_from(db, holder, {thread_id}):
@@ -334,7 +334,7 @@ def _succeed(store, db, session_id):
 def _advance(store, db, pending):
     """Complete one deferred move when its agent is idle and safe; drop it when it no longer applies."""
     thread_id, source = pending["thread_id"], pending["from_session_id"] if pending["from_kind"] == SESSION else None
-    current_ok = (supervision.supervised_by_user(db, thread_id) if source is None
+    current_ok = (supervision.effective_supervisor(db, thread_id) is None if source is None
                   else supervision.effective_supervisor(db, thread_id) == source
                   and not supervision.supervised_by_user(db, thread_id))
     target = pending["to_session_id"] if pending["to_kind"] == SESSION else None

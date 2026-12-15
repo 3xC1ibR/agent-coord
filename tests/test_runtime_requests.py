@@ -17,6 +17,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
+from types import SimpleNamespace
+
 from agent_coord import cli, desktop_runtime as runtime, runtime_requests as requests
 from agent_coord.context import caller_directory, caller_environment, caller_session, request_ownership
 from agent_coord.store import ConflictError, CoordinationError, CoordinationStore
@@ -583,6 +585,44 @@ os.close(fd)
         self.assertIn("Unknown runtime operation", response["failure"]["message"])
         response = self.execute("cli", {"argv": ["wake-zellij", "watch", "--session-id", "one"]})
         self.assertIn("retain its local process", response["failure"]["message"])
+
+    def test_successful_cli_mutations_report_browser_changes_and_reads_and_failures_do_not(self):
+        changes = []
+        def execute(argv):
+            return requests.execute_request(self.store, self.request("cli", {"argv": argv}), changed=changes.append)
+        self.assertNotIn("failure", execute(["status", "--session-id", "one"]))
+        self.assertNotIn("failure", execute(["thread", "show", "--session-id", "one"]))
+        self.assertEqual(changes, [])
+        self.assertTrue(execute(["thread", "update", "--session-id", "one", "--pin"])["result"]["pinned"])
+        self.assertEqual(changes, [{"threadId": "one"}])
+        self.assertIn("failure", execute(["thread", "update", "--session-id", "one", "--pin", "--unpin"]))
+        self.assertEqual(len(changes), 1)
+        self.assertNotIn("failure", execute(["project", "create", "--name", "Migration"]))
+        self.assertNotIn("failure", execute(["project", "list"]))
+        self.assertEqual(changes[1:], [{}])
+        self.assertIn("failure", execute(["thread", "attach", "--parent", "one", "--thread", "one",
+                                          "--request-id", "r1", "--reason", "cycle"]))
+        self.assertEqual(len(changes), 2)
+        # Without a listener nothing is recorded or published.
+        self.assertFalse(requests.execute_request(self.store, self.request("cli", {"argv": ["thread", "update", "--session-id", "one", "--unpin"]}))["result"]["pinned"])
+
+    def test_runtime_owner_publishes_browser_changed_after_a_cli_mutation(self):
+        published = []
+        @contextlib.contextmanager
+        def enter(**_):
+            yield True
+        sessions = SimpleNamespace(store=self.store, admission=SimpleNamespace(enter=enter, notice=None),
+                                   _publish=lambda method, params: published.append((method, params)))
+        owner = object.__new__(runtime.Runtime)
+        owner.trial = False
+        owner.server = SimpleNamespace(browser_sessions=sessions)
+        with patch.object(runtime.Runtime, "identity", return_value={"instance": "owner"}):
+            response = owner.dispatch({"action": "client-request",
+                                       "request": self.request("cli", {"argv": ["thread", "update", "--session-id", "one", "--pin"]})})
+            self.assertTrue(response["result"]["pinned"])
+            self.assertEqual(published, [("browser/changed", {"threadId": "one"})])
+            owner.dispatch({"action": "client-request", "request": self.request("cli", {"argv": ["status", "--session-id", "one"]})})
+            self.assertEqual(len(published), 1)
 
 
 if __name__ == "__main__":

@@ -134,9 +134,10 @@ user chooses which threads to move, rename, or reassociate.
 <agent-coord> thread update --session-id <id> --no-repository
 ```
 
-When the user asks to place top-level threads that another agent started under
-that agent, resolve each parent from creation records (`thread supervision`)
-or the parent's transcript, then attach them in one call per parent:
+When the user asks to place top-level threads under another conversation,
+whether the user or that conversation started them, resolve each parent from
+the request, creation records (`thread supervision`) or the parent's
+transcript, then attach them in one call per parent:
 
 ```bash
 <agent-coord> thread attach --parent <parent-id> --thread <id> --thread <id> \
@@ -144,10 +145,12 @@ or the parent's transcript, then attach them in one call per parent:
 ```
 
 Attach records the parent as supervisor, so the thread nests in the app and the
-parent receives its alerts. It accepts threads with no supervisor, independent
-creations whose creator already supervises them, and user-supervised threads.
-It refuses closed threads and threads that another session supervises. Creator
-provenance never changes, and nothing is woken, resumed or stopped.
+parent receives its alerts. It accepts threads the user started at top level,
+threads with no supervisor, and independent creations whose creator already
+supervises them. It refuses closed threads and threads that another session
+supervises. Creator provenance never changes, and nothing is woken, resumed or
+stopped. A pinned thread stays in the top-level Pinned section until
+`thread update --session-id <id> --unpin` removes it.
 
 Projects can span repositories. Associations do not move files or change the
 thread's actual working directory. Reuse existing project and repository IDs;

@@ -440,7 +440,8 @@ def move(store, db, *, source, target, thread_ids, mode, requester, requester_ki
 
     source and target are sessions, or None for the user. The caller has checked
     authority. Every selected thread must be supervised by source and be idle and
-    safe; otherwise nothing changes. Subscriptions the retired supervisor owns
+    safe; otherwise nothing changes. The user supervises a thread with an explicit
+    user record and a top-level thread no session supervises. Subscriptions the retired supervisor owns
     that watch only moved threads follow a session target and are cancelled for
     the user, whose app shows the result directly.
     """
@@ -454,9 +455,12 @@ def move(store, db, *, source, target, thread_ids, mode, requester, requester_ki
         _session(db, thread_id, "Agent", workspace)
         record = _row(db, thread_id)
         if source is None:
-            if not supervised_by_user(db, thread_id):
-                raise CoordinationError(f"Agent {thread_id} is not supervised by the user.")
-            nearest[thread_id] = record["session"]
+            supervisor = effective_supervisor(db, thread_id)
+            if supervisor is not None:
+                raise CoordinationError(f"Agent {thread_id} is supervised by {supervisor}, not the user. "
+                                        "Refresh and select its current supervisor.")
+            # Session columns are required; a top-level thread without a record names itself or the target.
+            nearest[thread_id] = record["session"] if record is not None else (target or thread_id)
         else:
             supervisor = effective_supervisor(db, thread_id)
             if supervisor != source or supervised_by_user(db, thread_id):
