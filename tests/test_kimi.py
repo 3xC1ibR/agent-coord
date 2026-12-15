@@ -12,6 +12,8 @@ import uuid
 from concurrent.futures import Future
 from unittest.mock import patch
 
+from plugin_fixture import install_test_commands
+
 from test_codex_app_server import FakeCodex, BrowserSessions, CoordinationStore, CoordinationError
 from agent_coord.acp import ACPError
 from agent_coord.kimi import KimiConnection, KimiRPC
@@ -531,7 +533,9 @@ class KimiTransportAndHookTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.store = CoordinationStore(self.root / "state.sqlite3")
-        self.environment = patch.dict(os.environ, {"KIMI_CODE_HOME": str(self.root / "kimi-home"),
+        home = self.root / "home"
+        install_test_commands(home)
+        self.environment = patch.dict(os.environ, {"HOME": str(home), "KIMI_CODE_HOME": str(self.root / "kimi-home"),
             "AGENT_COORD_DB": str(self.store.database_path), "AGENT_COORD_CLIENT": "kimi", "AGENT_COORD_SESSION_ID": "ribbon-thread"})
         self.environment.start()
         self.addCleanup(self.environment.stop)

@@ -13,6 +13,8 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from plugin_fixture import install_test_commands
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
@@ -835,9 +837,13 @@ class Stage2BrokerTransportTests(unittest.TestCase):
         self.state_path = self.root / "fixture_state.json"
         self.state_path.write_text(json.dumps({"sessions": {}, "events": []}), encoding="utf-8")
 
+        home = self.root / "home"
+        install_test_commands(home)
         env_patch = patch.dict(
             os.environ,
             {
+                "HOME": str(home),
+                "KIMI_CODE_HOME": str(home / ".kimi-code"),
                 "STAGE2_FIXTURE_STATE": str(self.state_path),
                 "AGENT_COORD_ZELLIJ_WAKE": "0",
                 "STOIC_ANTIGRAVITY_SYNC_STATE_DIR": str(self.root / "stoic-sync"),

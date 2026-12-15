@@ -232,9 +232,6 @@ struct KeychainRunner {
             exit(1)
         }
         guard PairingCookieKeychain.save(cookie, for: server, service: service) else {
-            if ProcessInfo.processInfo.environment["CI"] == "true" {
-                exit(77)
-            }
             fputs("Keychain save failed\\n", stderr)
             exit(1)
         }
@@ -294,9 +291,14 @@ struct KeychainRunner {
                 text=True,
             )
             self.assertEqual(compiled.returncode, 0, f"Failed to compile Keychain harness:\n{compiled.stderr}")
-            executed = subprocess.run([str(binary)], capture_output=True, text=True)
-            if executed.returncode == 77 and os.environ.get("CI") == "true":
-                self.skipTest("Headless CI runner has no unlocked user Keychain")
+            # Use a disposable login keychain, even when invoked outside the runner.
+            home = Path(tmp).resolve()
+            environment = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
+            keychains = home / "Library/Keychains"
+            keychains.mkdir(parents=True)
+            subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychains / "login.keychain")],
+                           env=environment, check=True, capture_output=True)
+            executed = subprocess.run([str(binary)], env=environment, capture_output=True, text=True)
             self.assertEqual(executed.returncode, 0, f"Keychain round-trip failed:\n{executed.stderr}")
 
     def test_ios_user_script_draft_backup_and_event_source_tracking(self):

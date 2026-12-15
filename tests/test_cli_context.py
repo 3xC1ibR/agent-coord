@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from plugin_fixture import install_test_commands
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 from agent_coord.cli import main
 from agent_coord.context import client_environment, cli_path, install_cli
@@ -28,7 +30,8 @@ class CliContextTests(unittest.TestCase):
         self.store = CoordinationStore(self.database)
         for identity in ("one", "two", "three"):
             self.store.register(session_id=identity, client="codex", cwd=str(self.root))
-        environment = patch.dict(os.environ, {"PATH": os.environ["PATH"], "AGENT_COORD_DB": str(self.database),
+        environment = patch.dict(os.environ, {"PATH": os.environ["PATH"], "HOME": str(self.root),
+                                              "AGENT_COORD_DB": str(self.database),
                                               "CODEX_THREAD_ID": "one"}, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
@@ -125,6 +128,7 @@ class CliContextTests(unittest.TestCase):
         self.assertEqual(self.invoke("end-work")[1]["write_scope"], [])
 
     def test_managed_launcher_runs_from_other_cwd_and_refreshes(self):
+        install_test_commands(self.root)
         # Spaces and shell metacharacters must remain literal in the launcher.
         directory = self.root / "plugin's scripts $(false)"
         directory.mkdir()

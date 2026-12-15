@@ -201,7 +201,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="unittest-home-", dir=directory) as home, patch.dict(os.environ, HOME=home):
         for key in (
             "AGENT_COORD_APP_PROMPT", "AGENT_COORD_DB", "AGENT_COORD_SESSION_ID", "AGENT_COORD_CLIENT",
-            "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_ENV_FILE",
+            "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_ENV_FILE", "CFFIXED_USER_HOME",
             "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME", "KIMI_CODE_HOME",
             "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
         ):

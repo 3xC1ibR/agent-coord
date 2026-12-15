@@ -14,6 +14,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from plugin_fixture import install_test_commands
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from agent_coord import desktop_runtime as runtime
@@ -299,9 +301,12 @@ class EntrypointTests(unittest.TestCase):
         database = self.root / "local.sqlite3"
         result = self.invoke("agent-coord", "--db", str(database), "register", "--client", "claude")
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = self.invoke("agent-coord", "install-cli", "--bin-dir", str(self.root / "bin"))
+        installed = install_test_commands(self.root)
+        result = self.invoke("agent-coord", "install-cli", "--bin-dir", str(self.root / "bin"),
+                             env=dict(self.env, HOME=str(self.root)))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["target"], str(SCRIPTS / "agent-coord"))
+        expected = installed if ".worktrees" in SCRIPTS.parts else SCRIPTS
+        self.assertEqual(json.loads(result.stdout)["target"], str(expected / "agent-coord"))
 
     def test_standalone_operation_waits_for_transient_owner(self):
         database = self.root / "contended.sqlite3"
