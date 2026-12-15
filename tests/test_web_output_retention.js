@@ -17,9 +17,10 @@ test("streamed command output keeps a bounded head and tail with exact counts", 
   const c = harness(), item = {id: "exec", type: "commandExecution", aggregatedOutput: null};
   const line = "rg: 日本語のテキスト ✓ 🙂 voice-dispatch\n";
   const delta = Array.from(line.repeat(Math.ceil(4096 / line.length))).slice(0, 4096).join("");
-  let total = 0, longest = 0, first = "";
+  let total = 0, longest = 0, first = "", baseline = 0;
   const started = Date.now();
   for (let i = 0; i < 5000; i++) {
+    if (i === 500) baseline = Date.now() - started;
     c.appendCommandOutput(item, delta);
     total += c.codePointLength(delta);
     if (!first) first = item.aggregatedOutput.slice(0, 64);
@@ -34,7 +35,9 @@ test("streamed command output keeps a bounded head and tail with exact counts", 
   assert.ok(item.aggregatedOutput.startsWith(first));
   assert.ok(item.aggregatedOutput.endsWith(delta.slice(-1000)));
   assert.ok(item.aggregatedOutput.includes("[" + record.omittedCharacters.toLocaleString("en-US") + " characters omitted]"));
-  assert.ok(elapsed < 5000, "20M characters stream in linear time: " + elapsed + " ms");
+  // Linear work grows about tenfold from 500 to 5000 appends; quadratic re-slicing grows a hundredfold.
+  // Comparing against the same host keeps a slow shared runner from failing a correct implementation.
+  assert.ok(elapsed < 30 * Math.max(baseline, 10) + 500, "20M characters stream in linear time: " + elapsed + " ms after " + baseline + " ms for the first tenth");
 });
 
 test("short output is kept exactly and a server display continues", () => {
