@@ -20,9 +20,15 @@ def main():
     # store or running its entry point here would permit premature migrations.
     from agent_coord import coordinator_projection, desktop_runtime, ui
     # CoordinationStore and BrowserSessions load these services lazily. Import
-    # their code here and leave all constructors behind the snapshot barrier.
+    # their code here and leave store initialization behind the snapshot barrier.
     from agent_coord import (asks, dispatch_runtime, event_subscriptions, reviews, runtime_requests,
                              session_control, sidecars, threads, turn_watchdog)
+
+    if libraries.is_dir():
+        # Load the signed native dependencies while the old coordinator still
+        # serves requests. This availability check opens no store or connection.
+        from agent_coord.web_push import PushTransport
+        PushTransport()
 
     desktop_runtime.schema_fingerprint()
     os.write(ready_fd, b"warm\n")

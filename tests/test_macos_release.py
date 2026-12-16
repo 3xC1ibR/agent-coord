@@ -7,6 +7,7 @@ import plistlib
 import zipfile
 import io
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,6 +20,21 @@ SPEC = importlib.util.spec_from_file_location("macos_release", ROOT / "scripts/p
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
 COMMIT = "a" * 40
+
+
+class MacOSReleaseWorkflowTests(unittest.TestCase):
+    def test_all_download_writes_require_release_environment_approval(self):
+        workflow = (ROOT / ".github/workflows/release-macos.yml").read_text()
+        jobs = re.split(r"(?m)^  [\w-]+:\s*$", workflow.split("\njobs:\n", 1)[1])
+        writers = [job for job in jobs if "secrets.R2_" in job]
+        self.assertTrue(writers)
+        for job in writers:
+            settings = job.split("    steps:", 1)[0]
+            self.assertRegex(settings, r"(?m)^    environment:\s+(?:name: )?macos-release$")
+            self.assertIn("secrets.R2_ACCESS_KEY_ID", job)
+            self.assertIn("secrets.R2_SECRET_ACCESS_KEY", job)
+            self.assertIn("vars.SPARKLE_PUBLIC_KEY", job)
+            self.assertIn("--require-updates", job)
 
 
 class MacOSReleaseTests(unittest.TestCase):
