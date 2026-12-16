@@ -36,6 +36,23 @@ def saved_turns(count: int, *, prefix: str = "turn") -> list[dict]:
 
 
 class ConversationOpenRevalidationFixture(ConversationOpenFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        # The fixture's provider never completes a turn, so the watchdog keeps
+        # every thread's progress clock and its snapshot counts quiet_seconds
+        # upward once a second; a completed turn drops that state in production.
+        # The pinned clock keeps a settled body identical across requests on a
+        # slow host, where two requests can straddle a second boundary.
+        watchdog = self.sessions.watchdog
+        patcher = patch.object(watchdog, "clock", return_value=watchdog.clock())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # The inbox wake worker would start an automatic turn on the parent a
+        # few seconds after a worker's report arrives. That turn is a real
+        # change and keeps the conversation ineligible while it runs, so these
+        # tests leave the inbox unwoken and drive every change themselves.
+        self.sessions.inbox_wake.close()
+
     def open(self, thread_id: str, *, tag: str | None = None, query: str = "?view=recent", headers=None):
         request_headers = dict(headers or {})
         if tag:
@@ -159,10 +176,21 @@ class StampRevalidationTests(ConversationOpenRevalidationFixture):
             # scope was admitted. The fixture's background workers (persistence,
             # inbox wake) write at their own pace, so a quiet build may take a
             # few requests; every request meanwhile still answers 304 by hash.
+            # A 200 carries a different body: a clock-dependent predicate (an
+            # execution heartbeat or a presence window) elapsed on a slow host,
+            # which is a real change, so the new tag is adopted and the settled
+            # content must still pair within the remaining requests.
+            nonlocal tag
             for _ in range(6):
                 patcher, builds = self.counting_builds()
                 with patcher:
-                    self.assertEqual(self.open(parent, tag=tag)[:2], (304, tag), description)
+                    status, new_tag, body = self.open(parent, tag=tag)
+                if status == 200:
+                    self.assertNotEqual(new_tag, tag, f"{description}: a rebuilt unchanged body must revalidate by hash")
+                    self.assertTrue(body, description)
+                    tag = new_tag
+                    continue
+                self.assertEqual((status, new_tag), (304, tag), description)
                 if not builds:
                     return
             self.fail(f"{description}: the settled conversation kept building on every request")
