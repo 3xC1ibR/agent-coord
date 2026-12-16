@@ -356,6 +356,110 @@ class SidecarTests(unittest.TestCase):
         self.runtime.process_once()
         self.assertIn("without a report", self.watches.get(other["id"])["finding"])
 
+    def test_unreported_review_restores_position_and_retries_after_restart(self):
+        baseline = self.finish_target()
+        watch = self.attach(continuous=True, context_mode="stateless", include_silent=True)
+        previous = self.report(watch, self.review(watch), verdict="watching")
+        missed = self.finish_silent_target("Needs a verdict")
+        abandoned = self.review(watch)
+        reviewer = self.watches.get(watch["id"])["sidecar_id"]
+        self.store.threads.start_turn(reviewer, turn_id="review-turn")
+        self.store.touch(reviewer, turn_active=True)
+        self.store.inbox(reviewer)
+        self.store.threads.finish_turn(reviewer, turn_id="review-turn")
+        self.store.touch(reviewer, turn_active=False)
+        self.runtime = SidecarRuntime(self.sessions)
+        self.runtime.process_once()
+        stopped = self.watches.get(watch["id"])
+        self.assertEqual(stopped["state"], "attention")
+        self.assertEqual((stopped["last_turn_id"], stopped["cursor"]), (baseline, previous["cursor"]))
+
+        later = self.finish_target("Arrived before resume")
+        self.watches.change(watch["id"], "resume", caller="owner")
+        with self.assertRaisesRegex(CoordinationError, "no longer active"):
+            self.report(watch, abandoned, verdict="watching")
+        retry = self.review(watch)
+        current = self.watches.get(watch["id"])
+        evidence = self.watches.evidence(watch["id"], retry, current["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [missed, later])
+        self.report(watch, retry, verdict="watching")
+        self.assertIsNone(self.review(watch))
+
+    def test_resume_retries_initial_packet_even_after_recent_window_moves(self):
+        first = self.finish_target()
+        watch = self.attach()
+        self.review(watch)
+        paused = self.watches.change(watch["id"], "pause", caller="owner")
+        self.assertEqual((paused["cursor"], paused["last_turn_id"]), (0, None))
+        later = [self.finish_target() for _ in range(8)]
+        self.watches.change(watch["id"], "resume", caller="owner")
+        retry = self.review(watch)
+        evidence = self.watches.evidence(watch["id"], retry, watch["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [first] + later)
+
+    def test_legacy_pending_review_recovers_last_verdict_on_direct_resume(self):
+        baseline = self.finish_target()
+        watch = self.attach()
+        previous = self.report(watch, self.review(watch), verdict="watching")
+        missed = self.finish_target()
+        abandoned = self.review(watch)
+        with self.store._connection() as db:
+            db.execute("""UPDATE sidecar_reviews SET evidence_json=json_remove(
+                          evidence_json, '$.previous_cursor', '$.previous_last_turn_id') WHERE id=?""",
+                       (abandoned,))
+        resumed = self.watches.change(watch["id"], "resume", caller="owner")
+        self.assertEqual((resumed["cursor"], resumed["last_turn_id"]), (previous["cursor"], baseline))
+        retry = self.review(watch)
+        packet = self.watches.evidence(watch["id"], retry, watch["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in packet["turns"]], [missed])
+
+    def test_empty_initial_history_does_not_limit_first_incremental_review(self):
+        watch = self.attach()
+        self.report(watch, self.review(watch), verdict="watching")
+        expected = [self.finish_target() for _ in range(9)]
+        packet = self.watches.evidence(watch["id"], self.review(watch), watch["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in packet["turns"]], expected)
+
+    def test_stateless_catch_up_covers_every_completion_once_with_a_verdict(self):
+        self.finish_target()
+        watch = self.attach(continuous=True, context_mode="stateless", include_silent=True,
+                            mode="message", max_reviews=0)
+        self.report(watch, self.review(watch), verdict="watching")
+        oversized = self.append_turn([
+            {"id": str(index), "type": "agentMessage", "text": "X" * 5000} for index in range(7)
+        ])
+        expected = [oversized] + [self.finish_silent_target("S" * 5000) for _ in range(12)]
+        with self.store.reading(), self.store._connection() as db:
+            cursors = dict(db.execute("SELECT turn_key, id FROM turn_completions WHERE thread_id=?", (self.target,)))
+        for index in range(len(expected)):
+            review = self.review(watch)
+            if review is None:
+                break
+            current = self.watches.get(watch["id"])
+            evidence = self.watches.evidence(watch["id"], review, current["sidecar_id"])
+            turns = evidence["turns"]
+            self.assertEqual(evidence["skipped_turns"], 0)
+            self.assertLessEqual(sum(len(item["record"]) for turn in turns for item in turn["items"]), 18000)
+            if index == 0:
+                self.assertEqual([turn["turn_id"] for turn in turns], [oversized])
+                self.assertTrue(evidence["truncated"])
+                for values in (dict(verdict="complete"), dict(verdict="watching", message="Premature correction")):
+                    with self.assertRaises(CoordinationError):
+                        self.report(watch, review, **values)
+            last = turns[-1]["turn_id"]
+            self.assertEqual(evidence["completion_cursor"], cursors[last])
+            self.assertEqual(self.review(watch), review)
+            reported = self.report(watch, review, verdict="watching")
+            self.assertEqual((reported["last_turn_id"], reported["cursor"]), (last, cursors[last]))
+            self.now += 11
+        self.assertIsNone(self.review(watch))
+        with self.store.reading(), self.store._connection() as db:
+            packets = db.execute("""SELECT evidence_json FROM sidecar_reviews
+                                    WHERE watch_id=? AND report_json IS NOT NULL ORDER BY id""",
+                                 (watch["id"],)).fetchall()
+        covered = [turn["turn_id"] for packet in packets[1:] for turn in json.loads(packet[0])["turns"]]
+        self.assertEqual(covered, expected)
+
     def test_existing_agent_roles_access_and_evidence_bounds(self):
         peer = self.sessions.create({"name": "Reviewer", "cwd": str(self.root)})["session"]["thread_id"]
         watch = self.attach(existing_id=peer)
@@ -469,16 +573,23 @@ class SidecarTests(unittest.TestCase):
         self.assertFalse(ev2["truncated"])
         self.report(watch, r2, verdict="watching", finding="Turn 8 reviewed.")
 
-        # Coalesced unreviewed turns exceeding 18 KB truncate older unreviewed turns and record exact skipped_turns.
+        # An over-budget delta defers the suffix. No new completion is needed to schedule it.
         oversized_ids = [self.finish_target(f"Large payload {idx}: " + ("Z" * 5000)) for idx in range(6)]
         r3 = self.review(watch)
         ev3 = self.watches.evidence(watch["id"], r3, watch["sidecar_id"])
         included_ids = [t["turn_id"] for t in ev3["turns"]]
-        self.assertEqual(included_ids[-1], oversized_ids[-1])
+        self.assertEqual(included_ids, oversized_ids[:len(included_ids)])
         self.assertLess(len(included_ids), len(oversized_ids))
-        self.assertEqual(ev3["skipped_turns"], len(oversized_ids) - len(included_ids))
+        self.assertEqual(ev3["skipped_turns"], 0)
+        self.assertEqual(ev3["deferred_turns"], len(oversized_ids) - len(included_ids))
         self.assertTrue(ev3["truncated"])
         self.report(watch, r3, verdict="watching", finding="Oversized delta reviewed.")
+
+        self.now += 11
+        remainder = self.review(watch)
+        packet = self.watches.evidence(watch["id"], remainder, watch["sidecar_id"])
+        self.assertEqual(included_ids + [turn["turn_id"] for turn in packet["turns"]], oversized_ids)
+        self.report(watch, remainder, verdict="watching")
 
         # If last_turn_id is no longer in saved display history, delta mode falls back to [-6:].
         with self.sessions.lock:

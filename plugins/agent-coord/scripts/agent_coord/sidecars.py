@@ -434,6 +434,30 @@ class Sidecars:
         self.store.threads.capture_request(sidecar, "Watch " + payload["target_id"] + ": " + payload["purpose"])
         return self.get(identity)
 
+    @staticmethod
+    def _restore_review_position(db, watch_id):
+        # Dispatch exposes a provisional position. Only a verdict makes it final.
+        # Both an ended review and a withdrawal can reach this path before resume.
+        pending = db.execute(
+            """SELECT json_extract(evidence_json, '$.previous_cursor'),
+                      json_extract(evidence_json, '$.previous_last_turn_id')
+               FROM sidecar_reviews WHERE watch_id=? AND completed_at IS NULL AND report_json IS NULL
+               ORDER BY id DESC LIMIT 1""", (watch_id,)).fetchone()
+        if pending is None:
+            return
+        cursor, last_turn_id = pending
+        if cursor is None:
+            # A review dispatched before the upgrade has no saved starting position.
+            prior = db.execute(
+                """SELECT evidence_json FROM sidecar_reviews WHERE watch_id=? AND report_json IS NOT NULL
+                   ORDER BY id DESC LIMIT 1""", (watch_id,)).fetchone()
+            evidence = json.loads(prior[0]) if prior else {}
+            cursor = evidence.get("completion_cursor", 0)
+            last_turn_id = next((turn["turn_id"] for turn in reversed(evidence.get("turns", []))
+                                 if turn.get("turn_id") and turn.get("status") != "inProgress"), None)
+        db.execute("UPDATE sidecar_watches SET cursor=?, last_turn_id=? WHERE id=?",
+                   (cursor, last_turn_id, watch_id))
+
     def change(self, watch_id, action, *, caller=None):
         if action not in {"pause", "resume", "detach"}:
             raise CoordinationError("Choose pause, resume, or detach.")
@@ -448,6 +472,7 @@ class Sidecars:
                 raise CoordinationError("The review budget is exhausted. Attach a new watch to continue.")
             state = {"pause": "paused", "resume": "active", "detach": "detached"}[action]
             db.execute("UPDATE sidecar_watches SET state=?, finding=CASE WHEN ?='active' THEN '' ELSE finding END WHERE id=?", (state, state, watch_id))
+            self._restore_review_position(db, watch_id)
             # Invalidating reviews also prevents a running reviewer acting after pause/detach.
             now = self.store.clock()
             db.execute("""UPDATE messages SET suppressed_at=?, delivered_at=? WHERE id IN
@@ -515,6 +540,8 @@ class Sidecars:
             if message or verdict == "complete":
                 target = self._app(db, watch["target_id"])
                 evidence = json.loads(review["evidence_json"])
+                if evidence.get("deferred_turns"):
+                    raise CoordinationError("More turns await review. Report watching without a message until caught up.")
                 reason = self.blocked(db, watch["target_id"]) or self.blocked(db, watch["sidecar_id"], delivery=True)
                 if reason or target["turn_active"] or target["turn_key"] != evidence["target_turn_id"]:
                     raise CoordinationError("Target activity changed or is paused. Report watching without a message and review fresh evidence.")
@@ -573,7 +600,7 @@ class SidecarRuntime:
     def snapshot(self, watch):
         """Bounded evidence for the turns this watch has not reviewed.
 
-        ``reviewed_through`` names the newest ended turn among them. The next
+        ``reviewed_through`` names the last ended turn in this packet. The next
         review starts after it, so a turn captured while still running is
         reviewed again once it ends.
         """
@@ -586,55 +613,88 @@ class SidecarRuntime:
         all_turns = list(history.get("turns", []))
         last_turn_id = watch.get("last_turn_id")
         matched_index = None
-        if last_turn_id:
+        if last_turn_id and not watch.get("restart_history"):
             for index in range(len(all_turns) - 1, -1, -1):
                 if all_turns[index].get("id") == last_turn_id:
                     matched_index = index
                     break
-        if matched_index is not None:
+        if matched_index is None and not watch.get("restart_history") and (
+            not last_turn_id or watch.get("last_review_at") is None
+        ):
+            # A withdrawn first packet has no preceding turn to match. Resume at
+            # its first turn even if new activity has moved the recent window.
+            with self.store.reading(), self.store._connection() as db:
+                previous = db.execute(
+                    """SELECT json_extract(evidence_json, '$.turns[0].turn_id'), report_json IS NULL
+                       FROM sidecar_reviews WHERE watch_id=? ORDER BY id DESC LIMIT 1""",
+                    (watch["id"],)).fetchone()
+            if previous and previous[0] and previous[1]:
+                matched_index = next((index - 1 for index, turn in enumerate(all_turns)
+                                      if turn.get("id") == previous[0]), None)
+            elif previous and not last_turn_id:
+                # An established watch that started with empty history or a
+                # running turn has yet to consume its first completion.
+                matched_index = -1
+
+        incremental = matched_index is not None
+        if incremental:
             candidate_turns = all_turns[matched_index + 1:]
             window_omitted = 0
         else:
             candidate_turns = all_turns[-INITIAL_HISTORY_TURNS:]
-            window_omitted = max(0, len(all_turns) - len(candidate_turns))
+            window_omitted = len(all_turns) - len(candidate_turns)
 
-        # Truncation reports evidence the budgets removed from the selected turns.
-        # Earlier turns outside the selection are counted in skipped_turns only.
+        # Initial history favors recent context. Catch-up must consume a prefix
+        # so a later completion cannot displace an earlier one.
         turns, remaining, truncated = [], EVIDENCE_CHARACTER_BUDGET, False
-        budget_skipped = 0
-        for index, turn in enumerate(reversed(candidate_turns)):
+        for turn in candidate_turns if incremental else reversed(candidate_turns):
             if remaining <= 0:
-                truncated = True
-                budget_skipped = len(candidate_turns) - index
                 break
             items = []
+            turn_truncated = False
             for item in reversed(turn.get("items", [])):
                 if item.get("type") not in EVIDENCE_ITEM_TYPES:
                     continue
                 if remaining <= 0:
-                    truncated = True
+                    turn_truncated = True
                     break
                 take = min(remaining, ITEM_CHARACTER_BUDGET)
                 record, clipped = bounded_record(item, take)
                 items.append({"item_id": item.get("id"), "type": item.get("type"), "record": record, "truncated": clipped})
-                truncated |= clipped
-                # A shortened record spends its whole allowance, so no unusable remainder is offered to the next item.
+                turn_truncated |= clipped
+                # A shortened record spends its whole allowance.
                 remaining -= take if clipped else len(record)
+            # Defer a turn that would lose evidence to the previous turns.
+            # An oversized first turn still makes progress on its own.
+            if incremental and turns and remaining == 0 and turn_truncated:
+                break
+            truncated |= turn_truncated
             turns.append({"turn_id": turn.get("id"), "status": turn.get("status"), "items": list(reversed(items))})
-        # Only the newest turn can still be running.
-        running = bool(candidate_turns) and candidate_turns[-1].get("status") == "inProgress"
-        ended_turns = candidate_turns[:-1] if running else candidate_turns
-        reviewed_through = next((turn["id"] for turn in reversed(ended_turns) if turn.get("id")), None)
+        if not incremental:
+            turns.reverse()
+        omitted = len(candidate_turns) - len(turns)
+        reviewed_through = next((turn["turn_id"] for turn in reversed(turns)
+                                 if turn["turn_id"] and turn["status"] != "inProgress"), None)
+        completion_cursor = watch["cursor"]
+        if reviewed_through:
+            with self.store.reading(), self.store._connection() as db:
+                completion = db.execute(
+                    "SELECT id FROM turn_completions WHERE thread_id=? AND turn_key=?",
+                    (watch["target_id"], reviewed_through)).fetchone()
+            if completion:
+                completion_cursor = max(completion_cursor, completion[0])
         checkpoint = self.store.threads.get(watch["target_id"]).get("checkpoint") or {}
         return {
             "evidence": {
-                "turns": list(reversed(turns)),
+                "turns": turns,
                 "checkpoint": {k: checkpoint.get(k) for k in ("phase", "summary", "turn_id")},
                 "coverage": "Saved display history only; provider traces and external artifacts may be absent.",
-                "truncated": truncated,
-                "skipped_turns": window_omitted + budget_skipped,
+                "truncated": truncated or omitted > 0,
+                "skipped_turns": window_omitted + (0 if incremental else omitted),
+                "deferred_turns": omitted if incremental else 0,
             },
             "reviewed_through": reviewed_through,
+            "completion_cursor": completion_cursor,
             "latest_user_request": latest_user_request(all_turns)[:8000],
         }
 
@@ -763,8 +823,9 @@ class SidecarRuntime:
             # A delta sidecar replaced for a new day starts from recent history again.
             restart_history = want_rotation and context_mode == "delta"
             snapshot = None
+            observed_watch = watch
             if not pending_review and not budget_exhausted:
-                snapshot = self.snapshot(dict(watch, last_turn_id=None) if restart_history else watch)
+                snapshot = self.snapshot(dict(watch, restart_history=True) if restart_history else watch)
 
             rotated_sidecar_id = None
             if want_rotation and rotation_settings is not None:
@@ -779,7 +840,8 @@ class SidecarRuntime:
             with self.store._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 watch = self.watches._get(db, watch["id"])
-                if watch["state"] != "active":
+                if watch["state"] != "active" or watch != observed_watch:
+                    # Another scheduler or an owner changed the review boundary.
                     pass
                 else:
                     target = self.watches._app(db, watch["target_id"])
@@ -791,6 +853,7 @@ class SidecarRuntime:
                         if pending:
                             review_turn = pending["recipient_turn_id"] or pending["wake_turn_id"]
                             if review_turn and db.execute("SELECT 1 FROM turn_completions WHERE thread_id=? AND turn_key=?", (sidecar["thread_id"], review_turn)).fetchone():
+                                self.watches._restore_review_position(db, watch["id"])
                                 db.execute("UPDATE sidecar_watches SET state='attention',finding='The sidecar ended its review without a report. Open it to inspect the result.' WHERE id=?", (watch["id"],))
                         elif not (self.watches.blocked(db, target["thread_id"]) or self.watches.blocked(db, sidecar["thread_id"]) or sidecar["turn_active"]):
                             recheck = self._completion_cursors(
@@ -835,7 +898,9 @@ class SidecarRuntime:
                                                 target_turn_id=target["turn_key"],
                                                 assignment=assignment,
                                                 purpose=watch["purpose"],
-                                                completion_cursor=cursor,
+                                                completion_cursor=snapshot["completion_cursor"],
+                                                previous_cursor=watch["cursor"],
+                                                previous_last_turn_id=watch["last_turn_id"],
                                                 context_mode=context_mode,
                                                 previous_finding=watch["finding"],
                                                 reviews=watch["reviews"],
@@ -873,7 +938,7 @@ class SidecarRuntime:
                                                 "Choose verdict watching, complete, or attention. "
                                                 + ("You may add --message '<specific remaining work>' to a watching report; the runtime checks the intervention budget and target state. " if watch["mode"] == "message" else "This watch is notify-only; do not send corrective messages. ")
                                                 + "Never send direct messages to the watched agent. Use attention for a user decision or exhausted intervention allowance. "
-                                                "If the target changed or is still working, report watching without a message. "
+                                                "If deferred_turns is positive, the target changed, or it is still working, report watching without a message. "
                                                 + (
                                                     f"This watch has quiet hours from {watch['quiet_start']} to {watch['quiet_end']} local time; "
                                                     "during them, report watching without --message. "
@@ -905,7 +970,7 @@ class SidecarRuntime:
                                                     new_dedicated,
                                                     new_rotation_date,
                                                     new_last_turn_id,
-                                                    cursor,
+                                                    evidence["completion_cursor"],
                                                     now,
                                                     watch["id"],
                                                 ),

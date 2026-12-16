@@ -2188,18 +2188,21 @@ queued. No Beads issue is needed.
 By default, a clean completion of a turn that requested silence (an automatic
 scheduled or message turn) advances the watch without a review; a failed silent
 turn is still reviewed. Add `--include-silent` to review clean silent turns too:
-the next review batches them with every other turn not yet reviewed. Add
+the watch includes them in its next review batches. Add
 `--quiet-start HH:MM --quiet-end HH:MM` (local time, both bounds, different
 values; the window may span midnight) to defer reviews during quiet hours. A
-deferred review does not advance the watch, so its turns are reviewed together
-after the window ends, and a report submitted inside the window cannot carry
-`--message`; the sidecar reports `watching` without it.
+deferred review does not advance the watch. Catch-up begins after the window
+ends. A report submitted inside the window cannot carry
+`--message`. The sidecar reports `watching` without it.
 
 Each watch captures the original request and current checkpoint; every review
-reads the latest saved user request again. The first review reads a bounded
-recent history. Later reviews, in both `delta` and `stateless` context modes,
-contain only the turns not yet reviewed, coalescing events while the sidecar is
-busy. A turn captured while still running is reviewed again when it ends.
+reads the latest saved user request again. Initial attachment, daily `delta`
+rotation and loss of the last reviewed turn from saved history start with
+a bounded window of recent turns. Incremental reviews in both `delta` and
+`stateless` modes cover unreviewed turns oldest first, coalescing events
+while the sidecar is busy. When a packet fills, the next review
+continues with the first deferred turn, even if no new activity arrives.
+A turn captured while still running is reviewed again when it ends.
 Waiting consumes no model turns, but requires the app backend to be running.
 Watches, evidence snapshots, budgets, and delivery receipts survive restarts.
 The sidecar receives a review ID and uses:
@@ -2224,14 +2227,21 @@ failures, and uncertain wakes retain the existing app execution guards.
 By default a verified `complete` report ends the watch. `--continuous` keeps it
 attached across future assignments, within the same lifetime review budget.
 Defaults are 20 reviews and 2 corrective messages, with a ten-second minimum
-between reviews. Missing reports and exhausted review budgets require attention;
-they do not start an automatic retry loop. A new watch grants a new budget.
+between reviews. Missing reports and exhausted review budgets require attention.
+Retries require a resume. The displayed cursor and last turn
+are provisional during review. If the reviewer finishes without reporting or
+the owner withdraws a pending review, the watch restores its previous position.
+Resuming retries unreported turns still available in saved history.
+A new watch grants a new budget.
 
 Evidence is a bounded saved display history of messages, tool calls with their
 names and inputs, and available tool results, not a complete native trace. A
 record over its limit keeps every field and shortens the largest first.
-`truncated` is true only when a limit removed evidence from the selected turns;
-`skipped_turns` counts earlier turns left out of the review.
+`truncated` is true only when a limit removed evidence from the selected turns.
+`skipped_turns` counts earlier turns omitted from the initial or restarted review.
+`deferred_turns` counts later turns waiting for another packet. While that
+count is positive, report `watching` without a corrective message or request
+`attention`. Completion and corrections require catching up first.
 No external files or hidden reasoning are imported. The selected sidecar model
 receives this evidence, so choose its provider accordingly. This feature is
 asynchronous supervision: coordination permissions are enforced, but it is not
