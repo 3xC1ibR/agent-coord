@@ -111,6 +111,26 @@ def write_fake_provider(path, python):
     path.chmod(0o755)
 
 
+class RuntimePreloadTests(unittest.TestCase):
+    def test_bundled_push_import_precedes_readiness_and_waits_for_activation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            resources = Path(directory)
+            libraries = resources / "push-libs"
+            libraries.mkdir()
+            (libraries / "pywebpush.py").write_text(
+                "import os\nos.write(1, b'push import\\n')\nwebpush = None\n")
+            entry = resources / "backend.py"
+            entry.write_text("raise AssertionError('startup before activation')\n")
+            # Readiness goes to stdout. EOF on stdin cancels the pending activation.
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "agent_coord.runtime_preload", "1", "0", str(entry)],
+                env=dict(os.environ, PYTHONPATH=str(ROOT / "plugins/agent-coord/scripts")),
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"push import\nwarm\n")
+
+
 class RuntimeFixtureTests(unittest.TestCase):
     def test_fake_provider_handles_interpreter_path_with_spaces(self):
         with tempfile.TemporaryDirectory(prefix="ribbon fixture ") as directory:

@@ -15,7 +15,7 @@ on:
         default: ''
         type: string
       publish:
-        description: 'Publish candidate to downloads.ribbonfield.com and promote after approval'
+        description: 'Upload downloads and promote signed feeds after release approval'
         default: false
         type: boolean
       channel:
@@ -99,7 +99,7 @@ jobs:
           python3 scripts/plugin_tools.py validate
           python3 -m compileall -q plugins/agent-coord/scripts scripts tests desktop/macos
           node --test tests/*.js
-          python3 -W error::ResourceWarning scripts/run_tests.py --report build/test-report.json
+          python3 -W error::ResourceWarning scripts/run_tests.py --exclusive-first --report build/test-report.json
 
   build:
     needs: validate
@@ -226,50 +226,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: macos-release-*
-          path: build/release
-          merge-multiple: true
-      - name: Upload immutable candidate release artifacts
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_EC2_METADATA_DISABLED: 'true'
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-          RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
-          RELEASE_CHANNEL: ${{ inputs.channel || 'alpha' }}
-          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY"
-          aws --version
-          python3 scripts/publish_macos_release.py --directory build/release \
-            --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --channel "$RELEASE_CHANNEL" \
-            --require-updates --update-public-key "$SPARKLE_PUBLIC_KEY" \
-            --publish | tee release-candidate.json
-          {
-            echo '### Uploaded macOS candidate downloads'
-            echo
-            echo "https://downloads.ribbonfield.com/releases/$RELEASE_VERSION/release.json"
-            echo
-            echo '```json'
-            cat release-candidate.json
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  promote:
-    needs: [validate, build, publish]
-    if: github.event_name == 'push' || inputs.publish
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
     environment:
       name: macos-release
       url: https://downloads.ribbonfield.com
@@ -283,7 +239,7 @@ jobs:
           pattern: macos-release-*
           path: build/release
           merge-multiple: true
-      - name: Promote Sparkle appcast feeds and website current release
+      - name: Upload and verify immutable downloads before promoting signed feeds and the website
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -294,11 +250,13 @@ jobs:
           SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY"
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SPARKLE_PUBLIC_KEY; do
+            [[ -n "${!name}" ]] || { echo "Missing release setting: $name"; exit 1; }
+          done
           python3 scripts/publish_macos_release.py --directory build/release \
             --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --channel "$RELEASE_CHANNEL" \
             --require-updates --update-public-key "$SPARKLE_PUBLIC_KEY" \
-            --promote-only | tee release-promoted.json
+            --publish --promote-current | tee release-promoted.json
           {
             echo '### Promoted macOS release'
             echo
