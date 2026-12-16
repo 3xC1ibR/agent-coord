@@ -42,12 +42,19 @@ class ThreadControl:
     def __init__(self, store):
         self.store = store
         # Status is read on every conversation refresh. Checking a current
-        # schema must not contend for SQLite's writer lock.
+        # schema must not contend for SQLite's writer lock, and once the
+        # schema is current for this store it stays current: lifecycle
+        # tables are only ever added. The queued set is reloaded each time so
+        # requests queued by another process are honoured.
         with store._connection() as db:
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(thread_close_requests)")}
-            runtime_table = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_control_runtimes'").fetchone()
-            request_index = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'one_pending_thread_close'").fetchone()
-            if "success_only" in columns and runtime_table is not None and request_index is not None:
+            current = getattr(store, "_thread_control_schema_current", False)
+            if not current:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(thread_close_requests)")}
+                runtime_table = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_control_runtimes'").fetchone()
+                request_index = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'one_pending_thread_close'").fetchone()
+                current = "success_only" in columns and runtime_table is not None and request_index is not None
+            if current:
+                store._thread_control_schema_current = True
                 queued = {row[0] for row in db.execute("SELECT thread_id FROM thread_close_requests WHERE status = 'queued'")}
                 existing = getattr(store, "_pending_close_threads", None)
                 if existing is None:
@@ -178,32 +185,38 @@ class ThreadControl:
                     self.complete(request_id)
         return self.status(thread_id)
 
-    def status(self, thread_id: str) -> dict:
-        with self.store.reading(), self.store._connection() as db:
-            # Project recovery on a read snapshot. The worker and explicit
-            # lifecycle commands persist it through _reconcile; opening a
-            # conversation never needs to acquire the writer lock.
-            db.execute("BEGIN")
-            thread = db.execute("""SELECT t.attention, t.turn_key, s.ended_at FROM work_threads t
-                JOIN sessions s ON s.session_id = t.thread_id WHERE t.thread_id = ?""", (thread_id,)).fetchone()
-            if thread is None:
-                raise CoordinationError("Work thread not found.")
-            has_requests = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_close_requests'").fetchone()
-            row = db.execute("SELECT * FROM thread_close_requests WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", (thread_id,)).fetchone() if has_requests else None
-            if row:
-                projected = dict(row)
-                if row["status"] == "queued" and row["turn_key"] != thread["turn_key"]:
-                    projected.update(status="cancelled", error="A new turn superseded the pending close request.")
-                elif row["status"] == "closing" and row["updated_at"] < self.store.clock() - RUNTIME_LEASE_SECONDS:
-                    has_runtimes = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_control_runtimes'").fetchone()
-                    runtime = db.execute("SELECT heartbeat FROM thread_control_runtimes WHERE id = ?", (row["owner"],)).fetchone() if has_runtimes else None
-                    if runtime is None or runtime["heartbeat"] < self.store.clock() - RUNTIME_LEASE_SECONDS:
-                        closed = self._is_closed(thread_id, thread)
-                        projected.update(status="closed" if closed else "failed", error=None if closed else
-                                         "The closing runtime stopped. Inspect the thread and retry close.")
-                return self._describe(db, projected)
-            closed = self._is_closed(thread_id, thread)
-            return {"thread_id": thread_id, "status": "closed" if closed else "none", "request_id": None}
+    def status(self, thread_id: str, *, db=None) -> dict:
+        if db is None:
+            with self.store.reading(), self.store._connection() as db:
+                # Project recovery on a read snapshot. The worker and explicit
+                # lifecycle commands persist it through _reconcile; opening a
+                # conversation never needs to acquire the writer lock.
+                db.execute("BEGIN")
+                return self._status(db, thread_id)
+        return self._status(db, thread_id)
+
+    def _status(self, db, thread_id: str) -> dict:
+        thread = db.execute("""SELECT t.attention, t.turn_key, s.ended_at FROM work_threads t
+            JOIN sessions s ON s.session_id = t.thread_id WHERE t.thread_id = ?""", (thread_id,)).fetchone()
+        if thread is None:
+            raise CoordinationError("Work thread not found.")
+        has_requests = (getattr(self.store, "_thread_control_schema_current", False)
+                        or db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_close_requests'").fetchone())
+        row = db.execute("SELECT * FROM thread_close_requests WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", (thread_id,)).fetchone() if has_requests else None
+        if row:
+            projected = dict(row)
+            if row["status"] == "queued" and row["turn_key"] != thread["turn_key"]:
+                projected.update(status="cancelled", error="A new turn superseded the pending close request.")
+            elif row["status"] == "closing" and row["updated_at"] < self.store.clock() - RUNTIME_LEASE_SECONDS:
+                has_runtimes = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_control_runtimes'").fetchone()
+                runtime = db.execute("SELECT heartbeat FROM thread_control_runtimes WHERE id = ?", (row["owner"],)).fetchone() if has_runtimes else None
+                if runtime is None or runtime["heartbeat"] < self.store.clock() - RUNTIME_LEASE_SECONDS:
+                    closed = self._is_closed(thread_id, thread)
+                    projected.update(status="closed" if closed else "failed", error=None if closed else
+                                     "The closing runtime stopped. Inspect the thread and retry close.")
+            return self._describe(db, projected)
+        closed = self._is_closed(thread_id, thread)
+        return {"thread_id": thread_id, "status": "closed" if closed else "none", "request_id": None}
 
     def cancel(self, thread_id: str) -> dict:
         self.store.threads.ensure(thread_id)

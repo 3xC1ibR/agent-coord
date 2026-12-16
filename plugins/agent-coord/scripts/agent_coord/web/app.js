@@ -1880,9 +1880,17 @@ function renderThread() {
     for (const child of work.children) { const button = node("button", child.title + " · " + (child.checkpoint?.phase || "No checkpoint yet"), "quiet"); button.onclick = () => action(() => select(child.thread_id)); children.append(button); }
     $("checkpoint-extras").append(children);
   }
-  if (work.checkpoints?.length > 1) {
-    const history = node("details"); history.dataset.section = "history"; history.open = sameThread && opened.has("history"); history.append(node("summary", "Checkpoint history · " + work.checkpoints.length));
-    for (const entry of work.checkpoints) { const item = node("article", null, "checkpoint-entry"); item.append(node("small", entry.phase + " · " + new Date(entry.created_at * 1000).toLocaleString(), "muted"), node("p", entry.summary)); if (entry.next_action) item.append(node("p", "Next (" + entry.next_actor + "): " + entry.next_action)); history.append(item); }
+  // A recent open carries the latest checkpoint and the count; the complete
+  // history transfers the first time its disclosure opens and is kept until
+  // the count or the latest checkpoint changes.
+  const checkpointCount = work.checkpoints_deferred ? work.checkpoint_count : work.checkpoints?.length;
+  if (checkpointCount > 1) {
+    const history = node("details"); history.dataset.section = "history"; history.open = sameThread && opened.has("history"); history.append(node("summary", "Checkpoint history · " + checkpointCount));
+    if (work.checkpoints_deferred) {
+      const fill = () => { if (history.open && !history.dataset.filled) { history.dataset.filled = "1"; fillCheckpointHistory(history, work, checkpointCount); } };
+      history.addEventListener("toggle", fill);
+      fill();
+    } else appendCheckpointEntries(history, work.checkpoints);
     $("checkpoint-extras").append(history);
   }
   if (checkpoint) {
@@ -1896,6 +1904,35 @@ function renderThread() {
     $("checkpoint-extras").append(provenance);
   }
   $("resume-browser").hidden = !work.can_resume || work.attention === "archived";
+}
+function appendCheckpointEntries(history, entries) {
+  for (const entry of entries) { const item = node("article", null, "checkpoint-entry"); item.append(node("small", entry.phase + " · " + new Date(entry.created_at * 1000).toLocaleString(), "muted"), node("p", entry.summary)); if (entry.next_action) item.append(node("p", "Next (" + entry.next_actor + "): " + entry.next_action)); history.append(item); }
+}
+const CHECKPOINT_HISTORY_CACHE_LIMIT = 16;
+async function fillCheckpointHistory(history, work, count) {
+  const histories = state.checkpointHistories ||= new Map();
+  const key = work.thread_id + ":" + count + ":" + (work.checkpoint?.id ?? 0);
+  let entries = histories.get(key);
+  const panel = $("context-info");
+  if (!entries) {
+    const placeholder = node("p", "Loading checkpoint history…", "muted checkpoint-history-loading");
+    history.append(placeholder);
+    try {
+      const response = await api("conversations/" + encodeURIComponent(work.thread_id) + "/checkpoints");
+      entries = Array.isArray(response?.data) ? response.data : [];
+    } catch (error) {
+      placeholder.textContent = "Checkpoint history is unavailable. " + (error?.message || "");
+      delete history.dataset.filled;
+      return;
+    }
+    histories.delete(key); histories.set(key, entries);
+    while (histories.size > CHECKPOINT_HISTORY_CACHE_LIMIT) histories.delete(histories.keys().next().value);
+    placeholder.remove?.();
+  }
+  // Filling below the disclosure must not move what the user is reading.
+  const scrollTop = panel?.scrollTop;
+  appendCheckpointEntries(history, entries);
+  if (panel && typeof scrollTop === "number") panel.scrollTop = scrollTop;
 }
 function renderTitle() {
   const editing = !!state.titleEdit && state.titleEdit.id === state.selected;

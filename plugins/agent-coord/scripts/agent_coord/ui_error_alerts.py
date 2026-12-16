@@ -60,7 +60,7 @@ _CONNECTIVITY_PHRASE = re.compile(
     r"internet connection appears to be offline|could not connect to the server|timed out|"
     r"was aborted|fetch is aborted|signal is aborted|unreadable response", re.IGNORECASE)
 _BUSY_CLASSES = frozenset({"ProviderQuotaExceeded", "ProviderUnavailable", "BrowserBusyError", "BrowserTurnChangedError", "JournalBusy", "AbortError", "TimeoutError"})
-_VALIDATION_CLASSES = frozenset({"ValidationError", "FolderUnavailableError"})
+_VALIDATION_CLASSES = frozenset({"ValidationError", "FolderUnavailableError", "WorkspaceUnavailable"})
 _VALIDATION_STATUSES = frozenset({404, 405, 411, 413, 415, 422})
 _BUSY_STATUSES = frozenset({429, 503})
 

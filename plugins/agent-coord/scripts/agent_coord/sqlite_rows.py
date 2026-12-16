@@ -19,6 +19,11 @@ def _ordinary_rows(db, sql, parameters, columns=None):
         cursor.close()
 
 
+def _require_unique(columns):
+    if not columns or len({name.casefold() for name in columns}) != len(columns):
+        raise ValueError("Batched SQLite results require unique column names.")
+
+
 def read_rows(db, sql, parameters=(), *, columns=None):
     """Return dictionaries for a SELECT, preserving its order and scalar types.
 
@@ -31,6 +36,17 @@ def read_rows(db, sql, parameters=(), *, columns=None):
     because SQLite's text formatting discards the sign of negative zero.
     """
     sql = sql.rstrip().removesuffix(";")
+    if not NATIVE_JSON_REAL_ROUND_TRIP:
+        # The ordinary transfer discovers the result columns from the one
+        # execution it needs; a separate description query would run the
+        # statement, including any sort, a second time.
+        cursor = db.execute(sql, parameters)
+        try:
+            names = tuple(columns) if columns is not None else tuple(column[0] for column in cursor.description)
+            _require_unique(names)
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
     if columns is None:
         # An outer SELECT renames duplicate aliases, concealing an ambiguous
         # projection. Inspect the original description and reject it instead.
@@ -41,10 +57,7 @@ def read_rows(db, sql, parameters=(), *, columns=None):
             cursor.close()
     else:
         columns = tuple(columns)
-    if not columns or len({name.casefold() for name in columns}) != len(columns):
-        raise ValueError("Batched SQLite results require unique column names.")
-    if not NATIVE_JSON_REAL_ROUND_TRIP:
-        return _ordinary_rows(db, sql, parameters, columns)
+    _require_unique(columns)
     expressions = []
     for name in columns:
         field = '"' + name.replace('"', '""') + '"'

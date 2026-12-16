@@ -1,0 +1,107 @@
+"use strict";
+// A recent conversation open carries the checkpoint count; the history transfers on disclosure.
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+
+function element(tag) {
+  const el = {tag, textContent: "", dataset: {}, hidden: false, children: [], listeners: {}, open: false, scrollTop: 0,
+    classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+    append(...nodes) { for (const n of nodes) { n.parent = el; el.children.push(n); } },
+    replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+    remove() { if (el.parent) el.parent.children = el.parent.children.filter(n => n !== el); },
+    addEventListener(name, fn) { (el.listeners[name] ||= []).push(fn); },
+    dispatch(name) { for (const fn of el.listeners[name] || []) fn(); },
+    querySelectorAll() { return []; }, setAttribute() {}, focus() {},
+    all(tag) { const out = []; const walk = n => { for (const c of n.children) { if (c.tag === tag) out.push(c); walk(c); } }; walk(el); return out; }};
+  return el;
+}
+
+function setup(work, {checkpoints = [], fail = false} = {}) {
+  const elements = new Map(), calls = [];
+  const c = {state: {selected: work.thread_id, detail: {work_thread: work}, updatingThreads: new Set()}, headerThread() { return work; },
+    $: id => elements.get(id) || elements.set(id, element(id)).get(id),
+    node: (tag, text, className) => { const el = element(tag); if (text != null) el.textContent = text; if (className) el.className = className; return el; },
+    renderTitle() {}, snoozeLabel() { return ""; }, forkLinks() { return element("div"); }, action(fn) { return fn(); },
+    threadPath: id => "threads/" + id, refreshThread: async () => {}, refreshList: async () => {}, select() {},
+    globalThis: {}, URL, Date, JSON, Number, Boolean, console, encodeURIComponent, Array,
+    async api(path) { calls.push(path); if (fail) throw new Error("offline"); return {data: checkpoints, count: checkpoints.length}; }};
+  c.globalThis = c;
+  vm.createContext(c);
+  vm.runInContext(source.slice(source.indexOf("function renderThread()"), source.indexOf("function renderTitle()")), c);
+  return {c, calls, extras: c.$("checkpoint-extras"), panel: c.$("context-info")};
+}
+
+const base = {thread_id: "thread", attention: "now", links: [], original_request: "Build it.",
+  checkpoint: {id: 7, phase: "finished", summary: "Done.", refreshed_at: 1700000000, created_at: 1700000000}};
+const history = [{id: 7, phase: "finished", summary: "Done.", created_at: 1700000000},
+  {id: 6, phase: "validation", summary: "Tests run.", created_at: 1699999000, next_action: "Ship", next_actor: "agent"},
+  {id: 5, phase: "implementation", summary: "Code written.", created_at: 1699998000}];
+
+test("a deferred history shows its count and transfers once when the disclosure opens", async () => {
+  const work = {...base, checkpoint_count: 3, checkpoints_deferred: true};
+  const {c, calls, extras, panel} = setup(work, {checkpoints: history});
+  c.renderThread();
+  const details = extras.children.find(el => el.dataset.section === "history");
+  assert.equal(details.children[0].textContent, "Checkpoint history · 3");
+  assert.equal(calls.length, 0, "a closed disclosure fetches nothing");
+  panel.scrollTop = 140;
+  details.open = true;
+  details.dispatch("toggle");
+  assert.equal(details.children.at(-1).textContent, "Loading checkpoint history…");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(calls, ["conversations/thread/checkpoints"]);
+  const articles = details.all("article");
+  assert.equal(articles.length, 3);
+  assert.equal(articles[1].children[2].textContent, "Next (agent): Ship");
+  assert.equal(details.children.some(el => el.textContent === "Loading checkpoint history…"), false);
+  assert.equal(panel.scrollTop, 140, "filling the disclosure preserves the panel scroll position");
+  details.open = false; details.dispatch("toggle"); details.open = true; details.dispatch("toggle");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls.length, 1, "reopening reuses the loaded history");
+});
+
+test("a re-render with the disclosure open refills from the cache until the checkpoint changes", async () => {
+  const work = {...base, checkpoint_count: 3, checkpoints_deferred: true};
+  const {c, calls, extras} = setup(work, {checkpoints: history});
+  c.renderThread();
+  const first = extras.children.find(el => el.dataset.section === "history");
+  first.open = true; first.dispatch("toggle");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls.length, 1);
+  // The context panel reports the disclosure open; the record changed in an unrelated field.
+  c.$("context-info").querySelectorAll = () => [first];
+  c.state.detail.work_thread = {...work, title: "Renamed"};
+  c.renderThread();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const second = extras.children.find(el => el.dataset.section === "history");
+  assert.equal(second.open, true);
+  assert.equal(second.all("article").length, 3);
+  assert.equal(calls.length, 1, "an unchanged history is not fetched again");
+  c.state.detail.work_thread = {...work, checkpoint_count: 4, checkpoint: {...work.checkpoint, id: 8}};
+  c.renderThread();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls.length, 2, "a new checkpoint fetches the history again");
+});
+
+test("a failed transfer reports in place and allows another attempt", async () => {
+  const work = {...base, checkpoint_count: 2, checkpoints_deferred: true};
+  const {c, extras} = setup(work, {fail: true});
+  c.renderThread();
+  const details = extras.children.find(el => el.dataset.section === "history");
+  details.open = true; details.dispatch("toggle");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(details.children.at(-1).textContent, /^Checkpoint history is unavailable\. offline/);
+  assert.equal(details.dataset.filled, undefined);
+});
+
+test("a complete history from an older or full open renders without a fetch", () => {
+  const {c, calls, extras} = setup({...base, checkpoints: history});
+  c.renderThread();
+  const details = extras.children.find(el => el.dataset.section === "history");
+  assert.equal(details.children[0].textContent, "Checkpoint history · 3");
+  assert.equal(details.all("article").length, 3);
+  assert.equal(calls.length, 0);
+});

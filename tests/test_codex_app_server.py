@@ -437,8 +437,12 @@ class BrowserSessionTests(unittest.TestCase):
 
     def test_conversation_projections_share_creators_but_decisions_read_current_ones(self):
         thread_id = self.create()
+        origin = self.create()
         scans = []
-        with patch("agent_coord.codex_app_server.app_agent_creators", side_effect=lambda db: scans.append(1) or {}):
+        self.sessions.family_cache.invalidate()
+        scan = lambda db, *_: scans.append(1) or {}
+        with patch("agent_coord.family_snapshot.app_agent_creators", side_effect=scan), \
+                patch("agent_coord.codex_app_server.app_agent_creators", side_effect=scan):
             for _ in range(3):
                 self.sessions.work_thread(thread_id)
             self.assertEqual(len(scans), 1, "opening a conversation repeatedly scans app agents once")
@@ -446,7 +450,11 @@ class BrowserSessionTests(unittest.TestCase):
             self.assertEqual(len(scans), 2, "an authoritative read is never shared")
             self.sessions.inventory_changed()
             self.sessions.work_thread(thread_id)
-            self.assertEqual(len(scans), 3)
+            self.assertEqual(len(scans), 2, "an inventory change outside the family tables keeps the shared snapshot")
+            with self.store._connection() as db:
+                db.execute("UPDATE work_threads SET forked_from_thread_id = ? WHERE thread_id = ?", (origin, thread_id))
+            self.sessions.work_thread(thread_id)
+            self.assertEqual(len(scans), 3, "a changed family table rebuilds the shared snapshot")
 
     def test_failed_thread_list_build_is_not_reused(self):
         self.create()

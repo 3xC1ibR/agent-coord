@@ -460,6 +460,10 @@ class BrowserSessions:
         self.inventory_generation = 0
         self.inventory_builds: dict[bool, Future] = {}
         self.creators_cache = None
+        from .family_snapshot import FamilySnapshotCache
+        self.family_cache = FamilySnapshotCache(store, self.allows_workspace)
+        from .conversation_open_validator import ConversationOpenValidator
+        self.open_validator = ConversationOpenValidator(self)
         self.last_used: dict[str, float] = {}
         self.residency_stopped = threading.Event()
         self.residency_worker = None
@@ -2761,23 +2765,36 @@ class BrowserSessions:
         return [{k: v for k, v in request.items() if k not in {"id", "notification_claimed"}}
                 for request in requests]
 
+    def family_snapshot(self, db=None):
+        """Creators, supervision relations and family parents, validated by one aggregate stamp."""
+        cache = getattr(self, "family_cache", None)
+        if cache is None:
+            # Inventory fixtures construct the runtime without its initializer.
+            from .family_snapshot import FamilySnapshotCache
+            cache = self.family_cache = FamilySnapshotCache(self.store, self.allows_workspace)
+        return cache.read(db)
+
     def _app_agent_creators(self, *, db=None, shared=False) -> dict:
         # Each single-thread display projection (opening a conversation, each
         # completion check on each event stream) needs one creator, but
         # computing them scans every app agent request. Projections may share
         # the read-only result as a thread list build is shared: until this
-        # runtime changes a thread or INVENTORY_REUSE_SECONDS pass. Decisions
-        # such as closing an agent's children always read current creators.
+        # runtime changes a thread or INVENTORY_REUSE_SECONDS pass, and after
+        # that from the family snapshot, which one aggregate stamp validates.
+        # Decisions such as closing an agent's children always read current creators.
         with self.inventory_lock:
             generation, cached = self.inventory_generation, self.creators_cache
             if shared and cached and cached[0] == generation and time.monotonic() - cached[1] <= INVENTORY_REUSE_SECONDS:
                 return cached[2]
-        if db is None:
+        if shared:
+            creators = self.family_snapshot(db).creators
+        elif db is None:
             with self.store.reading(), self.store._connection() as connection:
                 creators = app_agent_creators(connection)
+            describe_creators(creators, self.allows_workspace)
         else:
             creators = app_agent_creators(db)
-        describe_creators(creators, self.allows_workspace)
+            describe_creators(creators, self.allows_workspace)
         with self.inventory_lock:
             self.creators_cache = (generation, time.monotonic(), creators)
         return creators
@@ -2822,27 +2839,32 @@ class BrowserSessions:
             health = self.watchdog.snapshot(thread_id) if hasattr(self, "watchdog") else None
             return waiting, thread_id in self.active, thread_id in self.loaded, health
 
-    def work_thread(self, thread_id: str, *, history=True, _creators=None, _inventory=None, _runtime=None) -> dict:
+    def work_thread(self, thread_id: str, *, history=True, checkpoint_history=None, _creators=None,
+                    _inventory=None, _runtime=None, _relations=None) -> dict:
+        """Project one thread; ``checkpoint_history=False`` sends the checkpoint count instead of the list."""
         if (_inventory is None and thread_id.startswith(KIMI_EXTERNAL_PREFIX)
                 and not self.store.threads.is_browser_session(thread_id)):
             rows = external_kimi_threads(self.store, self.allows_workspace, native_id=thread_id[len(KIMI_EXTERNAL_PREFIX):])
             if rows:
                 return rows[0]
-        thread = (self.store.threads.get(thread_id, history=history) if _inventory is None
-                  else _inventory.projected[thread_id])
+        thread = (self.store.threads.get(thread_id, history=history, checkpoint_history=checkpoint_history)
+                  if _inventory is None else _inventory.projected[thread_id])
         if _inventory is None and not self.allows_thread(thread_id, cwd=thread["cwd"], project_cwd=thread.get("project_cwd")):
             raise CoordinationError("Work thread not found in this workspace.")
-        creators = self._app_agent_creators(shared=True) if _creators is None else _creators
+        if _creators is None or (_relations is None and _inventory is None):
+            # One stamp-validated snapshot serves creators and supervision
+            # relations; neither needs a whole-table read on a warm open.
+            family = self.family_snapshot()
+            if _creators is None:
+                _creators = family.creators
+            if _relations is None and _inventory is None:
+                _relations = family.relations
+        creators = _creators
         thread["created_by"] = creators.get(thread_id)
         thread["created_by_thread_id"] = thread["created_by"]["thread_id"] if thread["created_by"] else None
         thread["creation_mode"] = thread["created_by"]["mode"] if thread["created_by"] else None
         thread["orchestration_workspaces"] = thread["created_by"]["workspaces"] if thread["created_by"] else []
-        if _inventory is None:
-            from .supervision import relations
-            with self.store.reading(), self.store._connection() as db:
-                related = relations(db)
-        else:
-            related = _inventory.supervision
+        related = _relations if _inventory is None else _inventory.supervision
         from .supervision import display_fields
         thread.update(display_fields(thread_id, thread["created_by"], related))
         if _inventory is None:
@@ -3055,9 +3077,9 @@ class BrowserSessions:
             inventory.load_runtime(db)
             if hasattr(self, "reviews"):
                 inventory.reviews = self.reviews.inventory(db)
-            inventory.creators = self._app_agent_creators(db=db)
-            from .supervision import relations
-            inventory.supervision = relations(db)
+            family = self.family_snapshot(db)
+            inventory.creators = family.creators
+            inventory.supervision = family.relations
             allowed_groups = set()
             if self.cwd is not None and has_table(db, "named_projects"):
                 allowed_groups = {
@@ -3095,6 +3117,7 @@ class BrowserSessions:
         *,
         cards_only: bool = True,
         _creators=None,
+        _relations=None,
     ) -> dict[str, dict]:
         """Project an explicit set of work threads in one SQLite snapshot and one provider lock scope."""
         from .thread_inventory import ThreadInventory
@@ -3105,10 +3128,13 @@ class BrowserSessions:
             inventory = ThreadInventory(self.store.threads, db, cards_only=cards_only, thread_ids=unique_ids)
             inventory.load_runtime(db)
             if hasattr(self, "reviews"):
-                inventory.reviews = self.reviews.inventory(db)
-            inventory.creators = self._app_agent_creators(db=db) if _creators is None else _creators
-            from .supervision import relations
-            inventory.supervision = relations(db)
+                inventory.reviews = self.reviews.inventory(db, owners=unique_ids)
+            if _creators is None or _relations is None:
+                family = self.family_snapshot(db)
+                _creators = family.creators if _creators is None else _creators
+                _relations = family.relations if _relations is None else _relations
+            inventory.creators = _creators
+            inventory.supervision = _relations
             allowed_groups = set()
             if self.cwd is not None and has_table(db, "named_projects"):
                 allowed_groups = {
@@ -4290,6 +4316,8 @@ class BrowserSessions:
         limit: int = RECENT_TURNS,
         synchronized: bool = False,
         include_messages: bool = True,
+        checkpoint_history: bool | None = None,
+        family=None,
     ) -> dict:
         """Open from saved history and received events, without provider admission."""
         record = self._record(thread_id)
@@ -4336,7 +4364,10 @@ class BrowserSessions:
             if thread is not None and not (recent or before_seq is not None):
                 thread = copy.deepcopy(thread)
         waiting, running, _, _ = runtime_state
-        work_thread = self.work_thread(thread_id, _runtime=runtime_state)
+        work_thread = self.work_thread(
+            thread_id, _runtime=runtime_state, checkpoint_history=checkpoint_history,
+            _creators=family.creators if family is not None else None,
+            _relations=family.relations if family is not None else None)
         if not running and work_thread["status"] == "running":
             active_turn, running = work_thread["turn_id"], True
         needs_outcome = (
@@ -4367,6 +4398,8 @@ class BrowserSessions:
                 limit=limit,
                 synchronized=True,
                 include_messages=include_messages,
+                checkpoint_history=checkpoint_history,
+                family=family,
             )
         if saved_window and needs_outcome:
             if any(turn.get("id") == work_thread["turn_id"] for turn in thread.get("turns", [])):
@@ -4417,7 +4450,7 @@ class BrowserSessions:
                 "SELECT * FROM sidecar_watches WHERE target_id = ? OR sidecar_id = ? ORDER BY created_at DESC",
                 (thread_id, thread_id),
             ).fetchall()
-            watches = [self.sidecars.watches.describe(db, dict(row)) for row in rows]
+            watches = self.sidecars.watches.describe_many(db, rows)
         requests = []
         if has_table(db, "app_control_requests"):
             from .app_control import LEASE_SECONDS
@@ -4521,8 +4554,7 @@ class BrowserSessions:
         schedules_revision: str | None = None,
     ) -> dict:
         """Composite read-only conversation open payload without provider process resumes or DB writes."""
-        from .agent_tree import agent_tree, family_parents
-        from .supervision import overrides as supervision_overrides
+        from .agent_tree import agent_tree
         from .thread_control import ThreadControl
 
         self._refresh_provider_outputs(thread_id)
@@ -4532,6 +4564,12 @@ class BrowserSessions:
             # family, off this read; the change it publishes repaints the tree.
             self.synchronize_native_subagents(thread_id)
         with self.store.reading():
+            # One stamp-validated family snapshot serves the thread record, the
+            # family tree and every creator lookup of this open.
+            family = self.family_snapshot()
+            # A recent open carries the latest checkpoint and the count of the
+            # history, which transfers when the user opens its disclosure.
+            checkpoint_history = not recent_open
             is_browser = self.store.threads.is_browser_session(thread_id)
             if is_browser:
                 detail = self._read_snapshot(
@@ -4540,8 +4578,12 @@ class BrowserSessions:
                     before_seq=before_seq,
                     limit=limit,
                     include_messages=False,
+                    checkpoint_history=checkpoint_history,
+                    family=family,
                 )
-            elif (work := self.work_thread(thread_id)).get("native_subagent"):
+            elif (work := self.work_thread(thread_id, checkpoint_history=checkpoint_history,
+                                           _creators=family.creators,
+                                           _relations=family.relations)).get("native_subagent"):
                 # A provider's own subagent: its transcript is the provider's file.
                 detail = self._read_external_snapshot(work, recent=recent or before_seq is not None,
                                                       before_seq=before_seq, limit=limit)
@@ -4602,22 +4644,22 @@ class BrowserSessions:
                     )
             else:
                 detail["coordinationMessages"] = self._message_timeline(thread_id, thread_cwd)
-            close_status = ThreadControl(self.store).status(work["thread_id"])
+            with self.store._connection() as db:
+                close_status = ThreadControl(self.store).status(work["thread_id"], db=db)
+                sidecars = self._read_sidecars_snapshot(db, thread_id, is_browser_session=is_browser)
             work["close_when_done"] = close_status
             detail["close_when_done"] = close_status
             # The conversation's own open asks; the workspace list and its count come from GET /api/asks.
             detail["asks"] = self.store.asks.overview(status="open", session_id=thread_id)
-            creators = self._app_agent_creators(shared=True)
-            with self.store._connection() as db:
-                parents = family_parents(db, creators, supervision_overrides(db))
-                sidecars = self._read_sidecars_snapshot(db, thread_id, is_browser_session=is_browser)
             detail["thread"] = annotate_turn_origins(db_reader=self.store, thread_id=thread_id, thread=detail["thread"])
             detail["agent_tree"] = agent_tree(
                 self,
                 thread_id,
                 include_closed=not recent_open,
-                creators=creators,
-                parents=parents,
+                creators=family.creators,
+                parents=family.parents,
+                relations=family.relations,
+                selected=work,
             )
             detail["sidecars"] = sidecars
             effective_schedules_revision = schedules_revision if recent_open else None

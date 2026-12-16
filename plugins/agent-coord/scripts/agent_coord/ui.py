@@ -1312,6 +1312,19 @@ def _handler(
                     self._send(HTTPStatus.NOT_MODIFIED, found[0], b"", entity_tag=tag, cache_control=policy)
                 else:
                     self._send(HTTPStatus.OK, found[0], found[1], entity_tag=tag, cache_control=policy)
+            elif route.startswith("conversations/") and route.endswith("/checkpoints"):
+                # The complete checkpoint history of a conversation; a recent
+                # open carries only the latest checkpoint and the count.
+                parts = route.split("/")
+                if (len(parts) != 3 or parts[0] != "conversations" or parts[2] != "checkpoints"
+                        or not unquote(parts[1]).strip()):
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                    return
+                thread_id = unquote(parts[1])
+                self._check_thread_workspace(thread_id)
+                with store.reading():
+                    history = store.threads.checkpoint_history(thread_id)
+                self._json(HTTPStatus.OK, {"data": history, "count": len(history)})
             elif route.startswith("conversations/") and route.endswith("/open"):
                 parts = route.split("/")
                 if len(parts) != 3 or parts[0] != "conversations" or parts[2] != "open" or not unquote(parts[1]).strip():
@@ -1348,6 +1361,27 @@ def _handler(
                     except ValueError as exc:
                         raise CoordinationError("History limit must be between 1 and 200.") from exc
                 schedules_revision = (self.headers.get("X-Agent-Coord-Schedules-Revision") or "").strip() or None
+                # Focus, visibility and stream reconnects revalidate the open
+                # conversation. An unchanged one costs no transfer, parse or render,
+                # and for a settled recent view not even a build: the validator
+                # compares a stamp of every input against the one it recorded
+                # with the entity tag of the last payload it built.
+                conditional = self.headers.get("If-None-Match")
+                validator = getattr(browser_sessions, "open_validator", None)
+                stamped = validator is not None and view == "recent" and before_seq is None
+                variant = (limit, self.headers.get("X-Agent-Coord-Image-References") == "1", schedules_revision or "")
+                witness = None
+                if stamped:
+                    with store.reading():
+                        witness = validator.witness(thread_id)
+                    recorded = (validator.matches(thread_id, variant, witness.digest)
+                                if conditional and witness is not None else None)
+                    if recorded is not None:
+                        selected = self._selected_entity_tag(recorded[0], recorded[1])
+                        if entity_tag_matches(conditional, selected):
+                            self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"",
+                                       entity_tag=selected)
+                            return
                 with store.reading():
                     result = browser_sessions.open_conversation(
                         thread_id,
@@ -1356,13 +1390,16 @@ def _handler(
                         limit=limit,
                         schedules_revision=schedules_revision,
                     )
-                # Focus, visibility and stream reconnects revalidate the open
-                # conversation. An unchanged one costs no transfer, parse or render.
                 from .inventory_projection import entity_tag
                 body = json.dumps(self._conversation_images(result, thread_id)).encode()
                 tag = entity_tag(body)
+                if witness is not None and validator.unchanged(witness, thread_id):
+                    # Record the pairing only when nothing the build reads
+                    # could have changed while it ran; a reverted toggle never
+                    # pairs a stale body with the current stamp.
+                    validator.remember(thread_id, variant, witness.digest, tag, len(body))
                 selected = self._selected_entity_tag(tag, len(body))
-                if entity_tag_matches(self.headers.get("If-None-Match"), selected):
+                if entity_tag_matches(conditional, selected):
                     self._send(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", b"", entity_tag=selected)
                 else:
                     self._send(HTTPStatus.OK, "application/json; charset=utf-8", body, entity_tag=tag)

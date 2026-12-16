@@ -306,7 +306,7 @@ class ThreadStore:
                 if link is None or link["label"] != session["bead_id"]:
                     self._save_link(db, session_id, ("bead", session["bead_id"], session["bead_id"], link_project))
 
-    def _read(self, db, row, *, history=False, inventory=None):
+    def _read(self, db, row, *, history=False, inventory=None, checkpoint_history=None):
         row = dict(row)
         if (row["attention"] == "later" and row["snoozed_until"] is not None
                 and row["snoozed_until"] <= self.store.clock()):
@@ -399,10 +399,14 @@ class ThreadStore:
             links = (inventory.links[row["thread_id"]] if inventory is not None else
                      db.execute("SELECT * FROM thread_links WHERE thread_id = ? ORDER BY id", (row["thread_id"],)))
             result["links"] = [dict(link) for link in links]
-        if history:
-            from .sqlite_rows import read_rows
-            result["checkpoints"] = [context_lifecycle.checkpoint_record(cp) for cp in read_rows(
-                db, "SELECT * FROM thread_checkpoints WHERE thread_id = ? ORDER BY id DESC", (row["thread_id"],))]
+        if history and checkpoint_history is False:
+            # A recent conversation open shows the latest checkpoint and a
+            # count; the complete history transfers when its disclosure opens.
+            result["checkpoint_count"] = db.execute(
+                "SELECT COUNT(*) FROM thread_checkpoints WHERE thread_id = ?", (row["thread_id"],)).fetchone()[0]
+            result["checkpoints_deferred"] = True
+        elif history:
+            result["checkpoints"] = self.checkpoint_history(row["thread_id"], db=db)
         if inventory is not None:
             return self.organization.describe(db, result, association=inventory.associations.get(row["thread_id"]))
         return self.organization.describe(db, result)
@@ -413,15 +417,26 @@ class ThreadStore:
                  FROM work_threads t JOIN work_projects p ON p.id = t.project_id
                  JOIN sessions s ON s.session_id = t.thread_id"""
 
-    def get(self, thread_id: str, *, history=False) -> dict:
+    def get(self, thread_id: str, *, history=False, checkpoint_history=None) -> dict:
         with self.store.reading(), self.store._connection() as db:
-            return self.read_thread(db, thread_id, history=history)
+            return self.read_thread(db, thread_id, history=history, checkpoint_history=checkpoint_history)
 
-    def read_thread(self, db, thread_id, *, history=False):
+    def read_thread(self, db, thread_id, *, history=False, checkpoint_history=None):
         row = db.execute(self._SELECT + " WHERE t.thread_id = ?", (thread_id,)).fetchone()
         if row is None:
             raise CoordinationError("Work thread not found.")
-        return self._read(db, row, history=history)
+        return self._read(db, row, history=history, checkpoint_history=checkpoint_history)
+
+    def checkpoint_history(self, thread_id: str, *, db=None) -> list[dict]:
+        """Every saved checkpoint of a thread, latest first."""
+        from .sqlite_rows import read_rows
+        statement = "SELECT * FROM thread_checkpoints WHERE thread_id = ? ORDER BY id DESC"
+        if db is not None:
+            rows = read_rows(db, statement, (thread_id,))
+        else:
+            with self.store.reading(), self.store._connection() as connection:
+                rows = read_rows(connection, statement, (thread_id,))
+        return [context_lifecycle.checkpoint_record(cp) for cp in rows]
 
     def is_archived(self, thread_id: str) -> bool:
         with self.store.reading(), self.store._connection() as db:

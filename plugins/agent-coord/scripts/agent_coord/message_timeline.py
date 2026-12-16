@@ -176,7 +176,9 @@ def message_timeline_window(
         if total_count <= tail_limit:
             rows = _timeline_rows(db, session_id)
             projected = _project_timeline_rows(rows, session_id=session_id, cwd=cwd, creations=creations)
-            return projected, 0, False
+            for item in projected:
+                item.pop("delivery_evidence", None)
+            return projected, 0, _abridge_settled_bodies(projected)
 
         selected_ids: set[int] = set()
         if explicit_ids:
@@ -270,6 +272,17 @@ def message_timeline_window(
     for item in projected:
         item.pop("delivery_evidence", None)
     omitted_count = max(0, total_count - len(projected))
+    any_abridged = _abridge_settled_bodies(projected)
+    return projected, omitted_count, bool(omitted_count > 0 or any_abridged)
+
+
+def _abridge_settled_bodies(projected: list[dict]) -> bool:
+    """Shorten long settled bodies older than the full-body tail; return whether any was shortened.
+
+    The saved message is lossless; ``/messages`` and the card's expansion
+    fetch the complete body. Undelivered, awaiting-reply, failed-wake and
+    structured event messages keep their full body.
+    """
     any_abridged = False
     full_tail_cutoff = max(0, len(projected) - RECENT_FULL_BODY_TAIL)
     for index in range(full_tail_cutoff):
@@ -292,7 +305,7 @@ def message_timeline_window(
             item["body"] = body[:RECENT_BODY_PREVIEW_CHARACTERS]
             item["body_abridged"] = True
             any_abridged = True
-    return projected, omitted_count, bool(omitted_count > 0 or any_abridged)
+    return any_abridged
 
 
 def message_cursor(store):

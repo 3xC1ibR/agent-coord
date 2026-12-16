@@ -30,7 +30,10 @@ import test_conversation_open as conversation_open
 # this benchmark was introduced on 2026-11-25. Raise a ceiling only together
 # with the change that needs the additional statements. 2026-12-14: +1 for the
 # turn origins and silent completions of the shown turns (annotate_turn_origins).
-STATEMENT_CEILING = {"resident": 130, "saved": 134}
+# 2026-12-16: 81 and 75 after the composite open built one work_thread record,
+# read the family relations from a stamped snapshot and recorded its entity-tag
+# stamp as one combined statement (conversation_open_validator).
+STATEMENT_CEILING = {"resident": 85, "saved": 80}
 # The fastest request needs enough repetitions to include one the host did not delay.
 TIMED_OPENS = 100
 COUNTED_OPENS = 35

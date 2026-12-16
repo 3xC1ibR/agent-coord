@@ -285,22 +285,50 @@ class Sidecars:
 
     @staticmethod
     def blocked(db, identity, *, delivery=False):
-        thread = db.execute("SELECT attention FROM work_threads WHERE thread_id=?", (identity,)).fetchone()
-        if not thread or thread[0] == "archived":
-            return "Conversation is closed."
+        return Sidecars.blocked_many(db, [identity], delivery=delivery)[identity]
+
+    @staticmethod
+    def blocked_many(db, identities, *, delivery=False):
+        """Why each conversation cannot take a sidecar turn now, ``None`` when it can.
+
+        One query per table for the whole set; a conversation open describes
+        every watch of a thread at once.
+        """
+        ordered = list(dict.fromkeys(identities))
+        packed = json.dumps(ordered)
+        selected = "thread_id IN (SELECT value FROM json_each(?))"
+        attention = {row[0]: row[1] for row in db.execute(
+            f"SELECT thread_id, attention FROM work_threads WHERE {selected}", (packed,))}
+        wakes = {}
         if exists(db, "browser_inbox_wake"):
-            wake = db.execute("SELECT paused, dispatching, error FROM browser_inbox_wake WHERE thread_id=?", (identity,)).fetchone()
-            if wake and wake[0]:
-                return wake[2] or "Conversation is paused."
-            if wake and wake[1] and not delivery:
-                return "Waiting for inbox delivery."
-        if exists(db, "thread_close_requests") and db.execute(
-                "SELECT 1 FROM thread_close_requests WHERE thread_id=? AND status IN ('queued','closing')", (identity,)).fetchone():
-            return "Conversation is closing."
-        if exists(db, "browser_message_queue") and db.execute(
-                "SELECT 1 FROM browser_message_queue WHERE thread_id=?", (identity,)).fetchone():
-            return "Queued user input takes priority."
-        return None
+            wakes = {row[0]: row for row in db.execute(
+                f"SELECT thread_id, paused, dispatching, error FROM browser_inbox_wake WHERE {selected}", (packed,))}
+        closing = set()
+        if exists(db, "thread_close_requests"):
+            closing = {row[0] for row in db.execute(
+                f"SELECT DISTINCT thread_id FROM thread_close_requests WHERE {selected} AND status IN ('queued','closing')",
+                (packed,))}
+        queued = set()
+        if exists(db, "browser_message_queue"):
+            queued = {row[0] for row in db.execute(
+                f"SELECT DISTINCT thread_id FROM browser_message_queue WHERE {selected}", (packed,))}
+        reasons = {}
+        for identity in ordered:
+            if identity not in attention or attention[identity] == "archived":
+                reasons[identity] = "Conversation is closed."
+                continue
+            wake = wakes.get(identity)
+            if wake and wake[1]:
+                reasons[identity] = wake[3] or "Conversation is paused."
+                continue
+            if wake and wake[2] and not delivery:
+                reasons[identity] = "Waiting for inbox delivery."
+                continue
+            if identity in closing:
+                reasons[identity] = "Conversation is closing."
+                continue
+            reasons[identity] = "Queued user input takes priority." if identity in queued else None
+        return reasons
 
     def _get(self, db, watch_id):
         row = db.execute("SELECT * FROM sidecar_watches WHERE id=?", (watch_id,)).fetchone()
@@ -309,23 +337,44 @@ class Sidecars:
         return dict(row)
 
     def describe(self, db, row):
-        result = dict(row)
-        result.pop("assignment_json", None)
-        result["continuous"] = bool(result["continuous"])
-        result["dedicated"] = bool(result.get("dedicated", 1))
-        result["include_silent"] = bool(result.get("include_silent", 0))
-        result["context_mode"] = result.get("context_mode") or "delta"
-        for name in ("target", "sidecar"):
-            title = db.execute("SELECT title FROM work_threads WHERE thread_id=?", (row[name + "_id"],)).fetchone()
-            result[name + "_title"] = title[0] if title else "Agent"
-        pending = db.execute("SELECT id FROM sidecar_reviews WHERE watch_id=? AND completed_at IS NULL ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
-        reason = self.blocked(db, row["target_id"]) or self.blocked(db, row["sidecar_id"])
-        result["status"] = {"active": "reviewing" if pending else "watching", "attention": "needs_attention"}.get(row["state"], row["state"])
-        if row["state"] == "active" and reason:
-            result["status"] = "paused"
-        result["waiting_reason"] = reason if row["state"] == "active" else None
-        result["review_id"] = pending[0] if pending else None
-        return result
+        return self.describe_many(db, [row])[0]
+
+    def describe_many(self, db, rows):
+        """Describe every watch row with one query per table for the whole set."""
+        rows = [dict(row) for row in rows]
+        if not rows:
+            return []
+        identities = [row[name] for row in rows for name in ("target_id", "sidecar_id")]
+        packed_identities = json.dumps(list(dict.fromkeys(identities)))
+        titles = {row[0]: row[1] for row in db.execute(
+            "SELECT thread_id, title FROM work_threads WHERE thread_id IN (SELECT value FROM json_each(?))",
+            (packed_identities,))}
+        pending = {row[0]: row[1] for row in db.execute(
+            """SELECT watch_id, MAX(id) FROM sidecar_reviews
+               WHERE watch_id IN (SELECT value FROM json_each(?)) AND completed_at IS NULL GROUP BY watch_id""",
+            (json.dumps([row["id"] for row in rows]),))}
+        reasons = self.blocked_many(db, identities)
+        results = []
+        for row in rows:
+            result = dict(row)
+            result.pop("assignment_json", None)
+            result["continuous"] = bool(result["continuous"])
+            result["dedicated"] = bool(result.get("dedicated", 1))
+            result["include_silent"] = bool(result.get("include_silent", 0))
+            result["context_mode"] = result.get("context_mode") or "delta"
+            for name in ("target", "sidecar"):
+                identity = row[name + "_id"]
+                result[name + "_title"] = titles[identity] if identity in titles else "Agent"
+            review_id = pending.get(row["id"])
+            reason = reasons[row["target_id"]] or reasons[row["sidecar_id"]]
+            result["status"] = {"active": "reviewing" if review_id is not None else "watching",
+                                "attention": "needs_attention"}.get(row["state"], row["state"])
+            if row["state"] == "active" and reason:
+                result["status"] = "paused"
+            result["waiting_reason"] = reason if row["state"] == "active" else None
+            result["review_id"] = review_id
+            results.append(result)
+        return results
 
     def get(self, watch_id, caller=None):
         with self.store._connection() as db:
@@ -338,7 +387,7 @@ class Sidecars:
         with self.store._connection() as db:
             self._app(db, target)
             rows = db.execute("SELECT * FROM sidecar_watches WHERE target_id=? OR sidecar_id=? ORDER BY created_at DESC", (target, target)).fetchall()
-            return [self.describe(db, dict(row)) for row in rows]
+            return self.describe_many(db, rows)
 
     def attach(self, sessions, request, on_created):
         payload = self.validate(request["sender_session_id"], json.loads(request["payload_json"]))

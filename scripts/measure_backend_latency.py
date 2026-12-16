@@ -546,6 +546,11 @@ class SyntheticProvider:
     def close(self):
         self.closed = True
 
+    def steering_supported(self, thread_id):
+        # Model adapters report conditional steering per connection; the
+        # synthetic double has no live connection and reports none.
+        return False
+
 
 class NormalizedSyntheticProvider(SyntheticProvider):
     """Model adapters whose saved transcript is owned by BrowserSessions."""
@@ -905,6 +910,11 @@ def main():
     previous_termination = signal.signal(signal.SIGTERM, interrupt_measurement)
     try:
         subprocess.run(["cp", "-c", arguments.snapshot, str(database)], check=True)
+        transcripts = Path(arguments.snapshot).resolve().parent / "transcripts"
+        if transcripts.is_dir():
+            # The saved transcript store beside the snapshot makes conversation
+            # opens representative; an APFS clone costs no additional space.
+            subprocess.run(["cp", "-cR", str(transcripts), str(root / "transcripts")], check=True)
         threads = pick_threads(database, arguments.agents + 1)
         if not threads:
             raise RuntimeError("The snapshot contains no eligible conversations")
@@ -977,6 +987,7 @@ def main():
             time.sleep(SyntheticProvider.short_turn_seconds + .7)
         for _ in range(arguments.reads):
             for name, path in (("read_target", f"/api/browser/sessions/{target}"),
+                               ("open_target", f"/api/browser/conversations/{target}/open?view=recent"),
                                ("thread_target", f"/api/browser/threads/{target}"),
                                ("sidecar_status", f"/api/browser/threads/{target}/sidecars"),
                                ("list", "/api/browser/threads"),

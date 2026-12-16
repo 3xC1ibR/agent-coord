@@ -19940,17 +19940,22 @@ function renderThread() {
     }
     $("checkpoint-extras").append(children);
   }
-  if (work.checkpoints?.length > 1) {
+  const checkpointCount = work.checkpoints_deferred ? work.checkpoint_count : work.checkpoints?.length;
+  if (checkpointCount > 1) {
     const history2 = node("details");
     history2.dataset.section = "history";
     history2.open = sameThread && opened.has("history");
-    history2.append(node("summary", "Checkpoint history · " + work.checkpoints.length));
-    for (const entry of work.checkpoints) {
-      const item = node("article", null, "checkpoint-entry");
-      item.append(node("small", entry.phase + " · " + new Date(entry.created_at * 1e3).toLocaleString(), "muted"), node("p", entry.summary));
-      if (entry.next_action) item.append(node("p", "Next (" + entry.next_actor + "): " + entry.next_action));
-      history2.append(item);
-    }
+    history2.append(node("summary", "Checkpoint history · " + checkpointCount));
+    if (work.checkpoints_deferred) {
+      const fill = () => {
+        if (history2.open && !history2.dataset.filled) {
+          history2.dataset.filled = "1";
+          fillCheckpointHistory(history2, work, checkpointCount);
+        }
+      };
+      history2.addEventListener("toggle", fill);
+      fill();
+    } else appendCheckpointEntries(history2, work.checkpoints);
     $("checkpoint-extras").append(history2);
   }
   if (checkpoint) {
@@ -19972,6 +19977,40 @@ function renderThread() {
     $("checkpoint-extras").append(provenance);
   }
   $("resume-browser").hidden = !work.can_resume || work.attention === "archived";
+}
+function appendCheckpointEntries(history2, entries) {
+  for (const entry of entries) {
+    const item = node("article", null, "checkpoint-entry");
+    item.append(node("small", entry.phase + " · " + new Date(entry.created_at * 1e3).toLocaleString(), "muted"), node("p", entry.summary));
+    if (entry.next_action) item.append(node("p", "Next (" + entry.next_actor + "): " + entry.next_action));
+    history2.append(item);
+  }
+}
+const CHECKPOINT_HISTORY_CACHE_LIMIT = 16;
+async function fillCheckpointHistory(history2, work, count) {
+  const histories = state.checkpointHistories ||= /* @__PURE__ */ new Map();
+  const key = work.thread_id + ":" + count + ":" + (work.checkpoint?.id ?? 0);
+  let entries = histories.get(key);
+  const panel = $("context-info");
+  if (!entries) {
+    const placeholder = node("p", "Loading checkpoint history…", "muted checkpoint-history-loading");
+    history2.append(placeholder);
+    try {
+      const response = await api("conversations/" + encodeURIComponent(work.thread_id) + "/checkpoints");
+      entries = Array.isArray(response?.data) ? response.data : [];
+    } catch (error) {
+      placeholder.textContent = "Checkpoint history is unavailable. " + (error?.message || "");
+      delete history2.dataset.filled;
+      return;
+    }
+    histories.delete(key);
+    histories.set(key, entries);
+    while (histories.size > CHECKPOINT_HISTORY_CACHE_LIMIT) histories.delete(histories.keys().next().value);
+    placeholder.remove?.();
+  }
+  const scrollTop = panel?.scrollTop;
+  appendCheckpointEntries(history2, entries);
+  if (panel && typeof scrollTop === "number") panel.scrollTop = scrollTop;
 }
 function renderTitle() {
   const editing = !!state.titleEdit && state.titleEdit.id === state.selected;

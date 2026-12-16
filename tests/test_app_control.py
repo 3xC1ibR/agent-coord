@@ -274,9 +274,9 @@ class AppControlTests(unittest.TestCase):
                     self.assertEqual(detail["created_by"]["thread_id"], "dispatcher")
                     self.assertTrue(detail["created_by"]["available"])
                     self.assertIsNone(detail["creation_mode"])
-        with patch.object(self.sessions, "_app_agent_creators", wraps=self.sessions._app_agent_creators) as projection:
+        with patch.object(self.sessions, "family_snapshot", wraps=self.sessions.family_snapshot) as projection:
             listed = self.sessions.list_work_threads()
-        self.assertEqual(projection.call_count, 1)
+        self.assertEqual(projection.call_count, 1, "one list reads the shared family snapshot once")
         self.assertEqual(sum(t["created_by_thread_id"] == "dispatcher" for t in listed), 4)
         self.store.threads.update("dispatcher", attention="archived")
         self.assertEqual(sum(t["created_by_thread_id"] == "dispatcher"

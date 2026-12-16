@@ -4,7 +4,6 @@ import json
 
 from .inventory_projection import list_card
 from .store import CoordinationError
-from .supervision import overrides as supervision_overrides
 from .workspaces import matches_any_workspace
 
 TREE_CARD_SUMMARY_CHARACTERS = 320
@@ -13,7 +12,8 @@ TREE_CARD_SUMMARY_CHARACTERS = 320
 def tree_card(thread: dict) -> dict:
     """Project a family card with bounded summaries and no execution/history blobs."""
     card = list_card(thread)
-    for key in ("checkpoints", "usage", "children", "close_when_done", "execution", "completion_summary", "orchestration_workspaces"):
+    for key in ("checkpoints", "checkpoint_count", "checkpoints_deferred", "usage", "children", "close_when_done",
+                "execution", "completion_summary", "orchestration_workspaces"):
         card.pop(key, None)
     checkpoint = card.get("checkpoint")
     has_checkpoint_summary = False
@@ -54,15 +54,21 @@ def _break_cycles(parents: dict[str, str]) -> dict[str, str]:
     return cleaned
 
 
-def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, parents=None):
-    """Project an agent/fork family in one batched SQLite snapshot."""
+def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, parents=None, relations=None,
+               selected=None):
+    """Project an agent/fork family in one batched SQLite snapshot.
+
+    ``selected`` is the already projected record of ``thread_id``; its card is
+    taken from it so that opening a conversation projects the thread once.
+    """
     # This must not resume a provider, mark messages read, or recover usage logs.
-    if creators is None:
-        creators = sessions._app_agent_creators()
+    if creators is None or parents is None or relations is None:
+        family = sessions.family_snapshot()
+        creators = family.creators if creators is None else creators
+        parents = family.parents if parents is None else parents
+        relations = family.relations if relations is None else relations
     with sessions.store.reading(), sessions.store._connection() as db:
         db.execute("BEGIN")
-        if parents is None:
-            parents = family_parents(db, creators, supervision_overrides(db))
         acyclic_parents = _break_cycles(parents)
         children = defaultdict(list)
         for child, parent in acyclic_parents.items():
@@ -172,7 +178,11 @@ def agent_tree(sessions, thread_id, *, include_closed=True, creators=None, paren
                     cursor = acyclic_parents.get(cursor)
         retained_ids = [identifier for identifier in visible_ids if identifier in retained_set]
 
-    records = sessions.work_threads_by_ids(retained_ids, cards_only=True, _creators=creators)
+    projected_ids = [identifier for identifier in retained_ids
+                     if selected is None or identifier != selected["thread_id"]]
+    records = sessions.work_threads_by_ids(projected_ids, cards_only=True, _creators=creators, _relations=relations)
+    if selected is not None and selected["thread_id"] in retained_ids:
+        records[selected["thread_id"]] = selected
     retained_visible = set(records)
     data = []
     for identifier in retained_ids:

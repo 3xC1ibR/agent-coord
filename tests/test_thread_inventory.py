@@ -90,12 +90,16 @@ class ThreadInventoryTests(unittest.TestCase):
             yield queries, connections
 
     def test_inventory_query_count_does_not_grow_with_thread_count(self):
+        # The first list after a write validates the shared family snapshot;
+        # the steady state is compared.
         for i in range(2):
             self.register(str(i), browser=True)
+        self.runtime.list_work_threads()
         with self.trace() as (small, small_connections):
             self.assertEqual(len(self.runtime.list_work_threads()), 2)
         for i in range(2, 102):
             self.register(str(i), browser=True)
+        self.runtime.list_work_threads()
         with self.trace() as (large, large_connections):
             self.assertEqual(len(self.runtime.list_work_threads()), 102)
         self.assertEqual(len(large), len(small))

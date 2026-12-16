@@ -69,6 +69,8 @@ class AlertIdentityTests(unittest.TestCase):
             ("server_api", "ValueError", 400, "Expected a JSON object.", "validation"),
             ("server_api", "HTTP404", 404, "not found", "validation"),
             ("server_api", "ValidationError", 400, "The field is malformed.", "validation"),
+            # A workspace that is not reachable is correctable input, not a defect of the application.
+            ("server_api", "WorkspaceUnavailable", 400, "Workspace unavailable: a directory on an unmounted volume.", "validation"),
             ("server_api", "CoordinationError", 400, ROLLOUT_MISSING + THREAD, "defect"),
             ("server_api", "CoordinationError", 400, "Codex did not respond to thread/resume; refresh before retrying.", "defect"),
             ("server_api", "CoordinationError", 400, f"Session {THREAD} is not registered.", "defect"),

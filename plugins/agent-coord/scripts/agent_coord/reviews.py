@@ -482,20 +482,33 @@ class ReviewRuntime:
                 return False
         return None
 
-    def inventory(self, db, owner=None):
-        """Load review overlays in one batch for the conversation inventory."""
+    def inventory(self, db, owner=None, *, owners=None):
+        """Load review overlays in one batch for the conversation inventory.
+
+        ``owner`` restricts the overlays to one thread; ``owners`` to an explicit
+        set of threads. Without either, every run is read.
+        """
+        if owner is not None:
+            owners = [owner]
+        if owners is None:
+            selection, parameters = "", ()
+        else:
+            packed = json.dumps(list(dict.fromkeys(owners)))
+            selection = " IN (SELECT value FROM json_each(?))"
+            parameters = (packed,)
+        runs_where = f" WHERE owner_id{selection} OR critic_id{selection}" if owners is not None else ""
         rows = db.execute("""SELECT id,owner_id,critic_id,state,phase,error,completion_id,created_at,finished_at FROM review_runs"""
-                          + (" WHERE owner_id=? OR critic_id=?" if owner else "") + " ORDER BY rowid", (owner, owner) if owner else ()).fetchall()
+                          + runs_where + " ORDER BY rowid", parameters * 2).fetchall()
         runs = {}
         for row in rows:
             for actor in (row["owner_id"], row["critic_id"]):
                 if actor:
                     runs[actor] = {**dict(row), "active": row["state"] in {"creating", "active"}, "own_turns": set()}
-        for step in db.execute("SELECT run_id,actor_id,turn_id FROM review_steps" + (" WHERE actor_id=?" if owner else ""), (owner,) if owner else ()):
+        for step in db.execute("SELECT run_id,actor_id,turn_id FROM review_steps" + (f" WHERE actor_id{selection}" if owners is not None else ""), parameters):
             run = runs.get(step["actor_id"])
             if run and run["id"] == step["run_id"]:
                 run["own_turns"].add(step["turn_id"])
-        for row in db.execute("SELECT c.* FROM turn_completions c JOIN review_runs r ON r.completion_id=c.id" + (" WHERE r.owner_id=?" if owner else ""), (owner,) if owner else ()):
+        for row in db.execute("SELECT c.* FROM turn_completions c JOIN review_runs r ON r.completion_id=c.id" + (f" WHERE r.owner_id{selection}" if owners is not None else ""), parameters):
             run = runs.get(row["thread_id"])
             if run and run["completion_id"] == row["id"]:
                 run["completion"] = dict(row)
