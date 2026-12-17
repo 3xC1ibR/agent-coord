@@ -137,6 +137,19 @@ runtime does not support. The receipt
 records `delivery.outcome` `fallback` and the reason. An assignment is never
 discarded because of its route.
 
+**Source check.** A source may register a delivery check
+(`register_delivery_check`). It is asked in every attempt that would submit the
+assignment. That happens after the holder is found free under its lock, and
+again before a new-conversation fallback unless this attempt has already asked.
+The holder's lock is not held while the source answers. A second locked check
+then admits the assignment only if the holder is still free; otherwise it waits
+and is asked again the next time the holder is free. An explicit `covered` or
+`superseded` answer completes the assignment as `succeeded` without a provider
+turn, with the reason as the result text, `resolution_method` `source_check`,
+and `delivery.outcome` set to the answer. No answer, an error or `deliver`
+delivers as usual. Admitted, started and cancelled assignments are never
+checked.
+
 **Receipt.** A routed receipt adds `delivery`:
 
 ```json
@@ -247,6 +260,17 @@ submission call and the published receipt are unchanged.
   message. The result receipt adds
   `"delivery": {"route": …, "outcome": "holder"|"fallback"|"waiting", "thread_id": …, "reason": …}`,
   which Stoic stores on the run. Claim and receipt identities are unchanged.
+- **Task preflight.** A `task` run routed to the `Adjutant` role is checked with
+  `POST /api/execution/runs/{run_id}/preflight` and `{runner_id, claim_token}`
+  before every submission to the holder or a fallback, including after a
+  restart. The adapter registers the check before the holder policy, so a
+  restored run cannot be delivered unchecked. Only `covered` or `superseded`
+  for the run's own `occurrence_id`, with a reason of 1–1000 characters,
+  completes the run without a turn. The receipt then has `status` `completed`,
+  `result.text` set to the reason, and `delivery.outcome` set to the
+  disposition. Any other answer, a timeout of 5 seconds, a missing endpoint or
+  HTTP 409 delivers the run. Connection status reports content-free
+  `preflights` counts.
 - **Capacity.** A run that is only waiting for its holder does not count
   against `max_concurrent_runs`; it counts once its turn has started.
 - **Coverage check.** When the adapter starts, and once a day afterwards, it

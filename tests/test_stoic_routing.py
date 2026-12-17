@@ -37,7 +37,26 @@ class RoutedStoic(FakeStoic):
         return super().request(method, path, body)
 
 
-class StoicRoutingTests(unittest.TestCase):
+class PreflightStoic(RoutedStoic):
+    """Stoic with the read-only task preflight endpoint; ``answers`` maps run ID to an answer or error."""
+    def __init__(self):
+        super().__init__()
+        self.answers = {}
+
+    def request(self, method, path, body=None):
+        if path.endswith("/preflight"):
+            self.calls.append((method, path, body))
+            run_id = path.split("/")[-2]
+            answer = self.answers.get(run_id, StoicRequestError("Stoic returned HTTP 404.", 404))
+            if callable(answer):
+                answer = answer()
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return super().request(method, path, body)
+
+
+class StoicRoutingFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -117,6 +136,8 @@ class StoicRoutingTests(unittest.TestCase):
         return {"source": "job", "id": identity, "name": "Daily outcomes", "cwd": str(self.root),
                 "route": {"role": role}}
 
+
+class StoicRoutingTests(StoicRoutingFixture):
     def test_run_without_route_uses_the_unchanged_submission_and_receipt(self):
         holder = self.conversation()
         self.role(holder)
@@ -391,3 +412,185 @@ class StoicRoutingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoicTaskPreflightTests(StoicRoutingFixture):
+    """A routed task reminder is confirmed with Stoic immediately before it would use a holder turn."""
+    def setUp(self):
+        super().setUp()
+        self.remote = PreflightStoic()
+        self.remote.runs = {}
+
+    def task(self, run_id, answer=None, route=None, source="task"):
+        self.offer(run_id, route=route or {"role": "Adjutant"}, source=source, source_id="task-1",
+                   occurrence_id="occurrence-" + run_id, scheduled_at="2026-12-16T23:00:00Z")
+        if answer is not None:
+            self.remote.answers[run_id] = answer
+
+    def answer(self, run_id, disposition, reason="Done at 5:46 PM; the timer receipt shows it.", **changes):
+        return {"disposition": disposition, "reason": reason, "occurrence_id": "occurrence-" + run_id, **changes}
+
+    def preflights(self, run_id):
+        return [body for _, path, body in self.remote.calls if path.endswith(f"/{run_id}/preflight")]
+
+    def adjutant(self):
+        holder = self.conversation()
+        self.role(holder, name="Adjutant")
+        self.enable()
+        return holder
+
+    def test_stale_reminder_waits_for_its_busy_holder_then_completes_without_a_turn(self):
+        holder = self.adjutant()
+        for disposition in ("covered", "superseded"):
+            with self.subTest(disposition=disposition):
+                user_turn = self.sessions.send(holder, {"message": "Other work."})["turn"]["id"]
+                run_id = "reminder-" + disposition
+                self.task(run_id, self.answer(run_id, disposition))
+                self.synchronize()
+                self.assertEqual(self.local(run_id)["delivery"]["outcome"], "waiting")
+                # No question is asked while the holder is busy.
+                self.assertEqual(self.preflights(run_id), [])
+                turns = len(self.turns(holder))
+                self.complete(holder, user_turn)
+                self.work.advance_routes()
+                settled = self.local(run_id)
+                self.assertEqual([settled["state"], settled["thread_id"], settled["turn_id"]], ["succeeded", None, None])
+                self.assertEqual(settled["resolution_method"], "source_check")
+                self.assertEqual(len(self.turns(holder)), turns)
+                (body,) = self.preflights(run_id)
+                self.assertEqual(set(body), {"runner_id", "claim_token"})
+                self.assertEqual(body["claim_token"], "claim-token")
+                self.synchronize(1)
+                receipt = self.remote.results[run_id]
+                self.assertEqual(receipt["status"], "completed")
+                self.assertEqual(receipt["result"], {"text": "Done at 5:46 PM; the timer receipt shows it.", "artifacts": []})
+                self.assertEqual(receipt["delivery"], {"route": {"role": "Adjutant"}, "outcome": disposition,
+                                                       "reason": "Done at 5:46 PM; the timer receipt shows it."})
+        self.assertEqual({key: self.connector.preflights[key] for key in ("covered", "superseded")},
+                         {"covered": 1, "superseded": 1})
+
+    def test_holder_that_turns_busy_after_a_deliver_answer_is_asked_again_once_free(self):
+        holder = self.adjutant()
+        answers = iter([self.answer("race", "deliver"), self.answer("race", "covered")])
+        turns = []
+
+        def answer():
+            # The user starts a turn in the holder between the answer and admission.
+            if not turns:
+                turns.append(self.sessions.send(holder, {"message": "I already did it."})["turn"]["id"])
+            return next(answers)
+
+        self.task("race", answer)
+        self.synchronize()
+        waiting = self.local("race")
+        self.assertEqual([waiting["state"], waiting["delivery"]["outcome"]], ["pending", "waiting"])
+        self.assertEqual(len(self.preflights("race")), 1)
+        self.assertEqual(len(self.turns(holder)), 1)
+        self.work.advance_routes()
+        self.assertEqual(len(self.preflights("race")), 1)  # never asked while busy
+        self.complete(holder, turns[0])
+        self.work.advance_routes()
+        settled = self.local("race")
+        self.assertEqual([settled["state"], settled["delivery"]["outcome"]], ["succeeded", "covered"])
+        self.assertEqual(len(self.preflights("race")), 2)
+        self.assertEqual(len(self.turns(holder)), 1)
+
+    def test_covered_reminder_for_a_vacant_role_starts_no_new_conversation(self):
+        self.role(name="Adjutant")
+        self.enable()
+        self.task("vacant", self.answer("vacant", "covered"))
+        threads = sum(name == "thread/start" for name, _ in self.sessions.rpc.calls)
+        self.synchronize()
+        settled = self.local("vacant")
+        self.assertEqual(settled["state"], "succeeded")
+        self.assertEqual(settled["delivery"]["outcome"], "covered")
+        self.assertEqual(sum(name == "thread/start" for name, _ in self.sessions.rpc.calls), threads)
+        self.assertEqual(len(self.preflights("vacant")), 1)
+        self.assertEqual(self.remote.results["vacant"]["delivery"]["outcome"], "covered")
+
+    def test_every_answer_that_is_not_an_explicit_match_delivers_the_reminder(self):
+        holder = self.adjutant()
+        cases = {
+            "deliver": self.answer("deliver", "deliver"),
+            "mismatch": self.answer("mismatch", "covered", occurrence_id="occurrence-other"),
+            "missing": None,  # the endpoint is not deployed: HTTP 404
+            "failure": StoicRequestError("Stoic is unreachable; delivery will be retried."),
+            "blank": self.answer("blank", "covered", reason="  "),
+            "unknown": self.answer("unknown", "skip"),
+            "conflict": StoicRequestError("Stoic returned HTTP 409.", 409),
+        }
+        for run_id, answer in cases.items():
+            with self.subTest(case=run_id):
+                self.task(run_id, answer)
+                self.synchronize()
+                delivered = self.local(run_id)
+                self.assertEqual([delivered["state"], delivered["thread_id"]], ["running", holder])
+                self.assertEqual(delivered["delivery"]["outcome"], "holder")
+                self.assertEqual(len(self.preflights(run_id)), 1)
+                self.complete(holder, delivered["turn_id"], "Reminder handled.")
+                self.synchronize(1)
+                self.assertEqual(self.remote.results[run_id]["result"]["text"], "Reminder handled.")
+        self.assertEqual((self.connector.preflights["deliver"], self.connector.preflights["unanswered"]), (1, 6))
+        self.assertNotIn("claim-token", json.dumps(self.connector.status()))
+
+    def test_only_task_reminders_routed_to_the_adjutant_are_checked(self):
+        holder = self.adjutant()
+        self.role(self.conversation(), name="outcomes")
+        self.enable()
+        self.task("job-run", self.answer("job-run", "covered"), source="job")
+        self.synchronize()
+        self.complete(holder, self.local("job-run")["turn_id"])
+        self.task("other-role", self.answer("other-role", "covered"), route=ROUTE)
+        self.synchronize()
+        self.offer("unrouted", route=None, source="task", occurrence_id="occurrence-unrouted")
+        self.remote.answers["unrouted"] = self.answer("unrouted", "covered")
+        self.synchronize()
+        for run_id in ("job-run", "other-role", "unrouted"):
+            self.assertEqual(self.preflights(run_id), [], run_id)
+            self.assertIn(self.local(run_id)["state"], {"running", "succeeded"})
+            self.assertNotEqual((self.local(run_id).get("delivery") or {}).get("outcome"), "covered")
+
+    def test_delivered_reminder_is_never_checked_again_and_a_waiting_one_is_checked_after_restart(self):
+        holder = self.adjutant()
+        self.task("delivered", self.answer("delivered", "deliver"))
+        self.synchronize()
+        delivered = self.local("delivered")
+        self.assertEqual(delivered["thread_id"], holder)
+        self.complete(holder, delivered["turn_id"])
+        self.synchronize(1)
+        user_turn = self.sessions.send(holder, {"message": "Other work."})["turn"]["id"]
+        self.task("waiting", self.answer("waiting", "covered"))
+        self.synchronize()
+        self.assertEqual(self.local("waiting")["state"], "pending")
+        # The adapter and runtime restart while the reminder waits.
+        with self.store._connection() as db:
+            db.execute("UPDATE external_work SET owner='ended-runtime' WHERE request_id='waiting'")
+        self.work.holder_policies.clear()
+        self.work.delivery_checks.clear()
+        self.connector.close()
+        self.connector = self.restart()
+        self.complete(holder, user_turn)
+        self.assertEqual(self.local("waiting")["state"], "pending")
+        self.work.advance_routes()
+        self.assertEqual(self.preflights("waiting"), [])
+        self.synchronize(1)
+        self.work.advance_routes()
+        settled = self.local("waiting")
+        self.assertEqual([settled["state"], settled["delivery"]["outcome"]], ["succeeded", "covered"])
+        self.assertEqual(len(self.preflights("waiting")), 1)
+        # The earlier reminder crossed the provider boundary; it is never asked about.
+        self.assertEqual(len(self.preflights("delivered")), 1)
+        self.assertEqual(len(self.turns(holder)), 2)
+
+    def test_cancelled_reminder_is_not_settled_by_a_late_covered_answer(self):
+        holder = self.adjutant()
+        user_turn = self.sessions.send(holder, {"message": "Other work."})["turn"]["id"]
+        self.task("cancelled", self.answer("cancelled", "covered"))
+        self.synchronize()
+        (source,) = {row["source"] for row in self.work.list()}
+        self.work.cancel(source, "cancelled")
+        self.complete(holder, user_turn)
+        self.work.advance_routes()
+        local = self.local("cancelled")
+        self.assertEqual(local["state"], "cancelled")
+        self.assertEqual(self.preflights("cancelled"), [])

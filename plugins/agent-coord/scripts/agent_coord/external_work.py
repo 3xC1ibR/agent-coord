@@ -34,6 +34,10 @@ ROUTING_INTERVAL_SECONDS = 2
 ROUTE_WAIT_SECONDS = 2 * 60 * 60
 # Delivery outcomes recorded on the receipt of a routed assignment.
 HOLDER, FALLBACK, WAITING = "holder", "fallback", "waiting"
+# Outcomes of a routed assignment its source settled before delivery, without a provider turn.
+SETTLED_OUTCOMES = frozenset({"covered", "superseded"})
+# Returned by a delivery attempt that found the holder free but must first ask the source.
+CONFIRM_WITH_SOURCE = object()
 WAITING_REASON = "Waiting for the role holder's current work to finish."
 # A routed assignment that has not crossed any provider boundary and has not fallen back.
 UNDELIVERED = """state='pending' AND attempted=0 AND cancel_requested=0 AND route_json IS NOT NULL
@@ -97,6 +101,7 @@ class ExternalWorkRuntime:
         if current is not None:
             self.lock, self.observers = current.lock, current.observers
             self.retained, self.holder_policies = current.retained, current.holder_policies
+            self.delivery_checks = current.delivery_checks
             self.routing, self.stopped = current.routing, current.stopped
             return
         self.lock = threading.Lock()
@@ -106,6 +111,8 @@ class ExternalWorkRuntime:
         # later assignment takes the conversation's current watch.
         self.retained = {}
         self.holder_policies = {}
+        # Per source, a check run immediately before a routed assignment is delivered.
+        self.delivery_checks = {}
         self.routing = {"worker": None, "attempting": set()}
         self.stopped = threading.Event()
         with self._write("initialize") as db:
@@ -226,6 +233,21 @@ class ExternalWorkRuntime:
         """
         with self.lock:
             self.holder_policies[identifier(source)] = policy
+
+    def register_delivery_check(self, source, check):
+        """Let a source confirm a routed assignment is still wanted immediately before delivery.
+
+        ``check(request_id, inputs)`` runs in every delivery attempt that would
+        submit the assignment: after the holder is found free, outside the
+        holder's lock, followed at once by the locked recheck and admission; and
+        before a new-conversation fallback. It runs only while the assignment has
+        not crossed a provider boundary. It returns None to deliver, or an
+        (outcome, reason) pair with outcome "covered" or "superseded" to complete
+        the assignment as succeeded without a provider turn. Any error delivers.
+        Register it before the holder policy: assignments wait for that policy.
+        """
+        with self.lock:
+            self.delivery_checks[identifier(source)] = check
 
     def submit(self, source, request_id, settings, prompt, name=None, *, request_text=None, route=None,
                holder_policy=None, quiet=False):
@@ -370,8 +392,18 @@ class ExternalWorkRuntime:
                 role, holder, reason = self._resolve(route, settings.get("cwd"))
             if reason is None:
                 reason = self._approved(policy, holder)
+            asked = False
             if reason is None:
+                reason = self._deliver(key, inputs, role, holder, overdue=overdue, confirm=self._checked(key))
+            if reason is CONFIRM_WITH_SOURCE:
+                # The holder was free. The source answers outside the holder's lock,
+                # then the locked recheck admits only if the holder is still free.
+                asked = True
+                if self._settled_by_source(key, inputs):
+                    return
                 reason = self._deliver(key, inputs, role, holder, overdue=overdue)
+            if reason is not None and not asked and self._settled_by_source(key, inputs):
+                return
             if reason is not None and self._report(key, route, FALLBACK, reason, launching=True):
                 self._launch(key, {**settings, "permission_mode": requested_mode(settings.get("client", "codex"), settings),
                                    "name": inputs["name"]}, inputs["prompt"], inputs.get("request_text"),
@@ -380,26 +412,71 @@ class ExternalWorkRuntime:
             with self.lock:
                 self.routing["attempting"].discard(key)
 
-    def _deliver(self, key, inputs, role, holder, *, overdue=False):
-        """Send the assignment to the holder as a new turn. Returns a reason only when a fallback is required."""
+    def _holder_busy(self, holder, key):
+        """Whether the holder cannot take this assignment now. Reading the holder may raise."""
+        sessions = self.sessions
+        with sessions.lock:
+            busy = holder in sessions.active
+        if not busy and hasattr(sessions, "reviews"):
+            busy = bool(sessions.reviews.active(holder))
+        if not busy:
+            detail = sessions.read(holder)
+            busy = bool(detail["running"] or detail["queuedMessages"])
+        if not busy:
+            with self.store.reading(), self.store._connection() as db:
+                # Assignments reach a holder in the order they were submitted.
+                busy = bool(db.execute(f"""SELECT 1 FROM external_work WHERE {UNDELIVERED} AND owner=?
+                    AND json_extract(delivery_json,'$.thread_id')=? AND (created_at,source,request_id)<
+                        (SELECT created_at,source,request_id FROM external_work WHERE source=? AND request_id=?)
+                    LIMIT 1""", (self.owner, holder, *key)).fetchone())
+        return busy
+
+    def _checked(self, key):
+        with self.lock:
+            return key[0] in self.delivery_checks
+
+    def _settled_by_source(self, key, inputs):
+        """Ask the source whether this routed assignment is still wanted; True when it settled it.
+
+        The source's answer is advisory: no answer, an error or "deliver" lets
+        delivery proceed. A settled assignment is completed here, only while it
+        has not crossed a provider boundary and no cancellation was requested.
+        """
+        with self.lock:
+            check = self.delivery_checks.get(key[0])
+        if check is None:
+            return False
+        try:
+            verdict = check(key[1], inputs)
+            outcome, reason = verdict if verdict is not None else (None, None)
+        except Exception:
+            logging.getLogger(__name__).warning("Delivery check for %s failed; delivering", key[0], exc_info=True)
+            outcome = reason = None
+        if outcome not in SETTLED_OUTCOMES or not isinstance(reason, str) or not reason.strip():
+            return False
+        reason = reason.strip()[:1000]
+        report = {"route": inputs["route"], "outcome": outcome, "reason": reason}
+        with self._write("settle") as db:
+            db.execute(f"""UPDATE external_work SET state='succeeded',result_json=?,delivery_json=?,
+                resolution_method='source_check',updated_at=? WHERE source=? AND request_id=? AND owner=?
+                AND {UNDELIVERED}""",
+                (json.dumps({"text": reason, "artifacts": []}), json.dumps(report), self.store.clock(),
+                 *key, self.owner))
+        # Even when cancellation or another attempt won the row, the source has
+        # said this assignment is not wanted, so this attempt never delivers it.
+        return True
+
+    def _deliver(self, key, inputs, role, holder, *, overdue=False, confirm=False):
+        """Send the assignment to the holder as a new turn. Returns a reason only when a fallback is required.
+
+        With ``confirm``, a free holder is not given the assignment: the attempt
+        returns CONFIRM_WITH_SOURCE so the caller can ask the source first.
+        """
         from . import supervision
         sessions, route, stage = self.sessions, inputs["route"], "check"
         try:
             with sessions._thread_lock(holder):
-                with sessions.lock:
-                    busy = holder in sessions.active
-                if not busy and hasattr(sessions, "reviews"):
-                    busy = bool(sessions.reviews.active(holder))
-                if not busy:
-                    detail = sessions.read(holder)
-                    busy = bool(detail["running"] or detail["queuedMessages"])
-                if not busy:
-                    with self.store.reading(), self.store._connection() as db:
-                        # Assignments reach a holder in the order they were submitted.
-                        busy = bool(db.execute(f"""SELECT 1 FROM external_work WHERE {UNDELIVERED} AND owner=?
-                            AND json_extract(delivery_json,'$.thread_id')=? AND (created_at,source,request_id)<
-                                (SELECT created_at,source,request_id FROM external_work WHERE source=? AND request_id=?)
-                            LIMIT 1""", (self.owner, holder, *key)).fetchone())
+                busy = self._holder_busy(holder, key)
                 if busy and overdue:
                     hours = ROUTE_WAIT_SECONDS / 3600
                     return f"The holder of role {role['name']!r} stayed busy for {hours:g} hours."
@@ -411,6 +488,8 @@ class ExternalWorkRuntime:
                             (json.dumps(report), self.store.clock(), *key, json.dumps(report)))
                     self._start_routing()
                     return None
+                if confirm:
+                    return CONFIRM_WITH_SOURCE
                 # Prior turn events must be saved before this assignment claims the next turn.
                 sessions._await_persistence(holder)
                 report = {"route": route, "outcome": HOLDER, "role_id": role["role_id"], "thread_id": holder}

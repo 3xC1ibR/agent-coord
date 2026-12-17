@@ -22,6 +22,12 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 TERMINAL_STATES = {"succeeded", "failed", "cancelled", "uncertain"}
 COVERAGE_INTERVAL_SECONDS = 24 * 60 * 60
 COVERAGE_RETRY_SECONDS = 10 * 60
+# Stoic task reminders routed to these roles are confirmed with Stoic immediately
+# before delivery, so a reminder already handled does not consume a holder turn.
+PREFLIGHT_SOURCES = frozenset({"task"})
+PREFLIGHT_ROLES = frozenset({"Adjutant"})
+PREFLIGHT_TIMEOUT_SECONDS = 5
+PREFLIGHT_DISPOSITIONS = frozenset({"deliver", "covered", "superseded"})
 COVERAGE_GUIDANCE = ("Stoic definitions route their runs to this Ribbon Field role, but no open conversation can "
                      "receive them. Until a holder is appointed, each run opens a new conversation with the "
                      "definition's own settings. Tell the user; choosing the holder is their decision "
@@ -42,9 +48,10 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class StoicClient:
     """Bounded authenticated requests; credentials never enter saved receipts."""
-    def __init__(self, base_url, token_file):
+    def __init__(self, base_url, token_file, timeout=10):
         self.base_url = base_url
         self.token_file = token_file
+        self.timeout = timeout
         self.opener = build_opener(_NoRedirect())
 
     def request(self, method, path, body=None):
@@ -59,7 +66,7 @@ class StoicClient:
                           method=method, headers={"Authorization": "Bearer " + token,
                                                   "Content-Type": "application/json"})
         try:
-            with self.opener.open(request, timeout=10) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 data = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as exc:
             status = exc.code
@@ -94,6 +101,8 @@ class StoicIntegration:
         # Routing coverage is checked when the adapter starts, then once a day.
         self.next_coverage_check = 0.0
         self.coverage_checked_at = None
+        # Content-free preflight counts since this runtime started.
+        self.preflights = {"deliver": 0, "covered": 0, "superseded": 0, "unanswered": 0, "last_error": None}
         with self.store._connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS stoic_route_gaps (
@@ -145,7 +154,8 @@ class StoicIntegration:
                 "last_connected_at": self.last_connected_at, "last_error": self.last_error,
                 "runs": counts, "denied_runs": denied,
                 "notice_session_id": config.get("notice_session_id"),
-                "route_coverage_checked_at": self.coverage_checked_at, "uncovered_roles": self._gaps()}
+                "route_coverage_checked_at": self.coverage_checked_at, "uncovered_roles": self._gaps(),
+                "preflights": dict(self.preflights)}
 
     def configure(self, body):
         policy_keys = {"allowed_roots", "allowed_permission_modes", "allowed_models"}
@@ -430,6 +440,44 @@ class StoicIntegration:
         suffix = f" · {local:%a %b} {local.day}, {local.year}"
         return name[:160 - len(suffix)].rstrip() + suffix
 
+    def _preflight(self, run_id, inputs):
+        """Ask Stoic whether a routed task reminder still needs its holder.
+
+        Read-only on both sides and advisory: only an explicit covered or
+        superseded answer for this run's own occurrence settles the run; any
+        other answer, an error or a missing endpoint delivers it as usual.
+        """
+        route = inputs.get("route") if isinstance(inputs, dict) else None
+        if not isinstance(route, dict) or route.get("role") not in PREFLIGHT_ROLES:
+            return None
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT claim_token, run_json FROM stoic_execution_bindings WHERE run_id=?",
+                             (run_id,)).fetchone()
+        if row is None or not row["claim_token"] or not row["run_json"]:
+            return None
+        run = json.loads(row["run_json"])
+        occurrence = run.get("occurrence_id")
+        if run.get("source") not in PREFLIGHT_SOURCES or not isinstance(occurrence, str) or not occurrence:
+            return None
+        config = self._configuration()
+        try:
+            client = self.client_factory(config["base_url"], config["token_file"], PREFLIGHT_TIMEOUT_SECONDS)
+            answer = client.request("POST", self._run_path(run_id) + "/preflight",
+                                    {"runner_id": config["runner_id"], "claim_token": row["claim_token"]})
+        except Exception as exc:
+            self.preflights["unanswered"] += 1
+            self.preflights["last_error"] = (str(exc) if isinstance(exc, StoicRequestError)
+                                             else "Stoic preflight failed.")[:200]
+            return None
+        disposition, reason = answer.get("disposition"), answer.get("reason")
+        if (disposition not in PREFLIGHT_DISPOSITIONS or answer.get("occurrence_id") != occurrence
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            self.preflights["unanswered"] += 1
+            self.preflights["last_error"] = "Stoic returned an unusable preflight answer."
+            return None
+        self.preflights[disposition] += 1
+        return None if disposition == "deliver" else (disposition, reason.strip())
+
     def _synchronize(self, client, config, binding):
         run_id = binding["run_id"]
         path = self._run_path(run_id)
@@ -470,7 +518,9 @@ class StoicIntegration:
         auth = {"runner_id": config["runner_id"], "claim_token": binding["claim_token"]}
         routed = self._routed(binding)
         if routed:
-            # A routed run that outlived a restart waits for this policy before it is delivered.
+            # A routed run that outlived a restart waits for this policy before it
+            # is delivered; the preflight is registered first so none skips it.
+            self.external_work.register_delivery_check(source, self._preflight)
             self.external_work.register_holder_policy(source, self._authorize_holder)
         if binding["receipt_json"]:
             receipt = json.loads(binding["receipt_json"])
