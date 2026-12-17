@@ -2192,8 +2192,8 @@ the watch includes them in its next review batches. Add
 `--quiet-start HH:MM --quiet-end HH:MM` (local time, both bounds, different
 values; the window may span midnight) to defer reviews during quiet hours. A
 deferred review does not advance the watch. Catch-up begins after the window
-ends. A report submitted inside the window cannot carry
-`--message`. The sidecar reports `watching` without it.
+ends. A `--message` reported inside the window is held, not sent; the first
+review after the window rechecks it before anything reaches the target.
 
 Each watch captures the original request and current checkpoint; every review
 reads the latest saved user request again. Initial attachment, daily `delta`
@@ -2216,12 +2216,27 @@ agent-coord sidecar report <watch-id> --review <review-id> \
 
 Verdicts are `watching`, `complete`, and `attention`. Only the assigned sidecar
 can read evidence or report a review. Corrective messages require `message`
-authority, an unchanged idle target, and remaining intervention allowance.
+authority and remaining intervention allowance. A message is sent only when the
+packet was complete and the target is idle on the reviewed turn and not paused
+or in quiet hours. Otherwise the runtime holds it instead of discarding it, and
+the report states `correction.state` `held` with the reason. A queued
+correction is suppressed rather than delivered if the target begins another
+turn, is stopped, or receives user input first; it is then held again and
+refunds its unused allowance.
 Direct Agent Coord messages from a sidecar to its watched target are rejected;
 the report command enforces these checks atomically and is idempotent per review.
-Queued corrections are discarded if the target changes assignment/turn or is
-stopped before delivery. Pause/detach invalidates outstanding reviews and
-suppresses their pending messages. Stop, Close, pending user input, provider
+
+A held correction is never sent on its original evidence. The next review lists
+it under `held_corrections`, and is scheduled when the target and sidecar are
+next free, even without a new reviewable completion. That review must judge
+each held correction against fresh evidence. `--message` replaces the held
+corrections with a current message. `--resolve-held` closes them when none
+applies any longer. `attention` hands them to the user with the finding. A
+report that does none of these is rejected. Each held correction therefore
+reaches at most one message, delivered at most once.
+`agent-coord sidecar show` reports the current `held_correction`.
+Pause/detach invalidates outstanding reviews, suppresses their pending messages
+and withdraws held corrections. Stop, Close, pending user input, provider
 failures, and uncertain wakes retain the existing app execution guards.
 
 By default a verified `complete` report ends the watch. `--continuous` keeps it
@@ -2240,8 +2255,8 @@ record over its limit keeps every field and shortens the largest first.
 `truncated` is true only when a limit removed evidence from the selected turns.
 `skipped_turns` counts earlier turns omitted from the initial or restarted review.
 `deferred_turns` counts later turns waiting for another packet. While that
-count is positive, report `watching` without a corrective message or request
-`attention`. Completion and corrections require catching up first.
+count is positive, `complete` is refused and a corrective message is held for
+the review that catches up.
 No external files or hidden reasoning are imported. The selected sidecar model
 receives this evidence, so choose its provider accordingly. This feature is
 asynchronous supervision: coordination permissions are enforced, but it is not

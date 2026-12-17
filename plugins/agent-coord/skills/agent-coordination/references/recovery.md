@@ -118,7 +118,9 @@ agent, or choose `--client`, `--model`, and `--effort` for a new one. No full-ac
 permissions are inherited. Add `--continuous` only when the watch should cover
 future assignments. `--include-silent` also reviews clean silent turn completions,
 batched with later turns; `--quiet-start HH:MM --quiet-end HH:MM` defers reviews
-and refuses corrective messages during local quiet hours without skipping turns.
+and holds corrective messages during local quiet hours without skipping turns.
+A correction the target cannot receive when reported is held for the next
+review, which must resend it with `--message` or close it with `--resolve-held`.
 A completed receipt confirms attachment, not goal completion.
 For queued/uncertain requests use `thread request-status --request-id`; never
 create another agent blindly after an uncertain response.

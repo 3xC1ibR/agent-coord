@@ -28,6 +28,31 @@ EVIDENCE_ITEM_FIELDS = (
     "text", "content", "changes", "result", "output", "aggregatedOutput", "error",
 )
 OMISSION_NOTE_CHARACTERS = 32
+# A corrective message the runtime could not deliver when its review reported is
+# held, never dropped and never sent later on stale evidence: the next review
+# rechecks it against fresh evidence and either replaces it with a current
+# message or resolves it.
+#   held        awaiting a fresh review
+#   sent        queued for the target as message_id
+#   superseded  replaced by a later review's message
+#   resolved    a fresh review found it no longer applies
+#   withdrawn   the watch was paused, detached or escalated to the user
+CORRECTIONS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS sidecar_corrections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        watch_id TEXT NOT NULL REFERENCES sidecar_watches(id),
+        review_id INTEGER NOT NULL UNIQUE,
+        finding TEXT NOT NULL, message TEXT NOT NULL,
+        state TEXT NOT NULL, reason TEXT, message_id INTEGER,
+        offered_review_id INTEGER, disposed_review_id INTEGER,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS sidecar_corrections_watch ON sidecar_corrections(watch_id, state);
+    CREATE INDEX IF NOT EXISTS sidecar_corrections_message ON sidecar_corrections(message_id);
+"""
+HELD_CORRECTIONS_PER_REVIEW = 3
+HELD_FOR_ACTIVITY = "The target's activity changed or it was paused before delivery."
+HELD_FOR_BACKLOG = "More turns awaited review."
+HELD_FOR_QUIET_HOURS = "Quiet hours were in effect."
 
 
 def exists(db, table):
@@ -131,8 +156,44 @@ def discard_stale_messages(db, recipient, now):
         # Provider prompt hooks can run before the submission receipt returns.
         submitting = row["wake_outcome"] == "claimed"
         stale = json.loads(row["evidence_json"])["target_turn_id"] != row["turn_key"] and not (accepted or submitting)
-        if row["state"] != "active" or Sidecars.blocked(db, recipient, delivery=True) or stale:
+        blocked = Sidecars.blocked(db, recipient, delivery=True)
+        if row["state"] != "active" or blocked or stale:
             db.execute("UPDATE messages SET suppressed_at=?,delivered_at=? WHERE id=?", (now, now, row["id"]))
+            # The correction itself is not stale: a fresh review decides whether it still applies.
+            release_correction(db, row["id"], active=row["state"] == "active",
+                               reason=blocked or HELD_FOR_ACTIVITY, now=now)
+
+
+def release_correction(db, message_id, *, active, reason, now):
+    """Return the correction of a suppressed, undelivered message to review.
+
+    An active watch holds it for a fresh review and refunds the corrective
+    message it never delivered; any other watch withdraws it.
+    """
+    if not exists(db, "sidecar_corrections"):
+        return
+    row = db.execute("SELECT id, watch_id FROM sidecar_corrections WHERE message_id=? AND state='sent'",
+                     (message_id,)).fetchone()
+    if row is None:
+        return
+    if active:
+        db.execute("""UPDATE sidecar_corrections SET state='held', reason=?, message_id=NULL, updated_at=?
+                      WHERE id=?""", (reason, now, row[0]))
+        db.execute("UPDATE sidecar_watches SET interventions=MAX(0, interventions-1) WHERE id=?", (row[1],))
+    else:
+        db.execute("UPDATE sidecar_corrections SET state='withdrawn', reason=?, updated_at=? WHERE id=?",
+                   ("The watch stopped before delivery.", now, row[0]))
+
+
+def held_corrections(db, watch_id, limit=None):
+    """Held corrections of a watch, oldest first."""
+    if not exists(db, "sidecar_corrections"):
+        return []
+    query = """SELECT id, review_id, finding, message, reason, created_at FROM sidecar_corrections
+               WHERE watch_id=? AND state='held' ORDER BY id"""
+    if limit is not None:
+        query += f" LIMIT {int(limit)}"
+    return [dict(row) for row in db.execute(query, (watch_id,))]
 
 
 class Sidecars:
@@ -181,6 +242,8 @@ class Sidecars:
             for column_name, column_definition in self.REQUIRED_COLUMNS:
                 if column_name not in existing_columns:
                     db.execute(f"ALTER TABLE sidecar_watches ADD COLUMN {column_name} {column_definition}")
+            if not exists(db, "sidecar_corrections"):
+                db.executescript(CORRECTIONS_SCHEMA)
 
     @staticmethod
     def text(value, label, limit=4000):
@@ -354,6 +417,15 @@ class Sidecars:
                WHERE watch_id IN (SELECT value FROM json_each(?)) AND completed_at IS NULL GROUP BY watch_id""",
             (json.dumps([row["id"] for row in rows]),))}
         reasons = self.blocked_many(db, identities)
+        held = {}
+        if exists(db, "sidecar_corrections"):
+            held = {row[0]: {"count": row[1], "review_id": row[2], "reason": row[3]} for row in db.execute(
+                """SELECT watch_id, COUNT(*), MAX(review_id),
+                          (SELECT reason FROM sidecar_corrections latest WHERE latest.watch_id=c.watch_id
+                             AND latest.state='held' ORDER BY latest.id DESC LIMIT 1)
+                   FROM sidecar_corrections c
+                   WHERE watch_id IN (SELECT value FROM json_each(?)) AND state='held' GROUP BY watch_id""",
+                (json.dumps([row["id"] for row in rows]),))}
         results = []
         for row in rows:
             result = dict(row)
@@ -373,6 +445,7 @@ class Sidecars:
                 result["status"] = "paused"
             result["waiting_reason"] = reason if row["state"] == "active" else None
             result["review_id"] = review_id
+            result["held_correction"] = held.get(row["id"])
             results.append(result)
         return results
 
@@ -479,8 +552,17 @@ class Sidecars:
                 (SELECT message_id FROM sidecar_reviews WHERE watch_id=? AND completed_at IS NULL)
                 AND delivered_at IS NULL""", (now, now, watch_id))
             prefix = f"event:sidecar:{watch_id}:intervention:"
+            undelivered = [row[0] for row in db.execute(
+                "SELECT id FROM messages WHERE substr(thread_id,1,?)=? AND delivered_at IS NULL", (len(prefix), prefix))]
             db.execute("""UPDATE messages SET suppressed_at=?,delivered_at=?
                 WHERE substr(thread_id,1,?)=? AND delivered_at IS NULL""", (now, now, len(prefix), prefix))
+            for message_id in undelivered:
+                release_correction(db, message_id, active=state == "active", reason=HELD_FOR_ACTIVITY, now=now)
+            if state != "active" and exists(db, "sidecar_corrections"):
+                # Pausing or detaching cancels every correction not yet delivered.
+                db.execute("""UPDATE sidecar_corrections SET state='withdrawn', reason=?, updated_at=?
+                              WHERE watch_id=? AND state='held'""",
+                           (f"The owner chose {action}.", now, watch_id))
             db.execute("UPDATE sidecar_reviews SET completed_at=? WHERE watch_id=? AND completed_at IS NULL", (now, watch_id))
             # A pause that held only a review assignment withdrawn above has nothing left to hold.
             from .thread_inventory import release_settled_delivery_pause
@@ -508,7 +590,7 @@ class Sidecars:
                 raise CoordinationError("Review not found.")
             return json.loads(row[0])
 
-    def report(self, watch_id, review_id, caller, *, verdict, finding, message=None):
+    def report(self, watch_id, review_id, caller, *, verdict, finding, message=None, resolve_held=False):
         if verdict not in {"watching", "complete", "attention"}:
             raise CoordinationError("Choose watching, complete, or attention.")
         finding = self.text(finding, "Finding")
@@ -516,7 +598,14 @@ class Sidecars:
             message = self.text(message, "Corrective message")
             if verdict != "watching":
                 raise CoordinationError("A corrective message requires the watching verdict.")
-        payload = json.dumps(dict(verdict=verdict, finding=finding, message=message), sort_keys=True)
+        if type(resolve_held) is not bool:
+            raise CoordinationError("Choose a boolean resolve_held setting.")
+        if resolve_held and message:
+            raise CoordinationError("A corrective message already replaces held corrections; omit --resolve-held.")
+        fields = dict(verdict=verdict, finding=finding, message=message)
+        if resolve_held:
+            fields["resolve_held"] = True
+        payload = json.dumps(fields, sort_keys=True)
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             watch = self._get(db, watch_id)
@@ -528,35 +617,75 @@ class Sidecars:
             if review["report_json"]:
                 if review["report_json"] != payload:
                     raise CoordinationError("This review already has a different report.")
-                return self.describe(db, watch)
+                return self._reported(db, watch_id, review_id)
             if watch["state"] != "active" or review["completed_at"] is not None:
                 raise CoordinationError("This review is no longer active.")
             now = self.store.clock()
-            if message and in_quiet_window(watch, now):
+            evidence = json.loads(review["evidence_json"])
+            offered = [entry["id"] for entry in evidence.get("held_corrections") or []]
+            carried = [row[0] for row in db.execute(
+                "SELECT id FROM sidecar_corrections WHERE id IN (SELECT value FROM json_each(?)) AND state='held'",
+                (json.dumps(offered),))] if offered else []
+            if carried and not message and not resolve_held and verdict != "attention":
                 raise CoordinationError(
-                    "Quiet hours are in effect for this watch. Report watching without --message; "
-                    "corrective messages resume after quiet hours end."
-                )
+                    "This review carries held corrections from reviews "
+                    + ", ".join(str(entry["review_id"]) for entry in evidence["held_corrections"])
+                    + ". If one still applies to the current evidence, include it in --message; the runtime "
+                    "delivers it once the target is idle. If none applies any longer, add --resolve-held and "
+                    "state why in --finding.")
+            if message and (watch["mode"] != "message" or (
+                    watch["max_interventions"] > 0 and watch["interventions"] >= watch["max_interventions"])):
+                raise CoordinationError("This watch cannot send another corrective message. Report attention instead.")
+            held_reason = None
             if message or verdict == "complete":
                 target = self._app(db, watch["target_id"])
-                evidence = json.loads(review["evidence_json"])
                 if evidence.get("deferred_turns"):
-                    raise CoordinationError("More turns await review. Report watching without a message until caught up.")
-                reason = self.blocked(db, watch["target_id"]) or self.blocked(db, watch["sidecar_id"], delivery=True)
-                if reason or target["turn_active"] or target["turn_key"] != evidence["target_turn_id"]:
-                    raise CoordinationError("Target activity changed or is paused. Report watching without a message and review fresh evidence.")
+                    if not message:
+                        raise CoordinationError("More turns await review. Report watching without a message until caught up.")
+                    held_reason = HELD_FOR_BACKLOG
+                elif (self.blocked(db, watch["target_id"]) or self.blocked(db, watch["sidecar_id"], delivery=True)
+                        or target["turn_active"] or target["turn_key"] != evidence["target_turn_id"]):
+                    if not message:
+                        raise CoordinationError("Target activity changed or is paused. Report watching without a message and review fresh evidence.")
+                    held_reason = HELD_FOR_ACTIVITY
+            if message and held_reason is None and in_quiet_window(watch, now):
+                held_reason = HELD_FOR_QUIET_HOURS
             if message:
-                if watch["mode"] != "message" or (watch["max_interventions"] > 0 and watch["interventions"] >= watch["max_interventions"]):
-                    raise CoordinationError("This watch cannot send another corrective message. Report attention instead.")
-                self.store._insert_message(db, sender_session_id=caller, recipient_session_id=watch["target_id"],
-                    body="Sidecar review: " + finding + "\n\n" + message, classification="action_required",
-                    thread_id=f"event:sidecar:{watch_id}:intervention:{review_id}", reply_required=False, now=now)
-                db.execute("UPDATE sidecar_watches SET interventions=interventions+1 WHERE id=?", (watch_id,))
+                # A message the target cannot receive now is held for a fresh review, never discarded.
+                message_id = None
+                if held_reason is None:
+                    inserted, _ = self.store._insert_message(
+                        db, sender_session_id=caller, recipient_session_id=watch["target_id"],
+                        body="Sidecar review: " + finding + "\n\n" + message, classification="action_required",
+                        thread_id=f"event:sidecar:{watch_id}:intervention:{review_id}", reply_required=False, now=now)
+                    message_id = inserted["id"]
+                    db.execute("UPDATE sidecar_watches SET interventions=interventions+1 WHERE id=?", (watch_id,))
+                db.execute("""INSERT INTO sidecar_corrections
+                    (watch_id,review_id,finding,message,state,reason,message_id,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (watch_id, review_id, finding, message, "sent" if message_id else "held", held_reason,
+                     message_id, now, now))
+            if carried:
+                # The reviewer judged every held correction it was shown: a new
+                # message replaces them, resolution or completion closes them,
+                # and attention hands them to the user with the finding.
+                disposition = ("superseded" if message else "withdrawn" if verdict == "attention" else "resolved")
+                db.execute("""UPDATE sidecar_corrections SET state=?, disposed_review_id=?, updated_at=?
+                    WHERE id IN (SELECT value FROM json_each(?)) AND state='held'""",
+                    (disposition, review_id, now, json.dumps(carried)))
             state = "attention" if verdict == "attention" else "complete" if verdict == "complete" and not watch["continuous"] else "active"
             db.execute("UPDATE sidecar_reviews SET report_json=?, completed_at=? WHERE id=?", (payload, now, review_id))
             db.execute("UPDATE sidecar_watches SET state=?,finding=? WHERE id=?", (state, finding, watch_id))
             db.execute("UPDATE messages SET delivered_at=COALESCE(delivered_at,?) WHERE id=?", (now, review["message_id"]))
-            return self.describe(db, self._get(db, watch_id))
+            return self._reported(db, watch_id, review_id)
+
+    def _reported(self, db, watch_id, review_id):
+        """The watch after a report, with what became of the report's own corrective message."""
+        result = self.describe(db, self._get(db, watch_id))
+        row = db.execute("SELECT state, reason FROM sidecar_corrections WHERE review_id=?", (review_id,)).fetchone()
+        if row is not None:
+            result["correction"] = {"state": row[0], "reason": row[1]}
+        return result
 
 
 class SidecarRuntime:
@@ -737,6 +866,19 @@ class SidecarRuntime:
         except Exception:
             logging.getLogger(__name__).warning("Could not close rotated sidecar session %s", thread_id, exc_info=True)
 
+    def _free_for_review(self, db, watch):
+        """Whether a review dispatched now could reach an idle target and an idle sidecar."""
+        try:
+            target = self.watches._app(db, watch["target_id"])
+            sidecar = self.watches._app(db, watch["sidecar_id"])
+        except CoordinationError:
+            return False
+        if target["turn_active"] or sidecar["turn_active"]:
+            return False
+        if self.watches.blocked(db, watch["target_id"]) or self.watches.blocked(db, watch["sidecar_id"]):
+            return False
+        return watch["last_review_at"] is None or self.store.clock() - watch["last_review_at"] >= 10
+
     def process_once(self):
         with self.store._connection() as db:
             watches = [dict(r) for r in db.execute("SELECT * FROM sidecar_watches WHERE state='active'")]
@@ -761,15 +903,21 @@ class SidecarRuntime:
                         (watch["id"], watch["sidecar_id"]),
                     ).fetchone()
                 )
+                held = bool(held_corrections(db, watch["id"], limit=1))
+                free = held and not pending_review and self._free_for_review(db, watch)
             if not pending_review and watch["last_review_at"] is not None:
                 if observed["cursor"] <= watch["cursor"]:
-                    continue
-                if observed["reviewable_cursor"] == 0:
+                    # A held correction alone makes a review due, once, when both
+                    # conversations are free. The review must dispose of it.
+                    if not free:
+                        continue
+                elif observed["reviewable_cursor"] == 0 and not held:
                     # Advance cursor past silent automatic machine completions without waking the sidecar or burning a review.
                     with self.store._connection() as db:
                         db.execute("BEGIN IMMEDIATE")
                         current = self.watches._get(db, watch["id"])
-                        if current["state"] == "active" and current["last_review_at"] is not None:
+                        if (current["state"] == "active" and current["last_review_at"] is not None
+                                and not held_corrections(db, current["id"], limit=1)):
                             recheck = self._completion_cursors(
                                 db, current["target_id"], current["cursor"],
                                 include_silent=bool(current.get("include_silent")),
@@ -862,9 +1010,12 @@ class SidecarRuntime:
                             )
                             cursor = recheck["cursor"]
                             if cursor == observed["cursor"] and target["turn_key"] == observed["turn_key"]:
-                                if watch["last_review_at"] is not None and cursor > watch["cursor"] and recheck["reviewable_cursor"] == 0:
+                                held_now = held_corrections(db, watch["id"], limit=HELD_CORRECTIONS_PER_REVIEW)
+                                if (watch["last_review_at"] is not None and cursor > watch["cursor"]
+                                        and recheck["reviewable_cursor"] == 0 and not held_now):
                                     db.execute("UPDATE sidecar_watches SET cursor=? WHERE id=?", (cursor, watch["id"]))
-                                elif not (watch["last_review_at"] is not None and (cursor <= watch["cursor"] or target["turn_active"])):
+                                elif not (watch["last_review_at"] is not None and (
+                                        (cursor <= watch["cursor"] and not held_now) or target["turn_active"])):
                                     if watch["max_reviews"] > 0 and watch["reviews"] >= watch["max_reviews"]:
                                         budget_finding = (
                                             "Review budget reached. Resume to renew the budget or attach a new watch."
@@ -906,10 +1057,17 @@ class SidecarRuntime:
                                                 reviews=watch["reviews"],
                                                 interventions=watch["interventions"],
                                             )
+                                            if held_now:
+                                                evidence["held_corrections"] = held_now
                                             review_id = db.execute(
                                                 "INSERT INTO sidecar_reviews(watch_id,evidence_json,created_at) VALUES (?,?,?)",
                                                 (watch["id"], json.dumps(evidence), now),
                                             ).lastrowid
+                                            if held_now:
+                                                db.execute(
+                                                    """UPDATE sidecar_corrections SET offered_review_id=?, updated_at=?
+                                                       WHERE id IN (SELECT value FROM json_each(?))""",
+                                                    (review_id, now, json.dumps([entry["id"] for entry in held_now])))
                                             remaining_interventions = (
                                                 "unlimited"
                                                 if watch["max_interventions"] == 0
@@ -938,11 +1096,29 @@ class SidecarRuntime:
                                                 "Choose verdict watching, complete, or attention. "
                                                 + ("You may add --message '<specific remaining work>' to a watching report; the runtime checks the intervention budget and target state. " if watch["mode"] == "message" else "This watch is notify-only; do not send corrective messages. ")
                                                 + "Never send direct messages to the watched agent. Use attention for a user decision or exhausted intervention allowance. "
-                                                "If deferred_turns is positive, the target changed, or it is still working, report watching without a message. "
+                                                + (
+                                                    "Judge only the evidence; the runtime owns delivery timing. If deferred_turns is positive, the target changed, "
+                                                    "or it is still working, a --message is held rather than sent, and the next review rechecks it against fresh "
+                                                    "evidence before anything reaches the target. "
+                                                    if watch["mode"] == "message"
+                                                    else ""
+                                                )
                                                 + (
                                                     f"This watch has quiet hours from {watch['quiet_start']} to {watch['quiet_end']} local time; "
-                                                    "during them, report watching without --message. "
+                                                    + ("a --message reported during them is held for a fresh review after they end. "
+                                                       if watch["mode"] == "message" else "")
                                                     if watch.get("quiet_start") and watch.get("quiet_end")
+                                                    else ""
+                                                )
+                                                + (
+                                                    "The evidence lists held_corrections: corrective messages an earlier review proposed that never "
+                                                    "reached the target. Recheck each against the current evidence; read an earlier packet with "
+                                                    f"agent-coord sidecar evidence {shlex.quote(watch['id'])} --review <review_id> if needed. "
+                                                    "If one still applies, include it, restated against current facts, in --message; that message "
+                                                    "replaces every held correction. If none applies any longer because the target addressed it, the "
+                                                    "user superseded it or the facts changed, add --resolve-held and say why in --finding. "
+                                                    "An attention verdict hands them to the user with your finding. "
+                                                    if held_now
                                                     else ""
                                                 )
                                                 + ("This watch continues across future assignments; evaluate the latest user task. " if watch["continuous"] else "The watch ends when you verify this assignment is complete; do not expand it to unrelated work. ")

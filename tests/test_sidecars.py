@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex, PLUGIN_SCRIPTS
 from agent_coord.app_control import AppControl, AppControlWorker
-from agent_coord.sidecars import Sidecars, SidecarRuntime
+from agent_coord.sidecars import (
+    HELD_FOR_ACTIVITY, HELD_FOR_BACKLOG, HELD_FOR_QUIET_HOURS, Sidecars, SidecarRuntime,
+)
 from agent_coord.store import CoordinationError
 from agent_coord.ui import make_ui_server
 
@@ -273,18 +275,185 @@ class SidecarTests(unittest.TestCase):
         with self.assertRaises(CoordinationError):
             self.control.request("sidecar", "owner", dict(payload, purpose="Another purpose"), request_id=request["request_id"])
 
-    def test_stale_evidence_and_stop_prevent_correction(self):
+    def test_stale_evidence_and_stop_hold_correction_instead_of_sending_it(self):
         watch = self.attach(mode="message")
         review = self.review(watch)
         self.finish_target("New evidence")
         with self.assertRaisesRegex(CoordinationError, "activity changed"):
-            self.report(watch, review, verdict="watching", message="Do old work")
-        self.report(watch, review, verdict="watching")
+            self.report(watch, review, verdict="complete")
+        held = self.report(watch, review, verdict="watching", message="Do old work")
+        self.assertEqual(held["correction"], {"state": "held", "reason": HELD_FOR_ACTIVITY})
+        self.assertEqual(held["held_correction"]["count"], 1)
+        self.assertEqual((held["interventions"], self.store.inbox(self.target, mark_delivered=False)), (0, []))
+        review = self.review(watch)
+        self.report(watch, review, verdict="watching", resolve_held=True, finding="The new evidence fixed it.")
+        self.finish_target("More evidence")
         review = self.review(watch)
         self.sessions.inbox_wake.pause(self.target, "Stopped by user", kind="stop")
-        with self.assertRaisesRegex(CoordinationError, "activity changed"):
-            self.report(watch, review, verdict="watching", message="Continue")
+        held = self.report(watch, review, verdict="watching", message="Continue")
+        self.assertEqual(held["correction"]["state"], "held")
+        self.assertEqual(self.store.inbox(self.target, mark_delivered=False), [])
         self.assertEqual(self.watches.get(watch["id"])["status"], "paused")
+
+    def corrections(self, watch):
+        with self.store.reading(), self.store._connection() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT review_id, state, message_id, disposed_review_id FROM sidecar_corrections
+                   WHERE watch_id=? ORDER BY id""", (watch["id"],))]
+
+    def test_correction_held_across_a_new_target_turn_reaches_the_target_once_after_a_fresh_review(self):
+        watch = self.attach(mode="message", continuous=True, context_mode="stateless", max_reviews=0,
+                            max_interventions=3)
+        r1 = self.review(watch)
+        # The target begins another turn while the reviewer is still writing its report.
+        running = self.append_turn([{"id": "next", "type": "agentMessage", "text": "Answering the next request"}],
+                                   status="inProgress")
+        self.store.touch(self.target, turn_active=True)
+        correction = "Qualify the food-safety assurance; storage history is unknown."
+        held = self.report(watch, r1, verdict="watching", finding="support=unsupported", message=correction)
+        self.assertEqual(held["correction"], {"state": "held", "reason": HELD_FOR_ACTIVITY})
+        self.assertEqual((held["interventions"], self.store.inbox(self.target, mark_delivered=False)), (0, []))
+        # Nothing is reviewed or sent while the target works, and its history is not copied.
+        self.now += 60
+        with patch.object(self.runtime, "snapshot", side_effect=AssertionError("A busy target must not be copied")):
+            self.runtime.process_once()
+            self.runtime.process_once()
+        self.assertIsNone(self.watches.get(watch["id"])["review_id"])
+        self.end_turn(running)
+
+        # A restarted runtime still owes the held correction one fresh review.
+        restarted = SidecarRuntime(self.sessions)
+        restarted.process_once()
+        current = self.watches.get(watch["id"])
+        r2 = current["review_id"]
+        self.assertIsNotNone(r2)
+        evidence = self.watches.evidence(watch["id"], r2, current["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [running])
+        self.assertEqual([(entry["review_id"], entry["message"]) for entry in evidence["held_corrections"]],
+                         [(r1, correction)])
+        prompt = self.store.inbox(current["sidecar_id"], mark_delivered=False)[-1]["body"]
+        self.assertIn("held_corrections", prompt)
+        self.assertIn("--resolve-held", prompt)
+        with self.assertRaisesRegex(CoordinationError, f"held corrections from reviews {r1}"):
+            self.report(watch, r2, verdict="watching")
+        for _ in range(2):  # an exact retry is idempotent
+            sent = self.report(watch, r2, verdict="watching", finding="Still unqualified.", message=correction)
+        self.assertEqual(sent["correction"], {"state": "sent", "reason": None})
+        self.assertIsNone(sent["held_correction"])
+        self.assertEqual(sent["interventions"], 1)
+        inbox = self.store.inbox(self.target, mark_delivered=False)
+        self.assertEqual(len(inbox), 1)
+        self.assertIn(correction, inbox[0]["body"])
+        self.assertEqual([(row["review_id"], row["state"], row["disposed_review_id"]) for row in self.corrections(watch)],
+                         [(r1, "superseded", r2), (r2, "sent", None)])
+        # Nothing further is due without a new completion.
+        for _ in range(3):
+            self.now += 60
+            restarted.process_once()
+            self.runtime.process_once()
+        current = self.watches.get(watch["id"])
+        self.assertEqual((current["reviews"], current["review_id"]), (2, None))
+
+    def test_held_correction_makes_a_silent_completion_reviewable_and_resolution_closes_it(self):
+        watch = self.attach(mode="message")
+        r1 = self.review(watch)
+        silent = self.finish_silent_target("Automatic result")
+        self.report(watch, r1, verdict="watching", message="Cite the source.")
+        r2 = self.review(watch)
+        self.assertIsNotNone(r2)
+        evidence = self.watches.evidence(watch["id"], r2, watch["sidecar_id"])
+        self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [silent])
+        self.assertEqual([entry["review_id"] for entry in evidence["held_corrections"]], [r1])
+        with self.assertRaisesRegex(CoordinationError, "omit --resolve-held"):
+            self.report(watch, r2, verdict="watching", message="Cite it.", resolve_held=True)
+        with self.assertRaisesRegex(CoordinationError, "held corrections"):
+            self.report(watch, r2, verdict="complete")
+        resolved = self.report(watch, r2, verdict="watching", resolve_held=True, finding="The automatic turn cited it.")
+        self.assertIsNone(resolved["held_correction"])
+        self.assertNotIn("correction", resolved)
+        self.assertEqual(self.store.inbox(self.target, mark_delivered=False), [])
+        self.assertEqual([(row["state"], row["disposed_review_id"]) for row in self.corrections(watch)], [("resolved", r2)])
+        # With nothing held, silent completions again advance without a review.
+        self.finish_silent_target("Another automatic result")
+        self.runtime.process_once()
+        current = self.watches.get(watch["id"])
+        self.assertEqual((current["reviews"], current["review_id"]), (2, None))
+
+    def test_correction_held_for_a_paused_target_is_reviewed_after_resume_and_cooldown(self):
+        watch = self.attach(mode="message")
+        r1 = self.review(watch)
+        self.sessions.inbox_wake.pause(self.target, "Stopped by user", kind="stop")
+        self.report(watch, r1, verdict="watching", message="Add the tests.")
+        self.now += 60
+        self.runtime.process_once()
+        self.assertIsNone(self.watches.get(watch["id"])["review_id"])
+        self.sessions.inbox_wake.resume(self.target)
+        with self.store._connection() as db:
+            db.execute("UPDATE sidecar_watches SET last_review_at=? WHERE id=?", (self.now - 5, watch["id"]))
+        self.runtime.process_once()
+        self.assertIsNone(self.watches.get(watch["id"])["review_id"])
+        self.now += 6
+        r2 = self.review(watch)
+        self.assertIsNotNone(r2)
+        evidence = self.watches.evidence(watch["id"], r2, watch["sidecar_id"])
+        self.assertEqual((evidence["turns"], len(evidence["held_corrections"])), ([], 1))
+        self.assertEqual(self.report(watch, r2, verdict="watching", message="Add the tests.")["correction"]["state"], "sent")
+        self.assertEqual(len(self.store.inbox(self.target, mark_delivered=False)), 1)
+        self.now += 60
+        self.runtime.process_once()
+        self.assertIsNone(self.watches.get(watch["id"])["review_id"])
+
+    def test_queued_correction_returns_to_review_when_a_user_turn_wins_delivery(self):
+        watch = self.attach(mode="message", max_interventions=1)
+        r1 = self.review(watch)
+        self.report(watch, r1, verdict="watching", message="Run the payment tests.")
+        self.assertEqual(self.watches.get(watch["id"])["interventions"], 1)
+        user_turn = self.append_turn([{"id": "u", "type": "agentMessage", "text": "Handling the user's new task"}],
+                                     status="inProgress")
+        self.store.touch(self.target, turn_active=True)
+        self.assertEqual(self.store.inbox(self.target, mark_delivered=False), [])
+        current = self.watches.get(watch["id"])
+        # The undelivered message no longer counts against the budget; the correction awaits review.
+        self.assertEqual((current["interventions"], current["held_correction"]["count"]), (0, 1))
+        self.assertEqual([(row["state"], row["message_id"]) for row in self.corrections(watch)], [("held", None)])
+        self.end_turn(user_turn)
+        r2 = self.review(watch)
+        evidence = self.watches.evidence(watch["id"], r2, watch["sidecar_id"])
+        self.assertEqual([entry["review_id"] for entry in evidence["held_corrections"]], [r1])
+        sent = self.report(watch, r2, verdict="watching", message="Run the payment tests.")
+        self.assertEqual(sent["interventions"], 1)
+        pending = self.store.inbox(self.target, mark_delivered=False)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["thread_id"], f"event:sidecar:{watch['id']}:intervention:{r2}")
+        self.assertEqual([row["state"] for row in self.corrections(watch)], ["superseded", "sent"])
+
+    def test_pause_detach_and_attention_withdraw_held_corrections(self):
+        for action in ("pause", "detach", "attention"):
+            with self.subTest(action=action):
+                watch = self.attach(mode="message")
+                review = self.review(watch)
+                self.finish_target("Newer work")
+                self.report(watch, review, verdict="watching", message="Old correction")
+                if action == "attention":
+                    review = self.review(watch)
+                    self.report(watch, review, verdict="attention", finding="The user must decide.")
+                else:
+                    self.watches.change(watch["id"], action, caller="owner")
+                self.assertEqual([row["state"] for row in self.corrections(watch)], ["withdrawn"])
+                if action != "detach":
+                    resumed = self.watches.change(watch["id"], "resume", caller="owner")
+                    self.assertIsNone(resumed["held_correction"])
+                self.assertEqual(self.store.inbox(self.target, mark_delivered=False), [])
+                if action != "detach":
+                    self.watches.change(watch["id"], "detach", caller="owner")
+
+    def test_a_watch_without_message_authority_never_holds_a_correction(self):
+        watch = self.attach()
+        review = self.review(watch)
+        self.finish_target("Newer work")
+        with self.assertRaisesRegex(CoordinationError, "cannot send"):
+            self.report(watch, review, verdict="watching", message="Fix it")
+        self.assertEqual(self.corrections(watch), [])
 
     def test_pause_detach_invalidate_running_review_and_suppress_pending_wake(self):
         for action in ("pause", "detach"):
@@ -440,16 +609,23 @@ class SidecarTests(unittest.TestCase):
             turns = evidence["turns"]
             self.assertEqual(evidence["skipped_turns"], 0)
             self.assertLessEqual(sum(len(item["record"]) for turn in turns for item in turn["items"]), 18000)
+            values = dict(verdict="watching")
             if index == 0:
                 self.assertEqual([turn["turn_id"] for turn in turns], [oversized])
                 self.assertTrue(evidence["truncated"])
-                for values in (dict(verdict="complete"), dict(verdict="watching", message="Premature correction")):
-                    with self.assertRaises(CoordinationError):
-                        self.report(watch, review, **values)
+                with self.assertRaises(CoordinationError):
+                    self.report(watch, review, verdict="complete")
+                # A correction on a partial packet waits for the turns still unread.
+                values["message"] = "Premature correction"
+            elif index == 1:
+                self.assertEqual([entry["message"] for entry in evidence["held_corrections"]], ["Premature correction"])
+                values["resolve_held"] = True
             last = turns[-1]["turn_id"]
             self.assertEqual(evidence["completion_cursor"], cursors[last])
             self.assertEqual(self.review(watch), review)
-            reported = self.report(watch, review, verdict="watching")
+            reported = self.report(watch, review, **values)
+            if index == 0:
+                self.assertEqual(reported["correction"], {"state": "held", "reason": HELD_FOR_BACKLOG})
             self.assertEqual((reported["last_turn_id"], reported["cursor"]), (last, cursors[last]))
             self.now += 11
         self.assertIsNone(self.review(watch))
@@ -955,7 +1131,7 @@ class SidecarTests(unittest.TestCase):
         validated = self.watches.validate("owner", dict(target_id=self.target, purpose="Check", quiet_start="7:05", quiet_end=" 23:30"))
         self.assertEqual((validated["quiet_start"], validated["quiet_end"]), ("07:05", "23:30"))
 
-    def test_quiet_hours_defer_reviews_without_advancing_cursor_and_refuse_corrections(self):
+    def test_quiet_hours_defer_reviews_without_advancing_cursor_and_hold_corrections(self):
         quiet_start, quiet_end = self.quiet_bounds(60, 180)
         watch = self.attach(mode="message", include_silent=True, quiet_start=quiet_start, quiet_end=quiet_end)
         self.assertEqual((watch["quiet_start"], watch["quiet_end"]), (quiet_start, quiet_end))
@@ -964,12 +1140,14 @@ class SidecarTests(unittest.TestCase):
         prompt = self.store.inbox(self.watches.get(watch["id"])["sidecar_id"], mark_delivered=False)[-1]["body"]
         self.assertIn(f"quiet hours from {quiet_start} to {quiet_end} local time", prompt)
 
-        # Enter the quiet window with the review still open: a corrective message is refused.
+        self.assertIn("held for a fresh review after they end", prompt)
+
+        # Enter the quiet window with the review still open: a corrective message is held, not sent.
         self.now += 90 * 60
-        with self.assertRaisesRegex(CoordinationError, "without --message"):
-            self.report(watch, r1, verdict="watching", finding="Tests are missing.", message="Add the tests.")
-        self.report(watch, r1, verdict="watching", finding="Tests are missing.")
+        held = self.report(watch, r1, verdict="watching", finding="Tests are missing.", message="Add the tests.")
+        self.assertEqual(held["correction"], {"state": "held", "reason": HELD_FOR_QUIET_HOURS})
         self.assertEqual(self.watches.get(watch["id"])["interventions"], 0)
+        self.assertEqual(self.store.inbox(self.target, mark_delivered=False), [])
         cursor = self.watches.get(watch["id"])["cursor"]
 
         first = self.finish_target("Quiet draft")
@@ -989,8 +1167,11 @@ class SidecarTests(unittest.TestCase):
         self.assertGreater(current["cursor"], cursor)
         evidence = self.watches.evidence(watch["id"], r2, current["sidecar_id"])
         self.assertEqual([turn["turn_id"] for turn in evidence["turns"]], [first, second])
-        self.report(watch, r2, verdict="watching", finding="Tests are missing.", message="Add the tests.")
+        self.assertEqual([entry["review_id"] for entry in evidence["held_corrections"]], [r1])
+        sent = self.report(watch, r2, verdict="watching", finding="Tests are missing.", message="Add the tests.")
+        self.assertEqual(sent["correction"]["state"], "sent")
         self.assertEqual(self.watches.get(watch["id"])["interventions"], 1)
+        self.assertEqual(len(self.store.inbox(self.target, mark_delivered=False)), 1)
 
     def test_quiet_window_spans_midnight(self):
         from agent_coord.sidecars import in_quiet_window

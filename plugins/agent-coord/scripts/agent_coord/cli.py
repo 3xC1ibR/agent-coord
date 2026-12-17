@@ -142,7 +142,10 @@ def _parser() -> argparse.ArgumentParser:
         if name == "report":
             operation.add_argument("--verdict", choices=["watching", "complete", "attention"], required=True)
             operation.add_argument("--finding", required=True)
-            operation.add_argument("--message", help="Optional corrective message; requires message authority.")
+            operation.add_argument("--message", help="Optional corrective message; requires message authority. "
+                                   "The runtime holds it for a fresh review when the target cannot receive it now.")
+            operation.add_argument("--resolve-held", action="store_true",
+                                   help="Close the review's held corrections because none applies any longer.")
 
     subscribe = subcommands.add_parser("subscribe", help="Resume this conversation when watched turns or jobs finish.")
     subscribe.add_argument("--session-id", help="Subscriber; defaults to the current caller.")
@@ -949,7 +952,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             return watches.evidence(arguments.watch_id, arguments.review, arguments.session_id)
         if operation == "report":
             return watches.report(arguments.watch_id, arguments.review, arguments.session_id,
-                                  verdict=arguments.verdict, finding=arguments.finding, message=arguments.message)
+                                  verdict=arguments.verdict, finding=arguments.finding, message=arguments.message,
+                                  resolve_held=arguments.resolve_held)
         return watches.change(arguments.watch_id, operation, caller=arguments.session_id)
     if command in {"subscribe", "subscription"}:
         from .event_subscriptions import EventSubscriptions
