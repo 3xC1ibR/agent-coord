@@ -39,6 +39,14 @@ class ArchivedRolloutDiscoveryTests(unittest.TestCase):
             self.assertTrue(session_close.archived_rollout_reported_missing(missing, plain))
             self.assertFalse(session_close.archived_rollout_reported_missing(missing, absent))
             self.assertFalse(session_close.archived_rollout_reported_missing(CoordinationError("Provider unavailable."), plain))
+            timeout = CoordinationError("Codex did not respond to thread/archive; refresh before retrying.")
+            self.assertTrue(session_close.archived_rollout_after_archive_timeout(timeout, plain))
+            self.assertFalse(session_close.archived_rollout_after_archive_timeout(timeout, absent))
+            self.assertFalse(session_close.archived_rollout_after_archive_timeout(timeout, open_only))
+            self.assertFalse(session_close.archived_rollout_after_archive_timeout(
+                CoordinationError("Codex did not respond to thread/read; refresh before retrying."), plain))
+            self.assertFalse(session_close.archived_rollout_after_archive_timeout(
+                CoordinationError("Shutdown failed"), plain))
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"CODEX_HOME": home}):
             self.assertFalse(session_close.rollout_is_archived(plain))
 
@@ -89,6 +97,64 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
         # The reconciled record makes a repeated close a no-op.
         self.sessions.close_work_thread(thread_id)
         self.assertEqual(self.methods(thread_id).count("thread/archive"), 1)
+
+    def archive_timeout_after_native_archive(self, thread_id, *, held=True, reactivate=False):
+        """Codex archives the rollout, then the archive acknowledgement times out."""
+        state = {"archived": False}
+        original = self.sessions.rpc.request
+        def request(method, params=None):
+            if (params or {}).get("threadId") == thread_id and method == "thread/archive":
+                self.sessions.rpc.calls.append((method, params))
+                state["archived"] = True
+                if reactivate:
+                    self.sessions.active[thread_id] = "newer-turn"
+                    self.addCleanup(self.sessions.active.pop, thread_id, None)
+                raise CoordinationError("Codex did not respond to thread/archive; refresh before retrying.")
+            return original(method, params)
+        for replacement in (patch.object(self.sessions.rpc, "request", side_effect=request),
+                            patch.object(session_close, "rollout_is_archived",
+                                         side_effect=lambda identity: held and identity == thread_id and state["archived"])):
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        return state
+
+    def test_close_completes_when_archive_acknowledgement_is_lost_after_native_archive(self):
+        thread_id = self.create()
+        self.archive_timeout_after_native_archive(thread_id)
+        closed = self.sessions.close_work_thread(thread_id)
+        self.assertEqual(closed["attention"], "archived")
+        self.assertEqual(self.record_archived(thread_id), 1)
+        self.assertNotIn(thread_id, self.sessions.loaded)
+        self.assertEqual(self.methods(thread_id).count("thread/archive"), 1)
+        # The reconciled record makes a repeated close a no-op.
+        self.sessions.close_work_thread(thread_id)
+        self.assertEqual(self.methods(thread_id).count("thread/archive"), 1)
+
+    def test_archiving_from_session_settings_completes_when_archive_acknowledgement_is_lost(self):
+        thread_id = self.create()
+        self.archive_timeout_after_native_archive(thread_id)
+        record = self.sessions.update(thread_id, {"archived": True})
+        self.assertTrue(record["archived"])
+        self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "archived")
+        self.assertEqual(self.store.get_session(thread_id)["presence"], "offline")
+
+    def test_archive_timeout_without_an_archived_rollout_keeps_the_thread_open(self):
+        thread_id = self.create()
+        self.archive_timeout_after_native_archive(thread_id, held=False)
+        for close in (lambda: self.sessions.close_work_thread(thread_id),
+                      lambda: self.sessions.update(thread_id, {"archived": True})):
+            with self.assertRaisesRegex(CoordinationError, "did not respond to thread/archive"):
+                close()
+            self.assertEqual(self.record_archived(thread_id), 0)
+            self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "now")
+
+    def test_archive_timeout_with_newer_activity_keeps_the_thread_open(self):
+        thread_id = self.create()
+        self.archive_timeout_after_native_archive(thread_id, reactivate=True)
+        with self.assertRaisesRegex(CoordinationError, "did not respond to thread/archive"):
+            self.sessions.close_work_thread(thread_id)
+        self.assertEqual(self.record_archived(thread_id), 0)
+        self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "now")
 
     def test_archiving_from_session_settings_completes_when_codex_already_archived_the_rollout(self):
         thread_id = self.create()

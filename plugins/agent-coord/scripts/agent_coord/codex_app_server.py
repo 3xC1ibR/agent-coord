@@ -59,8 +59,8 @@ from .navigation import NavigationStore, window_id
 from .organization import OrganizationStore, app_agent_creators, describe_creators
 from . import notification_policy
 from .notification_policy import annotate_turn_origins
-from .session_close import (archived_rollout_reported_missing, is_external_codex_session, stop_terminal_session,
-                            verify_terminal_handoff)
+from .session_close import (archived_rollout_after_archive_timeout, archived_rollout_reported_missing,
+                            is_external_codex_session, stop_terminal_session, verify_terminal_handoff)
 from .session_defaults import session_defaults
 from .workspaces import (
     matches_any_workspace,
@@ -2361,8 +2361,19 @@ class BrowserSessions:
         except CoordinationError as exc:
             # An interrupted close, or an archive made outside Ribbon Field,
             # leaves the rollout archived while this runtime's record is open.
-            if not archived_rollout_reported_missing(exc, thread_id):
+            if archived_rollout_reported_missing(exc, thread_id):
+                return
+            # A lost acknowledgement has the same shape, except that Codex
+            # archived the rollout and the response then timed out. Accept
+            # only that exact archived rollout as its receipt, and only while
+            # the close is still current: no newer turn or provider request
+            # may have arrived for the conversation in the meantime.
+            if not archived_rollout_after_archive_timeout(exc, thread_id):
                 raise
+            with self.lock:
+                if thread_id in self.active or any(
+                        request["params"].get("threadId") == thread_id for request in self.requests.values()):
+                    raise
 
     def _resume_provider_thread(self, rpc, thread_id: str, record: dict) -> dict:
         """Resume the provider's thread, restoring a rollout Codex holds archived."""

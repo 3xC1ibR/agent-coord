@@ -124,6 +124,18 @@ def archived_rollout_reported_missing(error: BaseException, thread_id) -> bool:
     return ROLLOUT_MISSING in str(error).lower() and rollout_is_archived(thread_id)
 
 
+ARCHIVE_TIMEOUT = "did not respond to thread/archive"
+
+
+def archived_rollout_after_archive_timeout(error: BaseException, thread_id) -> bool:
+    """Whether a timed-out archive request in fact archived the exact rollout.
+
+    Codex moves the rollout before the acknowledgement that was lost, so the
+    archived rollout is the receipt the missing response would have carried.
+    """
+    return ARCHIVE_TIMEOUT in str(error).lower() and rollout_is_archived(thread_id)
+
+
 def _transcript(session: dict) -> tuple[Path, dict]:
     error = "Cannot safely stop this session from the UI. Exit it in its terminal, then close this thread."
     if session["client"] != "codex":
