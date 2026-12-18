@@ -127,13 +127,54 @@ def archived_rollout_reported_missing(error: BaseException, thread_id) -> bool:
 ARCHIVE_TIMEOUT = "did not respond to thread/archive"
 
 
-def archived_rollout_after_archive_timeout(error: BaseException, thread_id) -> bool:
+def _rollout_paths(thread_id, folder: str) -> list[Path] | None:
+    """Every rollout file for one native identity under one Codex folder."""
+    try:
+        identity = str(uuid.UUID(thread_id))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / folder
+    try:
+        return [path for suffix in (_PLAIN_ROLLOUT, _COMPRESSED_ROLLOUT)
+                for path in root.glob(f"**/*-{identity}{suffix}")]
+    except OSError:
+        return None
+
+
+def archived_rollout_after_archive_timeout(error: BaseException, thread_id, *, since: float) -> bool:
     """Whether a timed-out archive request in fact archived the exact rollout.
 
-    Codex moves the rollout before the acknowledgement that was lost, so the
-    archived rollout is the receipt the missing response would have carried.
+    The archived rollout is the receipt the missing response would have
+    carried only when it is fresh native evidence for this request: exactly
+    one archived rollout whose validated session metadata names this thread,
+    no rollout still held open under ``sessions/``, a status-change time at
+    or after ``since`` (a rename into ``archived_sessions/`` updates it, while
+    a stale preexisting archive keeps its older one), and an unchanged file
+    fingerprint across the metadata read. Anything stale, ambiguous or
+    unverified returns ``False`` so the caller keeps the original timeout.
     """
-    return ARCHIVE_TIMEOUT in str(error).lower() and rollout_is_archived(thread_id)
+    if ARCHIVE_TIMEOUT not in str(error).lower():
+        return False
+    archived = _rollout_paths(thread_id, "archived_sessions")
+    open_copies = _rollout_paths(thread_id, "sessions")
+    if archived is None or open_copies is None or len(archived) != 1 or open_copies:
+        return False
+    path = archived[0]
+    try:
+        identity = str(uuid.UUID(thread_id))
+        before = path.stat()
+        if before.st_ctime < since:
+            return False
+        metadata = json.loads(_first_line(path))
+        if (not isinstance(metadata, dict) or metadata.get("type") != "session_meta"
+                or not isinstance(metadata.get("payload"), dict)
+                or metadata["payload"].get("id") != identity):
+            return False
+        after = path.stat()
+    except (CoordinationError,) + _METADATA_ERRORS:
+        return False
+    return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (
+        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
 
 
 def _transcript(session: dict) -> tuple[Path, dict]:

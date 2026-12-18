@@ -2356,6 +2356,20 @@ class BrowserSessions:
 
     def _archive_provider_thread(self, thread_id: str) -> None:
         """Archive the provider's thread; an archive Codex already made is success."""
+        # Both entry points (close and session settings) and every local
+        # input path (send, queue enqueue/dispatch, reopen) hold this
+        # thread's lock for the whole call, so no local newer input can
+        # interleave with the request below. The snapshot guards the paths
+        # that lock cannot: provider events and other runtimes.
+        started_at = time.time()
+        with self.lock:
+            snapshot = (thread_id in self.active,
+                        {key for key, request in self.requests.items()
+                         if request["params"].get("threadId") == thread_id},
+                        thread_id in self.loaded,
+                        self.history_revisions.get(thread_id, 0),
+                        self.turn_revisions.get(thread_id, 0))
+            idle_before = not snapshot[0] and not snapshot[1]
         try:
             self._rpc(thread_id).request("thread/archive", {"threadId": thread_id})
         except CoordinationError as exc:
@@ -2365,15 +2379,41 @@ class BrowserSessions:
                 return
             # A lost acknowledgement has the same shape, except that Codex
             # archived the rollout and the response then timed out. Accept
-            # only that exact archived rollout as its receipt, and only while
-            # the close is still current: no newer turn or provider request
-            # may have arrived for the conversation in the meantime.
-            if not archived_rollout_after_archive_timeout(exc, thread_id):
+            # only fresh native evidence for this request as its receipt,
+            # and only while the close is still the current unchanged idle
+            # state: no newer turn, provider request, queued input or
+            # reopen may have arrived for the conversation in the meantime.
+            # Anything else keeps the original timeout, with no replay.
+            if not archived_rollout_after_archive_timeout(exc, thread_id, since=started_at):
                 raise
             with self.lock:
-                if thread_id in self.active or any(
-                        request["params"].get("threadId") == thread_id for request in self.requests.values()):
-                    raise
+                unchanged = (idle_before and thread_id not in self.active
+                             and not any(request["params"].get("threadId") == thread_id
+                                         for request in self.requests.values())
+                             and (thread_id in self.loaded) == snapshot[2]
+                             and self.history_revisions.get(thread_id, 0) == snapshot[3]
+                             and self.turn_revisions.get(thread_id, 0) == snapshot[4])
+            if not unchanged or not self._archive_still_current(thread_id, since=started_at):
+                raise
+
+    def _archive_still_current(self, thread_id: str, *, since: float) -> bool:
+        """Whether no queued input or record change postdates an archive request."""
+        try:
+            with self.store.reading(), self.store._connection() as db:
+                tables = {row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'")}
+                record = (db.execute("SELECT archived FROM browser_sessions WHERE thread_id = ?",
+                                     (thread_id,)).fetchone() if "browser_sessions" in tables else None)
+                if record is None or record[0]:
+                    return False
+                if "browser_message_queue" in tables and db.execute(
+                        """SELECT 1 FROM browser_message_queue WHERE thread_id = ?
+                           AND (state IN ('queued', 'sending') OR created_at > ?) LIMIT 1""",
+                        (thread_id, since)).fetchone():
+                    return False
+            return True
+        except Exception:
+            return False
 
     def _resume_provider_thread(self, rpc, thread_id: str, record: dict) -> dict:
         """Resume the provider's thread, restoring a rollout Codex holds archived."""
