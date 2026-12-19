@@ -353,7 +353,8 @@ class CoordinatorProjection:
             "schedule_start": schedule_start,
         }
 
-    def restore(self, state):
+    def restore(self, state, *, rollback_waits: set[str] | None = None):
+        """Restore a handover in full, or undo a failed event and its wait transitions."""
         if state["version"] != VERSION:
             raise TransportError("Coordinator projection version is incompatible.")
         sessions = self.sessions
@@ -368,7 +369,25 @@ class CoordinatorProjection:
                 for index, item in list(blocks.items()):
                     blocks[index] = items.get(item["id"], item)
         with sessions.lock:
+            if rollback_waits is not None:
+                # A rollback also reverses changes to the active and request
+                # maps. Restore those waits together, leaving independent
+                # settlements on unchanged turns intact.
+                active = state["browser"]["active"]
+                requests = state["browser"]["requests"]
+                rollback_waits = rollback_waits.union(
+                    tid for tid in active.keys() | sessions.active.keys() if active.get(tid) != sessions.active.get(tid)
+                )
+                for key in requests.keys() ^ sessions.requests.keys():
+                    request = requests[key] if key in requests else sessions.requests[key]
+                    if thread_id := (request.get("params") or {}).get("threadId"):
+                        rollback_waits.add(thread_id)
             for name, value in state["browser"].items():
+                # Only settings and accepted input write these observations.
+                # Restore both views on handover, but a failed provider event
+                # must not undo a concurrent observation since its snapshot.
+                if rollback_waits is not None and name == "permission_effective":
+                    continue
                 if name not in {"sequence", "histories"}:
                     setattr(sessions, name, copy.deepcopy(value))
             if "histories" in state["browser"]:
@@ -385,11 +404,18 @@ class CoordinatorProjection:
             sessions.rpc.ready = state["codex"]["ready"]
             sessions.rpc.initialized_response = state["codex"].get("initialized_response", False)
             sessions.rpc.pending_methods = state["codex"].get("pending_methods", {})
-            sessions.execution.permissions = copy.deepcopy(state["permissions"])
-            # Captured with the request map; an older projection omits it and
-            # keeps the accounting read from the database at startup.
-            if isinstance(state.get("turn_waits"), dict):
-                sessions.execution.turn_waits = copy.deepcopy(state["turn_waits"])
+            if rollback_waits is None:
+                sessions.execution.permissions = copy.deepcopy(state["permissions"])
+                # Older projections omit waits and keep the accounting read
+                # from the database at startup.
+                if isinstance(state.get("turn_waits"), dict):
+                    sessions.execution.turn_waits = copy.deepcopy(state["turn_waits"])
+            else:
+                for tid in rollback_waits:
+                    if tid in state["turn_waits"]:
+                        sessions.execution.turn_waits[tid] = copy.deepcopy(state["turn_waits"][tid])
+                    else:
+                        sessions.execution.turn_waits.pop(tid, None)
             sessions.watchdog.restore_observations(copy.deepcopy(state["watchdog"]))
         with self.projection_lock:
             for channel, entry in state["channels"].items():
@@ -1405,8 +1431,9 @@ class CoordinatorProjection:
             if before_has_tid and render_outputs is not None:
                 render_outputs(tid)
             before_tid_history = copy.deepcopy(self.sessions.histories[tid]) if before_has_tid else None
+        wait_changes: set[str] = set()
         try:
-            with capture_writes() as writes:
+            with self.sessions.execution.track_wait_changes(wait_changes), capture_writes() as writes:
                 self.in_event.active = True
                 self.in_event.publications = []
                 self.in_event.commands = []
@@ -1490,7 +1517,7 @@ class CoordinatorProjection:
             completion_callbacks = list(self.in_event.completions)
         except Exception:
             before["events"] = before_events
-            self.restore(before)
+            self.restore(before, rollback_waits=wait_changes)
             self.applied_sequence = before_applied
             if tid:
                 with self.sessions.lock:

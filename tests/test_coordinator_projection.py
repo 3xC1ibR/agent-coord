@@ -156,6 +156,126 @@ class ProjectionTests(unittest.TestCase):
             self.projection.checkpoint()
         self.assertEqual(observed_locked, [True])
 
+    def test_permission_observation_during_checkpoint(self):
+        execution = self.sessions.execution
+        record = {"client": "codex", "permission_mode": "workspace-write", "permission_mode_effective": "read-only"}
+        copying = threading.Event()
+        attempted = threading.Event()
+        lock = self.sessions.lock
+
+        class SessionLock:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    if threading.current_thread() is writer_thread:
+                        attempted.set()
+                    if not lock.acquire(timeout=3):
+                        raise AssertionError("Session lock did not become available")
+
+            def __exit__(self, *args):
+                lock.release()
+
+        class Observation(dict):
+            def __deepcopy__(self, memo):
+                # The real permissions iterator is live. Resume once the writer
+                # encounters the held lock or completes an unprotected insert.
+                copying.set()
+                if not attempted.wait(3):
+                    raise AssertionError("Permission writer did not reach the snapshot")
+                return copy.deepcopy(dict(self), memo)
+
+        def observe():
+            self.assertTrue(copying.wait(3))
+            execution.observe_permissions("second", record)
+            attempted.set()
+
+        execution.permissions[self.identity] = Observation(execution.permissions[self.identity])
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(self.sessions, "lock", SessionLock()):
+            writer_thread = pool.submit(threading.current_thread).result(timeout=3)
+            writer = pool.submit(observe)
+            self.projection.checkpoint()
+            writer.result(timeout=3)
+
+        def saved():
+            with self.store.reading(), self.store._connection() as db:
+                encoded = db.execute("SELECT state FROM coordinator_projection").fetchone()[0]
+            return unpack(json.loads(zlib.decompress(encoded)))
+
+        first = saved()
+        self.assertNotIn("second", first["permissions"])
+        self.assertNotIn("second", first["browser"]["permission_effective"])
+        self.projection.checkpoint()
+        second = saved()
+        self.assertEqual(second["permissions"]["second"]["selected_mode"], "workspace-write")
+        self.assertEqual(second["permissions"]["second"]["effective_mode"], "read-only")
+        self.assertEqual(second["browser"]["permission_effective"]["second"], "read-only")
+        self.projection.restore(first)
+        self.assertNotIn("second", execution.permissions)
+        self.assertNotIn("second", self.sessions.permission_effective)
+        self.projection.restore(second)
+        self.assertEqual(execution.permissions["second"], second["permissions"]["second"])
+        self.assertEqual(self.sessions.permission_effective["second"], "read-only")
+
+    def test_failed_approval_projection_preserves_independent_permission_observation(self):
+        execution = self.sessions.execution
+        event = self.event(1, "item/commandExecution/requestApproval")
+        event["data"] = json.dumps({**json.loads(event["data"]), "id": 17})
+        prior_waits = copy.deepcopy(execution.turn_waits)
+        record = {"client": "codex", "permission_mode": "workspace-write", "permission_mode_effective": "read-only"}
+
+        def fail_save(db, encoded, cursor):
+            self.assertTrue(self.sessions.requests)
+            self.assertIsNotNone(execution.turn_waits[self.identity]["waiting_since"])
+            pool.submit(execution.observe_permissions, self.identity, record).result(timeout=3)
+            raise sqlite3.IntegrityError("injected checkpoint failure")
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(self.projection, "_save", fail_save):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "injected checkpoint failure"):
+                self.projection.project(event)
+        self.assertEqual(self.projection.cursor, 0)
+        self.assertFalse(self.sessions.requests)
+        self.assertEqual(execution.turn_waits, prior_waits)
+        self.assertEqual(execution.permissions[self.identity]["effective_mode"], "read-only")
+        self.assertEqual(self.sessions.permission_effective[self.identity], "read-only")
+        self.projection.project(event)
+        self.projection.project(event)
+        self.assertEqual(len(self.sessions.requests), 1)
+        self.assertIsNotNone(execution.turn_waits[self.identity]["waiting_since"])
+        evidence = self.store.get_session(self.identity)["execution"]
+        self.assertEqual(evidence["state"], "waiting_approval")
+        self.assertEqual(evidence["permissions"]["effective_mode"], "read-only")
+
+    def test_failed_boundary_preserves_another_turns_wait_settlement(self):
+        other = self.sessions.create({})["session"]["thread_id"]
+        self.sessions.send(other, {"message": "Separate turn"})
+        self.assertTrue(self.sessions.persistence.flush())
+        execution = self.sessions.execution
+        # Two restored waits whose requests did not survive the handover.
+        # The event settles one without changing the active turn or request
+        # map. The independent heartbeat path settles the other.
+        since = self.store.clock() - 15
+        with self.sessions.lock:
+            for tid in (self.identity, other):
+                execution.turn_waits[tid] = {"turn_id": self.sessions.active[tid], "wait_seconds": 2.0,
+                                             "waiting_since": since}
+
+        def fail_save(db, encoded, cursor):
+            self.assertIsNone(execution.turn_waits[self.identity]["waiting_since"])
+            pool.submit(execution.settle_turn_waits).result(timeout=3)
+            self.assertIsNone(execution.turn_waits[other]["waiting_since"])
+            raise sqlite3.IntegrityError("injected checkpoint failure")
+
+        started = {"id": self.turn_id, "status": "inProgress", "items": []}
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(self.projection, "_save", fail_save):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "injected checkpoint failure"):
+                self.projection.project(self.event(1, "turn/started", turn=started))
+        self.assertEqual(self.sessions.active[self.identity], self.turn_id)
+        self.assertEqual(execution.turn_waits[self.identity]["waiting_since"], since)
+        self.assertTrue(self.sessions.persistence.flush())
+        wait = execution.turn_waits[other]
+        self.assertIsNone(wait["waiting_since"])
+        self.assertGreaterEqual(wait["wait_seconds"], 17)
+        self.assertEqual(wait["wait_seconds"], self.store.get_session(other)["execution"]["turn_wait_seconds"])
+
     def test_streaming_deltas_perform_zero_sqlite_writes_and_append_to_live_jsonl(self):
         self.projection.checkpoint()
         before_scopes = self.store.database_metrics()["completed_scopes"]

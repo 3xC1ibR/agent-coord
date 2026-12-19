@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 
 from .store import _iso
@@ -170,6 +172,7 @@ class RuntimeExecution:
         # thread_id -> {"turn_id", "wait_seconds", "waiting_since"}; guarded by
         # sessions.lock and captured with the coordinator projection.
         self.turn_waits = {}
+        self._projection = threading.local()
         with self.store._connection() as db:
             initialize(db)
             db.execute("INSERT INTO execution_runtimes VALUES (?, ?, ?, NULL)",
@@ -278,6 +281,16 @@ class RuntimeExecution:
         for thread_id in stale:
             self.capture(thread_id, source="turn_wait_settlement")
 
+    @contextmanager
+    def track_wait_changes(self, changes: set[str]):
+        """Record only the projecting callback's changes, including multi-turn disconnects."""
+        previous = getattr(self._projection, "wait_changes", None)
+        self._projection.wait_changes = changes
+        try:
+            yield
+        finally:
+            self._projection.wait_changes = previous
+
     def _account_turn_wait(self, thread_id, turn_id, requests, now):
         """Advance the union wait interval for one exact turn; return (wait, changed).
 
@@ -304,10 +317,17 @@ class RuntimeExecution:
 
     def observe_permissions(self, thread_id, record):
         """Called on native settings observation or accepted sticky override."""
-        self.permissions[thread_id] = {
-            "selected_mode": record.get("permission_mode"), "saved_yolo": bool(record.get("yolo")),
-            "effective_mode": record.get("permission_mode_effective"),
-            "recorded_at": _iso(self.store.clock()), "runtime_id": self.runtime_id}
+        # Settings and turn admission run outside provider event projection.
+        # Publish both views together under the lock used by capture and state().
+        with self.sessions.lock:
+            effective = record.get("permission_mode_effective")
+            observation = {
+                "selected_mode": record.get("permission_mode"), "saved_yolo": bool(record.get("yolo")),
+                "effective_mode": effective,
+                "recorded_at": _iso(self.store.clock()), "runtime_id": self.runtime_id}
+            if record.get("client") == "codex":
+                self.sessions.permission_effective[thread_id] = effective
+            self.permissions[thread_id] = observation
 
     def capture(self, thread_id, *, state=None, source="provider_event", turn_id=None, accepted_input=False,
                 record_wait=False):
@@ -341,6 +361,9 @@ class RuntimeExecution:
             payload = (thread_id, self.runtime_id, turn_id, state, source, observed, json.dumps(pending), json.dumps(permissions))
             wait, wait_changed = self._account_turn_wait(thread_id, turn_id, waiting_requests, observed)
             wait_changed = wait_changed or (record_wait and wait is not None)
+            changes = getattr(self._projection, "wait_changes", None)
+            if wait_changed and changes is not None:
+                changes.add(thread_id)
             if wait_changed and hasattr(sessions, "_publish"):
                 sessions._publish("turn/wait/updated", {"threadId": thread_id, "turnId": wait["turn_id"],
                                   "turnWaitSeconds": wait["wait_seconds"], "turnWaitingSince": wait["waiting_since"]})

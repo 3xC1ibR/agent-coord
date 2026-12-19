@@ -3712,8 +3712,7 @@ class BrowserSessions:
         """Save resolved defaults from Codex, including when reopening old sessions."""
         record = self._record(thread_id)
         if record["client"] == "codex":
-            self.permission_effective[thread_id] = codex_effective_mode(result, record["permission_mode"])
-            record["permission_mode_effective"] = self.permission_effective[thread_id]
+            record["permission_mode_effective"] = codex_effective_mode(result, record["permission_mode"])
         self.execution.observe_permissions(thread_id, record)
         model = result.get("model") or record["model"]
         effort = result.get("reasoningEffort", record["effort"])
@@ -5350,7 +5349,6 @@ class BrowserSessions:
                 if record["client"] == "codex":
                     # Codex accepts these explicit sticky permission overrides
                     # with the turn, or rejects admission with a native error.
-                    self.permission_effective[thread_id] = record["permission_mode"]
                     self.execution.observe_permissions(thread_id, {**record, "permission_mode_effective": record["permission_mode"]})
                     self.execution.capture(thread_id, turn_id=result["turn"]["id"], accepted_input=True)
             except Exception:
