@@ -19626,7 +19626,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   if (state.selected !== id) return;
   if (state.detail?.work_thread.browser_session) {
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({ preventScroll: true });
-  } else $("session-name").focus({ preventScroll: true });
+  } else conversationTitleControl().focus({ preventScroll: true });
 }
 const READ_INACTIVITY_LIMIT = 15e3;
 const SUSPENDED_TIMER_LATENESS = 5e3;
@@ -20097,6 +20097,12 @@ function subagentParent(work) {
   const parent = state.sessions.find((thread) => thread.thread_id === id) || state.agentTreeController?.tree?.nodes.get(id);
   return { thread_id: id, title: parent?.title || "its parent conversation" };
 }
+function conversationTitleControl() {
+  const title = $("session-name");
+  if (title.getClientRects?.().length === 0)
+    return $("conversation-tabs").querySelector('[aria-selected="true"][aria-controls="conversation"]') || title;
+  return title;
+}
 function startTitleEdit() {
   if (!state.detail || state.titleEdit?.saving) return;
   const saved = state.titleDrafts?.get(state.selected);
@@ -20112,7 +20118,7 @@ function cancelTitleEdit({ focus = true } = {}) {
   state.titleDrafts?.delete(state.titleEdit?.id);
   state.titleEdit = null;
   renderTitle();
-  if (focus) $("session-name").focus();
+  if (focus) conversationTitleControl().focus();
 }
 async function saveTitleEdit({ focus = true } = {}) {
   const edit = state.titleEdit;
@@ -20384,7 +20390,7 @@ function renderStatus() {
   $("assign-workspace-project").disabled = !headerWork;
   $("edit-checkpoint").disabled = !state.detail;
   $("add-link").disabled = !state.detail;
-  $("session-name").disabled = !state.detail || isSessionDraft();
+  $("session-name").disabled = $("rename-thread").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !headerDraftWork;
   $("quiet-thread").disabled = !headerWork;
   $("collapse-background").disabled = !headerWork;
@@ -20507,7 +20513,7 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
       const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
       const duration = ended - started;
       if (Number.isFinite(duration) && duration >= 0)
-        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
+        summary = "Working · " + elapsedDuration(Math.floor(duration));
     }
     show(summary);
     return;
@@ -24031,6 +24037,12 @@ $("snooze-form").onsubmit = async (event) => {
 };
 $("handle-response").onclick = () => action(onHeaderThread(markThreadHandled), $("handle-response"));
 $("session-name").onclick = startTitleEdit;
+$("rename-thread").onclick = onHeaderThread(startTitleEdit);
+$("conversation-tabs").addEventListener("click", (event) => {
+  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || $("session-name").disabled) return;
+  const tab = event.target.closest('.conversation-tab-select[aria-selected="true"]');
+  if (tab && tab.dataset.threadTab === state.selected && tab === conversationTitleControl()) startTitleEdit();
+}, true);
 $("rename-name").oninput = () => {
   $("rename-name").setCustomValidity("");
   if (state.titleEdit) {

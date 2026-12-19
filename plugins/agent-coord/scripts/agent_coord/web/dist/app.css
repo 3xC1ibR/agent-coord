@@ -4912,12 +4912,17 @@ body:has(#conversation:not([hidden])) .sidebar .session.selected {
   line-height: var(--chat-title-leading);
 }
 .conversation-head:has(> .conversation-tab-strip) {
+  --heading-inset: max(var(--chat-reading-inset), calc((100% - var(--chat-reading-width)) / 2));
+  --overview-width: calc(var(--space-16) - var(--space-2));
   flex-shrink: 0;
-  min-height: var(--hit-target);
+  min-height: var(--space-12);
   flex-wrap: wrap;
-  padding: 0 var(--space-2) 0 0;
+  padding: 0 var(--heading-inset) 0 max(0%, calc(var(--heading-inset) - var(--overview-width) - var(--space-2)));
   gap: var(--space-1);
   border-bottom-color: var(--line);
+}
+html.conversation-window .conversation-head:has(> .conversation-tab-strip) {
+  --overview-width: 0%;
 }
 .conversation-head > .conversation-tab-strip {
   display: flex;
@@ -4929,45 +4934,37 @@ body:has(#conversation:not([hidden])) .sidebar .session.selected {
   flex: 1;
   padding: 0;
   border-bottom: 0;
-  scroll-padding-inline-start: var(--space-16);
+  scroll-padding-inline-start: var(--overview-width);
+}
+.conversation-head #conversation-tabs .overview-tab {
+  width: var(--overview-width);
+}
+.conversation-head #conversation-tabs .overview-tab .conversation-tab-select {
+  padding-inline: var(--space-2);
+}
+.conversation-head #conversation-tabs .overview-layout-arrow {
+  flex: 1;
+  padding-inline: var(--space-1);
 }
 .conversation-head #conversation-tabs .conversation-tab:not(.overview-tab) {
-  max-width: min(var(--tab-max-w), calc(100% - var(--space-16)));
+  max-width: min(var(--tab-max-w), calc(100% - var(--overview-width)));
+}
+.conversation-head #conversation-tabs .overview-tab + .conversation-tab:last-child {
+  max-width: calc(100% - var(--overview-width));
 }
 .conversation-head #conversation-tabs [aria-selected=true] {
-  font-size: var(--text-base);
+  font-size: var(--chat-title-size);
   font-weight: 600;
+  padding-inline: var(--space-2);
+  cursor: text;
 }
 .conversation-head:has(> .conversation-tab-strip) > .conversation-heading {
   order: 1;
   flex-basis: 100%;
-  padding: var(--space-2) var(--chat-reading-inset);
+  padding: var(--space-2) 0 var(--space-2) var(--overview-width);
 }
 .conversation-head:has(#conversation-tabs [aria-selected=true][aria-controls=conversation]) .conversation-heading:not(:has(#agent-breadcrumb:not([hidden]), #thread-origin:not([hidden]), #rename-form:not([hidden]))) {
-  order: 0;
-  flex: none;
-  padding: 0;
-}
-.conversation-head:has(#conversation-tabs [aria-selected=true][aria-controls=conversation]) .conversation-heading:not(:has(#agent-breadcrumb:not([hidden]), #thread-origin:not([hidden]), #rename-form:not([hidden]))) .thread-title {
-  display: grid;
-  place-items: center;
-  grid-template-rows: 100% 0;
-  margin: 0;
-  width: var(--chat-header-control);
-  height: var(--chat-header-control);
-  color: var(--muted);
-  font-size: 0;
-  cursor: pointer;
-}
-.conversation-head:has(#conversation-tabs [aria-selected=true][aria-controls=conversation]) .conversation-heading:not(:has(#agent-breadcrumb:not([hidden]), #thread-origin:not([hidden]), #rename-form:not([hidden]))) .thread-title:disabled {
-  visibility: hidden;
-}
-.conversation-head:has(#conversation-tabs [aria-selected=true][aria-controls=conversation]) .conversation-heading:not(:has(#agent-breadcrumb:not([hidden]), #thread-origin:not([hidden]), #rename-form:not([hidden]))) .thread-title::before {
-  content: "";
-  width: var(--icon-sm);
-  height: var(--icon-sm);
-  background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='m4 16 12-12a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+  display: none;
 }
 .conversation .conversation-controls {
   gap: var(--chat-menu-gap);
@@ -5565,22 +5562,22 @@ main > .conversation .message.user {
   padding-block: var(--space-3);
 }
 main > .conversation .turn-work {
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-3);
 }
 main > .conversation .turn-work > summary {
   padding-block: var(--space-2);
   min-height: var(--control-md);
 }
-main > .conversation .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) {
-  margin-bottom: var(--space-4);
-}
-main > .conversation .message.agent:has(+ :is(.turn-work, .background-activity, .tool)):has(> .markdown > p:only-child):has(.message-time[hidden]) {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-4);
-}
-main > .conversation .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) > .message-footer:has(.message-time[hidden]) {
+main > .conversation .message-footer {
   margin-top: var(--space-1);
+}
+main > .conversation .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) {
+  margin-bottom: var(--space-2);
+}
+@media (pointer: coarse) {
+  main > .conversation .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) {
+    margin-bottom: var(--space-4);
+  }
 }
 main > .conversation .timeline > details.background-activity {
   margin-bottom: var(--space-4);
@@ -5588,12 +5585,28 @@ main > .conversation .timeline > details.background-activity {
 main > .conversation .timeline > details.background-activity > summary {
   min-height: var(--control-md);
 }
-main > .conversation .message .markdown .response-code-actions {
+main > .conversation .message .response-code {
+  display: flex;
+  flex-flow: row-reverse wrap;
+}
+main > .conversation .message .response-code pre {
+  flex: 1 1 auto;
+  max-width: 100%;
+}
+main > .conversation .message .response-code-actions {
   border: 0;
+  align-self: flex-start;
 }
 main > .conversation .message .response-code-actions button {
-  border: 0;
+  border: var(--chat-rule) solid var(--line-strong);
+  background: var(--surface);
   font-size: var(--chat-meta-size);
+  font-weight: 500;
+  color: var(--ink);
+}
+main > .conversation .message .response-code-actions button:hover {
+  background: var(--hover-bg);
+  border-color: var(--hover-line);
 }
 main > .conversation .composer-model:has(#model-picker-status:not(:empty)) {
   flex-wrap: wrap;
@@ -5624,19 +5637,51 @@ main > .conversation .composer-model .model-trigger:enabled::after {
 main > .conversation .composer-model .model-trigger[aria-expanded=true] {
   background: var(--tint);
 }
+main > .conversation .composer-model {
+  container: configuration / inline-size;
+}
+@container configuration (min-width: 248px) {
+  main > .conversation #effort-picker:has(option:checked:not([value=""])) + #effort-trigger .model-trigger-name::after {
+    content: " effort";
+    text-transform: none;
+  }
+}
+main > .conversation .composer-model .model-trigger:disabled {
+  color: color-mix(in srgb, var(--ink) 75%, var(--muted));
+}
 main > .conversation #effort-trigger:disabled::before {
   content: "";
-  width: var(--chat-rule);
-  height: var(--icon-sm);
-  background: var(--line-strong);
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  flex: none;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='currentColor' fill='none' stroke-width='2'%3E%3Crect x='5' y='10' width='14' height='11' rx='2'/%3E%3Cpath d='M8 10V7a4 4 0 1 1 8 0v3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+main > .conversation #stop {
+  border-color: var(--danger);
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-weight: 600;
+}
+main > .conversation #stop:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--paper);
+}
+main > .conversation #stop + #send {
+  margin-inline-start: var(--space-1);
+}
+main > .conversation #stop[hidden] + #send {
+  margin-inline-start: 0;
 }
 body.mobile-chat main > .conversation .timeline {
   padding-inline: max(var(--chat-message-padding), calc((100% - var(--chat-reading-width)) / 2));
 }
 body.mobile-chat main > .conversation .message {
-  font-size: var(--mobile-chat-message-size);
-  line-height: var(--leading-relaxed);
+  line-height: var(--leading-normal);
   margin-bottom: var(--space-5);
+}
+body.mobile-chat main > .conversation .message-footer {
+  margin-top: var(--space-2);
 }
 body.mobile-chat main > .conversation .message .markdown {
   line-height: inherit;
@@ -5645,25 +5690,30 @@ body.mobile-chat main > .conversation .timeline > :is(.turn-work, .background-ac
   min-height: var(--chat-control-size);
 }
 body.mobile-chat main > .conversation .message .response-code {
-  display: flex;
-  flex-direction: column;
+  flex-flow: column nowrap;
 }
 body.mobile-chat main > .conversation .message .response-code pre {
   padding: var(--space-3) var(--space-3) 0;
 }
-body.mobile-chat main > .conversation .response-code-actions {
+body.mobile-chat main > .conversation .message .response-code-actions {
   order: 1;
-  padding: 0 var(--space-1);
+  align-self: flex-end;
+  padding: 0 var(--space-2) var(--space-2);
 }
 body.mobile-chat main > .conversation .response-code-actions button {
   min-height: var(--hit-target);
   min-width: var(--hit-target);
+}
+body.mobile-chat main > .conversation .response-code-actions button[data-copy-label=Copy]::after {
+  content: "Copy code";
 }
 body.mobile-chat main > .conversation .composer {
   width: 100%;
   margin: var(--mobile-chat-gap) auto 0;
   border-width: var(--chat-rule) 0 0;
   border-radius: 0;
+  border-color: var(--hover-line);
+  background: var(--surface);
   padding: var(--mobile-chat-inset) var(--mobile-chat-gap) max(var(--mobile-chat-gap), env(safe-area-inset-bottom));
 }
 body.mobile-chat main > .conversation .composer textarea {
@@ -5677,6 +5727,13 @@ body.mobile-chat main > .conversation .composer-model .attach-image {
 body.mobile-chat main > .conversation .composer-model {
   gap: var(--space-2);
 }
+body.mobile-chat main > .conversation .composer-model:has(#model-trigger:disabled) {
+  gap: var(--space-1);
+}
+body.mobile-chat main > .conversation #stop {
+  justify-content: center;
+  padding-inline: var(--space-1);
+}
 body.mobile-chat main > .conversation #effort-trigger {
   max-width: calc(100% - var(--hit-target) * 2 - var(--space-4));
 }
@@ -5684,12 +5741,30 @@ body.mobile-chat main > .conversation .composer-model :is(#model-trigger, #effor
   gap: var(--space-1);
   padding-inline: var(--space-0-5);
 }
+body.mobile-chat main > .conversation .composer-model :is(#model-trigger, #effort-trigger):disabled {
+  padding-inline: 0;
+}
+@container configuration (min-width: 232px) and (width < 248px) {
+  body.mobile-chat main > .conversation #effort-picker:has(option:checked:not([value=""])) + #effort-trigger:disabled .model-trigger-name::after {
+    content: " effort";
+    text-transform: none;
+  }
+}
 @media (max-width: 359px) {
   body.mobile-chat main > .conversation .message .response-code pre {
     padding-inline: var(--space-2);
   }
   body.mobile-chat main > .conversation .composer-model {
     gap: var(--space-1);
+  }
+  body.mobile-chat main > .conversation #stop:not([hidden]) + #send {
+    margin-inline-start: var(--space-0-5);
+  }
+  body.mobile-chat main > .conversation .composer-toolbar:has(#stop:not([hidden])) {
+    gap: 0;
+  }
+  body.mobile-chat main > .conversation #effort-trigger {
+    max-width: calc(100% - var(--hit-target) * 2 - var(--space-2));
   }
   body.mobile-chat main > .conversation #model-trigger:disabled .provider-logo {
     display: none;
