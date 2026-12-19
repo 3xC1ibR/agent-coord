@@ -1016,6 +1016,90 @@ class ProjectionTests(unittest.TestCase):
 
         return tid, frame
 
+    def retained_candidate(self, *, approval=True):
+        from agent_coord import desktop_runtime, runtime_update
+        from agent_coord.codex_app_server import CodexRPC
+
+        # FakeCodex.close always reports a disconnect. Use the real retained
+        # close path on a process handle without starting a provider.
+        rpc = self.sessions.rpc = CodexRPC(self.store, self.sessions._event)
+        rpc.ready, rpc.channel = True, "codex"
+        rpc.process = self.projection.attach(rpc.channel, 123, rpc._message, provider="codex")
+        tid, frame = self.claude_wake_channel()
+        self.projection.project(frame({"type": "message_start", "message": {"id": "msg_retained"}}))
+        if approval:
+            self.projection.project(frame(type="control_request", request_id="approval",
+                                          request={"subtype": "can_use_tool", "tool_name": "Read", "input": {}}))
+        self.sessions.admission.pause()
+        self.sessions.retain_transport_on_close = True
+        self.assertTrue(self.sessions.persistence.flush())
+        self.projection.freeze()
+        self.before_transfer = self.store.get_session(tid)["execution"]
+        self.assertEqual(self.before_transfer["freshness"], "live")
+
+        store = CoordinationStore(self.store.database_path)
+        runtime = desktop_runtime.Runtime(store.database_path, Path(self.temporary.name) / "candidate",
+                                          None, commit_fd=1, start_paused=True)
+        candidate = BrowserSessions(store, self.temporary.name)
+        candidate.retain_transport_on_close = True
+        self.addCleanup(candidate.close)
+        candidate.admission.pause()
+        runtime.server = SimpleNamespace(browser_sessions=candidate)
+        client = TransportClient()
+        client.coordinator, client.epoch = runtime.instance, self.client.epoch + 1
+        candidate.projection = store.provider_projection = CoordinatorProjection(candidate, client)
+        candidate.projection.load()
+        self.assertEqual(candidate.active[tid], self.before_transfer["turn_id"])
+        self.assertEqual(candidate.requests, self.sessions.requests)
+        self.assertEqual(candidate.execution.turn_waits, self.sessions.execution.turn_waits)
+        self.assertEqual(store.get_session(tid)["execution"], self.before_transfer)
+        self.status = {**client.record, "epoch": client.epoch, "coordinator": runtime.instance,
+                       "sequence": self.projection.cursor,
+                       "channels": [{"channel": "claude:" + tid, "pid": 456, "pgid": 456, "state": "running"},
+                                    {"channel": "codex", "pid": 123, "pgid": 123, "state": "running"}]}
+        desktop_runtime.atomic_json(runtime.directory / "discovery.json", {
+            "instance": "source", "pid": os.getpid(), "database": runtime.database, "payload": "previous",
+            "transport": {**self.client.record, "epoch": self.client.epoch}})
+        runtime_update.write(runtime.directory, {"id": "transfer", "phase": "prepared", "uninterrupted": True,
+                             "database": runtime.database, "previous": "previous", "target": str(runtime.payload),
+                             "source_instance": "source"})
+        return runtime, candidate, tid, frame
+
+    def test_restoring_a_projection_alone_cannot_revive_a_closed_owners_requests(self):
+        runtime, candidate, tid, frame = self.retained_candidate()
+        self.sessions.close()
+        candidate.execution.heartbeat()
+        candidate.projection.project(frame({"type": "content_block_start", "index": 0,
+                                            "content_block": {"type": "text", "text": "continued"}}))
+        current = candidate.store.get_session(tid)["execution"]
+        self.assertEqual((current["state"], current["freshness"], current["pending_requests"]),
+                         ("unknown", "stale", []))
+        self.assertEqual(candidate.active[tid], current["turn_id"])
+        self.assertTrue(candidate.requests)
+        self.assertEqual(current["turn_waiting_since"], self.before_transfer["turn_waiting_since"])
+
+        # Only a new request triggers an ordinary capture in this sequence.
+        candidate.projection.project(frame(type="control_request", request_id="second",
+                                           request={"subtype": "can_use_tool", "tool_name": "Read", "input": {}}))
+        captured = candidate.store.get_session(tid)["execution"]
+        self.assertEqual((captured["state"], captured["freshness"]), ("waiting_approval", "live"))
+        self.assertEqual(captured["runtime_id"], candidate.execution.runtime_id)
+        self.assertEqual(len(captured["pending_requests"]), 2)
+        self.assertEqual(captured["turn_waiting_since"], current["turn_waiting_since"])
+
+    def test_rollback_and_cancel_leave_execution_with_source(self):
+        from agent_coord import runtime_update
+
+        runtime, candidate, tid, _ = self.retained_candidate()
+        with patch.object(candidate.projection.client, "call") as transport:
+            for phase in ("prepared", "rolled-back", "committed"):
+                runtime_update.write(runtime.directory, runtime_update.read(runtime.directory),
+                                     phase=phase, cancelled=phase == "committed")
+                with self.assertRaisesRegex(RuntimeError, "not committed"):
+                    runtime.activate_committed()
+            transport.assert_not_called()
+        self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+
     def saved_claude_state(self):
         with self.store.reading(), self.store._connection() as db:
             encoded = db.execute("SELECT state FROM coordinator_projection").fetchone()[0]
