@@ -139,3 +139,63 @@ test("reused interactive responses become actionable when streaming ends without
     assert.equal(current.dataset.openuiStreaming, String(status === "inProgress"));
   }
 });
+
+test("a hidden window applies streamed events without repainting and paints once when shown", () => {
+  const h = harness(); h.c.document.hidden = true;
+  const before = h.stats().paints;
+  for (let i = 0; i < 200; i++) h.snapshot("hidden chunk " + i);
+  h.flush();
+  h.c.applyEvent({method: "turn/completed", params: {threadId: "thread", turn: {id: "live", status: "completed"}}});
+  assert.equal(h.stats().paints, before, "a hidden window must not rebuild the transcript");
+  assert.equal(h.state.detail.thread.turns[1].items[0].summary[0], "hidden chunk 199");
+  assert.equal(h.state.detail.running, false);
+  assert.equal(h.state.timelineStale, true);
+  h.c.retainConversation();
+  assert.equal(h.entries.get("thread").nodes, null, "an unpainted transcript is never retained for reuse");
+  h.c.document.hidden = false; h.c.renderTimeline();
+  assert.equal(h.stats().paints - before, 1);
+  assert.equal(h.state.timelineStale, false);
+});
+
+test("a hidden conversation keeps only its displayed window of streamed turns", () => {
+  const h = harness(), thread = h.state.detail.thread;
+  thread.earlierTurns = 3; thread.beforeSeq = 3;
+  const run = id => {
+    h.c.applyEvent({method: "turn/started", params: {threadId: "thread", turn: {id, status: "inProgress", items: []}}});
+    h.c.applyEvent({method: "turn/completed", params: {threadId: "thread",
+      turn: {id, status: "completed", items: [{id: "answer-" + id, type: "agentMessage", text: "Done " + id}]}}});
+  };
+  h.c.applyEvent({method: "turn/completed", params: {threadId: "thread", turn: {id: "live", status: "completed"}}});
+  h.c.document.hidden = true;
+  for (let i = 0; i < 60; i++) run("hidden-" + i);
+  assert.equal(thread.turns.length, 40);
+  assert.equal(thread.turns.at(-1).id, "hidden-59");
+  assert.equal(thread.turns[0].id, "hidden-20");
+  assert.equal(thread.earlierTurns, 3 + 22);
+  assert.equal(thread.beforeSeq, 3 + 22);
+  h.c.document.hidden = false;
+  run("shown");
+  assert.equal(thread.turns.length, 41, "a displayed conversation keeps every streamed turn");
+  h.entries.get("thread").allTurns = true; h.c.document.hidden = true;
+  run("complete");
+  assert.equal(thread.turns.length, 42, "a conversation showing its complete history is never shortened");
+});
+
+test("a coordination signal revalidates a windowed conversation instead of reading every message", () => {
+  const h = harness();
+  let scheduled = 0, complete = 0;
+  h.c.scheduleDetail = () => { scheduled++; };
+  h.c.refreshAgentMessages = async () => { complete++; };
+  h.c.showError = assert.fail;
+  h.state.config = {compositeOpen: true};
+  h.state.detail.coordinationMessagesWindowed = true;
+  h.c.applyEvent({method: "coordination/messages", params: {threadId: "thread"}});
+  assert.deepEqual([scheduled, complete], [1, 0]);
+  h.state.detail.coordinationMessagesWindowed = false;
+  h.c.applyEvent({method: "coordination/messages", params: {threadId: "thread"}});
+  assert.deepEqual([scheduled, complete], [1, 1], "an expanded message history stays complete");
+  h.c.document.hidden = true;
+  h.c.applyEvent({method: "coordination/messages", params: {threadId: "thread"}});
+  assert.deepEqual([scheduled, complete], [1, 1]);
+  assert.equal(h.state.backgroundDetailPending, true, "a hidden window reads the change when shown");
+});

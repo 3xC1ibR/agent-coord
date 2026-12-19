@@ -17901,7 +17901,7 @@ class ThreadInstructions {
 globalThis.ThreadInstructions = ThreadInstructions;
 if (typeof module !== "undefined") module.exports = ThreadInstructions;
 const $ = (id) => document.getElementById(id);
-const MAX_CACHED_CONVERSATIONS = 64;
+const MAX_CACHED_CONVERSATIONS = 64, MAX_RENDERED_CONVERSATIONS = 8;
 globalThis.agentCoordEventsConnected = false;
 const state = { config: null, sessions: [], organization: { repositories: [], projects: [] }, selected: null, detail: null, drafts: /* @__PURE__ */ new Map(), closing: /* @__PURE__ */ new Set(), pinning: /* @__PURE__ */ new Set(), updatingThreads: /* @__PURE__ */ new Set(), groupExpansion: /* @__PURE__ */ new Map(), phaseScroll: /* @__PURE__ */ new Map(), commandFeedback: /* @__PURE__ */ new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: "" };
 state.transport = TurnWork.browserTransport(() => {
@@ -19369,6 +19369,12 @@ function conversationEntry(id) {
     cache.delete(expired);
     state.outgoing?.release?.(expired);
   }
+  const maxRendered = state.maxRenderedConversations ?? (typeof MAX_RENDERED_CONVERSATIONS === "number" ? MAX_RENDERED_CONVERSATIONS : 8);
+  let rendered = 0;
+  for (const [key, cached] of [...cache].reverse()) {
+    if (!cached.nodes || key === state.selected) continue;
+    if (++rendered > maxRendered) cached.nodes = null;
+  }
   return entry;
 }
 function retainConversation() {
@@ -19377,7 +19383,7 @@ function retainConversation() {
   const entry = conversationEntry(state.selected);
   entry.detail = state.detail;
   globalThis.OpenUIThread?.detach?.($("timeline"));
-  entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending ? null : [...$("timeline").childNodes].filter((item) => !item.matches?.(".ask-timeline-marker, .ask-timeline-unplaced"));
+  entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending || state.timelineStale ? null : [...$("timeline").childNodes].filter((item) => !item.matches?.(".ask-timeline-marker, .ask-timeline-unplaced"));
   if (!globalThis.OpenUIThread?.detach && entry.nodes?.some((item) => item.dataset?.openuiKey)) entry.nodes = null;
   entry.scroll = state.timelineScroll?.position() ?? $("timeline").scrollTop;
   entry.following = state.timelineScroll?.following ?? true;
@@ -21219,6 +21225,11 @@ function renderTimeline() {
     clearTimeout(state.timelineRender.timer);
     state.timelineRender = null;
   }
+  if (document.hidden && state.timelineThread === state.selected) {
+    state.timelineStale = true;
+    return;
+  }
+  state.timelineStale = false;
   const el = $("timeline");
   const askMarkerFocus = document.activeElement?.classList.contains("ask-timeline-marker") ? document.activeElement : null;
   const atBottom = state.timelineScroll?.beforeRender() ?? el.scrollHeight - el.scrollTop - el.clientHeight < 100;
@@ -21853,7 +21864,9 @@ function applyEvent(event) {
   if (!state.detail || event.params.threadId !== state.selected) return;
   const { method, params } = event;
   if (method === "coordination/messages") {
-    refreshAgentMessages().catch(showError);
+    if (state.config?.compositeOpen && state.detail.coordinationMessagesWindowed) scheduleDetail();
+    else if (document.hidden) state.backgroundDetailPending = true;
+    else refreshAgentMessages().catch(showError);
     return;
   }
   if (event.requestKey) {
@@ -21880,6 +21893,7 @@ function applyEvent(event) {
     const turn2 = turns2.find((t) => t.id === params.turn?.id);
     if (turn2) Object.assign(turn2, { ...params.turn, items: params.turn.items?.length ? params.turn.items : turn2.items });
     else if (params.turn?.id) turns2.push({ ...params.turn, items: params.turn.items || [] });
+    trimHiddenConversation(state.detail, cached);
     renderTimeline();
     scheduleDetail();
   }
@@ -21919,7 +21933,21 @@ function applyEvent(event) {
   }
   scheduleTimelineRender({ userMessage: params.item?.type === "userMessage" });
 }
+function trimHiddenConversation(detail, entry) {
+  if (!document.hidden || entry?.allTurns || entry?.completeHistory) return;
+  const turns = detail?.thread?.turns;
+  const excess = Array.isArray(turns) ? turns.length - TIMELINE_WINDOW_TURNS : 0;
+  if (excess <= 0) return;
+  const removed = turns.splice(0, excess);
+  for (const turn of removed) {
+    entry?.hydratedTurns?.delete(turn.id);
+    entry?.loadingTurns?.delete(turn.id);
+  }
+  detail.thread.earlierTurns = (detail.thread.earlierTurns || 0) + excess;
+  detail.thread.beforeSeq = (Number.isInteger(detail.thread.beforeSeq) ? detail.thread.beforeSeq : 0) + excess;
+}
 let listTimer, detailTimer;
+let listTimerDue = 0;
 let listScheduledAt = 0;
 const LIST_REFRESH_INTERVAL = 2e3;
 const INACTIVE_REFRESH_INTERVAL = 15e3;
@@ -21949,9 +21977,15 @@ function refreshBackgroundView({ reconcile = false } = {}) {
     window.agentCoordPanes?.refresh();
   }
 }
-function scheduleList() {
-  if (listTimer) return;
-  const wait = Math.max(150, LIST_REFRESH_INTERVAL - (Date.now() - listScheduledAt));
+function scheduleList({ attention = false } = {}) {
+  const now = Date.now();
+  const interval = attention || document.hasFocus() ? LIST_REFRESH_INTERVAL : INACTIVE_REFRESH_INTERVAL;
+  const wait = Math.max(150, interval - (now - listScheduledAt));
+  if (listTimer) {
+    if (now + wait >= listTimerDue) return;
+    clearTimeout(listTimer);
+  }
+  listTimerDue = now + wait;
   listTimer = setTimeout(() => {
     listTimer = null;
     listScheduledAt = Date.now();
@@ -21999,7 +22033,7 @@ function connect() {
     $("connection").replaceChildren(node("span", "Connected locally", "sr-only"));
     $("connection").title = "Connected locally";
     $("connection").dataset.state = "connected";
-    scheduleList();
+    scheduleList({ attention: true });
     if (state.selected) scheduleDetail();
   };
   const interrupted = events.onerror = () => {
@@ -22017,7 +22051,7 @@ function connect() {
     state.eventStream = null;
     if (resumeCursor) Object.assign(state.config, resumeCursor);
     retryTimer = setTimeout(connect, 1500);
-    scheduleList();
+    scheduleList({ attention: true });
     if (state.selected) scheduleDetail();
   }
   let previousApprovals = /* @__PURE__ */ new Map();
@@ -22062,7 +22096,7 @@ function connect() {
     notifications.receive(batch.completions || []);
     notifications.receive(batch.approvals || []);
     notifications.receive(batch.snoozes || []);
-    if (batch.completions?.length || batch.snoozes?.length || changedThreads.size) scheduleList();
+    if (batch.completions?.length || batch.snoozes?.length || changedThreads.size) scheduleList({ attention: true });
     if (state.selected && (changedThreads.has(state.selected) || batch.completions?.some((row) => row.thread_id === state.selected) || batch.snoozes?.some((row) => row.thread_id === state.selected))) scheduleDetail();
     if (batch.reset) {
       for (const entry of state.conversations?.values() || []) entry.revision++;
@@ -22079,7 +22113,7 @@ function connect() {
         }
         renderStatus();
       } else applyEvent(event);
-      if (changesThreadList(event)) scheduleList();
+      if (changesThreadList(event)) scheduleList({ attention: Boolean(event.requestKey) });
     }
     const failed = state.selected ? state.conversations?.get(state.selected) : null;
     if (failed?.refreshError && !failed.pending && !failed.retryTimer && Date.now() - (failed.streamRecoveryAt || 0) > 1e4) {
@@ -24466,6 +24500,10 @@ async function boot() {
     if (document.hidden) {
       suspendConversationReads();
       return;
+    }
+    if (state.timelineStale) {
+      renderTimeline();
+      renderStatus();
     }
     resetConversationRecovery();
     refreshBackgroundView({ reconcile: true });

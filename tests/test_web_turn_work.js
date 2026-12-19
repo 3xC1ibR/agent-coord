@@ -106,7 +106,7 @@ test('unknown or missing turn status does not prematurely hide activity',()=>{
 test('completion event collapses immediately and retains streamed content when the event has no items',()=>{
   const h=harness([turn('inProgress')]);h.render();
   let scheduled=0;
-  const ctx=vm.createContext({state:h.state,renderTimeline:h.render,scheduleDetail(){scheduled++;},renderStatus(){}});
+  const ctx=vm.createContext({state:h.state,document:{hidden:false},renderTimeline:h.render,scheduleDetail(){scheduled++;},renderStatus(){}});
   vm.runInContext(source.slice(source.indexOf('function applyEvent('),source.indexOf('let listTimer, detailTimer;')),ctx);
   vm.runInContext('applyEvent({method:"turn/completed",params:{threadId:"test",turn:{id:"first",status:"failed",error:{message:"Failed completion"}}}})',ctx);
   assert.equal(groups(h)[0].children[0].children[2]['aria-label'],'Failed');

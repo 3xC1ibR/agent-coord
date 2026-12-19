@@ -1146,3 +1146,15 @@ test("Send quietly chosen in one conversation is cleared on opening another or a
   await c.select("new-session");
   assert.equal(c.state.quietNext, true, "Returning to the open draft keeps the draft's choice");
 });
+
+test("only the most recently viewed conversations keep rendered transcripts", async () => {
+  const c = setup();
+  c.state.maxRenderedConversations = 2;
+  for (const id of ["one", "two", "three", "four", "five"]) await c.select(id);
+  const rendered = id => Boolean(c.state.conversations.get(id).nodes);
+  assert.deepEqual(["one", "two", "three", "four"].map(rendered), [false, false, true, true]);
+  for (const id of ["one", "two", "three", "four", "five"]) assert.ok(c.state.conversations.get(id).detail, id);
+  await c.select("one");
+  assert.equal(c.state.detail, c.state.conversations.get("one").detail, "a conversation without a rendered transcript opens from its retained copy");
+  assert.deepEqual(["one", "two", "three", "four", "five"].map(rendered), [false, false, false, true, true]);
+});

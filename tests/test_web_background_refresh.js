@@ -88,3 +88,21 @@ test("focusing a pane reconciles its snapshot without fetching a separate invent
   h.context.refreshBackgroundView({reconcile: true});
   assert.equal(h.calls.detail, 1); assert.equal(h.calls.list, 0);
 });
+
+test("an unfocused window reads routine inventory changes every 15 seconds and attention changes at once", () => {
+  const h = setup(); h.focus(false); h.context.agentCoordEventsConnected = true;
+  const delays = [], schedule = h.context.setTimeout;
+  h.context.setTimeout = (callback, delay) => { delays.push(delay); return schedule(callback); };
+  h.context.scheduleList(); h.fire();
+  assert.equal(h.calls.list, 1);
+  h.advance(2000); h.context.scheduleList();
+  assert.equal(delays.at(-1), 13000, "routine changes wait for the inactive-window interval");
+  h.context.scheduleList();
+  assert.equal(delays.length, 2, "a pending read is not postponed or duplicated");
+  h.context.scheduleList({attention: true});
+  assert.equal(delays.at(-1), 150, "a completion or approval replaces the slower pending read");
+  h.fire();
+  assert.equal(h.calls.list, 2);
+  h.focus(true); h.advance(500); h.context.scheduleList();
+  assert.equal(delays.at(-1), 1500, "a focused window keeps the two-second budget");
+});

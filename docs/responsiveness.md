@@ -47,6 +47,20 @@ and runs a hook writer process. Its `--profile` option writes a Python
 stack-sample profile of the backend. `/usr/bin/sample` on the live backend PID
 shows native GIL and SQLite waits without stopping it.
 
+Interface memory and repeated work over hours are measured separately. The
+renderer's physical footprint (`top -stats pid,mem`, `vmmap --summary`) is the
+metric; resident size falls under host memory pressure. The harness seeds
+synthetic conversations with screenshots and tool output behind a FakeCodex
+server and records footprint, retained transcripts, timeline renders and reads
+for a foreground, an occluded (`hidden`) and an unfocused window under agent
+traffic:
+
+```bash
+uv run --python /Users/walle/.pyenv/versions/3.12.7/bin/python3 --with playwright==1.57.0 \
+  python scripts/measure_interface_memory.py --engine webkit --scenario stream-hidden \
+  --conversations 8 --turns 30 --rounds 4 --output build/interface-memory.json
+```
+
 Run measurements while the machine is otherwise quiet: concurrent builds and
 test suites raise load averages above 50 on the development Mac and move every
 percentile.

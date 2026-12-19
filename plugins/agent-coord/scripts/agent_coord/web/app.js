@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const MAX_CACHED_CONVERSATIONS = 64;
+const MAX_CACHED_CONVERSATIONS = 64, MAX_RENDERED_CONVERSATIONS = 8;
 globalThis.agentCoordEventsConnected = false;
 const state = {config: null, sessions: [], organization: {repositories: [], projects: []}, selected: null, detail: null, drafts: new Map(), closing: new Set(), pinning: new Set(), updatingThreads: new Set(), groupExpansion: new Map(), phaseScroll: new Map(), commandFeedback: new Map(), busy: false, quietNext: false, inventoryRevision: 0, listSignature: ""};
 state.transport = TurnWork.browserTransport(() => {
@@ -1317,6 +1317,15 @@ function conversationEntry(id) {
     cache.delete(expired);
     state.outgoing?.release?.(expired);
   }
+  // Rendered transcripts (with their decoded images) are far larger than the
+  // conversations they display. Only the most recently viewed keep theirs for
+  // an instant switch; the others render again from their retained copies.
+  const maxRendered = state.maxRenderedConversations ?? (typeof MAX_RENDERED_CONVERSATIONS === "number" ? MAX_RENDERED_CONVERSATIONS : 8);
+  let rendered = 0;
+  for (const [key, cached] of [...cache].reverse()) {
+    if (!cached.nodes || key === state.selected) continue;
+    if (++rendered > maxRendered) cached.nodes = null;
+  }
   return entry;
 }
 function retainConversation() {
@@ -1327,7 +1336,7 @@ function retainConversation() {
   globalThis.OpenUIThread?.detach?.($("timeline"));
   // A streamed update may be waiting for its paint. Do not retain older DOM
   // beside the newer model and later mistake it for an up-to-date transcript.
-  entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending
+  entry.nodes = state.timelineRender?.id === state.selected || state.responseActions?.pending || state.timelineStale
     ? null : [...$("timeline").childNodes].filter(item => !item.matches?.(".ask-timeline-marker, .ask-timeline-unplaced"));
   if (!globalThis.OpenUIThread?.detach && entry.nodes?.some(item => item.dataset?.openuiKey)) entry.nodes = null;
   entry.scroll = state.timelineScroll?.position() ?? $("timeline").scrollTop;
@@ -3128,6 +3137,11 @@ function foldBackgroundActivity(fragment, backgroundOf, conversation, open) {
 function renderTimeline() {
   if (state.responseActions?.deferRender(state.selected, renderTimeline)) return;
   if (state.timelineRender) { clearTimeout(state.timelineRender.timer); state.timelineRender = null; }
+  // A hidden window (occluded, minimized or on a sleeping display) shows nothing.
+  // Rebuilding the displayed conversation there for every streamed event only
+  // allocated memory for hours; it repaints once when the window is shown.
+  if (document.hidden && state.timelineThread === state.selected) { state.timelineStale = true; return; }
+  state.timelineStale = false;
   const el = $("timeline");
   const askMarkerFocus = document.activeElement?.classList.contains("ask-timeline-marker") ? document.activeElement : null;
   const atBottom = state.timelineScroll?.beforeRender() ?? (el.scrollHeight - el.scrollTop - el.clientHeight < 100);
@@ -3718,7 +3732,15 @@ function applyEvent(event) {
   }
   if (!state.detail || event.params.threadId !== state.selected) return;
   const {method, params} = event;
-  if (method === "coordination/messages") { refreshAgentMessages().catch(showError); return; }
+  if (method === "coordination/messages") {
+    // Every delivery to or from a coordinating agent signals here. A windowed
+    // conversation revalidates its open view (304 when unchanged) instead of
+    // reading and redrawing the complete message history for each signal.
+    if (state.config?.compositeOpen && state.detail.coordinationMessagesWindowed) scheduleDetail();
+    else if (document.hidden) state.backgroundDetailPending = true;
+    else refreshAgentMessages().catch(showError);
+    return;
+  }
   if (event.requestKey) { state.detail.requests.push({key: event.requestKey, method, params}); renderRequests(); renderStatus(); if (state.detailRefreshing) scheduleDetail(); return; }
   if (method === "turn/started") {
     state.detail.running = true; state.detail.activeTurn = params.turn.id;
@@ -3735,6 +3757,7 @@ function applyEvent(event) {
     const turn = turns.find(t => t.id === params.turn?.id);
     if (turn) Object.assign(turn, {...params.turn, items: params.turn.items?.length ? params.turn.items : turn.items});
     else if (params.turn?.id) turns.push({...params.turn, items: params.turn.items || []});
+    trimHiddenConversation(state.detail, cached);
     renderTimeline(); scheduleDetail();
   }
   if (method === "turn/retry") {
@@ -3763,7 +3786,22 @@ function applyEvent(event) {
   }
   scheduleTimelineRender({userMessage: params.item?.type === "userMessage"});
 }
+// A hidden window does not read the conversation again, so every turn streamed
+// while the Mac is unattended would stay in memory until the window is shown.
+// Keep the displayed window. Showing the window reads the server's view, and
+// the earlier-turns control continues from the first kept turn meanwhile.
+function trimHiddenConversation(detail, entry) {
+  if (!document.hidden || entry?.allTurns || entry?.completeHistory) return;
+  const turns = detail?.thread?.turns;
+  const excess = Array.isArray(turns) ? turns.length - TIMELINE_WINDOW_TURNS : 0;
+  if (excess <= 0) return;
+  const removed = turns.splice(0, excess);
+  for (const turn of removed) { entry?.hydratedTurns?.delete(turn.id); entry?.loadingTurns?.delete(turn.id); }
+  detail.thread.earlierTurns = (detail.thread.earlierTurns || 0) + excess;
+  detail.thread.beforeSeq = (Number.isInteger(detail.thread.beforeSeq) ? detail.thread.beforeSeq : 0) + excess;
+}
 let listTimer, detailTimer;
+let listTimerDue = 0;
 let listScheduledAt = 0;
 // With many agents working, inventory events arrive several times a second.
 // Each refresh rereads and parses the whole thread list, so read it at most
@@ -3799,9 +3837,20 @@ function refreshBackgroundView({reconcile = false} = {}) {
     window.agentCoordPanes?.refresh();
   }
 }
-function scheduleList() {
-  if (listTimer) return;
-  const wait = Math.max(150, LIST_REFRESH_INTERVAL - (Date.now() - listScheduledAt));
+// A visible but unfocused window stays current while nobody works in it. With
+// many agents active the inventory changes continuously, and each read
+// transfers and redraws the whole thread list (about 1 MB for 200 threads), so
+// routine changes read at most every 15 seconds there. Completions, approvals,
+// snoozes and requests still read at once, and focusing the window reads now.
+function scheduleList({attention = false} = {}) {
+  const now = Date.now();
+  const interval = attention || document.hasFocus() ? LIST_REFRESH_INTERVAL : INACTIVE_REFRESH_INTERVAL;
+  const wait = Math.max(150, interval - (now - listScheduledAt));
+  if (listTimer) {
+    if (now + wait >= listTimerDue) return;
+    clearTimeout(listTimer);
+  }
+  listTimerDue = now + wait;
   listTimer = setTimeout(() => {
     listTimer = null; listScheduledAt = Date.now();
     if (backgroundRefreshAllowed("list", {ssePush: Boolean(globalThis.agentCoordEventsConnected)})) {
@@ -3849,7 +3898,7 @@ function connect() {
     $("connection").replaceChildren(node("span", "Connected locally", "sr-only"));
     $("connection").title = "Connected locally";
     $("connection").dataset.state = "connected";
-    scheduleList();
+    scheduleList({attention: true}); // Events missed while disconnected.
     if (state.selected) scheduleDetail();
   };
   const interrupted = events.onerror = () => {
@@ -3869,7 +3918,7 @@ function connect() {
     state.eventStream = null;
     if (resumeCursor) Object.assign(state.config, resumeCursor);
     retryTimer = setTimeout(connect, 1500);
-    scheduleList();
+    scheduleList({attention: true});
     if (state.selected) scheduleDetail();
   }
   let previousApprovals = new Map();
@@ -3918,7 +3967,7 @@ function connect() {
     notifications.receive(batch.snoozes || []);
     // A notification can arrive after the request event was missed. Reconcile
     // the pending controls as well as notifying, even without an item event.
-    if (batch.completions?.length || batch.snoozes?.length || changedThreads.size) scheduleList();
+    if (batch.completions?.length || batch.snoozes?.length || changedThreads.size) scheduleList({attention: true});
     if (state.selected && (changedThreads.has(state.selected)
         || batch.completions?.some(row => row.thread_id === state.selected)
         || batch.snoozes?.some(row => row.thread_id === state.selected))) scheduleDetail();
@@ -3926,7 +3975,7 @@ function connect() {
     for (const event of batch.events) {
       if (event.method === "bridge/disconnected") { for (const entry of state.conversations?.values() || []) entry.revision++; showError(new Error("Codex disconnected. Restart Ribbon Field to reopen saved sessions.")); if (state.detail?.work_thread?.client === "codex" && state.detail) { state.detail.running = false; state.detailRefreshing = true; renderRequests(); } renderStatus(); }
       else applyEvent(event);
-      if (changesThreadList(event)) scheduleList();
+      if (changesThreadList(event)) scheduleList({attention: Boolean(event.requestKey)});
     }
     // A delivered batch shows the connection works again. Recover a failed
     // conversation read now, at most once in ten seconds, instead of leaving
@@ -6055,6 +6104,7 @@ async function boot() {
   window.addEventListener("focus", () => refreshBackgroundView({reconcile: true}));
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { suspendConversationReads(); return; }
+    if (state.timelineStale) { renderTimeline(); renderStatus(); }
     resetConversationRecovery();
     refreshBackgroundView({reconcile: true});
   });
