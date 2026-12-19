@@ -155,13 +155,18 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
         with patch.object(rpc, "request", side_effect=request):
             return self.create()
 
-    def archive_timeout_after_native_archive(self, thread_id, *, mode="fresh", reactivate=False, queue_new=False):
+    def archive_timeout_after_native_archive(self, thread_id, *, mode="fresh", reactivate=False, queue_new=False,
+                                             event=None, reopen=False,
+                                             error="Codex did not respond to thread/archive; refresh before retrying."):
         """Real rollout files; Codex's archive acknowledgement then times out.
 
         ``fresh`` renames the open rollout into ``archived_sessions/`` during
         the request, ``stale`` leaves an archive that predates it, ``conflict``
         keeps an open copy beside the fresh archive, and ``none`` moves
-        nothing. The rollout predicate itself is never mocked.
+        nothing. ``event`` delivers a provider notification during the
+        request, ``reopen`` restores the rollout to ``sessions/`` after the
+        archive, and ``error`` is the failure the request reports. The
+        rollout predicate itself is never mocked.
         """
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
@@ -195,7 +200,11 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
                             (id, thread_id, message, state, error, owner, created_at, images_json, mentions_json)
                             VALUES (?, ?, 'Later input', 'queued', NULL, ?, ?, '[]', '[]')""",
                                    (str(uuid.uuid4()), thread_id, self.sessions.queue.owner, time.time()))
-                raise CoordinationError("Codex did not respond to thread/archive; refresh before retrying.")
+                if reopen:
+                    archived_path.rename(open_path)
+                if event is not None:
+                    self.sessions._event({"method": event, "params": {"threadId": thread_id}})
+                raise CoordinationError(error)
             return original(method, params)
         replacement = patch.object(self.sessions.rpc, "request", side_effect=request)
         replacement.start()
@@ -270,6 +279,42 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
             self.sessions.close_work_thread(thread_id)
         self.assertEqual(self.record_archived(thread_id), 0)
         self.assertEqual(self.sessions.work_thread(thread_id)["attention"], "now")
+
+    def assert_close_fails_closed(self, thread_id, pattern="did not respond to thread/archive"):
+        with self.assertRaisesRegex(CoordinationError, pattern):
+            self.sessions.close_work_thread(thread_id)
+        self.assertEqual(self.record_archived(thread_id), 0)
+        self.assertNotEqual(self.sessions.work_thread(thread_id)["attention"], "archived")
+        # The failure is reported once; nothing replays, starts, resumes or unarchives.
+        self.assertEqual(self.methods(thread_id), ["thread/archive"])
+
+    def test_archive_timeout_with_thread_closed_during_the_request_keeps_the_record_open(self):
+        thread_id = self.create_uuid()
+        self.archive_timeout_after_native_archive(thread_id, event="thread/closed")
+        self.assert_close_fails_closed(thread_id)
+
+    def test_archive_timeout_with_bridge_disconnect_during_the_request_keeps_the_record_open(self):
+        thread_id = self.create_uuid()
+        self.archive_timeout_after_native_archive(thread_id, event="bridge/disconnected")
+        self.assert_close_fails_closed(thread_id)
+
+    def test_archive_disconnect_error_with_fresh_archive_keeps_the_record_open(self):
+        thread_id = self.create_uuid()
+        self.archive_timeout_after_native_archive(thread_id, error="Codex app-server disconnected.")
+        self.assert_close_fails_closed(thread_id, "disconnected")
+
+    def test_archive_timeout_with_reopen_after_native_archive_keeps_the_record_open(self):
+        thread_id = self.create_uuid()
+        self.archive_timeout_after_native_archive(thread_id, reopen=True)
+        self.assert_close_fails_closed(thread_id)
+
+    def test_archive_timeout_with_new_input_from_settings_keeps_the_record_open(self):
+        thread_id = self.create_uuid()
+        self.archive_timeout_after_native_archive(thread_id, queue_new=True)
+        with self.assertRaisesRegex(CoordinationError, "did not respond to thread/archive"):
+            self.sessions.update(thread_id, {"archived": True})
+        self.assertEqual(self.record_archived(thread_id), 0)
+        self.assertEqual(self.methods(thread_id), ["thread/archive"])
 
     def test_archiving_from_session_settings_completes_when_codex_already_archived_the_rollout(self):
         thread_id = self.create()
