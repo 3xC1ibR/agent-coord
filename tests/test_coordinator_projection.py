@@ -20,7 +20,7 @@ from test_codex_app_server import FakeCodex
 from agent_coord.codex_app_server import BrowserSessions
 from agent_coord.coordinator_projection import CoordinatorProjection, pack, unpack
 from agent_coord.history_persistence import read_history
-from agent_coord.provider_transport import ProviderCommandRejected, ProviderLaunchRejected
+from agent_coord.provider_transport import ProviderCommandRejected, ProviderLaunchRejected, TransportError
 from agent_coord.store import CoordinationError, CoordinationStore
 from agent_coord.transcript_store import JournalBusy, _journal_file_frames
 
@@ -329,6 +329,102 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.projection.cursor, 2)
         writes = [json.loads(values["value"]["data"]) for action, values in self.client.commands if action == "command"]
         self.assertEqual(writes, [{"id": 17, "result": {"decision": "decline"}}])
+
+    def test_overlapping_approvals_survive_a_failed_resolution_and_one_decline(self):
+        self.attach_codex_rpc()
+        self.projection.project(self.approval_event(1, 17))
+        first, = self.sessions.requests
+        since = self.sessions.execution.turn_waits[self.identity]["waiting_since"]
+        entered, release = threading.Event(), threading.Event()
+        record = self.projection._record_outcome
+
+        def record_outcome(*args, **kwargs):
+            # Other events must progress even if the command receipt is delayed.
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return record(*args, **kwargs)
+
+        with (ThreadPoolExecutor(max_workers=1) as pool,
+              patch.object(self.projection, "_record_outcome", record_outcome)):
+            answer = pool.submit(self.sessions.answer, self.identity, first, {"decision": "decline"})
+            try:
+                self.assertTrue(entered.wait(3))
+                self.projection.project(self.approval_event(2, 18))
+                second, = self.sessions.requests.keys() - {first}
+                with (patch.object(self.projection, "_save", side_effect=sqlite3.IntegrityError("checkpoint failed")),
+                      self.assertRaisesRegex(sqlite3.IntegrityError, "checkpoint failed")):
+                    self.projection.project(self.event(3, "serverRequest/resolved", requestId=18))
+                self.assertEqual(set(self.sessions.requests), {first, second})
+                with self.assertRaisesRegex(CoordinationError, "already being submitted"):
+                    self.sessions.answer(self.identity, first, {"decision": "accept"})
+            finally:
+                release.set()
+            answer.result(timeout=3)
+        self.assertTrue(self.sessions.persistence.flush())
+        execution = self.store.get_session(self.identity)["execution"]
+        self.assertEqual(execution["state"], "waiting_approval")
+        self.assertEqual([r["request_key"] for r in execution["pending_requests"]], [second])
+        self.assertEqual(set(self.sessions.requests), {second})
+        self.assertEqual(execution["turn_waiting_since"], since)
+        self.assertEqual(self.sessions.execution.turn_waits[self.identity]["waiting_since"], since)
+        self.projection.project(self.event(3, "serverRequest/resolved", requestId=18))
+        self.assertFalse(self.sessions.requests)
+        self.assertIsNone(self.store.get_session(self.identity)["execution"]["turn_waiting_since"])
+        self.assertEqual(sum(action == "command" for action, _ in self.client.commands), 1)
+
+    def test_late_decline_does_not_replace_stop_or_a_reused_native_id(self):
+        self.attach_codex_rpc()
+        self.projection.project(self.approval_event(1, 17))
+        first, = self.sessions.requests
+        original_call = self.client.call
+
+        def resolve_and_replace(action, **values):
+            if action == "command":
+                self.projection.project(self.event(2, "serverRequest/resolved", requestId=17))
+                self.projection.project(self.approval_event(3, 17))
+            return original_call(action, **values)
+
+        with patch.object(self.client, "call", resolve_and_replace):
+            self.sessions.answer(self.identity, first, {"decision": "decline"})
+        second, = self.sessions.requests
+        self.assertNotEqual(first, second)
+        self.assertTrue(self.sessions.persistence.flush())
+        execution = self.store.get_session(self.identity)["execution"]
+        self.assertEqual([r["request_key"] for r in execution["pending_requests"]], [second])
+
+        def stop(action, **values):
+            if action == "command":
+                self.store.threads.request_stop(self.identity, self.turn_id)
+                turn = {"id": self.turn_id, "status": "interrupted", "termination": {"origin": "user"}, "items": []}
+                self.projection.project(self.event(4, "turn/completed", turn=turn))
+            return original_call(action, **values)
+
+        with patch.object(self.client, "call", stop):
+            self.sessions.answer(self.identity, second, {"decision": "decline"})
+        self.assertTrue(self.sessions.persistence.flush())
+        self.assertFalse(self.sessions.requests)
+        self.assertEqual(self.store.get_session(self.identity)["execution"]["state"], "stopped")
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT state,source,turn_id FROM execution_snapshots WHERE thread_id=?",
+                             (self.identity,)).fetchone()
+        self.assertEqual(tuple(row), ("stopped", "user_stop", self.turn_id))
+
+    def test_unsuccessful_declines_cannot_settle_an_approval(self):
+        self.attach_codex_rpc()
+        self.projection.project(self.approval_event(1, 17))
+        key, = self.sessions.requests
+        before = self.store.get_session(self.identity)["execution"]
+        for outcome, error in (("rejected", ProviderCommandRejected), ("uncertain", TransportError)):
+            receipt = {"outcome": outcome, "result": {"error": "delivery failed"}}
+            with patch.object(self.client, "call", return_value=receipt) as call:
+                with self.assertRaises(error):
+                    self.sessions.answer(self.identity, key, {"decision": "decline"})
+                self.projection.recover_commands()
+                call.assert_called_once()
+            self.assertTrue(self.sessions.persistence.flush())
+            self.assertEqual(set(self.sessions.requests), {key})
+            self.assertEqual(self.store.get_session(self.identity)["execution"], before)
+        self.assertIn("uncertain", self.projection.delivery_error)
 
     def test_failed_boundary_preserves_another_turns_wait_settlement(self):
         other = self.sessions.create({})["session"]["thread_id"]

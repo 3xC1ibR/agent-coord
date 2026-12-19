@@ -17,7 +17,7 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable
 
@@ -415,6 +415,8 @@ class BrowserSessions:
         self._inflight_sequences: set[int] = set()
         self.turn_revisions: dict[str, int] = {}
         self.requests: dict[str, dict] = {}
+        # Local submissions survive an event rollback but never transfer to a new runtime.
+        self._answers_in_flight: set[str] = set()
         self.active: dict[str, str | None] = {}
         self.loaded: set[str] = set()
         self.loaded_clients: dict[str, str] = {}
@@ -5555,10 +5557,14 @@ class BrowserSessions:
     def answer(self, thread_id: str, key: str, body: dict) -> dict:
         self._record(thread_id)
         rpc = self._rpc(thread_id)
-        with self.lock:
+        projection = getattr(self, "projection", None)
+        projection_lock = projection.projection_lock if projection is not None else nullcontext()
+        with projection_lock, self.lock:
             request = self.requests.get(key)
             if not request or request["params"].get("threadId") != thread_id:
                 raise CoordinationError("This request is no longer pending in this session.")
+            if key in self._answers_in_flight:
+                raise BrowserBusyError("An answer to this request is already being submitted.")
             method, params = request["method"], request["params"]
             request_id = request["id"]
             decision = body.get("decision")
@@ -5595,14 +5601,21 @@ class BrowserSessions:
                     raise CoordinationError("This request type is unsupported; cancel it to continue.")
                 unsupported = True
                 result = None
-        if unsupported:
-            rpc.write({"id": request_id, "error": {"code": -32601, "message": "Request not supported by Ribbon Field UI."}})
-        else:
-            rpc.write({"id": request_id, "result": result})
-        with self.lock:
-            # Removal and accounting form one transition in queue order.
-            self.requests.pop(key, None)
-            self.execution.capture(thread_id)
+            self._answers_in_flight.add(key)
+        try:
+            if unsupported:
+                rpc.write({"id": request_id, "error": {"code": -32601, "message": "Request not supported by Ribbon Field UI."}})
+            else:
+                rpc.write({"id": request_id, "result": result})
+            # Delivery and receipt recording run outside both locks. Settle only
+            # after any concurrent event has committed or restored its snapshot.
+            # Rollback copies request objects, but preserves their unique UI keys.
+            with projection_lock, self.lock:
+                if self.requests.pop(key, None) is not None:
+                    self.execution.capture(thread_id)
+        finally:
+            with self.lock:
+                self._answers_in_flight.discard(key)
         self._publish("browser/requests", {"threadId": thread_id})
         if rpc is self.kimi and not self.pending_requests(thread_id):
             self.queue.wake()
