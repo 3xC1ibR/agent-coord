@@ -1095,7 +1095,6 @@ class Runtime:
     def _transfer_retained_execution(self, update):
         """The source is frozen and still owns discovery until we acknowledge commit."""
         from . import runtime_update
-        from .provider_transport import TransportError
 
         sessions = self.server.browser_sessions
         try:
@@ -1110,9 +1109,10 @@ class Runtime:
             if retained and not self.stopping.is_set() and runtime_update.read(self.directory) == update:
                 with sessions.store.connection_timeout(100):
                     sessions.execution.transfer_retained(source["pid"], retained)
-        except (OSError, ValueError, http.client.HTTPException, sqlite3.Error, TransportError):
+        except Exception:
             # Supplemental evidence cannot prevent a committed owner from
-            # starting. Leave the original observations for normal capture.
+            # starting, including on an unexpected defect in this optional
+            # path. Leave the original observations for normal capture.
             import logging
             logging.getLogger(__name__).warning("Retained execution transfer unavailable", exc_info=True)
 

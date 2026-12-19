@@ -1370,6 +1370,14 @@ class ProjectionTests(unittest.TestCase):
             self.commit_candidate(runtime, status_error=TransportError("unavailable"))
         self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
 
+    def test_unexpected_transfer_defect_cannot_prevent_committed_activation(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        with (patch.object(candidate.execution, "transfer_retained", side_effect=AttributeError("defect")),
+              self.assertLogs("agent_coord.desktop_runtime", level="WARNING")):
+            self.commit_candidate(runtime)
+        self.assertFalse(runtime.trial)
+        self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+
     def test_transfer_refuses_wrong_source_instance(self):
         runtime, candidate, tid, _ = self.retained_candidate()
         self.commit_candidate(runtime, source_instance="unrelated")
