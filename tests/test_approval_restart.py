@@ -361,6 +361,28 @@ class AnswerReceiptTests(unittest.TestCase):
         response = json.loads(self.write.call_args.args[2]["data"])["response"]
         self.assertEqual((response["request_id"], response["response"]["behavior"]), ("permission", "deny"))
 
+    def test_turnless_claude_receipt_settles_after_a_later_turn_starts(self):
+        # A Claude request outside a tracked turn has no turnId. Claude can open
+        # a turn after reading the answer; recovery must still settle that request.
+        self.thread_id, frame = self.fixture.claude_wake_channel()
+        self.projection.project(frame(type="control_request", request_id="permission",
+                                      request={"subtype": "can_use_tool", "tool_name": "Read", "input": {}}))
+        self.projection.load()  # Reattach a real ClaudeConnection to the isolated journal.
+        key, = self.sessions.requests
+        self.assertIsNone(self.sessions.requests[key]["params"]["turnId"])
+        with patch.object(self.projection, "_record_outcome", side_effect=RuntimeError("crash")):
+            with self.assertRaisesRegex(RuntimeError, "crash"):
+                self.decline(key)
+        self.projection.project(frame({"type": "message_start", "message": {"id": "message"}}))
+        self.assertIn(self.thread_id, self.sessions.active)
+        self.claim()
+        self.projection.load()
+        self.assertFalse(self.sessions.requests)
+        self.assertFalse(self.sessions.claude.requests)
+        with self.assertRaises(CoordinationError):
+            self.decline(key)
+        self.write.assert_called_once()
+
     def test_lost_acknowledgement_reconciles_without_restart_or_private_payload(self):
         event = self.fixture.event(1, "item/tool/requestUserInput", questions=[{"id": "question"}])
         event["data"] = json.dumps({**json.loads(event["data"]), "id": 17})

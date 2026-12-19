@@ -1024,9 +1024,11 @@ class CoordinatorProjection:
                    if entry["provider"] == "claude" else self.sessions.rpc)
         if getattr(adapter, "channel", None) != channel:
             return None
-        turn_id = params.get("turnId") or self.sessions.active.get(params["threadId"])
+        # Bind only the request's own fields. A turnless Claude request can be
+        # followed by a new turn before its receipt settles; the active turn
+        # would change the binding and leave an answered request actionable.
         binding = (self.client.record["instance"], channel, key, params["threadId"],
-                   turn_id, request["method"], request["id"])
+                   params.get("turnId"), request["method"], request["id"])
         return "answer:" + hashlib.sha256(json.dumps(binding).encode()).hexdigest() + ":"
 
     def write(self, channel, message, *, answer_key=None):
