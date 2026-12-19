@@ -125,6 +125,12 @@ def archived_rollout_reported_missing(error: BaseException, thread_id) -> bool:
 
 
 ARCHIVE_TIMEOUT = "did not respond to thread/archive"
+# Linux stamps inode times from a coarse kernel clock that can trail
+# ``time.time()`` by one scheduler tick (up to 10 ms), so a rename made just
+# after a request can carry a status-change time slightly before it. This
+# allowance covers that lag only; filesystems with one-second timestamps
+# still fail closed.
+TIMESTAMP_GRANULARITY_SECONDS = 0.1
 
 
 def _rollout_paths(thread_id, folder: str) -> list[Path] | None:
@@ -148,8 +154,9 @@ def archived_rollout_after_archive_timeout(error: BaseException, thread_id, *, s
     carried only when it is fresh native evidence for this request: exactly
     one archived rollout whose validated session metadata names this thread,
     no rollout still held open under ``sessions/``, a status-change time at
-    or after ``since`` (a rename into ``archived_sessions/`` updates it, while
-    a stale preexisting archive keeps its older one), and an unchanged file
+    or after ``since`` within the kernel timestamp granularity (a rename into
+    ``archived_sessions/`` updates it, while a stale preexisting archive keeps
+    its older one), and an unchanged file
     fingerprint across the metadata read. Anything stale, ambiguous or
     unverified returns ``False`` so the caller keeps the original timeout.
     """
@@ -163,7 +170,7 @@ def archived_rollout_after_archive_timeout(error: BaseException, thread_id, *, s
     try:
         identity = str(uuid.UUID(thread_id))
         before = path.stat()
-        if before.st_ctime < since:
+        if before.st_ctime < since - TIMESTAMP_GRANULARITY_SECONDS:
             return False
         metadata = json.loads(_first_line(path))
         if (not isinstance(metadata, dict) or metadata.get("type") != "session_meta"

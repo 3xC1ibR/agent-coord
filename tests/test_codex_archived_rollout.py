@@ -181,6 +181,8 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
         archived_path.parent.mkdir(parents=True)
         if mode == "stale":
             archived_path.write_text(content)
+            # Older than the allowance for coarse kernel timestamps.
+            time.sleep(session_close.TIMESTAMP_GRANULARITY_SECONDS * 2)
         else:
             open_path.write_text(content)
         original = self.sessions.rpc.request
