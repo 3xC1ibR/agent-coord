@@ -1950,6 +1950,7 @@ function renderTitle() {
   $("rename-form").hidden = !editing;
   $("session-name").textContent = state.detail?.work_thread.title || "Opening thread…";
   $("session-name").disabled = !state.detail;
+  $("session-name").setAttribute?.("aria-label", "Rename thread · " + $("session-name").textContent);
   // One origin line: the conversation a fork came from, or the one a provider's own
   // subagent reports to. Only that conversation can message the subagent.
   const parent = subagentParent(state.detail?.work_thread);
@@ -2260,7 +2261,7 @@ function renderStatus() {
   const openingCold = state.detailRefreshing && !state.detail && !thread;
   let prompt = archived || openingCold ? $("composer-hint").textContent :
     dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message…";
-  const mobilePrompt = archived || openingCold ? prompt : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message agent…";
+  const mobilePrompt = prompt;
   if (!archived && !openingCold && !dispatcher && !running &&
       typeof document !== "undefined" && document.activeElement === $("message") &&
       !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
@@ -2351,7 +2352,7 @@ function turnElapsedTiming(detail = state.detail) {
   const terminal = ["completed", "failed", "interrupted"].includes(turn?.status);
   const currentId = detail?.activeTurn || turn?.id;
   const value = work?.browser_session
-    ? turn?.startedAt ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null)
+    ? turn?.startedAt ?? turn?.started_at ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null)
     : work?.turn_started_at;
   const started = timestampSeconds(value);
   // The status reads "Needs input" while a request is open; active time is
@@ -2373,7 +2374,7 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
     const hidden = !(visible || connection) || mobile;
     if (element.hidden !== hidden) $("composer-tooltip").hidePopover?.();
     element.hidden = hidden;
-    state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+    state.mobileChat?.elapsed?.(mobile && !connection ? text : "");
     state.mobileChat?.connection?.(mobile ? connection : "");
   };
   if (connection) {
@@ -2381,7 +2382,21 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
     show(connection);
     return;
   }
-  if (!visible) { element.textContent = ""; show(""); return; }
+  if (!visible) {
+    element.textContent = "";
+    let summary = "";
+    // A completion can arrive before the session clears its running flag.
+    // Show the recorded duration on the phone, never a clock counting past it.
+    if (mobile && state.selected && detail?.running && detail.activeTurn && turn?.status === "completed"
+        && !detail.requests?.length && work?.status !== "needs input") {
+      const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
+      const duration = ended - started;
+      if (Number.isFinite(duration) && duration >= 0)
+        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
+    }
+    show(summary);
+    return;
+  }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
     element.textContent = "Provider reconnecting…";
     element.title = "The provider is retrying this turn. Saved progress is retained.";
@@ -3456,7 +3471,10 @@ function renderTimeline() {
     : "This subagent has finished. Its transcript is read-only."), "empty"));
   else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError ||
     "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
-  else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
+  else if (!el.childNodes.length) {
+    el.append(node("span", "This is the beginning of your session.", "sr-only"),
+      node("p", "What would you like to work on?", "conversation-prompt"));
+  }
   state.asks?.thread.setTimeline(el, state.selected, askMarkerFocus);
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);

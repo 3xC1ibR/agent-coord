@@ -10094,6 +10094,17 @@ class MobileChat {
     this.$ = (id) => doc.getElementById(id);
     const pane = view.frameElement?.classList.contains("conversation-pane-frame");
     this.media = view.matchMedia(`(max-width: ${pane ? 800 : 720}px), (max-width: 1100px) and (hover: none) and (pointer: coarse)`);
+    this.tabs = !pane && this.$("conversation-tabs")?.parentElement;
+    if (this.tabs) {
+      this.tabsHome = doc.createComment("workspace tabs");
+      this.tabs.before(this.tabsHome);
+      this.tabObserver = new view.ResizeObserver(() => {
+        if (this.tabs.parentElement === this.tabsHome.parentElement) return;
+        const current = this.tabs.querySelector(".conversation-tab[data-selected=true]");
+        current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      });
+      this.tabObserver.observe(this.$("conversation-tabs"));
+    }
     this.dialog = this.$("mobile-thread-sheet");
     this.trigger = this.$("mobile-chat-actions");
     this.notice = this.$("error");
@@ -10131,7 +10142,10 @@ class MobileChat {
     }, { capture: true });
     this.media.addEventListener("change", () => this.sync());
     if (view.MutationObserver) {
-      this.noticeObserver = new view.MutationObserver(() => this.layoutNotice());
+      this.noticeObserver = new view.MutationObserver(() => {
+        this.layoutNotice();
+        this.layoutTabs();
+      });
       this.noticeObserver.observe(this.$("conversation"), { attributes: true, attributeFilter: ["hidden"] });
     }
     view.visualViewport?.addEventListener("resize", () => this.viewport());
@@ -10176,8 +10190,19 @@ class MobileChat {
     if (desktop !== void 0) this.prompts = { desktop, mobile };
     if (this.prompts) this.$("message").placeholder = this.matches ? this.prompts.mobile : this.prompts.desktop;
   }
+  // The desktop conversation shares one header with its open tabs. The
+  // overview and dispatcher need their tabs back outside the conversation.
+  layoutTabs() {
+    if (!this.tabs) return;
+    const inHeader = !this.matches && !this.docked && !this.$("conversation").hidden;
+    const target = inHeader ? this.doc.querySelector(".conversation-head") : this.tabsHome.parentElement;
+    if (this.tabs.parentElement === target) return;
+    if (inHeader) target.prepend(this.tabs);
+    else this.tabsHome.after(this.tabs);
+  }
   layoutComposer(docked = this.docked) {
     this.docked = docked;
+    this.layoutTabs();
     const marker = this.homes.find((home) => home.element === this.composerOptions).marker;
     const target = this.matches && !docked ? this.$("mobile-sheet-composer") : marker.parentElement;
     if (this.composerOptions.parentElement !== target) {
@@ -20047,6 +20072,7 @@ function renderTitle() {
   $("rename-form").hidden = !editing;
   $("session-name").textContent = state.detail?.work_thread.title || "Opening thread…";
   $("session-name").disabled = !state.detail;
+  $("session-name").setAttribute?.("aria-label", "Rename thread · " + $("session-name").textContent);
   const parent = subagentParent(state.detail?.work_thread);
   const source = parent || state.detail?.work_thread.forked_from;
   $("thread-origin").hidden = !source;
@@ -20371,7 +20397,7 @@ function renderStatus() {
   if (state.detailRefreshing && !state.detail && !thread) $("composer-hint").textContent = "Opening conversation…";
   const openingCold = state.detailRefreshing && !state.detail && !thread;
   let prompt = archived || openingCold ? $("composer-hint").textContent : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message…";
-  const mobilePrompt = archived || openingCold ? prompt : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message agent…";
+  const mobilePrompt = prompt;
   if (!archived && !openingCold && !dispatcher && !running && typeof document !== "undefined" && document.activeElement === $("message") && !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
   $("message").placeholder = prompt;
   $("composer-tooltip").textContent = $("composer-hint").textContent;
@@ -20447,7 +20473,7 @@ function turnElapsedTiming(detail = state.detail) {
   const turn = detail?.activeTurn ? turns.find((turn2) => turn2.id === detail.activeTurn) : turns.at(-1);
   const terminal = ["completed", "failed", "interrupted"].includes(turn?.status);
   const currentId = detail?.activeTurn || turn?.id;
-  const value = work?.browser_session ? turn?.startedAt ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null) : work?.turn_started_at;
+  const value = work?.browser_session ? turn?.startedAt ?? turn?.started_at ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null) : work?.turn_started_at;
   const started = timestampSeconds(value);
   const waiting = !!detail?.requests?.length || work?.status === "needs input";
   const visible = !!state.selected && running && !terminal && !waiting && Number.isFinite(started);
@@ -20466,7 +20492,7 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
     const hidden = !(visible || connection) || mobile;
     if (element.hidden !== hidden) $("composer-tooltip").hidePopover?.();
     element.hidden = hidden;
-    state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+    state.mobileChat?.elapsed?.(mobile && !connection ? text : "");
     state.mobileChat?.connection?.(mobile ? connection : "");
   };
   if (connection) {
@@ -20476,7 +20502,14 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   }
   if (!visible) {
     element.textContent = "";
-    show("");
+    let summary = "";
+    if (mobile && state.selected && detail?.running && detail.activeTurn && turn?.status === "completed" && !detail.requests?.length && work?.status !== "needs input") {
+      const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
+      const duration = ended - started;
+      if (Number.isFinite(duration) && duration >= 0)
+        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
+    }
+    show(summary);
     return;
   }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
@@ -21565,7 +21598,12 @@ function renderTimeline() {
   const subagent = state.detail?.work_thread?.native_subagent;
   if (subagent) el.append(node("p", state.detail?.thread.historyError || (subagent.state === "working" ? "This subagent is working for " + subagentParent(state.detail.work_thread).title + ". Only that conversation can message it." : "This subagent has finished. Its transcript is read-only."), "empty"));
   else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError || "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
-  else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
+  else if (!el.childNodes.length) {
+    el.append(
+      node("span", "This is the beginning of your session.", "sr-only"),
+      node("p", "What would you like to work on?", "conversation-prompt")
+    );
+  }
   state.asks?.thread.setTimeline(el, state.selected, askMarkerFocus);
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);
