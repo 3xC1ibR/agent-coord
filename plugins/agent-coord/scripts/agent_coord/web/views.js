@@ -598,15 +598,31 @@ class SavedViews {
       this.$(id)?.setAttribute("aria-pressed", String(active));
     }
   }
+  badgeCounts(threads, layout, now) {
+    // Each view's badges classify the whole inventory, so a workspace with many
+    // groups spends a frame on them. Turn activity repaints the list on every
+    // provider event but cannot change a badge; recompute only when thread state,
+    // view definitions or the 30-second clock change.
+    let key = null;
+    try {
+      key = JSON.stringify([threads, this.items.map(view => [view.id, view.kind, view.projectId, this.effective(view).filters]),
+        layout, this.cwd, this.workspaceProjectId, this.groups, Math.floor(now / 30)],
+      (name, value) => name === "turn_health" ? undefined : value);
+    } catch { /* An unserializable inventory is classified afresh. */ }
+    if (key === null || key !== this.badgeKey) {
+      this.badgeKey = key;
+      this.badgeCache = this.items.map(view => threadViews.badges(this.workspaceThreads(threads, view), this.effective(view).filters,
+        {layout, now, workspace: this.cwd || "all", group: view.kind === "group" ? view.projectId : null}));
+    }
+    return this.badgeCache;
+  }
   render(threads = this.threads) {
     this.threads = threads;
     // Inventory polling must not replace the native drag source mid-gesture.
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
     this.changed();
-    const layout = this.getLayout(), now = Date.now() / 1000;
-    const badges = this.items.map(view => threadViews.badges(this.workspaceThreads(threads, view), this.effective(view).filters,
-      {layout, now, workspace: this.cwd || "all", group: view.kind === "group" ? view.projectId : null}));
+    const badges = this.badgeCounts(threads, this.getLayout(), Date.now() / 1000);
     const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()]]);
     if (signature === this.signature) return;
     this.signature = signature;

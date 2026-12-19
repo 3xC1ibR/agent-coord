@@ -6498,17 +6498,39 @@ class SavedViews {
       this.$(id)?.setAttribute("aria-pressed", String(active));
     }
   }
+  badgeCounts(threads, layout, now) {
+    let key = null;
+    try {
+      key = JSON.stringify(
+        [
+          threads,
+          this.items.map((view) => [view.id, view.kind, view.projectId, this.effective(view).filters]),
+          layout,
+          this.cwd,
+          this.workspaceProjectId,
+          this.groups,
+          Math.floor(now / 30)
+        ],
+        (name, value) => name === "turn_health" ? void 0 : value
+      );
+    } catch {
+    }
+    if (key === null || key !== this.badgeKey) {
+      this.badgeKey = key;
+      this.badgeCache = this.items.map((view) => threadViews.badges(
+        this.workspaceThreads(threads, view),
+        this.effective(view).filters,
+        { layout, now, workspace: this.cwd || "all", group: view.kind === "group" ? view.projectId : null }
+      ));
+    }
+    return this.badgeCache;
+  }
   render(threads = this.threads) {
     this.threads = threads;
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
     this.changed();
-    const layout = this.getLayout(), now = Date.now() / 1e3;
-    const badges = this.items.map((view) => threadViews.badges(
-      this.workspaceThreads(threads, view),
-      this.effective(view).filters,
-      { layout, now, workspace: this.cwd || "all", group: view.kind === "group" ? view.projectId : null }
-    ));
+    const badges = this.badgeCounts(threads, this.getLayout(), Date.now() / 1e3);
     const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()]]);
     if (signature === this.signature) return;
     this.signature = signature;

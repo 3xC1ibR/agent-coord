@@ -855,3 +855,40 @@ test("one needs-you derivation: dismissal clears it, running beats a stale reque
   const own = {...parent, attention_items: [{thread_id: "parent", reason: "blocked"}, {thread_id: "child", reason: "review"}]};
   assert.equal(threadViews.needsAction(own, [own, child]), true, "the parent's own item still counts");
 });
+
+test("turn activity repaints reuse tab badges; thread, view and clock changes recompute them", async () => {
+  const c = setup({groups: [{id: "a", name: "Launch", cwd: "/projects"}, {id: "b", name: "Website", cwd: "/projects"}]});
+  await c.views.setProject("/projects", "projects");
+  const records = [
+    thread("waiting", {workspace_project_id: "projects", cwd: "/projects", project_id: "a", response_state: "input", needs_attention: true}),
+    thread("running", {workspace_project_id: "projects", cwd: "/projects", project_id: "b", status: "running", turn_id: "t1",
+      turn_health: {turn_id: "t1", provider_output_at: 100}}),
+  ];
+  const original = threadViews.badges;
+  let calls = 0;
+  threadViews.badges = (...args) => { calls++; return original(...args); };
+  const realNow = Date.now;
+  try {
+    Date.now = () => 1_000_000_000;
+    c.views.render(records);
+    const perRender = calls;
+    assert.equal(perRender, c.views.items.length);
+    records[1].turn_health = {turn_id: "t1", tool_active: true, provider_output_at: 101};
+    c.views.render(records);
+    assert.equal(calls, perRender, "activity alone keeps the badges");
+    records[0].needs_attention = false; records[0].response_state = "idle";
+    c.views.render(records);
+    assert.equal(calls, 2 * perRender, "a thread change recomputes the badges");
+    const tab = c.controls["saved-view-tabs"].children.find(item => item.dataset.viewId === "group-a");
+    assert.equal(tab.children.some(child => child.className === "view-attention"), false);
+    c.controls.search.value = "waiting";
+    c.views.render(records);
+    assert.equal(calls, 3 * perRender, "a filter change recomputes the badges");
+    Date.now = () => 1_000_000_000 + 30_000;
+    c.views.render(records);
+    assert.equal(calls, 4 * perRender, "the clock recomputes time-dependent badges");
+  } finally {
+    threadViews.badges = original;
+    Date.now = realNow;
+  }
+});
