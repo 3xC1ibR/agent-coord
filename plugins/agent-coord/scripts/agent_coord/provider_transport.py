@@ -895,13 +895,13 @@ class Client:
     def __init__(self, record, coordinator, epoch):
         self.record, self.coordinator, self.epoch = record, coordinator, epoch
 
-    def call(self, action, **values):
+    def call(self, action, *, timeout=10, **values):
         body = {"instance": self.record["instance"], "coordinator": self.coordinator,
                 "epoch": self.epoch, "action": action, **values}
         request = urllib.request.Request(self.record["url"], data=encode(body).encode(),
             headers={"Authorization": "Bearer " + self.record["token"], "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 result = json.load(response)
         except (OSError, ValueError) as error:
             raise TransportError("Provider transport outcome unavailable; do not retry delivery blindly.") from error

@@ -1065,6 +1065,26 @@ class ProjectionTests(unittest.TestCase):
                              "source_instance": "source"})
         return runtime, candidate, tid, frame
 
+    def commit_candidate(self, runtime, *, status_error=None, **changes):
+        from agent_coord import desktop_runtime, runtime_update
+
+        candidate = runtime.server.browser_sessions
+        runtime_update.write(runtime.directory, runtime_update.read(runtime.directory), phase="committed", **changes)
+        self.addCleanup(desktop_runtime._OWNED_DATABASES.discard, runtime.database)
+        with (patch.object(runtime, "resume_work"), patch.object(runtime, "_start_artifact_retention"),
+              patch.object(candidate, "start_database_checkpoint"), patch.object(candidate, "start_search_index"),
+              patch.object(candidate.projection.client, "call", return_value=self.status, side_effect=status_error) as transport,
+              patch.object(candidate.projection.client, "command") as command,
+              patch.object(candidate.execution, "capture") as capture,
+              patch.object(candidate.queue, "wake") as queue, patch.object(candidate.dispatch, "wake") as dispatch):
+            runtime.activate_committed()
+            self.assertLessEqual(transport.call_count, 1)
+            self.assertTrue(all(call.args == ("status",) for call in transport.call_args_list))
+            command.assert_not_called()
+            capture.assert_not_called()
+            queue.assert_not_called()
+            dispatch.assert_not_called()
+
     def test_restoring_a_projection_alone_cannot_revive_a_closed_owners_requests(self):
         runtime, candidate, tid, frame = self.retained_candidate()
         self.sessions.close()
@@ -1087,6 +1107,46 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(len(captured["pending_requests"]), 2)
         self.assertEqual(captured["turn_waiting_since"], current["turn_waiting_since"])
 
+    def test_committed_transfer_preserves_live_execution_until_the_next_transition(self):
+        runtime, candidate, tid, frame = self.retained_candidate()
+        self.assertEqual(self.before_transfer["state"], "waiting_approval")
+        self.assertEqual(len(self.before_transfer["pending_requests"]), 1)
+        sequence = candidate.sequence
+        self.commit_candidate(runtime)
+        self.sessions.close()
+        self.assertEqual(candidate.sequence, sequence)
+        current = candidate.store.get_session(tid)["execution"]
+        self.assertEqual(current, {**self.before_transfer, "runtime_id": candidate.execution.runtime_id,
+                                   "runtime_heartbeat_at": current["runtime_heartbeat_at"]})
+
+        # A duplicate resolution neither reopens the request nor counts its wait twice.
+        since = current["turn_waiting_since"]
+        resolution = frame(type="control_cancel_request", request_id="approval")
+        with patch.object(candidate.store, "clock", return_value=since + 45):
+            candidate.projection.project(resolution)
+            candidate.projection.project(resolution)
+        resolved = candidate.store.get_session(tid)["execution"]
+        self.assertEqual((resolved["state"], resolved["pending_requests"]), ("running", []))
+        self.assertEqual(resolved["turn_wait_seconds"], current["turn_wait_seconds"] + 45)
+        self.assertIsNone(resolved["turn_waiting_since"])
+
+    def test_committed_transfer_preserves_streaming_turns_and_permission_provenance(self):
+        runtime, candidate, tid, frame = self.retained_candidate(approval=False)
+        codex = self.store.get_session(self.identity)["execution"]
+        self.commit_candidate(runtime)
+        self.sessions.close()
+        candidate.execution.heartbeat()
+        candidate.projection.project(frame({"type": "content_block_start", "index": 0,
+                                            "content_block": {"type": "text", "text": "continued"}}))
+        for thread_id, before in ((tid, self.before_transfer), (self.identity, codex)):
+            current = candidate.store.get_session(thread_id)["execution"]
+            self.assertEqual((current["state"], current["freshness"]), ("running", "live"))
+            self.assertEqual(current["runtime_id"], candidate.execution.runtime_id)
+            self.assertEqual(current["turn_id"], before["turn_id"])
+            self.assertEqual(current["observed_at"], before["observed_at"])
+            self.assertEqual(current["permissions"], before["permissions"])
+        self.assertEqual(codex["permissions"]["runtime_id"], self.sessions.execution.runtime_id)
+
     def test_rollback_and_cancel_leave_execution_with_source(self):
         from agent_coord import runtime_update
 
@@ -1099,6 +1159,91 @@ class ProjectionTests(unittest.TestCase):
                     runtime.activate_committed()
             transport.assert_not_called()
         self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+
+    def test_retained_execution_requires_current_fence_and_drained_journal(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        projection = candidate.projection
+        previous = {**self.client.record, "epoch": self.client.epoch}
+        for change in ({"instance": "other"}, {"pid": 987}, {"coordinator": "other"},
+                       {"epoch": self.client.epoch}, {"sequence": projection.cursor + 1}, {"channels": None}):
+            with self.subTest(change=change), patch.object(projection.client, "call", return_value={**self.status, **change}):
+                self.assertFalse(projection.retained_turns(runtime.instance, previous))
+        for change in ({"state": "closed"}, {"state": "write-uncertain"}, {"pgid": None},
+                       {"pid": 999, "pgid": 999}, {"channel": "other"}):
+            channel = {**self.status["channels"][0], **change}
+            status = {**self.status, "channels": [channel]}
+            with self.subTest(change=change), patch.object(projection.client, "call", return_value=status):
+                self.assertFalse(projection.retained_turns(runtime.instance, previous))
+        with patch.object(projection.client, "call", return_value=self.status):
+            self.assertFalse(projection.retained_turns(runtime.instance, {**previous, "epoch": 0}))
+            candidate.claude.turns[tid]["id"] = "different"
+            self.assertNotIn(tid, projection.retained_turns(runtime.instance, previous))
+        self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+
+    def test_transfer_refuses_unavailable_transport(self):
+        from agent_coord.provider_transport import TransportError
+
+        runtime, candidate, tid, _ = self.retained_candidate()
+        with self.assertLogs("agent_coord.desktop_runtime", level="WARNING"):
+            self.commit_candidate(runtime, status_error=TransportError("unavailable"))
+        self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+
+    def test_transfer_refuses_wrong_source_instance(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        self.commit_candidate(runtime, source_instance="unrelated")
+        self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+
+    def test_transfer_refuses_unverified_provider(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        self.status["channels"][0]["state"] = "closed"
+        self.status["channels"][1]["pgid"] = None
+        self.commit_candidate(runtime)
+        self.assertEqual(candidate.store.get_session(tid)["execution"], self.before_transfer)
+        self.assertEqual(candidate.store.get_session(self.identity)["execution"]["runtime_id"],
+                         self.sessions.execution.runtime_id)
+
+    def test_transfer_refuses_expired_source_heartbeat(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        with candidate.store._connection() as db:
+            db.execute("UPDATE execution_runtimes SET heartbeat_at=0 WHERE runtime_id=?",
+                       (self.sessions.execution.runtime_id,))
+        self.commit_candidate(runtime)
+        current = candidate.store.get_session(tid)["execution"]
+        self.assertEqual((current["runtime_id"], current["freshness"], current["pending_requests"]),
+                         (self.sessions.execution.runtime_id, "stale", []))
+
+    def test_transfer_cannot_override_stop_or_completion(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        candidate.store.threads.request_stop(tid, candidate.active[tid])
+        candidate.store.threads.finish_turn(self.identity, turn_id=self.turn_id, status="completed")
+        self.commit_candidate(runtime)
+        with candidate.store.reading(), candidate.store._connection() as db:
+            owners = dict(db.execute("SELECT thread_id, runtime_id FROM execution_snapshots"))
+        for identity in (tid, self.identity):
+            self.assertEqual(owners[identity], self.sessions.execution.runtime_id)
+
+    def test_transfer_rejects_newer_observation_and_changed_turn(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        candidate.store.threads.start_turn(self.identity, turn_id="later")
+        with candidate.store._connection() as db:
+            db.execute("UPDATE execution_snapshots SET observed_at=? WHERE thread_id=?",
+                       (candidate.store.clock(), tid))
+            prior = [tuple(row) for row in db.execute("SELECT * FROM execution_snapshots ORDER BY thread_id")]
+        self.commit_candidate(runtime)
+        with candidate.store.reading(), candidate.store._connection() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM execution_snapshots ORDER BY thread_id")],
+                             prior)
+
+    def test_transfer_rejects_request_mismatch_and_terminal_snapshot(self):
+        runtime, candidate, tid, _ = self.retained_candidate()
+        candidate.claude.requests.clear()
+        with candidate.store._connection() as db:
+            db.execute("UPDATE execution_snapshots SET state='stopped' WHERE thread_id=?", (self.identity,))
+        self.commit_candidate(runtime)
+        self.sessions.close()
+        self.assertEqual(candidate.store.get_session(tid)["execution"]["pending_requests"], [])
+        current = candidate.store.get_session(self.identity)["execution"]
+        self.assertEqual((current["state"], current["freshness"]), ("stopped", "recorded"))
 
     def saved_claude_state(self):
         with self.store.reading(), self.store._connection() as db:

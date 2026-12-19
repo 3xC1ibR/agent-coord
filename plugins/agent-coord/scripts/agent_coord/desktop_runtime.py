@@ -1092,6 +1092,30 @@ class Runtime:
             sessions.dispatch.wake()
         self.publish_edge_route()
 
+    def _transfer_retained_execution(self, update):
+        """The source is frozen and still owns discovery until we acknowledge commit."""
+        from . import runtime_update
+        from .provider_transport import TransportError
+
+        sessions = self.server.browser_sessions
+        try:
+            source = read_json(self.directory / "discovery.json")
+            if (not isinstance(source, dict) or not isinstance(source.get("transport"), dict)
+                    or not update.get("source_instance") or source.get("instance") != update["source_instance"]
+                    or source.get("database") != self.database or update.get("database") != self.database
+                    or source.get("payload") != update.get("previous") or source["instance"] == self.instance
+                    or type(source.get("pid")) is not int or source["pid"] <= 0):
+                return
+            retained = sessions.projection.retained_turns(self.instance, source["transport"])
+            if retained and not self.stopping.is_set() and runtime_update.read(self.directory) == update:
+                with sessions.store.connection_timeout(100):
+                    sessions.execution.transfer_retained(source["pid"], retained)
+        except (OSError, ValueError, http.client.HTTPException, sqlite3.Error, TransportError):
+            # Supplemental evidence cannot prevent a committed owner from
+            # starting. Leave the original observations for normal capture.
+            import logging
+            logging.getLogger(__name__).warning("Retained execution transfer unavailable", exc_info=True)
+
     def activate_committed(self):
         from . import runtime_update
         with self.mutex:
@@ -1100,6 +1124,8 @@ class Runtime:
                     or update.get("cancelled") or self.stopping.is_set()):
                 raise RuntimeError("Candidate activation was not committed.")
             _OWNED_DATABASES.add(str(Path(self.database).resolve()))
+            if self.trial and update.get("uninterrupted") is True and not update.get("requires_review"):
+                self._transfer_retained_execution(update)
             self.trial = False
             sessions = self.server.browser_sessions
             sessions.start_database_checkpoint()

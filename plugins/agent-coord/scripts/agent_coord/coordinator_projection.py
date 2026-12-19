@@ -638,6 +638,57 @@ class CoordinatorProjection:
             )
         self.sessions.schedules.started_at = state["schedule_start"]
 
+    def retained_turns(self, coordinator, previous_transport):
+        """Verify attached turns before starting the committed candidate's event reader.
+
+        Loading a checkpoint reconstructs handles, not process liveness. Status
+        must confirm the new fence and cover exactly the restored event prefix.
+        An unread event could be a resolution, completion or EOF.
+        """
+        sessions, client = self.sessions, self.client
+        if (self.worker is not None or self.error or self.delivery_error or not sessions.admission.paused
+                or not sessions.active or sessions.closed or sessions.admission.inflight
+                or client.coordinator != coordinator
+                or previous_transport.get("instance") != client.record["instance"]
+                or previous_transport.get("pid") != client.record["pid"]
+                or previous_transport.get("epoch") != client.epoch - 1):
+            return {}
+        # Optional metadata must not consume the activation deadline.
+        status = client.call("status", timeout=0.25)
+        if (not isinstance(status, dict) or not isinstance(status.get("channels"), list)
+                or status.get("instance") != client.record["instance"] or status.get("pid") != client.record["pid"]
+                or status.get("coordinator") != coordinator or status.get("epoch") != client.epoch
+                or status.get("sequence") != self.cursor):
+            return {}
+        running = {row["channel"]: row["pid"] for row in status["channels"]
+                   if isinstance(row, dict) and isinstance(row.get("channel"), str) and row.get("state") == "running"
+                   and type(row.get("pid")) is int and row["pid"] > 0 and row.get("pgid") == row["pid"]}
+        retained = {}
+        # Admissions and event projection are still paused. Do not open,
+        # initialize or query a provider to reconstruct missing evidence.
+        for tid, turn_id in sessions.active.items():
+            if not turn_id:
+                continue
+            if tid in sessions.claude.turns:
+                turn = sessions.claude.turns[tid]
+                adapter = sessions.claude.connections.get(tid)
+                if (turn.get("id") != turn_id or turn.get("status") != "inProgress"
+                        or not adapter or adapter.closed or sessions.loaded_clients.get(tid, "claude") != "claude"):
+                    continue
+                provider = "claude"
+            elif (sessions.loaded_clients.get(tid) == "codex" and tid in sessions.loaded
+                  and sessions.rpc.ready and not sessions.rpc.closed):
+                provider, adapter = "codex", sessions.rpc
+            else:
+                continue
+            entry = self.channels.get(adapter.channel)
+            if (entry and entry["provider"] == provider and entry["role"] == "main" and not entry["closed"]
+                    and entry["thread_id"] == (tid if provider == "claude" else None)
+                    and entry["process"] is adapter.process and adapter.process.returncode is None
+                    and running.get(adapter.channel) == adapter.process.pid):
+                retained[tid] = (turn_id, provider)
+        return retained
+
     def attach(self, channel, pid, callback, *, stderr_callback=None, provider, thread_id=None):
         process = ProcessHandle(pid)
         role = (

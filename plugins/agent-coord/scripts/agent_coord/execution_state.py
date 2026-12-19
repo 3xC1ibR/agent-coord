@@ -175,8 +175,9 @@ class RuntimeExecution:
         self._projection = threading.local()
         with self.store._connection() as db:
             initialize(db)
+            self.started_at = self.store.clock()
             db.execute("INSERT INTO execution_runtimes VALUES (?, ?, ?, NULL)",
-                       (self.runtime_id, os.getpid(), self.store.clock()))
+                       (self.runtime_id, os.getpid(), self.started_at))
         # A projection restore replaces this with the state captured atomically
         # with the request map; this read covers restarts without one.
         seeded = []
@@ -329,6 +330,88 @@ class RuntimeExecution:
                 self.sessions.permission_effective[thread_id] = effective
             self.permissions[thread_id] = observation
 
+    def _pending_requests(self, thread_id, turn_id):
+        pending, waiting_requests = [], []
+        for key, request in self.sessions.requests.items():
+            params, method = request.get("params") or {}, request.get("method", "")
+            if params.get("threadId") != thread_id:
+                continue
+            if turn_id and params.get("turnId") and params["turnId"] != turn_id:
+                continue
+            kind = ("approval" if method in APPROVAL_METHODS else
+                    "answer" if method in ANSWER_METHODS else "unsupported")
+            # Whitelist only transport metadata. Tool arguments, commands,
+            # answers, elicitation schemas and credentials stay private.
+            pending.append({"request_key": key, "method": method, "kind": kind,
+                            "received_at": _iso(request.get("received_at"))})
+            waiting_requests.append(request)
+        return pending, waiting_requests
+
+    @staticmethod
+    def _request_state(pending):
+        return ("waiting_approval" if any(p["kind"] == "approval" for p in pending) else
+                "waiting_answer" if any(p["kind"] == "answer" for p in pending) else "unknown")
+
+    def transfer_retained(self, source_pid, retained):
+        """Move only the owner of unchanged evidence for verified, active turns.
+
+        The frozen source has drained its writes and the candidate has not
+        opened admission. Never synthesize an observation, refresh a permission
+        or open/settle a wait here. An ordinary capture supersedes this evidence.
+        """
+        if not _alive(source_pid):
+            return
+        sessions = self.sessions
+        rows = []
+        with sessions.lock:
+            for tid, (turn_id, provider) in retained.items():
+                if sessions.active.get(tid) != turn_id:
+                    continue
+                pending, requests = self._pending_requests(tid, turn_id)
+                if any(r["params"].get("turnId") != turn_id for r in requests):
+                    continue
+                if provider == "claude" and any(
+                        sessions.claude.requests.get(r.get("id"), (None,))[0] != tid for r in requests):
+                    continue
+                state = self._request_state(pending) if pending else "running"
+                if state == "unknown":
+                    continue
+                wait = self.turn_waits.get(tid)
+                if (not wait or wait["turn_id"] != turn_id
+                        or bool(pending) != (wait["waiting_since"] is not None)):
+                    continue
+                rows.append((tid, turn_id, provider, state, json.dumps(pending), json.dumps(self.permissions.get(tid)),
+                             wait["waiting_since"], wait["wait_seconds"]))
+        if not rows:
+            return
+        with self.store.database_operation("execution_state.transfer"), self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self.store.clock()
+            # Fail closed on an ambiguous PID, a closed source or expired heartbeat.
+            owners = db.execute("""SELECT source.runtime_id FROM execution_runtimes source
+                JOIN execution_runtimes candidate ON candidate.runtime_id=? AND candidate.pid=?
+                WHERE source.pid=? AND source.runtime_id<>candidate.runtime_id
+                    AND source.closed_at IS NULL AND candidate.closed_at IS NULL
+                    AND source.heartbeat_at BETWEEN ? AND ? AND candidate.heartbeat_at BETWEEN ? AND ?
+                LIMIT 2""", (self.runtime_id, os.getpid(), source_pid, now - RUNTIME_STALE_SECONDS, now,
+                             now - RUNTIME_STALE_SECONDS, now)).fetchall()
+            if len(owners) != 1:
+                return
+            source_id = owners[0][0]
+            db.executemany("""UPDATE execution_snapshots AS x SET runtime_id=?
+                WHERE x.runtime_id=? AND x.observed_at < ? AND x.thread_id=? AND x.turn_id=?
+                AND EXISTS (SELECT 1 FROM sessions s JOIN work_threads t ON t.thread_id=s.session_id
+                    WHERE s.session_id=x.thread_id AND s.client=? AND s.turn_active=1 AND s.ended_at IS NULL
+                    AND t.turn_id=x.turn_id AND t.turn_key=x.turn_id
+                    AND NOT EXISTS (SELECT 1 FROM turn_completions c
+                        WHERE c.thread_id=t.thread_id AND c.turn_key=t.turn_key)
+                    AND NOT EXISTS (SELECT 1 FROM turn_stop_requests stop
+                        WHERE stop.thread_id=t.thread_id AND stop.turn_id=t.turn_id))
+                AND x.state=? AND x.pending_json=? AND x.permissions_json=?
+                AND EXISTS (SELECT 1 FROM turn_wait_accounting w WHERE w.thread_id=x.thread_id
+                    AND w.turn_id=x.turn_id AND w.waiting_since IS ? AND w.wait_seconds=?)""",
+                ((self.runtime_id, source_id, self.started_at, *row) for row in rows))
+
     def capture(self, thread_id, *, state=None, source="provider_event", turn_id=None, accepted_input=False,
                 record_wait=False):
         if not thread_id:
@@ -337,23 +420,9 @@ class RuntimeExecution:
         # Caller holds the same reentrant lock used by request receipt/removal.
         with sessions.lock:
             turn_id = turn_id or sessions.active.get(thread_id)
-            pending, waiting_requests = [], []
-            for key, request in sessions.requests.items():
-                params, method = request.get("params") or {}, request.get("method", "")
-                if params.get("threadId") != thread_id:
-                    continue
-                if turn_id and params.get("turnId") and params["turnId"] != turn_id:
-                    continue
-                kind = ("approval" if method in APPROVAL_METHODS else
-                        "answer" if method in ANSWER_METHODS else "unsupported")
-                # Whitelist only transport metadata. Tool arguments, commands,
-                # answers, elicitation schemas and credentials stay private.
-                pending.append({"request_key": key, "method": method, "kind": kind,
-                                "received_at": _iso(request.get("received_at"))})
-                waiting_requests.append(request)
+            pending, waiting_requests = self._pending_requests(thread_id, turn_id)
             if pending:
-                state = ("waiting_approval" if any(p["kind"] == "approval" for p in pending) else
-                         "waiting_answer" if any(p["kind"] == "answer" for p in pending) else "unknown")
+                state = self._request_state(pending)
                 source = "provider_request"
             state = state or ("running" if thread_id in sessions.active else "idle")
             observed = self.store.clock()
