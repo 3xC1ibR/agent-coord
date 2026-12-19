@@ -748,6 +748,41 @@ def install_session_admission(sessions):
         self.assertEqual(len([call for call in self.calls() if call.get("method") == "turn/start"]), 1)
         self.assertNotIn("ResourceWarning", self.log())
 
+    def test_requested_update_transfers_retained_approval_execution_once(self):
+        import sqlite3
+        first, record, thread, staged, _ = self.prepare_requested_update()
+        columns = "runtime_id, turn_id, state, pending_json, permissions_json, observed_at"
+        def snapshot():
+            with closing(sqlite3.connect(self.database)) as db:
+                return db.execute(f"SELECT {columns} FROM execution_snapshots WHERE thread_id=?", (thread,)).fetchone()
+        self.wait(lambda: (row := snapshot()) and row[2] == "waiting_approval")
+        before = snapshot()
+        original = self.api(first["url"], f"api/browser/sessions/{thread}")
+        runtime.control(record, "activate-update", request_id="transfer-update", payload=staged["pending"])
+        current = self.wait_update("committed")
+        self.assertTrue(current["update"]["uninterrupted"])
+        with closing(sqlite3.connect(self.database)) as db:
+            owner = db.execute("SELECT runtime_id FROM execution_runtimes WHERE pid=? AND closed_at IS NULL",
+                               (current["pid"],)).fetchall()
+        self.assertEqual(len(owner), 1)
+        after = snapshot()
+        # Only the owner moves: the exact turn, request, permission evidence
+        # and observation time are the frozen source's, never refreshed.
+        self.assertEqual(after, (owner[0][0], *before[1:]))
+        self.assertNotEqual(owner[0][0], before[0])
+        detail = self.api(current["url"], f"api/browser/sessions/{thread}")
+        self.assertEqual(detail["activeTurn"], original["activeTurn"])
+        self.assertEqual([r["key"] for r in detail["requests"]], [r["key"] for r in original["requests"]])
+        self.assert_no_recovery_turns(thread)
+        key = original["requests"][0]["key"]
+        self.api(current["url"], f"api/browser/sessions/{thread}/requests/{key}", {"decision": "accept"})
+        self.wait(lambda: not self.api(current["url"], f"api/browser/sessions/{thread}")["running"])
+        decisions = [call for call in self.calls() if call.get("id") == 900 and "result" in call]
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(len([call for call in self.calls() if call.get("method") == "turn/start"]), 1)
+        self.assertNotEqual(snapshot()[0:3], after[0:3])
+        self.assertNotIn("ResourceWarning", self.log())
+
     def test_legacy_adoption_then_upgrade_retains_original_native_work(self):
         self.env["RIBBON_FAKE_PERSIST"] = "1"
         self.env["RIBBON_FAKE_HOLD_RECOVERY"] = "1"
