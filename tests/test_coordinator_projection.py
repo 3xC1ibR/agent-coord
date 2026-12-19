@@ -244,6 +244,92 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(evidence["state"], "waiting_approval")
         self.assertEqual(evidence["permissions"]["effective_mode"], "read-only")
 
+    def approval_event(self, sequence, native_id):
+        event = self.event(sequence, "item/commandExecution/requestApproval")
+        return {**event, "data": json.dumps({**json.loads(event["data"]), "id": native_id})}
+
+    def attach_codex_rpc(self):
+        from agent_coord.codex_app_server import CodexRPC
+
+        rpc = self.sessions.rpc = CodexRPC(self.store, self.sessions._event)
+        rpc.ready, rpc.channel = True, "codex"
+        rpc.process = self.projection.attach(rpc.channel, 123, rpc._message, provider="codex")
+        self.sessions.retain_transport_on_close = True
+
+    def test_failed_boundary_cannot_reopen_a_written_decline(self):
+        self.attach_codex_rpc()
+        self.projection.project(self.approval_event(1, 17))
+        key, = self.sessions.requests
+        since = self.sessions.execution.turn_waits[self.identity]["waiting_since"]
+        event = self.event(2, "thread/status/changed", status={"type": "active"})
+        delivering, release, settled = threading.Event(), threading.Event(), threading.Event()
+        lock = self.projection.projection_lock
+        original_call = self.client.call
+        snapshot = self.projection.state
+
+        def deliver(action, **values):
+            if action == "command":
+                delivering.set()
+                self.assertTrue(release.wait(3))
+            return original_call(action, **values)
+
+        class ProjectionLock:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    # The answer reached its commit boundary behind this event.
+                    settled.set()
+                    if not lock.acquire(timeout=3):
+                        raise AssertionError("Projection lock did not become available")
+
+            def __exit__(self, *args):
+                lock.release()
+
+        def take_snapshot(**kwargs):
+            before = snapshot(**kwargs)
+            if not release.is_set():
+                self.assertIn(key, before["browser"]["requests"])
+                release.set()
+                # Without serialization the entire answer finishes here.
+                self.assertTrue(settled.wait(3))
+            return before
+
+        with (ThreadPoolExecutor(max_workers=1) as pool, patch.object(self.client, "call", deliver),
+              patch.object(self.store, "clock", return_value=since + 12),
+              patch.object(self.projection, "projection_lock", ProjectionLock())):
+            answer = pool.submit(self.sessions.answer, self.identity, key, {"decision": "decline"})
+            answer.add_done_callback(lambda _: settled.set())
+            try:
+                self.assertTrue(delivering.wait(3))
+                with (patch.object(self.projection, "state", take_snapshot),
+                      patch.object(self.projection, "_save", side_effect=sqlite3.IntegrityError("checkpoint failed")),
+                      self.assertRaisesRegex(sqlite3.IntegrityError, "checkpoint failed")):
+                    self.projection.project(event)
+            finally:
+                release.set()
+            self.assertEqual(answer.result(timeout=3), {})
+
+        self.assertEqual(self.projection.cursor, 1)
+        self.assertTrue(self.sessions.persistence.flush())
+        execution = self.store.get_session(self.identity)["execution"]
+        self.assertEqual((execution["state"], execution["pending_requests"]), ("running", []))
+        self.assertEqual((execution["turn_wait_seconds"], execution["turn_waiting_since"]), (12, None))
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT outcome FROM coordinator_commands")], ["written"])
+        wait = self.sessions.execution.turn_waits[self.identity]
+        pending = [request["key"] for request in self.sessions.pending_requests(self.identity)]
+        self.assertEqual((pending, wait["wait_seconds"], wait["waiting_since"]), ([], 12, None))
+        with self.assertRaisesRegex(CoordinationError, "no longer pending"):
+            self.sessions.answer(self.identity, key, {"decision": "accept"})
+        self.projection.project(event)
+        self.projection.project(event)
+        self.projection.recover_commands()
+        self.projection.load()
+        self.assertFalse(self.sessions.requests)
+        self.assertEqual(self.sessions.execution.turn_waits[self.identity], wait)
+        self.assertEqual(self.projection.cursor, 2)
+        writes = [json.loads(values["value"]["data"]) for action, values in self.client.commands if action == "command"]
+        self.assertEqual(writes, [{"id": 17, "result": {"decision": "decline"}}])
+
     def test_failed_boundary_preserves_another_turns_wait_settlement(self):
         other = self.sessions.create({})["session"]["thread_id"]
         self.sessions.send(other, {"message": "Separate turn"})
