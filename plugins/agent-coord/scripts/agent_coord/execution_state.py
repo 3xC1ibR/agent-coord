@@ -413,7 +413,7 @@ class RuntimeExecution:
                 ((self.runtime_id, source_id, self.started_at, *row) for row in rows))
 
     def capture(self, thread_id, *, state=None, source="provider_event", turn_id=None, accepted_input=False,
-                record_wait=False):
+                record_wait=False, wait_ended_at=None):
         if not thread_id:
             return
         sessions = self.sessions
@@ -428,7 +428,11 @@ class RuntimeExecution:
             observed = self.store.clock()
             permissions = self.permissions.get(thread_id)
             payload = (thread_id, self.runtime_id, turn_id, state, source, observed, json.dumps(pending), json.dumps(permissions))
-            wait, wait_changed = self._account_turn_wait(thread_id, turn_id, waiting_requests, observed)
+            # A retained receipt can prove an answer long after submission.
+            # Keep the observation current without charging downtime to the user.
+            wait_time = (min(observed, wait_ended_at) if wait_ended_at is not None and not waiting_requests
+                         else observed)
+            wait, wait_changed = self._account_turn_wait(thread_id, turn_id, waiting_requests, wait_time)
             wait_changed = wait_changed or (record_wait and wait is not None)
             changes = getattr(self._projection, "wait_changes", None)
             if wait_changed and changes is not None:

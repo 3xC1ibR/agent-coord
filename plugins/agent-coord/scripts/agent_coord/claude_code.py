@@ -169,10 +169,10 @@ class ClaudeConnection:
         for reader in self.readers:
             reader.start()
 
-    def write(self, message):
+    def write(self, message, *, answer_key=None):
         projection = getattr(self.store, "provider_projection", None)
         if projection is not None:
-            projection.write(self.channel, message)
+            projection.write(self.channel, message, answer_key=answer_key)
             return
         with self.lock:
             if self.closed or self.process.poll() is not None:
@@ -983,7 +983,7 @@ class ClaudeRPC:
                           command=json.dumps(request.get("input", {}), indent=2), availableDecisions=["accept", "decline", "cancel"])
         self.on_event({"id": key, "method": method, "params": params})
 
-    def write(self, message):
+    def write(self, message, *, answer_key=None):
         pending = self.requests.get(message.get("id"))
         if not pending:
             raise CoordinationError("This Claude request is no longer pending.")
@@ -997,9 +997,13 @@ class ClaudeRPC:
             response = {"behavior": "allow", "updatedInput": request.get("input", {})}
         else:
             response = {"behavior": "deny", "message": "The user declined this request.", "interrupt": result.get("decision") == "cancel"}
-        self.connections[thread_id].write({"type": "control_response", "response": {
-            "subtype": "success", "request_id": request_id, "response": response}})
-        self.requests.pop(message["id"], None)
+        frame = {"type": "control_response", "response": {
+            "subtype": "success", "request_id": request_id, "response": response}}
+        if answer_key is not None:
+            self.connections[thread_id].write(frame, answer_key=answer_key)
+        else:
+            self.connections[thread_id].write(frame)
+            self.requests.pop(message["id"], None)
 
     def close(self):
         self.closed = True

@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 import test_coordinator_projection as projection_tests
 import test_desktop_runtime as desktop
 from agent_coord import desktop_runtime as runtime
+from agent_coord.provider_transport import Owner, ProviderCommandRejected, TransportError
+from agent_coord.store import CoordinationError
 
 
 class ApprovalRestartTests(unittest.TestCase):
@@ -95,6 +97,7 @@ def main() -> int:
         self.assertEqual(len(writes() - previous), 1)
         self.assertEqual(fixture.api(url, path)["requests"], [])
         original_token = fixture.api(url, "api/browser/config")["token"]
+        original_upstream_token = fixture.api(before["upstream_url"], "api/browser/config")["token"]
         (fixture.root / f"exit-{before['pid']}").touch()
 
         def recovered():
@@ -115,7 +118,8 @@ def main() -> int:
             self.assertEqual(restored, [request["key"]])
         self.assertEqual(len(responses()), 1)
         self.assertEqual(len(writes() - previous), 1)
-        # Retry with the retained edge token and again after refreshing it.
+        # The edge keeps its token. The new coordinator issues a fresh one.
+        self.assertTrue(fixture.api(after["upstream_url"], "api/browser/config")["token"] != original_upstream_token)
         retry = Request(url + route, data=json.dumps(body).encode(),
                         headers={"Content-Type": "application/json", "X-Agent-Coord-Token": original_token})
         try:
@@ -128,7 +132,7 @@ def main() -> int:
         refreshed_status = None
         if retained_status != 200:
             try:
-                fixture.api(url, route, body)
+                fixture.api(after["upstream_url"], route, body)
             except HTTPError as error:
                 refreshed_status = error.code
             else:
@@ -191,3 +195,222 @@ def main() -> int:
         self.assertFalse(sessions.requests)
         projection.load()
         self.assertNotIn(key, sessions.requests)
+
+
+class AnswerReceiptTests(unittest.TestCase):
+    """Keep the SQLite transport journal and fences, replacing only pipe I/O."""
+
+    def setUp(self):
+        self.fixture = projection_tests.ProjectionTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.fixture.attach_codex_rpc()
+        self.sessions, self.projection = self.fixture.sessions, self.fixture.projection
+        self.thread_id = self.fixture.identity
+        self.owner = Owner(self.fixture.temporary.name)
+        self.addCleanup(self.owner.journal.close)
+        self.client = self.fixture.client
+        self.client.record = {"instance": self.owner.instance}
+        self.client.epoch = 0
+        self.client.call = self.dispatch
+        self.claim()
+        # Never start a process, even on unexpected transport commands.
+        self.write = self.enterContext(patch.object(self.owner, "_command", return_value={"bytes": 40}))
+
+    def claim(self):
+        self.claimed = self.owner.dispatch({"action": "claim", "expected_epoch": self.client.epoch,
+                                           "coordinator": f"coordinator-{self.client.epoch}"})
+        self.client.epoch = self.claimed["epoch"]
+
+    def dispatch(self, action, **values):
+        if action == "acknowledge_events":
+            return {}  # Input events are injected directly into the projection.
+        return self.owner.dispatch({"action": action, **self.claimed, **values})
+
+    def approval(self, sequence=1, native_id=17):
+        previous = set(self.sessions.requests)
+        self.projection.project(self.fixture.approval_event(sequence, native_id))
+        key, = self.sessions.requests.keys() - previous
+        return key
+
+    def decline(self, key):
+        return self.sessions.answer(self.thread_id, key, {"decision": "decline"})
+
+    def commands(self):
+        store = self.fixture.store
+        with store.reading(), store._connection() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM coordinator_commands ORDER BY rowid")]
+
+    def test_absent_intent_needs_a_new_fence_and_explicit_decision(self):
+        key = self.approval()
+        with patch.object(self.client, "call", side_effect=TransportError("lost before admission")):
+            with self.assertRaises(TransportError):
+                self.decline(key)
+        self.projection.recover_commands()
+        self.assertIsNotNone(self.projection.delivery_error)
+        with self.assertRaises(CoordinationError):
+            self.decline(key)
+        self.claim()
+        self.projection.load()
+        self.projection.recover_commands()
+        self.assertEqual(set(self.sessions.requests), {key})
+        self.assertEqual(self.commands()[0]["outcome"], "rejected")
+        self.write.assert_not_called()
+        self.decline(key)
+        self.write.assert_called_once()
+        self.assertFalse(self.sessions.requests)
+
+    def test_lost_receipt_is_protected_until_the_settled_checkpoint(self):
+        key = self.approval()
+        since = self.sessions.execution.turn_waits[self.thread_id]["waiting_since"]
+        with (patch.object(self.fixture.store, "clock", return_value=since + 12),
+              patch.object(self.projection, "_record_outcome", side_effect=RuntimeError("crash")),
+              self.assertRaisesRegex(RuntimeError, "crash")):
+            self.decline(key)
+        command, = self.commands()
+        self.assertEqual(command["outcome"], "pending")
+        self.assertNotIn("decline", json.dumps(command))
+        self.assertNotIn("data", json.loads(command["value_json"]))
+        self.projection.maintain_receipts(force=True, retain_count=0)
+        self.assertEqual(self.owner.journal.receipt_count, 1)
+        self.claim()
+        with patch.object(self.fixture.store, "clock", return_value=since + 600):
+            self.projection.load()
+        self.assertFalse(self.sessions.pending_requests(self.thread_id))
+        wait = self.sessions.execution.turn_waits[self.thread_id]
+        self.assertEqual((wait["waiting_since"], wait["wait_seconds"]), (None, 12))
+        self.assertEqual(self.commands()[0]["outcome"], "written")
+        self.projection.maintain_receipts(force=True, retain_count=0)
+        self.assertEqual((self.owner.journal.receipt_count, self.commands()), (0, []))
+        self.projection.load()
+        self.assertEqual(self.sessions.execution.turn_waits[self.thread_id], wait)
+        with self.assertRaisesRegex(CoordinationError, "no longer pending"):
+            self.decline(key)
+        self.write.assert_called_once()
+
+    def test_refusal_allows_retry_but_uncertainty_blocks_both_decisions(self):
+        key = self.approval()
+        self.write.side_effect = [ProviderCommandRejected("no bytes"), TransportError("partial frame")]
+        with self.assertRaises(ProviderCommandRejected):
+            self.decline(key)
+        self.claim()
+        self.projection.load()
+        with self.assertRaises(TransportError):
+            self.decline(key)
+        self.projection.maintain_receipts(force=True, retain_count=0)
+        self.claim()
+        self.projection.load()
+        self.assertEqual([row["outcome"] for row in self.commands()], ["uncertain"])
+        self.assertEqual(set(self.sessions.requests), {key})
+        self.assertIn("uncertain", self.projection.delivery_error)
+        for decision in ("accept", "decline"):
+            with self.assertRaises(CoordinationError):
+                self.sessions.answer(self.thread_id, key, {"decision": decision})
+        self.assertEqual(self.write.call_count, 2)
+
+    def test_sqlite_failure_after_write_leaves_recoverable_intent(self):
+        key = self.approval()
+        with self.fixture.store._connection() as db:
+            db.execute("""CREATE TRIGGER refuse_receipt BEFORE UPDATE ON coordinator_commands
+                          WHEN NEW.outcome = 'written' BEGIN SELECT RAISE(ABORT, 'refused receipt'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "refused receipt"):
+            self.decline(key)
+        self.assertEqual(self.commands()[0]["outcome"], "pending")
+        with self.fixture.store._connection() as db:
+            db.execute("DROP TRIGGER refuse_receipt")
+        self.claim()
+        self.projection.load()
+        self.assertFalse(self.sessions.requests)
+        self.assertEqual(self.commands()[0]["outcome"], "written")
+        self.write.assert_called_once()
+
+    def test_late_receipt_preserves_other_pending_request_and_reused_native_id(self):
+        first = self.approval()
+        since = self.sessions.execution.turn_waits[self.thread_id]["waiting_since"]
+        other = self.approval(2, 18)
+        with patch.object(self.projection, "_record_outcome", side_effect=RuntimeError("crash")):
+            with self.assertRaisesRegex(RuntimeError, "crash"):
+                self.decline(first)
+        self.projection.project(self.fixture.event(3, "serverRequest/resolved", requestId=17))
+        replacement = self.approval(4, 17)
+        self.claim()
+        self.projection.load()
+        self.assertEqual(set(self.sessions.requests), {other, replacement})
+        self.assertEqual(self.sessions.execution.turn_waits[self.thread_id]["waiting_since"], since)
+        self.write.assert_called_once()
+        self.decline(replacement)
+        self.projection.load()
+        self.assertEqual(set(self.sessions.requests), {other})
+        self.assertEqual(self.sessions.execution.turn_waits[self.thread_id]["waiting_since"], since)
+
+    def test_lost_claude_receipt_settles_adapter_and_browser_together(self):
+        self.thread_id, frame = self.fixture.claude_wake_channel()
+        self.projection.project(frame({"type": "message_start", "message": {"id": "message"}}))
+        self.projection.project(frame(type="control_request", request_id="permission",
+                                      request={"subtype": "can_use_tool", "tool_name": "Read", "input": {}}))
+        self.projection.load()  # Reattach a real ClaudeConnection to the isolated journal.
+        key, = self.sessions.requests
+        with patch.object(self.projection, "_record_outcome", side_effect=RuntimeError("crash")):
+            with self.assertRaisesRegex(RuntimeError, "crash"):
+                self.decline(key)
+        self.claim()
+        self.projection.load()
+        self.assertFalse(self.sessions.requests)
+        self.assertFalse(self.sessions.claude.requests)
+        self.write.assert_called_once()
+        response = json.loads(self.write.call_args.args[2]["data"])["response"]
+        self.assertEqual((response["request_id"], response["response"]["behavior"]), ("permission", "deny"))
+
+    def test_lost_acknowledgement_reconciles_without_restart_or_private_payload(self):
+        event = self.fixture.event(1, "item/tool/requestUserInput", questions=[{"id": "question"}])
+        event["data"] = json.dumps({**json.loads(event["data"]), "id": 17})
+        self.projection.project(event)
+        key, = self.sessions.requests
+        body = {"answers": {"question": {"answers": ["private fixture text"]}}}
+
+        def lose_acknowledgement(action, **values):
+            self.assertEqual(action, "command")
+            self.dispatch(action, **values)
+            raise TransportError("lost acknowledgement")
+
+        with (patch.object(self.client, "call", lose_acknowledgement), self.assertRaises(TransportError)):
+            self.sessions.answer(self.thread_id, key, body)
+        self.assertNotIn("private fixture text", json.dumps(self.commands()))
+        with patch.object(self.client, "call", return_value={"outcome": "writing"}):
+            self.projection.recover_commands()
+        self.assertIsNotNone(self.projection.delivery_error)
+        with self.assertRaises(CoordinationError):
+            self.sessions.answer(self.thread_id, key, body)
+        self.projection.recover_commands()
+        self.assertIsNone(self.projection.delivery_error)
+        self.assertFalse(self.sessions.requests)
+        self.assertEqual(self.sessions.events[-1]["method"], "browser/requests")
+        self.projection.load()
+        self.assertFalse(self.sessions.requests)
+        self.write.assert_called_once()
+        self.assertEqual(json.loads(self.write.call_args.args[2]["data"]), {"id": 17, "result": body})
+
+    def test_completed_turn_wins_over_interrupted_receipt_recording(self):
+        key = self.approval()
+        with (patch.object(self.projection, "_record_outcome", side_effect=RuntimeError("crash")),
+              self.assertRaisesRegex(RuntimeError, "crash")):
+            self.decline(key)
+        turn = {"id": self.fixture.turn_id, "status": "completed", "items": []}
+        self.projection.project(self.fixture.event(2, "turn/completed", turn=turn))
+        self.assertTrue(self.sessions.persistence.flush())
+        self.claim()
+        with patch.object(self.sessions.execution, "capture") as capture:
+            self.projection.load()
+            capture.assert_not_called()
+        self.assertNotIn(self.thread_id, self.sessions.active)
+        self.assertFalse(self.sessions.requests)
+        self.write.assert_called_once()
+
+    def test_replaced_turn_cannot_receive_an_old_request(self):
+        key = self.approval()
+        self.projection.project(self.fixture.event(2, "turn/started",
+                                turn={"id": "next-turn", "status": "inProgress", "items": []}))
+        with self.assertRaisesRegex(CoordinationError, "different turn"):
+            self.decline(key)
+        self.write.assert_not_called()
+        self.assertEqual(self.commands(), [])

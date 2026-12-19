@@ -206,10 +206,10 @@ class CodexRPC:
         self.initialized_response = False
         self.channel = "codex:" + uuid.uuid4().hex
 
-    def write(self, message: dict) -> None:
+    def write(self, message: dict, *, answer_key=None) -> None:
         projection = getattr(self.store, "provider_projection", None)
         if projection is not None:
-            projection.write(self.channel, message)
+            projection.write(self.channel, message, answer_key=answer_key)
             return
         with self.write_lock:
             if self.closed or self.process is None or self.process.poll() is not None:
@@ -5603,20 +5603,22 @@ class BrowserSessions:
                 result = None
             self._answers_in_flight.add(key)
         try:
+            message = {"id": request_id, "result": result}
             if unsupported:
-                rpc.write({"id": request_id, "error": {"code": -32601, "message": "Request not supported by Ribbon Field UI."}})
+                message = {"id": request_id, "error": {"code": -32601, "message": "Request not supported by Ribbon Field UI."}}
+            if projection is not None and isinstance(rpc, (CodexRPC, ClaudeRPC)):
+                # The retained transport settles the exact request together
+                # with its written receipt, including on acknowledgement loss.
+                rpc.write(message, answer_key=key)
             else:
-                rpc.write({"id": request_id, "result": result})
-            # Delivery and receipt recording run outside both locks. Settle only
-            # after any concurrent event has committed or restored its snapshot.
-            # Rollback copies request objects, but preserves their unique UI keys.
-            with projection_lock, self.lock:
-                if self.requests.pop(key, None) is not None:
-                    self.execution.capture(thread_id)
+                rpc.write(message)
+                with projection_lock, self.lock:
+                    if self.requests.pop(key, None) is not None:
+                        self.execution.capture(thread_id)
+                self._publish("browser/requests", {"threadId": thread_id})
         finally:
             with self.lock:
                 self._answers_in_flight.discard(key)
-        self._publish("browser/requests", {"threadId": thread_id})
         if rpc is self.kimi and not self.pending_requests(thread_id):
             self.queue.wake()
         return {}

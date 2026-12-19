@@ -564,10 +564,6 @@ class CoordinatorProjection:
             with self.sessions.events_changed:
                 self.sessions.events = events
                 self.sessions.sequence = max(self.sessions.sequence, events[-1]["seq"])
-        # Restored requests keep their receipt times; open any wait the captured
-        # accounting lacks (for example an older projection). This publishes,
-        # so it follows the saved event buffer's restoration.
-        self.sessions.execution.open_restored_waits()
         self.cursor = self.durable_cursor = row["cursor"]
         self._dirty_cursor = False
         self.recover_commands(operations={"open"})
@@ -637,6 +633,10 @@ class CoordinatorProjection:
                 (self.sessions.queue.owner, state["queue_owner"]),
             )
         self.sessions.schedules.started_at = state["schedule_start"]
+        # After reattaching the adapters, reconcile interrupted answers by
+        # receipt only, before publishing restored waits or admitting retries.
+        self.recover_commands(operations={"answer"})
+        self.sessions.execution.open_restored_waits()
 
     def retained_turns(self, coordinator, previous_transport):
         """Verify attached turns before starting the committed candidate's event reader.
@@ -1015,16 +1015,41 @@ class CoordinatorProjection:
             "has_more": has_more,
         }
 
-    def write(self, channel, message):
-        self.write_registered(channel, lambda: message)
+    def _answer_prefix(self, channel, key, request):
+        params = request["params"]
+        entry = self.channels.get(channel)
+        if not entry or entry["role"] != "main":
+            return None
+        adapter = (self.sessions.claude.connections.get(params["threadId"])
+                   if entry["provider"] == "claude" else self.sessions.rpc)
+        if getattr(adapter, "channel", None) != channel:
+            return None
+        turn_id = params.get("turnId") or self.sessions.active.get(params["threadId"])
+        binding = (self.client.record["instance"], channel, key, params["threadId"],
+                   turn_id, request["method"], request["id"])
+        return "answer:" + hashlib.sha256(json.dumps(binding).encode()).hexdigest() + ":"
 
-    def write_registered(self, channel, register):
+    def write(self, channel, message, *, answer_key=None):
+        self.write_registered(channel, lambda: message, answer_key=answer_key)
+
+    def write_registered(self, channel, register, *, answer_key=None):
         """Register adapter state and command intent, then deliver outside locks."""
         with self.store._writer.measure_request("provider.register_command"), self.projection_lock:
             with self.sessions.lock:
                 message = register()
+                if answer_key is not None:
+                    request = self.sessions.requests.get(answer_key)
+                    prefix = self._answer_prefix(channel, answer_key, request) if request else None
+                    if not prefix or self.channels[channel]["closed"]:
+                        raise CoordinationError("This request is no longer pending in this session.")
+                    params = request["params"]
+                    active = self.sessions.active.get(params["threadId"])
+                    if active and params.get("turnId") and active != params["turnId"]:
+                        raise CoordinationError("This request belongs to a different turn.")
             value = {"data": json.dumps(message) + "\n"}
             if getattr(self.in_event, "active", False):
+                if answer_key is not None:
+                    raise CoordinationError("A browser answer cannot be submitted by a provider event.")
                 identity = f"{self.client.record['instance']}:{self.in_event.sequence}:{self.in_event.command_index}"
                 self.in_event.command_index += 1
                 self.in_event.commands.append((identity, channel, "write", json.dumps(value)))
@@ -1032,8 +1057,20 @@ class CoordinatorProjection:
             identity = "initialized:" + channel if message.get("method") == "initialized" else uuid.uuid4().hex
             with self.store._writer.measure_request("provider.prepare_command_checkpoint"):
                 completions, encoded = self._encode_checkpoint()
-            value_json = json.dumps(value)
+            if answer_key is not None:
+                # One fresh transport identity per explicit attempt. Keep the
+                # binding, never the user's decision or private answer text.
+                identity = prefix + identity
+                value_json = json.dumps({"key": answer_key, "epoch": self.client.epoch,
+                                         "submitted_at": self.store.clock()})
+            else:
+                value_json = json.dumps(value)
             with self.store.database_operation("coordinator.command"), self.store._connection() as db:
+                if answer_key is not None and db.execute(
+                    "SELECT 1 FROM coordinator_commands WHERE command_id GLOB ? AND outcome != 'rejected' LIMIT 1",
+                    (prefix + "*",),
+                ).fetchone():
+                    raise CoordinationError("Previous answer delivery is unresolved. Review it before answering again.")
                 self._save(db, encoded, self.cursor)
                 db.execute(
                     "INSERT OR IGNORE INTO coordinator_commands VALUES (?,?,?,?, 'pending',NULL)",
@@ -1041,9 +1078,9 @@ class CoordinatorProjection:
                 )
             self._finish_checkpoint(completions, self.cursor)
         with self.store._writer.measure_request("provider.deliver_command"):
-            self.deliver(identity, channel, "write", value)
+            self.deliver(identity, channel, "write", value, answer_key=answer_key)
 
-    def deliver(self, identity, channel, operation, value):
+    def deliver(self, identity, channel, operation, value, *, answer_key=None):
         try:
             result = self.client.call(
                 "command", command_id=identity, channel=channel, operation=operation, value=value
@@ -1063,7 +1100,7 @@ class CoordinatorProjection:
                 "Provider command acknowledgement was lost; its retained outcome is being reconciled."
             )
             raise
-        state, detail = self._record_outcome(identity, channel, operation, result)
+        state, detail = self._record_outcome(identity, channel, operation, result, answer_key=answer_key)
         if state == "rejected":
             rejection = ProviderLaunchRejected if operation == "open" else ProviderCommandRejected
             raise rejection(detail["error"])
@@ -1085,7 +1122,33 @@ class CoordinatorProjection:
             return set()
         return {c["channel"] for c in channels if c["state"] == "closed" and c["pid"] is None}
 
-    def _record_outcome(self, identity, channel, operation, receipt, *, unstarted_channels=None):
+    def _commit_written_answer(self, identity, channel, key, result_json, submitted_at):
+        # Until this transaction commits, the pending row protects the
+        # transport receipt from retirement. Afterwards even a legacy reader
+        # sees the settled checkpoint before either receipt can be pruned.
+        sessions = self.sessions
+        with self.projection_lock:
+            with sessions.claude.lock, sessions.lock:
+                request = sessions.requests.get(key)
+                prefix = self._answer_prefix(channel, key, request) if request else None
+                if prefix and identity.startswith(prefix):
+                    thread_id = request["params"]["threadId"]
+                    del sessions.requests[key]
+                    if self.channels[channel]["provider"] == "claude":
+                        sessions.claude.requests.pop(request["id"], None)
+                    turn_id = request["params"].get("turnId")
+                    if not turn_id or sessions.active.get(thread_id) == turn_id:
+                        sessions.execution.capture(thread_id, wait_ended_at=submitted_at)
+                    sessions._publish("browser/requests", {"threadId": thread_id})
+            completions, encoded = self._encode_checkpoint()
+            with self.store.database_operation("coordinator.answer"), self.store._connection() as db:
+                self._save(db, encoded, self.cursor)
+                db.execute("""UPDATE coordinator_commands SET outcome='written', result_json=?, value_json='{}'
+                              WHERE command_id=? AND outcome='pending'""", (result_json, identity))
+            self._finish_checkpoint(completions, self.cursor)
+
+    def _record_outcome(self, identity, channel, operation, receipt, *, unstarted_channels=None,
+                        answer_key=None, submitted_at=None):
         state = receipt["outcome"]
         detail = receipt.get("result")
         retained_result = None
@@ -1107,9 +1170,18 @@ class CoordinatorProjection:
         if operation == "write" and state == "uncertain" and detail == LEGACY_ABSENT_PROCESS_RESULT:
             # A retained older broker can still answer a new command after cutover.
             state = "rejected"
+        if answer_key is not None and state == "writing":
+            return state, detail  # Keep the pending intent until the transport finishes.
         if state not in {"written", "rejected"}:
             state = "uncertain"
         result_json = retained_result if retained_result is not None else json.dumps(detail)
+        if answer_key is not None and state == "written":
+            try:
+                self._commit_written_answer(identity, channel, answer_key, result_json, submitted_at)
+            except Exception:
+                self._report_delivery_failure("Written answer checkpoint failed; reconciling the retained receipt.")
+                raise
+            return state, detail
         with self.store.database_operation("coordinator.command_outcome"), self.store._connection() as db:
             db.execute(
                 """UPDATE coordinator_commands SET outcome=?, result_json=?,
@@ -1122,22 +1194,48 @@ class CoordinatorProjection:
                 db.execute("DELETE FROM coordinator_channels WHERE channel=? AND pid IS NULL", (channel,))
         return state, detail
 
+    def _recover_answer(self, row):
+        intent = json.loads(row["value_json"])
+        with self.sessions.lock:
+            if intent["key"] in self.sessions._answers_in_flight:
+                return
+        outcome = self.client.call("outcome", command_id=row["command_id"])
+        if outcome["outcome"] == "absent":
+            # A delayed request can still arrive under the current fence.
+            # Only a later epoch proves it can no longer be accepted.
+            if self.client.epoch <= intent["epoch"]:
+                return
+            outcome = {"outcome": "rejected", "result": {"error": "No answer was accepted before handover."}}
+        self._record_outcome(row["command_id"], row["channel"], "write", outcome,
+                             answer_key=intent["key"], submitted_at=intent["submitted_at"])
+
     def recover_commands(self, *, operations=None):
         repair_launches = operations == {"open"}
         with self._delivery_failure_lock:
             observed_failures = self._delivery_failures
         with self.store.reading(), self.store._connection() as db:
-            pending = db.execute(
-                """SELECT command_id,channel,operation,outcome,result_json,
-                CASE WHEN outcome='pending' THEN value_json END AS value_json FROM coordinator_commands o
-                WHERE outcome='pending' OR (? AND outcome='uncertain' AND operation='open'
-                AND command_id='open:' || channel AND instr(result_json, '[Errno 2] No such file or directory: ')>0
-                AND NOT EXISTS (SELECT 1 FROM coordinator_channels c WHERE c.channel=o.channel AND c.pid IS NOT NULL))
-                """,
-                (repair_launches,),
-            ).fetchall()
+            if operations == {"answer"}:
+                # Avoid loading unrelated command payloads again at startup.
+                pending = db.execute("""SELECT command_id,channel,value_json FROM coordinator_commands
+                    WHERE command_id GLOB 'answer:*' AND outcome='pending' ORDER BY rowid""").fetchall()
+                if not pending:
+                    return
+            else:
+                pending = db.execute(
+                    """SELECT command_id,channel,operation,outcome,result_json,
+                    CASE WHEN outcome='pending' THEN value_json END AS value_json FROM coordinator_commands o
+                    WHERE outcome='pending' OR (? AND outcome='uncertain' AND operation='open'
+                    AND command_id='open:' || channel AND instr(result_json, '[Errno 2] No such file or directory: ')>0
+                    AND NOT EXISTS (SELECT 1 FROM coordinator_channels c WHERE c.channel=o.channel AND c.pid IS NOT NULL))
+                    """,
+                    (repair_launches,),
+                ).fetchall()
         unstarted_channels = None
         for row in pending:
+            if row["command_id"].startswith("answer:"):
+                if operations is None or "answer" in operations:
+                    self._recover_answer(row)
+                continue
             if operations is not None and row["operation"] not in operations:
                 continue
             if row["outcome"] == "uncertain":
@@ -1169,7 +1267,8 @@ class CoordinatorProjection:
         # Retain ambiguous pipe writes and lost acknowledgements. Historical
         # receipts are repaired only with the original error and a closed channel.
         parameters = (json.dumps(LEGACY_ABSENT_PROCESS_RESULT),)
-        unresolved = "SELECT 1 FROM coordinator_commands WHERE outcome IN ('uncertain','writing') LIMIT 1"
+        unresolved = """SELECT 1 FROM coordinator_commands WHERE outcome IN ('uncertain','writing')
+                        OR (outcome='pending' AND command_id GLOB 'answer:*') LIMIT 1"""
         with self.store.reading(), self.store._connection() as db:
             uncertain = db.execute(unresolved).fetchone()
             repair = uncertain and db.execute(
