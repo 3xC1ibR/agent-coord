@@ -2398,7 +2398,7 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
       const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
       const duration = ended - started;
       if (Number.isFinite(duration) && duration >= 0)
-        summary = "Working · " + elapsedDuration(Math.floor(duration));
+        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
     }
     show(summary);
     return;
@@ -6281,6 +6281,9 @@ async function boot() {
     notify: (...args) => state.threadActions.notify(...args), onError: showError});
   state.threadTabs = new ThreadTabs({document, container: $("conversation-tabs"),
     onOverviewMenu: (anchor, event) => state.overviewLayout.open(anchor, event),
+    onRename: id => {
+      if (id === state.selected && !$("session-name").disabled) startTitleEdit();
+    },
     storage: workspaceStorage, fallbackStorage: legacyWorkspaceStorage,
     scope: (state.config.workspaceRoot || "") + ":" + ((state.conversationWindow ? desktop.windowId : desktop?.folderSlot) || "browser"),
     onError: showError, onScratchpad: openProjectScratchpad,

@@ -9107,8 +9107,8 @@ function defineRootId(item, rootId) {
   return item;
 }
 class ThreadTabs {
-  constructor({ document: document2, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onError, canNavigate = () => true }) {
-    Object.assign(this, { document: document2, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onError, canNavigate });
+  constructor({ document: document2, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate = () => true }) {
+    Object.assign(this, { document: document2, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate });
     this.baseKey = "agent-coord.thread-tabs." + scope;
     this.projects = /* @__PURE__ */ new Map();
     this.selections = /* @__PURE__ */ new Map();
@@ -9470,6 +9470,16 @@ class ThreadTabs {
       tab.onkeydown = (event) => this.keydown(event, id);
       wrapper.dataset.selected = String(this.selected === id);
       wrapper.append(tab);
+      if (this.onRename && id && id !== "new-session" && !scratchpad && this.selected === id && shown === item) {
+        const rename = this.document.createElement("button");
+        rename.type = "button";
+        rename.className = "conversation-tab-rename";
+        rename.title = "Rename conversation";
+        rename.setAttribute("aria-label", rename.title);
+        rename.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>';
+        rename.onclick = () => this.onRename(id);
+        wrapper.append(rename);
+      }
       if (id) {
         const close = this.document.createElement("button");
         close.type = "button";
@@ -10160,6 +10170,8 @@ class MobileChat {
     this.$("composer-tools")?.hidePopover?.();
     this.$("composer-tooltip")?.hidePopover?.();
     this.doc.body.classList.toggle("mobile-chat", this.matches);
+    const stop = this.$("stop");
+    if (stop) this.$(this.matches ? "composer-more" : "send").before(stop);
     if (this.matches) {
       this.$("mobile-sheet-actions").append(this.actions);
       this.$("mobile-sheet-context").append(this.panel);
@@ -10354,7 +10366,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const focused = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
       const client = isModel && selected ? JSON.parse(selected.value)[0] : "codex";
       trigger.replaceChildren(...isModel ? [logo(client) || logo("codex")] : [], el("span", "model-trigger-name", selected?.textContent || label));
-      trigger.setAttribute("aria-label", label + ": " + (selected?.textContent || "Choose " + label.toLowerCase()));
+      const name = selected?.textContent;
+      trigger.setAttribute("aria-label", !isModel && selected?.value && name ? name[0].toUpperCase() + name.slice(1) + " effort" : label + ": " + (name || "Choose " + label.toLowerCase()));
       menu.replaceChildren();
       for (const [index, group] of groups.entries()) {
         const provider = isModel ? JSON.parse(group.options[0]?.value || '["codex"]')[0] : null;
@@ -20513,7 +20526,7 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
       const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
       const duration = ended - started;
       if (Number.isFinite(duration) && duration >= 0)
-        summary = "Working · " + elapsedDuration(Math.floor(duration));
+        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
     }
     show(summary);
     return;
@@ -24803,6 +24816,9 @@ async function boot() {
     document,
     container: $("conversation-tabs"),
     onOverviewMenu: (anchor, event) => state.overviewLayout.open(anchor, event),
+    onRename: (id) => {
+      if (id === state.selected && !$("session-name").disabled) startTitleEdit();
+    },
     storage: workspaceStorage,
     fallbackStorage: legacyWorkspaceStorage,
     scope: (state.config.workspaceRoot || "") + ":" + ((state.conversationWindow ? desktop.windowId : desktop?.folderSlot) || "browser"),

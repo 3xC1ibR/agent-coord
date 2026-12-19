@@ -96,7 +96,10 @@
       const focused = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
       const client = isModel && selected ? JSON.parse(selected.value)[0] : "codex";
       trigger.replaceChildren(...(isModel ? [logo(client) || logo("codex")] : []), el("span", "model-trigger-name", selected?.textContent || label));
-      trigger.setAttribute("aria-label", label + ": " + (selected?.textContent || "Choose " + label.toLowerCase()));
+      const name = selected?.textContent;
+      trigger.setAttribute("aria-label", !isModel && selected?.value && name
+        ? name[0].toUpperCase() + name.slice(1) + " effort"
+        : label + ": " + (name || "Choose " + label.toLowerCase()));
       menu.replaceChildren();
       for (const [index, group] of groups.entries()) {
         const provider = isModel ? JSON.parse(group.options[0]?.value || '["codex"]')[0] : null;

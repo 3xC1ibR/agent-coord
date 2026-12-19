@@ -1011,6 +1011,7 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --o
 .conversation-head > .conversation-tab-strip {
   display: flex; align-self: stretch; min-width: 0; flex: 1 1 var(--panel-xs);
 }
+.conversation-tab-rename { display: none; }
 .conversation-head #conversation-tabs {
   flex: 1; padding: 0; border-bottom: 0; scroll-padding-inline-start: var(--overview-width);
   .overview-tab { width: var(--overview-width); }
@@ -1018,7 +1019,9 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --o
   .overview-layout-arrow { flex: 1; padding-inline: var(--space-1); }
   .conversation-tab:not(.overview-tab) { max-width: min(var(--tab-max-w), calc(100% - var(--overview-width))); }
   .overview-tab + .conversation-tab:last-child { max-width: calc(100% - var(--overview-width)); }
-  [aria-selected="true"] { font-size: var(--chat-title-size); font-weight: 600; padding-inline: var(--space-2); cursor: text; }
+  [aria-selected="true"] { font-size: var(--chat-title-size); font-weight: 500; padding-inline: var(--space-2); cursor: text; }
+  .conversation-tab-rename { display: grid; place-items: center; flex: none; padding: var(--space-1); }
+  @media (pointer: coarse) { .conversation-tab-rename { min-width: var(--hit-target); } }
 }
 .conversation-head:has(> .conversation-tab-strip) > .conversation-heading {
   order: 1; flex-basis: 100%; padding: var(--space-2) 0 var(--space-2) var(--overview-width);
@@ -1204,6 +1207,12 @@ main > .conversation {
   .turn-work { margin-bottom: var(--space-3); }
   .turn-work > summary { padding-block: var(--space-2); min-height: var(--control-md); }
   .message-footer { margin-top: var(--space-1); }
+  /* A single paragraph with no timestamp can share its first line with Copy.
+     The gap clears the touch target's overhang so all text remains selectable. */
+  .message.agent:has(> .markdown > p:only-child):has(> .message-footer > .message-time[hidden] + .message-copy) {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4);
+    > .message-footer { margin-top: calc((1lh - var(--message-footer-line)) / 2); }
+  }
   .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) { margin-bottom: var(--space-2); }
   @media (pointer: coarse) {
     .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) { margin-bottom: var(--space-4); }
@@ -1235,9 +1244,11 @@ main > .conversation {
   .composer-model .model-trigger[aria-expanded="true"] { background: var(--tint); }
   .composer-model { container: configuration / inline-size; }
   /* Leave room for both current values before spelling out the unit. */
-  @container configuration (min-width: 248px) {
-    #effort-picker:has(option:checked:not([value=""])) + #effort-trigger .model-trigger-name::after {
-      content: " effort"; text-transform: none;
+  @media (min-width: 400px) {
+    @container configuration (min-width: 248px) {
+      #effort-picker:has(option:checked:not([value=""])) + #effort-trigger .model-trigger-name::after {
+        content: " effort"; text-transform: none;
+      }
     }
   }
   .composer-model .model-trigger:disabled { color: color-mix(in srgb, var(--ink) 75%, var(--muted)); }
@@ -1254,6 +1265,7 @@ body.mobile-chat main > .conversation {
   .timeline { padding-inline: max(var(--chat-message-padding), calc((100% - var(--chat-reading-width)) / 2)); }
   .message { line-height: var(--leading-normal); margin-bottom: var(--space-5); }
   .message-footer { margin-top: var(--space-2); }
+  .message.agent { line-height: var(--leading-relaxed); }
   .message .markdown { line-height: inherit; }
   .timeline > :is(.turn-work, .background-activity) > summary { min-height: var(--chat-control-size); }
   .message .response-code { flex-flow: column nowrap; }
@@ -1277,15 +1289,9 @@ body.mobile-chat main > .conversation {
   #effort-trigger { max-width: calc(100% - var(--hit-target) * 2 - var(--space-4)); }
   .composer-model :is(#model-trigger, #effort-trigger) { gap: var(--space-1); padding-inline: var(--space-0-5); }
   .composer-model :is(#model-trigger, #effort-trigger):disabled { padding-inline: 0; }
-  @container configuration (min-width: 232px) and (width < 248px) {
-    #effort-picker:has(option:checked:not([value=""])) + #effort-trigger:disabled .model-trigger-name::after {
-      content: " effort"; text-transform: none;
-    }
-  }
   @media (max-width: 359px) {
     .message .response-code pre { padding-inline: var(--space-2); }
     .composer-model { gap: var(--space-1); }
-    #stop:not([hidden]) + #send { margin-inline-start: var(--space-0-5); }
     .composer-toolbar:has(#stop:not([hidden])) { gap: 0; }
     #effort-trigger { max-width: calc(100% - var(--hit-target) * 2 - var(--space-2)); }
     #model-trigger:disabled .provider-logo { display: none; }

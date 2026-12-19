@@ -4930,6 +4930,9 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) {
   min-width: 0;
   flex: 1 1 var(--panel-xs);
 }
+.conversation-tab-rename {
+  display: none;
+}
 .conversation-head #conversation-tabs {
   flex: 1;
   padding: 0;
@@ -4954,9 +4957,20 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) {
 }
 .conversation-head #conversation-tabs [aria-selected=true] {
   font-size: var(--chat-title-size);
-  font-weight: 600;
+  font-weight: 500;
   padding-inline: var(--space-2);
   cursor: text;
+}
+.conversation-head #conversation-tabs .conversation-tab-rename {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: var(--space-1);
+}
+@media (pointer: coarse) {
+  .conversation-head #conversation-tabs .conversation-tab-rename {
+    min-width: var(--hit-target);
+  }
 }
 .conversation-head:has(> .conversation-tab-strip) > .conversation-heading {
   order: 1;
@@ -5571,6 +5585,15 @@ main > .conversation .turn-work > summary {
 main > .conversation .message-footer {
   margin-top: var(--space-1);
 }
+main > .conversation .message.agent:has(> .markdown > p:only-child):has(> .message-footer > .message-time[hidden] + .message-copy) {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+main > .conversation .message.agent:has(> .markdown > p:only-child):has(> .message-footer > .message-time[hidden] + .message-copy) > .message-footer {
+  margin-top: calc((1lh - var(--message-footer-line)) / 2);
+}
 main > .conversation .message.agent:has(+ :is(.turn-work, .background-activity, .tool)) {
   margin-bottom: var(--space-2);
 }
@@ -5640,10 +5663,12 @@ main > .conversation .composer-model .model-trigger[aria-expanded=true] {
 main > .conversation .composer-model {
   container: configuration / inline-size;
 }
-@container configuration (min-width: 248px) {
-  main > .conversation #effort-picker:has(option:checked:not([value=""])) + #effort-trigger .model-trigger-name::after {
-    content: " effort";
-    text-transform: none;
+@media (min-width: 400px) {
+  @container configuration (min-width: 248px) {
+    main > .conversation #effort-picker:has(option:checked:not([value=""])) + #effort-trigger .model-trigger-name::after {
+      content: " effort";
+      text-transform: none;
+    }
   }
 }
 main > .conversation .composer-model .model-trigger:disabled {
@@ -5682,6 +5707,9 @@ body.mobile-chat main > .conversation .message {
 }
 body.mobile-chat main > .conversation .message-footer {
   margin-top: var(--space-2);
+}
+body.mobile-chat main > .conversation .message.agent {
+  line-height: var(--leading-relaxed);
 }
 body.mobile-chat main > .conversation .message .markdown {
   line-height: inherit;
@@ -5744,21 +5772,12 @@ body.mobile-chat main > .conversation .composer-model :is(#model-trigger, #effor
 body.mobile-chat main > .conversation .composer-model :is(#model-trigger, #effort-trigger):disabled {
   padding-inline: 0;
 }
-@container configuration (min-width: 232px) and (width < 248px) {
-  body.mobile-chat main > .conversation #effort-picker:has(option:checked:not([value=""])) + #effort-trigger:disabled .model-trigger-name::after {
-    content: " effort";
-    text-transform: none;
-  }
-}
 @media (max-width: 359px) {
   body.mobile-chat main > .conversation .message .response-code pre {
     padding-inline: var(--space-2);
   }
   body.mobile-chat main > .conversation .composer-model {
     gap: var(--space-1);
-  }
-  body.mobile-chat main > .conversation #stop:not([hidden]) + #send {
-    margin-inline-start: var(--space-0-5);
   }
   body.mobile-chat main > .conversation .composer-toolbar:has(#stop:not([hidden])) {
     gap: 0;

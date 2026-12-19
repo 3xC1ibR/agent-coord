@@ -84,6 +84,9 @@ class MobileChat {
     this.$("composer-tools")?.hidePopover?.();
     this.$("composer-tooltip")?.hidePopover?.();
     this.doc.body.classList.toggle("mobile-chat", this.matches);
+    // Keep tab order consistent with the touch layout, with More between Stop and Send.
+    const stop = this.$("stop");
+    if (stop) this.$(this.matches ? "composer-more" : "send").before(stop);
     if (this.matches) {
       this.$("mobile-sheet-actions").append(this.actions);
       this.$("mobile-sheet-context").append(this.panel);

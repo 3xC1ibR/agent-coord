@@ -13,8 +13,8 @@ function defineRootId(item, rootId) {
   return item;
 }
 class ThreadTabs {
-  constructor({document, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onError, canNavigate = () => true}) {
-    Object.assign(this, {document, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onError, canNavigate});
+  constructor({document, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate = () => true}) {
+    Object.assign(this, {document, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate});
     this.baseKey = "agent-coord.thread-tabs." + scope;
     this.projects = new Map(); this.selections = new Map(); this.scratchpads = new Map(); this.items = []; this.selected = null;
     container?.setAttribute("role", "tablist");
@@ -306,6 +306,14 @@ class ThreadTabs {
       tab.onkeydown = event => this.keydown(event, id);
       wrapper.dataset.selected = String(this.selected === id);
       wrapper.append(tab);
+      if (this.onRename && id && id !== "new-session" && !scratchpad && this.selected === id && shown === item) {
+        const rename = this.document.createElement("button");
+        rename.type = "button"; rename.className = "conversation-tab-rename";
+        rename.title = "Rename conversation"; rename.setAttribute("aria-label", rename.title);
+        rename.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>';
+        rename.onclick = () => this.onRename(id);
+        wrapper.append(rename);
+      }
       if (id) {
         const close = this.document.createElement("button"); close.type = "button"; close.className = "conversation-tab-close";
         close.textContent = "×"; close.title = "Close tab"; close.setAttribute("aria-label", "Close tab · " + item.title);
