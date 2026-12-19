@@ -215,7 +215,9 @@ class AnswerReceiptTests(unittest.TestCase):
         self.client.call = self.dispatch
         self.claim()
         # Never start a process, even on unexpected transport commands.
-        self.write = self.enterContext(patch.object(self.owner, "_command", return_value={"bytes": 40}))
+        patcher = patch.object(self.owner, "_command", return_value={"bytes": 40})
+        self.write = patcher.start()  # TestCase.enterContext requires Python 3.11.
+        self.addCleanup(patcher.stop)
 
     def claim(self):
         self.claimed = self.owner.dispatch({"action": "claim", "expected_epoch": self.client.epoch,
