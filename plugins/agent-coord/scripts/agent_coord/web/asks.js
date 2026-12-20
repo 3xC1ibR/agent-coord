@@ -189,11 +189,13 @@
       if (className) item.className = className;
       return item;
     };
-    const element = node("div", null, "ask-fields"), controls = [], checks = [];
+    const element = node("div", null, "ask-fields"), controls = [], checks = [], requiredLabels = [];
     for (const [index, field] of fields.entries()) {
       const key = field.id, kind = field.type === "bool" ? "boolean" : field.type;
       if (!Object.hasOwn(values, key)) Object.defineProperty(values, key, {value: field.default ?? null, writable: true, enumerable: true, configurable: true});
-      const section = node("div", null, "ask-field"), label = node("label", (field.label || field.name || key) + (field.required ? " *" : ""));
+      const name = field.label || field.name || key;
+      const section = node("div", null, "ask-field"), label = node("label", name + (field.required ? " *" : ""));
+      if (field.required) requiredLabels.push({label, name});
       const id = `${prefix}-field-${index}`, error = node("p", null, "ask-field-error");
       error.id = id + "-error"; error.hidden = true; error.setAttribute("role", "alert");
       section.dataset.fieldId = key;
@@ -285,7 +287,7 @@
         return message ? interactive[0] : null;
       });
     }
-    return {element, controls, values, validate() {
+    return {element, controls, values, requiredLabels, validate() {
       const failed = checks.map(check => check()).filter(Boolean);
       failed[0]?.focus(); return !failed.length;
     }};
@@ -642,6 +644,13 @@
         } else reply.append(more);
         input.placeholder = "";
         record.updateLabel = () => {
+          // Reuse the same form, validation messages and input focus on a layout change.
+          if (structured && record.sheet !== this.sheet) {
+            record.sheet = this.sheet;
+            for (const {label, name} of structured.requiredLabels) {
+              label.textContent = name + (this.sheet ? " (required)" : " *");
+            }
+          }
           let label = copy.reply.label;
           if (this.sheet && optionControls.size) {
             label = selectedOption == null ? copy.thread.alternative : copy.thread.choiceNote;

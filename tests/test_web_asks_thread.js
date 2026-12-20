@@ -407,3 +407,28 @@ test("the sheet list jumps to a request and releases the list on resize", async 
   assert.equal(dialog.dataset.listOpen, undefined);
   assert.deepEqual(posts(), []);
 });
+
+test("sheet required labels follow resize without replacing field help, values or errors", async () => {
+  const fields = [{id: "count", label: "Count", type: "number", required: true, help_text: "Whole units"},
+    {id: "include", label: "Include", type: "boolean"}];
+  const {ui, toggle, row, posts} = setup([{...decision, fields, options: []}], {sheet: true, resolved: []});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const form = row().byClass("ask-fields")[0], input = form.byTag("input")[0];
+  const labels = () => form.byTag("label").map(label => label.textContent);
+  assert.deepEqual(labels(), ["Count (required)", "Include"]);
+  assert.equal(input.getAttribute("aria-label"), "Count");
+  await submit(row());
+  ui.thread.setSheet(false);
+  assert.deepEqual(labels(), ["Count *", "Include"]);
+  assert.equal(form.byClass("ask-field-error")[0].hidden, false);
+  input.value = "0";
+  input.oninput();
+  ui.thread.setSheet(true);
+  assert.deepEqual(labels(), ["Count (required)", "Include"]);
+  assert.equal(row().byClass("ask-fields")[0], form);
+  assert.equal(form.byClass("ask-field-help")[0].textContent, "Whole units");
+  assert.equal(input.value, "0");
+  assert.deepEqual(posts(), []);
+});

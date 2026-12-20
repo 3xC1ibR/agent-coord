@@ -14231,9 +14231,25 @@ body.html-preview-page {
 #thread-asks[data-sheet] .ask-option[aria-pressed=true]::before {
   border-color: var(--accent);
 }
+#thread-asks[data-sheet] .ask-option:has(.ask-recommended) {
+  position: relative;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  padding-block: var(--space-2);
+  padding-inline-start: calc(var(--space-2) + var(--icon-sm) + 2 * var(--rule-width) + var(--space-3));
+}
+#thread-asks[data-sheet] .ask-option:has(.ask-recommended)::before {
+  position: absolute;
+  inset-inline-start: var(--space-2);
+}
+#thread-asks[data-sheet] .ask-option:has(.ask-recommended) span {
+  min-width: 0;
+  max-width: 100%;
+}
 #thread-asks[data-sheet] .ask-recommended {
+  margin-inline-start: 0;
   font-weight: 400;
-  color: color-mix(in srgb, var(--muted) 75%, var(--ink));
+  color: color-mix(in srgb, var(--muted) 65%, var(--ink));
 }
 #thread-asks[data-sheet] .ask-fields {
   gap: 0;
@@ -14248,6 +14264,14 @@ body.html-preview-page {
 }
 #thread-asks[data-sheet] .ask-field-control {
   min-width: 0;
+  --ask-number-width: var(--panel-xs);
+}
+#thread-asks[data-sheet] .ask-field-control > button {
+  min-width: var(--hit-target);
+  min-height: var(--hit-target);
+}
+#thread-asks[data-sheet] .ask-field-control input[type=number]::placeholder {
+  color: color-mix(in srgb, var(--muted) 80%, var(--ink));
 }
 #thread-asks[data-sheet] .ask-field-control input[type=number] {
   max-width: var(--panel-xs);
@@ -14286,6 +14310,8 @@ body.html-preview-page {
 #thread-asks[data-sheet] .ask-field-choices button:focus-visible {
   position: relative;
   outline: var(--space-0-5) solid var(--accent);
+  outline-offset: var(--space-0-5);
+  box-shadow: 0 0 0 var(--space-0-5) var(--surface);
 }
 #thread-asks[data-sheet] .ask-note,
 #thread-asks[data-sheet] .ask-field-control :is(input:not([type=range]), textarea, select) {
@@ -14337,13 +14363,6 @@ body.html-preview-page {
   #thread-asks[data-sheet] .ask-inspector-body {
     padding-bottom: var(--space-3);
   }
-  #thread-asks[data-sheet] .ask-field-control:has(input[type=range]) {
-    --ask-number-width: var(--panel-xs);
-  }
-  #thread-asks[data-sheet] .ask-field-control > button {
-    min-width: var(--hit-target);
-    min-height: var(--hit-target);
-  }
   #thread-asks[data-sheet] .ask-meta {
     margin-block: var(--space-1) var(--space-2);
   }
@@ -14372,8 +14391,10 @@ body.html-preview-page {
   #thread-asks[data-sheet] .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) label {
     margin: 0;
   }
-  #thread-asks[data-sheet] .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) .ask-field-control {
-    justify-content: flex-end;
+  #thread-asks[data-sheet] .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) .ask-field-choices:has(button:nth-child(6)) {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(5, minmax(var(--hit-target), 1fr));
   }
   #thread-asks[data-sheet] .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) :is(.ask-field-error, .ask-field-help) {
     grid-column: 1 / -1;

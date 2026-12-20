@@ -547,7 +547,16 @@
   & .ask-option::before { width: var(--icon-sm); height: var(--icon-sm); border-color: var(--muted); }
   & .ask-option[aria-pressed=true] { background: var(--user-message-bg); font-weight: 600; }
   & .ask-option[aria-pressed=true]::before { border-color: var(--accent); }
-  & .ask-recommended { font-weight: 400; color: color-mix(in srgb, var(--muted) 75%, var(--ink)); }
+  /* Reserve the radio column even when the recommendation needs another line. */
+  & .ask-option:has(.ask-recommended) {
+    position: relative; flex-wrap: wrap; gap: var(--space-1) var(--space-2); padding-block: var(--space-2);
+    padding-inline-start: calc(var(--space-2) + var(--icon-sm) + 2 * var(--rule-width) + var(--space-3));
+    &::before { position: absolute; inset-inline-start: var(--space-2); }
+    & span { min-width: 0; max-width: 100%; }
+  }
+  & .ask-recommended {
+    margin-inline-start: 0; font-weight: 400; color: color-mix(in srgb, var(--muted) 65%, var(--ink));
+  }
 
   & .ask-fields { gap: 0; }
   & .ask-field {
@@ -555,7 +564,9 @@
     overflow-wrap: anywhere;
   }
   & .ask-field:last-child { padding-bottom: 0; }
-  & .ask-field-control { min-width: 0; }
+  & .ask-field-control { min-width: 0; --ask-number-width: var(--panel-xs); }
+  & .ask-field-control > button { min-width: var(--hit-target); min-height: var(--hit-target); }
+  & .ask-field-control input[type=number]::placeholder { color: color-mix(in srgb, var(--muted) 80%, var(--ink)); }
   & .ask-field-control input[type=number] { max-width: var(--panel-xs); font-variant-numeric: tabular-nums; }
   & .ask-field-choices { max-width: 100%; }
   & .ask-field-choices button {
@@ -568,7 +579,10 @@
     & button:not(:last-child) { border-start-end-radius: 0; border-end-end-radius: 0; border-inline-end: none; }
   }
   & .ask-field-choices button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-  & .ask-field-choices button:focus-visible { position: relative; outline: var(--space-0-5) solid var(--accent); }
+  & .ask-field-choices button:focus-visible {
+    position: relative; outline: var(--space-0-5) solid var(--accent); outline-offset: var(--space-0-5);
+    box-shadow: 0 0 0 var(--space-0-5) var(--surface);
+  }
   & .ask-note, & .ask-field-control :is(input:not([type=range]), textarea, select) {
     font-size: var(--text-lg); min-height: var(--hit-target); border-color: var(--muted); background: var(--surface);
   }
@@ -589,8 +603,6 @@
   @media (width < 560px) {
     & .ask-inspector-header { padding-block: var(--space-0-5); }
     & .ask-inspector-body { padding-bottom: var(--space-3); }
-    & .ask-field-control:has(input[type=range]) { --ask-number-width: var(--panel-xs); }
-    & .ask-field-control > button { min-width: var(--hit-target); min-height: var(--hit-target); }
     & .ask-meta { margin-block: var(--space-1) var(--space-2); }
     & .ask-choices { margin-top: var(--space-5); }
     @media (height < 720px) {
@@ -603,7 +615,9 @@
     & .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) {
       display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) var(--panel-lg); gap: var(--space-2);
       & label { margin: 0; }
-      & .ask-field-control { justify-content: flex-end; }
+      & .ask-field-choices:has(button:nth-child(6)) {
+        display: grid; width: 100%; grid-template-columns: repeat(5, minmax(var(--hit-target), 1fr));
+      }
       & :is(.ask-field-error, .ask-field-help) { grid-column: 1 / -1; }
     }
     & .ask-reply:has(.ask-send:not([hidden])) {
