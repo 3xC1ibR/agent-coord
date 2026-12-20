@@ -37,6 +37,8 @@
       failed: "Asks couldn’t be refreshed. Open Queue to try again.",
       noMore: count => count + " earlier in the Queue.",
       customAnswerLabel: "Custom answer",
+      alternative: "Or write your own answer",
+      choiceNote: "Optional note for this choice",
       optionNote: "Optional note",
     },
     // Typing an answer and pressing Enter resolves the ask; Shift+Enter or Discuss in thread comments without closing it.
@@ -640,8 +642,12 @@
         } else reply.append(more);
         input.placeholder = "";
         record.updateLabel = () => {
-          const label = requiresOutcome || selectedOption != null || commitsFields
-            ? copy.thread.optionNote : optionControls.size ? copy.thread.customAnswerLabel : copy.reply.label;
+          let label = copy.reply.label;
+          if (this.sheet && optionControls.size) {
+            label = selectedOption == null ? copy.thread.alternative : copy.thread.choiceNote;
+          } else if (requiresOutcome || selectedOption != null || commitsFields) {
+            label = copy.thread.optionNote;
+          } else if (optionControls.size) label = copy.thread.customAnswerLabel;
           if (responseLabel.textContent !== label) responseLabel.textContent = label;
           input.setAttribute("aria-label", label + ": " + ask.question);
         };
@@ -712,7 +718,8 @@
         const showOverdue = current.overdue && (!grouped || current.blocking);
         due.hidden = thread ? !deadline && !showOverdue : !current.due_at;
         age.hidden = !Number.isFinite(current.age_seconds);
-        due.textContent = deadline ? (showOverdue ? "Overdue · due " : "Due ") + deadline
+        const overduePrefix = !thread && this.sheet ? "Overdue since " : "Overdue · due ";
+        due.textContent = deadline ? (showOverdue ? overduePrefix : "Due ") + deadline
           : showOverdue ? copy.groups.overdue : "";
         due.className = "ask-flag" + (current.overdue ? " ask-flag-attention" : "");
         snoozed.hidden = !this.isSnoozed(current);

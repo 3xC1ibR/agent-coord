@@ -14057,7 +14057,11 @@ body.html-preview-page {
   padding: var(--space-1) var(--space-2) var(--space-1) var(--sheet-inset);
   border: none;
 }
-#thread-asks[data-sheet] #thread-asks-title,
+#thread-asks[data-sheet] #thread-asks-title {
+  margin-inline-end: var(--space-2);
+  font-size: var(--text-base);
+  font-weight: 500;
+}
 #thread-asks[data-sheet] #thread-asks-position:not(:has(button)) + .ask-inspector-navigation {
   display: none;
 }
@@ -14072,6 +14076,7 @@ body.html-preview-page {
   font-size: var(--text-2xl);
 }
 #thread-asks[data-sheet] .ask-inspector-header button:focus-visible {
+  outline-offset: 0;
   outline: var(--space-0-5) solid var(--accent);
 }
 #thread-asks[data-sheet] .ask-inspector-header .ask-list-toggle {
@@ -14079,7 +14084,7 @@ body.html-preview-page {
   align-items: center;
   gap: var(--space-2);
   padding: 0;
-  font-size: var(--text-base);
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--accent);
   white-space: normal;
@@ -14137,20 +14142,39 @@ body.html-preview-page {
 }
 #thread-asks[data-sheet] .ask-meta {
   margin-block: var(--space-2) var(--space-3);
+  column-gap: var(--space-1);
+  color: color-mix(in srgb, var(--muted) 80%, var(--ink));
 }
-#thread-asks[data-sheet] .ask-meta > :not([hidden]):not(:empty)::before {
-  content: none;
+#thread-asks[data-sheet] .ask-meta > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 #thread-asks[data-sheet] .ask-meta .ask-flag {
   order: -1;
   font-weight: 600;
 }
+#thread-asks[data-sheet] .ask-meta :is(.ask-flag-urgent, .ask-flag-attention) {
+  color: color-mix(in srgb, var(--warm) 85%, var(--ink));
+}
 #thread-asks[data-sheet] .ask-kind,
+#thread-asks[data-sheet] .ask-meta .ask-age {
+  color: inherit;
+}
+#thread-asks[data-sheet] .ask-meta > :not([hidden]):not(:empty)::before {
+  content: none;
+}
+#thread-asks[data-sheet] .ask-meta .ask-flag:not([hidden]):not(:empty)::after {
+  content: "·";
+  margin-inline-start: var(--space-1);
+  color: var(--muted);
+  font-weight: normal;
+}
+#thread-asks[data-sheet] .ask-meta .ask-kind ~ :is(.ask-age, .ask-effort, .ask-link):not([hidden]):not(:empty)::before {
+  content: "·";
+  margin-inline-end: var(--space-1);
+}
 #thread-asks[data-sheet] .ask-label {
   color: var(--muted);
-}
-#thread-asks[data-sheet] .ask-kind + .ask-age:not([hidden]):not(:empty)::before {
-  content: "·";
 }
 #thread-asks[data-sheet] .ask-link {
   display: inline-flex;
@@ -14287,6 +14311,36 @@ body.html-preview-page {
 }
 #thread-asks[data-sheet] .ask-options-toggle {
   color: var(--ink);
+}
+@media (width < 560px) {
+  #thread-asks[data-sheet] .ask-inspector-header {
+    padding-block: var(--space-0-5);
+  }
+  #thread-asks[data-sheet] .ask-inspector-body {
+    padding-bottom: var(--space-3);
+  }
+  #thread-asks[data-sheet] .ask-field-control:has(input[type=range]) {
+    --ask-number-width: var(--panel-xs);
+  }
+  #thread-asks[data-sheet] .ask-field-control > button {
+    min-width: var(--hit-target);
+    min-height: var(--hit-target);
+  }
+  #thread-asks[data-sheet] .ask-meta {
+    margin-block: var(--space-1) var(--space-2);
+  }
+  #thread-asks[data-sheet] .ask-choices {
+    margin-top: var(--space-3);
+  }
+  #thread-asks[data-sheet] .ask-option {
+    min-height: var(--space-12);
+  }
+  #thread-asks[data-sheet] .ask-inspector-footer {
+    padding-block: var(--space-2) max(var(--space-2), env(safe-area-inset-bottom));
+  }
+  #thread-asks[data-sheet] .ask-response-label {
+    margin-bottom: calc(-1 * var(--space-1));
+  }
 }
 @media (min-width: 560px) {
   #thread-asks[data-sheet] .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) {

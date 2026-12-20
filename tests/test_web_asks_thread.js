@@ -361,9 +361,11 @@ test("choice changes relabel a draft in both Inspector layouts", async () => {
   assert.equal(input.value, "Start next month");
   ui.thread.setSheet(true);
   assert.equal(label.hidden, false);
-  assert.equal(label.textContent, "Optional note");
+  assert.equal(label.textContent, "Optional note for this choice");
+  assert.equal(input.getAttribute("aria-label"), label.textContent + ": " + decision.question);
   await choice.onclick();
-  assert.equal(label.textContent, "Custom answer");
+  assert.equal(label.textContent, "Or write your own answer");
+  assert.equal(input.getAttribute("aria-label"), label.textContent + ": " + decision.question);
   ui.thread.setSheet(false);
   assert.equal(label.hidden, false);
   assert.equal(label.textContent, "Custom answer");
