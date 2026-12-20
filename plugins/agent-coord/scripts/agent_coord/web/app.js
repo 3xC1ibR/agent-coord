@@ -6715,6 +6715,7 @@ async function boot() {
   state.folderPicker = new FolderPicker({document, folders: state.folders, api, desktop, remote: state.config.remote,
     onError: showError, onOpened: switchProject,
     hostProjects: () => state.workspaceProjects || [], hasThreads: () => !!state.sessions?.length,
+    reportError: errorAlerts.toast, getDraft: () => isSessionDraft() ? state.newSessionDraft : null,
     onWorkingDirectory: updateDraftWorkingDirectory});
   state.projectTabs = new ProjectTabs({document, folders: state.folders, onSwitch: switchProject, onError: showError,
     getLayout: () => state.overviewLayout.mode});

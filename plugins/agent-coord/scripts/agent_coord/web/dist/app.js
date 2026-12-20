@@ -7361,13 +7361,15 @@ class FolderPicker {
     onOpened,
     onError,
     onWorkingDirectory,
+    getDraft,
+    reportError,
     canSwitch = () => true,
     hostProjects = () => [],
     hasThreads = () => false
   }) {
     this.doc = document2;
     this.$ = (id) => document2.getElementById(id);
-    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch, hostProjects, hasThreads });
+    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, getDraft, reportError, canSwitch, hostProjects, hasThreads });
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -7389,22 +7391,136 @@ class FolderPicker {
         this.render();
       }
     };
+  }
+  reportFailure(error, path, message) {
+    if (!error?.alertRecorded) this.reportError?.({ path, message, status: error?.status });
+  }
+  locationButton(path, current, select2) {
+    const button = this.doc.createElement("button"), name = this.doc.createElement("strong");
+    const location2 = this.doc.createElement("span");
+    button.type = "button";
+    button.value = path;
+    name.textContent = path.split("/").filter(Boolean).pop() || "/";
+    location2.textContent = path;
+    button.append(name, location2);
+    if (path === current) {
+      const marker = this.doc.createElement("small");
+      marker.textContent = "Current";
+      button.append(marker);
+    }
+    button.onclick = () => select2(path);
+    return button;
+  }
+  async browserChoice(working, current) {
+    const dialog = this.$("folder-dialog"), input = this.$("folder-path"), submit = this.$("folder-submit");
+    const error = this.$("folder-error"), preview = this.$("folder-preview"), choices = this.$("folder-choices");
+    const locations = this.$("folder-locations"), status = this.$("folder-status");
+    const route = working ? "workspaces/resolve" : "workspaces/open", action2 = submit.textContent;
+    let active = true, pending = null, chosen = null;
+    const visible = () => active && dialog.open;
+    const clearError = () => {
+      error.hidden = true;
+      error.textContent = "";
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    };
+    const showPath = () => {
+      preview.hidden = !working || input.scrollWidth <= input.clientWidth;
+      preview.textContent = preview.hidden ? "" : input.value;
+    };
+    const refresh = () => {
+      submit.disabled = !!pending;
+      submit.textContent = !working ? action2 : pending ? "Checking…" : error.hidden ? action2 : "Try again";
+      for (const button of locations.children) button.setAttribute("aria-pressed", String(button.value === input.value));
+      showPath();
+    };
+    input.oninput = () => {
+      if (pending?.path !== input.value) pending = null;
+      clearError();
+      refresh();
+    };
+    const select2 = (path) => {
+      input.value = path;
+      input.oninput();
+      input.focus();
+      input.scrollIntoView?.({ block: "nearest" });
+    };
     this.$("folder-form").onsubmit = async (event) => {
       event.preventDefault();
-      if (this.$("folder-submit").disabled) return;
-      this.$("folder-submit").disabled = true;
+      if (!visible() || pending) return;
+      const request = { path: input.value };
+      pending = request;
+      clearError();
+      refresh();
       try {
-        this.chosen = await this.api(this.choosingWorkingDirectory ? "workspaces/resolve" : "workspaces/open", { path: this.$("folder-path").value });
-        this.accepted = true;
-        this.$("folder-dialog").close();
-      } catch (error) {
-        this.$("folder-error").textContent = error.message;
-        this.$("folder-error").hidden = false;
-      } finally {
-        this.$("folder-submit").disabled = false;
+        const result = await this.api(route, request);
+        if (!visible() || pending !== request) return;
+        chosen = result;
+        dialog.close();
+      } catch (failure) {
+        if (working) this.reportFailure(failure, route, "Could not check working folder.");
+        if (!visible() || pending !== request) return;
+        pending = null;
+        error.textContent = working ? WorkingFolders.refused(failure) ? "Folder unavailable. Edit the path or select another folder." : "Couldn’t check this folder. Try again." : failure.message;
+        error.hidden = false;
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "folder-error");
+        refresh();
+        if (working) {
+          input.focus();
+          error.scrollIntoView?.({ block: "nearest" });
+        }
       }
     };
-    if (remote) this.$("folder-description").textContent = "Choose a folder on the computer running Ribbon Field.";
+    dialog.dataset.mode = working ? "working" : "project";
+    this.$("folder-label").textContent = working ? "Folder path on the host computer" : "Folder path";
+    this.$("folder-suggestions").hidden = !working;
+    if (working) input.removeAttribute("list");
+    else input.setAttribute("list", "folder-choices");
+    input.value = current;
+    clearError();
+    choices.replaceChildren();
+    locations.replaceChildren();
+    status.textContent = "Loading folders…";
+    const closed = new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
+    dialog.showModal();
+    this.$("folder-content").scrollTop = 0;
+    input.focus();
+    if (working && current) locations.append(this.locationButton(current, current, select2));
+    refresh();
+    const view = this.doc.defaultView;
+    const observer = working && view?.ResizeObserver ? new view.ResizeObserver(showPath) : null;
+    observer?.observe(input);
+    const viewport = working ? view?.visualViewport : null;
+    const position = () => {
+      if (viewport?.scale !== 1) return;
+      dialog.style.setProperty("--folder-height", viewport.height + "px");
+      dialog.style.setProperty("--folder-top", viewport.offsetTop + "px");
+    };
+    position();
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
+    this.api("workspaces").then((result) => {
+      if (!visible()) return;
+      const paths = result.data.map((item) => item.cwd);
+      if (!working) return choices.replaceChildren(...paths.map((path) => new Option(path, path)));
+      const suggestions = new Set(paths.filter((path) => path && path !== current));
+      locations.append(...Array.from(suggestions, (path) => this.locationButton(path, current, select2)));
+      refresh();
+      status.textContent = suggestions.size ? "" : "No other suggestions. Enter a folder path above.";
+    }).catch((failure) => {
+      if (!working) return;
+      this.reportFailure(failure, "workspaces", "Could not load suggested folders.");
+      if (visible()) status.textContent = "Suggestions unavailable. Enter a folder path above.";
+    });
+    await closed;
+    active = false;
+    input.oninput = null;
+    this.$("folder-form").onsubmit = null;
+    observer?.disconnect();
+    viewport?.removeEventListener("resize", position);
+    viewport?.removeEventListener("scroll", position);
+    return chosen;
   }
   render(context = this.context, onboarding = this.onboarding) {
     this.context = context;
@@ -7467,45 +7583,31 @@ class FolderPicker {
   async choose({ navigate = true, workingDirectory = false, initialPath = "" } = {}) {
     if (this.pending || !this.canSwitch()) return false;
     this.pending = true;
-    this.choosingWorkingDirectory = workingDirectory;
+    const draft = workingDirectory && this.getDraft?.();
     const heading = this.$("folder-title");
-    if (heading) heading.textContent = workingDirectory ? "Choose working directory" : "Open project";
+    if (heading) heading.textContent = workingDirectory ? "Working folder" : "Open project";
     const description = this.$("folder-description");
-    if (description) description.textContent = workingDirectory ? "Choose where this conversation will run." : this.remote ? "Choose a folder on the computer running Ribbon Field." : "Choose the directory for this project.";
+    if (description) description.textContent = workingDirectory ? "This conversation will run here. Your project and draft stay the same." : this.remote ? "Choose a folder on the computer running Ribbon Field." : "Choose the directory for this project.";
     const submit = this.$("folder-submit");
-    if (submit) submit.textContent = workingDirectory ? "Choose folder" : "Open project";
+    if (submit) submit.textContent = workingDirectory ? "Use folder" : "Open project";
     try {
-      let accepted = false;
+      let chosen;
       if (this.desktop?.chooseFolder) {
         const path = await this.desktop.chooseFolder();
-        if (path) {
-          this.chosen = await this.api(workingDirectory ? "workspaces/resolve" : "workspaces/open", { path });
-          accepted = true;
-        }
+        if (path) chosen = await this.api(workingDirectory ? "workspaces/resolve" : "workspaces/open", { path });
       } else {
-        this.accepted = false;
-        this.$("folder-error").hidden = true;
-        this.$("folder-path").value = initialPath || this.folders.selected?.cwd || "";
-        const dialog = this.$("folder-dialog");
-        const closed = new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
-        dialog.showModal();
-        this.$("folder-path").focus();
-        this.api("workspaces").then((result) => {
-          if (dialog.open) this.$("folder-choices").replaceChildren(...result.data.map((item) => new Option(item.cwd, item.cwd)));
-        }).catch(() => {
-        });
-        await closed;
-        accepted = this.accepted;
+        chosen = await this.browserChoice(workingDirectory, initialPath || this.folders.selected?.cwd || "");
       }
-      if (accepted && workingDirectory) {
-        await this.onWorkingDirectory(this.chosen.cwd);
+      if (chosen && workingDirectory) {
+        if (draft !== this.getDraft?.() || draft?.createdId) return false;
+        await this.onWorkingDirectory(chosen.cwd);
         return true;
       }
-      if (accepted) {
+      if (chosen) {
         const target = this.$("project-target-dialog");
         let destination = "tab";
         if (navigate && this.folders.projects.length && target?.showModal) {
-          this.$("project-target-path").textContent = this.chosen.cwd;
+          this.$("project-target-path").textContent = chosen.cwd;
           target.returnValue = "cancel";
           const closed = new Promise((resolve) => target.addEventListener("close", resolve, { once: true }));
           target.showModal();
@@ -7513,16 +7615,16 @@ class FolderPicker {
           destination = target.returnValue;
         }
         if (destination === "window") {
-          const url = "/?directory=" + encodeURIComponent(this.chosen.cwd) + "&new_project=1";
+          const url = "/?directory=" + encodeURIComponent(chosen.cwd) + "&new_project=1";
           if (this.desktop?.newWindow) await this.desktop.newWindow(url);
           else if (!this.doc.defaultView.open(url, "_blank", "popup")) throw new Error("Allow a new window to open this project.");
           return false;
         }
         if (destination !== "tab") return false;
-        this.folders.adopt(this.chosen);
+        this.folders.adopt(chosen);
         await this.onOpened();
       }
-      return accepted;
+      return !!chosen;
     } finally {
       this.pending = false;
       this.render();
@@ -25902,6 +26004,8 @@ async function boot() {
     onOpened: switchProject,
     hostProjects: () => state.workspaceProjects || [],
     hasThreads: () => !!state.sessions?.length,
+    reportError: errorAlerts.toast,
+    getDraft: () => isSessionDraft() ? state.newSessionDraft : null,
     onWorkingDirectory: updateDraftWorkingDirectory
   });
   state.projectTabs = new ProjectTabs({

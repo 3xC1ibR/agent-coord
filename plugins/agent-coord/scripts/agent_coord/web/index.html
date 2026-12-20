@@ -276,7 +276,27 @@
   </dialog>
   <div id="composer-tooltip" class="composer-tooltip" role="tooltip" popover="manual"></div>
   <div id="error" class="error" role="alert" hidden><span></span><button aria-label="Dismiss error">×</button></div>
-  <dialog id="folder-dialog" aria-labelledby="folder-title"><form id="folder-form"><h2 id="folder-title">Open project</h2><p id="folder-description" class="muted">Choose the directory for this project.</p><label>Folder path<input id="folder-path" required maxlength="4000" autocomplete="off" list="folder-choices" placeholder="/path/to/folder"></label><datalist id="folder-choices"></datalist><p id="folder-error" class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="quiet" data-close="folder-dialog">Cancel</button><button id="folder-submit" class="primary" type="submit">Open project</button></div></form></dialog>
+  <dialog id="folder-dialog" aria-labelledby="folder-title" aria-describedby="folder-description">
+    <form id="folder-form">
+      <div id="folder-content">
+        <h2 id="folder-title">Open project</h2>
+        <p id="folder-description" class="muted">Choose the directory for this project.</p>
+        <label><span id="folder-label">Folder path</span><input id="folder-path" required maxlength="4000" autocomplete="off" list="folder-choices" placeholder="/path/to/folder" autocapitalize="off" spellcheck="false"></label>
+        <datalist id="folder-choices"></datalist>
+        <p id="folder-error" class="dialog-error" role="alert" hidden></p>
+        <p id="folder-preview" hidden></p>
+        <section id="folder-suggestions" aria-labelledby="folder-suggestions-title" hidden>
+          <h3 id="folder-suggestions-title">Suggested folders</h3>
+          <div id="folder-locations"></div>
+          <p id="folder-status" class="muted" role="status"></p>
+        </section>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-close="folder-dialog">Cancel</button>
+        <button id="folder-submit" class="primary" type="submit">Open project</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="schedule-dialog" aria-labelledby="schedule-title"><form id="schedule-form">
     <div class="schedule-form-body">
     <h2 id="schedule-title">Schedule prompt</h2>
