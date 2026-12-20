@@ -198,3 +198,25 @@ test("approval command wrapping retains literal paths, whitespace and bounded re
     assert.equal(raw.text, script);
   }
 });
+
+for (const [description, raw] of [
+  ["rounded integer", ' { "record_id": 9007199254740993 }\n'],
+  ["rounded decimal", '{"amount":0.123456789012345678901}'],
+  ["overflowing exponent", '{"amount":1e999}'],
+  ["duplicate field", '{\n  "path": "first", "path": "second"\n}'],
+]) test("approval shows only the exact source for ambiguous input — " + description, () => {
+  const {c} = approvalRenderer();
+  const operation = c.approvalDetails("Tool input", raw);
+  assert.equal(operation.tag, "pre");
+  assert.equal(operation.text, raw);
+});
+
+test("approval summarizes pretty JSON without removing whitespace from keys or values", () => {
+  const {c} = approvalRenderer();
+  const fields = {"file  name": '  a "quoted"  path\\folder  ', width: 1200};
+  const raw = "\n " + JSON.stringify(fields, null, "\t") + "\n";
+  const [rows, details] = c.approvalDetails("Tool input", raw).children;
+  assert.equal(rows.tag, "dl");
+  assert.deepEqual(rows.children.map(child => child.text), ["file  name", fields["file  name"], "width", "1200"]);
+  assert.equal(details.children[1].text, raw);
+});

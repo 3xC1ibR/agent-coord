@@ -3688,10 +3688,18 @@ function approvalCommand(command) {
 function approvalDetails(label, value, permissions = false) {
   const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   const operation = node("pre", raw);
+  // Render the final empty line so browser selection includes its newline.
+  if (raw.endsWith("\n")) operation.append(node("br"));
   if (raw.length > 16384) return operation;
   let fields = value;
   if (typeof value === "string") {
-    try { fields = JSON.parse(value); } catch { return operation; }
+    try {
+      fields = JSON.parse(value);
+      // Parsing can round numbers or discard duplicate keys. Ignore only
+      // whitespace outside quoted strings when checking the round trip.
+      const compact = value.replace(/"(?:[^"\\]|\\.)*"|\s+/g, token => token.startsWith('"') ? token : "");
+      if (JSON.stringify(fields) !== compact) return operation;
+    } catch { return operation; }
   }
   // Only fold the serialization when every field has a readable counterpart.
   const rows = node("dl");

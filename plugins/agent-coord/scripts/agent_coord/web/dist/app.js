@@ -22463,11 +22463,14 @@ function approvalCommand(command) {
 function approvalDetails(label, value, permissions = false) {
   const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   const operation = node("pre", raw);
+  if (raw.endsWith("\n")) operation.append(node("br"));
   if (raw.length > 16384) return operation;
   let fields = value;
   if (typeof value === "string") {
     try {
       fields = JSON.parse(value);
+      const compact = value.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) => token.startsWith('"') ? token : "");
+      if (JSON.stringify(fields) !== compact) return operation;
     } catch {
       return operation;
     }

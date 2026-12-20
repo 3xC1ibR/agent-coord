@@ -69,7 +69,7 @@
     "activity.js": "b0be380c1def5c59672d3e1c3bbc3a2d2a6f1fc3403238ecc65eab2b8177475f",
     "agent-messages.js": "d91630b3b5ddbdb6cf3325a749294ca3cb69eb899a2ac2114009a4b6ecafe206",
     "agent-tree.js": "1a806cb8c6cce22ffe47afafdf15a98ae359616cb265d3c48c395160743d1e20",
-    "app.js": "d826e018d4c8772b87c5739ed96adb92e332b9bfea7dbe7935835b1436059d4f",
+    "app.js": "fe54e025ec057685f5635a74668fd9edd7ad8a3a4a47681bdf1d86f318254f90",
     "asks.js": "d5016d8a585016bdf843d48ce577d32846d50b24e567e61cde83a303eeacf191",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "3ca005902e37951c22c0dfe65378c199b47cb1a20b3d88eb3ab7c693516f7185",
@@ -186,8 +186,8 @@
       "sha256": "9509ba1a47afe3cc882e52f9ef62b667e4472f1644ee8814cbffe4918ac685c9"
     },
     "dist/app.js": {
-      "bytes": 1280425,
-      "sha256": "cd044424a8b991169c51e1ec9de75183353a35417ca48bd1d7efea7c1c7e1e42"
+      "bytes": 1280655,
+      "sha256": "78b7322682a3d5f03005ac12141ab18d9612df8a6df0308164a1477873aea04c"
     }
   },
   "version": 1
