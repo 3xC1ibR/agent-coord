@@ -14604,35 +14604,42 @@ body.html-preview-page {
   --ask-options-placement: above;
   width: calc(100% - 2 * var(--sheet-inset));
   box-shadow: none;
+  padding: var(--space-0-5);
+}
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle {
+  min-height: var(--hit-target);
 }
 #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-color: var(--line-strong);
 }
 #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button {
-  min-height: calc(var(--hit-target) + var(--space-3));
+  min-height: calc(var(--hit-target) + var(--space-2) + var(--space-0-5));
   flex-direction: column;
   justify-content: center;
   align-items: start;
-  position: relative;
   gap: var(--space-1);
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-3);
+  border-radius: 0;
 }
-#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button::before,
-#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button::after {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-}
-#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(even)::before {
-  inset: var(--space-2) auto var(--space-2) 0;
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(even) {
   border-inline-start: var(--rule-width) solid var(--line-strong);
 }
-#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(n+3)::after {
-  inset: 0 var(--space-2) auto;
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(n+3) {
   border-top: var(--rule-width) solid var(--line-strong);
+  padding-top: calc(var(--space-1) - var(--rule-width));
+}
+@media (width < 840px), (height >= 560px) {
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
+    margin-top: var(--offset-neg-md);
+  }
 }
 @media (width < 380px), (width >= 840px) and (height < 560px) {
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button {
+    gap: var(--space-0-5);
+    padding-inline: var(--space-2);
+  }
   #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-time span:first-child:not(:empty) {
     display: block;
   }
@@ -14648,24 +14655,25 @@ body.html-preview-page {
 @media (width >= 840px) and (height < 560px) {
   #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
     --ask-options-placement: beside;
-    width: var(--panel-xs);
+    margin-left: var(--space-2);
+    width: calc(var(--panel-xs) - var(--space-2));
+    padding-inline: var(--space-1);
     box-shadow: var(--shadow-sm);
   }
   #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices {
     grid-template-columns: minmax(0, 1fr);
   }
-  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(even)::before {
-    content: none;
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(even) {
+    border-inline-start: none;
   }
-  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(2)::after {
-    inset: 0 var(--space-2) auto;
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(2) {
     border-top: var(--rule-width) solid var(--line-strong);
   }
 }
 @media (width < 840px), (height >= 560px) {
   #thread-asks[data-sheet] .ask-inspector-footer:has(.ask-later:popover-open .ask-snooze-choices:not([hidden])) {
     max-height: max(55%, var(--panel-xl));
-    --ask-picker-space: calc(var(--ask-picker-height) + var(--space-2));
+    --ask-picker-space: calc(var(--ask-picker-height) + var(--space-4));
   }
   #thread-asks[data-sheet] .ask-inspector-footer:has(.ask-later:popover-open .ask-snooze-choices:not([hidden])) .ask-note {
     margin-bottom: var(--ask-picker-space);

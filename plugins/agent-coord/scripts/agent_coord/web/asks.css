@@ -749,21 +749,26 @@
   & .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
     --ask-options-placement: above;
     width: calc(100% - 2 * var(--sheet-inset)); box-shadow: none;
-    & .ask-snooze-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    padding: var(--space-0-5);
+    & .ask-snooze-toggle { min-height: var(--hit-target); }
+    & .ask-snooze-choices {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-color: var(--line-strong);
+    }
     & .ask-snooze-choices button {
-      min-height: calc(var(--hit-target) + var(--space-3)); flex-direction: column; justify-content: center; align-items: start;
-      position: relative; gap: var(--space-1); padding-inline: var(--space-2);
-      &::before, &::after {
-        content: ""; position: absolute; pointer-events: none;
-      }
-      &:nth-child(even)::before {
-        inset: var(--space-2) auto var(--space-2) 0; border-inline-start: var(--rule-width) solid var(--line-strong);
-      }
-      &:nth-child(n + 3)::after {
-        inset: 0 var(--space-2) auto; border-top: var(--rule-width) solid var(--line-strong);
+      min-height: calc(var(--hit-target) + var(--space-2) + var(--space-0-5));
+      flex-direction: column; justify-content: center; align-items: start;
+      gap: var(--space-1); padding-inline: var(--space-3); border-radius: 0;
+      &:nth-child(even) { border-inline-start: var(--rule-width) solid var(--line-strong); }
+      &:nth-child(n + 3) {
+        border-top: var(--rule-width) solid var(--line-strong);
+        padding-top: calc(var(--space-1) - var(--rule-width));
       }
     }
+    @media (width < 840px), (height >= 560px) {
+      margin-top: var(--offset-neg-md);
+    }
     @media (width < 380px), (width >= 840px) and (height < 560px) {
+      & .ask-snooze-choices button { gap: var(--space-0-5); padding-inline: var(--space-2); }
       & .ask-snooze-time span:first-child:not(:empty) {
         display: block;
         &::after { content: none; }
@@ -774,20 +779,20 @@
     }
     @media (width >= 840px) and (height < 560px) {
       --ask-options-placement: beside;
-      width: var(--panel-xs); box-shadow: var(--shadow-sm);
+      /* Leave the entire Close control outside the picker. */
+      margin-left: var(--space-2); width: calc(var(--panel-xs) - var(--space-2));
+      padding-inline: var(--space-1); box-shadow: var(--shadow-sm);
       & .ask-snooze-choices {
         grid-template-columns: minmax(0, 1fr);
-        & button:nth-child(even)::before { content: none; }
-        & button:nth-child(2)::after {
-          inset: 0 var(--space-2) auto; border-top: var(--rule-width) solid var(--line-strong);
-        }
+        & button:nth-child(even) { border-inline-start: none; }
+        & button:nth-child(2) { border-top: var(--rule-width) solid var(--line-strong); }
       }
     }
   }
   @media (width < 840px), (height >= 560px) {
     & .ask-inspector-footer:has(.ask-later:popover-open .ask-snooze-choices:not([hidden])) {
       max-height: max(55%, var(--panel-xl));
-      --ask-picker-space: calc(var(--ask-picker-height) + var(--space-2));
+      --ask-picker-space: calc(var(--ask-picker-height) + var(--space-4));
       & .ask-note { margin-bottom: var(--ask-picker-space); }
       @media (min-width: 560px) {
         & .ask-reply:has(.ask-options-toggle) {
