@@ -6811,13 +6811,16 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
 .session-draft #composer {
   display: flex;
   flex-direction: column;
-  flex: 0 1 60%;
-  min-height: 0;
+  --draft-initial-height: calc(var(--space-24) * 3);
+  flex: 0 1 auto;
+  min-height: min(100%, var(--draft-initial-height));
+  max-height: 100%;
   margin-block: auto;
   padding: var(--space-3) var(--space-6);
 }
 .session-draft .draft-settings {
   container: draft-setup / inline-size;
+  flex-shrink: 0;
   border-bottom: var(--chat-rule) solid var(--line);
   padding-bottom: var(--space-2);
   gap: var(--space-2);
@@ -6898,11 +6901,11 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   flex-direction: column;
   min-height: 0;
   max-height: none;
-  flex: 1;
+  flex: 1 1 auto;
   padding: var(--space-4) var(--space-1);
 }
 .session-draft #composer #message {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: var(--chat-editor-height);
   max-height: none;
   padding: 0;
@@ -6934,19 +6937,20 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
 body.mobile-chat .session-draft #composer {
   width: 100%;
   max-width: none;
-  flex: 1;
-  margin: 0;
-  padding: var(--space-2) var(--mobile-chat-inset) max(var(--space-2), env(safe-area-inset-bottom));
-  border: 0;
+  flex: 0 1 auto;
+  min-height: min(calc(100% - var(--mobile-chat-header-height)), var(--draft-initial-height));
+  margin: auto 0 0;
+  padding: calc(var(--space-2) - var(--chat-rule)) var(--mobile-chat-inset) max(var(--space-2), env(safe-area-inset-bottom));
+  border-width: var(--chat-rule) 0 0;
   border-radius: 0;
+}
+body.mobile-chat .session-draft .conversation-content:has(> .error:not([hidden])) + #composer {
+  min-height: 0;
 }
 body.mobile-chat .session-draft #composer .composer-toolbar {
   margin: 0;
 }
 @media (max-height: 520px) {
-  .session-draft #composer {
-    flex-basis: 100%;
-  }
   .session-draft #composer .composer-draft {
     padding-block: var(--space-2);
   }

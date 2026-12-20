@@ -979,3 +979,36 @@ test("only local permission feedback moves into draft setup and announces once a
   assert.equal(message.textContent, "Available models");
   assert.deepEqual(moves, ["draft-access", "queued-messages"]);
 });
+
+test("draft sizing follows the last visible line on keyboard shrink without moving a selection or a reader", () => {
+  const input = {value: "Long draft", selectionStart: 10, selectionEnd: 10, scrollHeight: 720, scrollTop: 313,
+    addEventListener() {}, getClientRects: () => []};
+  let notify, pendingFrame, scheduled = 0;
+  const c = vm.createContext({
+    state: {selected: "new-session"}, document: {activeElement: input},
+    getComputedStyle: element => ({lineHeight: element.scrollHeight / 30 + "px"}),
+    window: {addEventListener() {}},
+    ResizeObserver: class {
+      constructor(callback) { notify = height => callback([{contentRect: {width: 320, height}}]); }
+      observe(element) { assert.equal(element, input); }
+    },
+    requestAnimationFrame(callback) { pendingFrame = callback; return ++scheduled; },
+  });
+  vm.runInContext(source.slice(source.indexOf("function setupComposerSizing("), source.indexOf("async function boot(")), c);
+  c.setupComposerSizing(input);
+  notify(404);
+  pendingFrame();
+  notify(84);
+  assert.equal(input.scrollTop, 720, "Reveal the end caret when the bottom of the last line is clipped");
+  for (const scenario of ["selection", "reading", "blurred", "conversation"]) {
+    notify(404);
+    input.scrollTop = scenario === "reading" ? 120 : 313;
+    input.selectionStart = scenario === "selection" ? 2 : input.value.length;
+    c.document.activeElement = scenario === "blurred" ? null : input;
+    c.state.selected = scenario === "conversation" ? "existing" : "new-session";
+    const previous = input.scrollTop;
+    notify(84);
+    assert.equal(input.scrollTop, previous, scenario);
+  }
+  assert.equal(scheduled, 1, "A height notification does not schedule a second measurement");
+});

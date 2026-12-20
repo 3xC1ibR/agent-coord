@@ -25531,7 +25531,7 @@ function setupConversationTransfer({ state: state2, document: document2, select:
   };
 }
 function setupComposerSizing(input) {
-  let frame = 0, width;
+  let frame = 0, width, draftHeight;
   const resize = () => {
     if (frame) return;
     frame = requestAnimationFrame(() => {
@@ -25543,7 +25543,14 @@ function setupComposerSizing(input) {
   };
   input.addEventListener("input", resize);
   const observer = new ResizeObserver((entries) => {
-    const nextWidth = entries[0].contentRect.width;
+    const { width: nextWidth, height } = entries[0].contentRect;
+    if (state.selected === "new-session") {
+      if (height > 0 && height < draftHeight && document.activeElement === input && input.selectionStart === input.value.length && input.scrollHeight > height) {
+        const hiddenBelow = input.scrollHeight - input.scrollTop - draftHeight;
+        if (hiddenBelow < parseFloat(getComputedStyle(input).lineHeight)) input.scrollTop = input.scrollHeight;
+      }
+      draftHeight = height;
+    }
     if (nextWidth !== width) {
       width = nextWidth;
       resize();
