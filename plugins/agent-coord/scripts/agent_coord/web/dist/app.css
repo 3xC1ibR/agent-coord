@@ -6944,6 +6944,20 @@ body.mobile-chat .session-draft #composer {
   border-width: var(--chat-rule) 0 0;
   border-radius: 0;
 }
+@media (min-width: 600px) and (orientation: portrait) {
+  body.mobile-chat .session-draft #composer {
+    --draft-initial-height: clamp(calc(var(--space-8) * 10), calc(var(--mobile-viewport-height, 100dvh) * .36), calc(var(--space-24) * 4));
+    width: calc(100% - var(--space-6) * 2);
+    max-width: var(--chat-reading-width);
+    margin: auto;
+    border-width: var(--chat-rule);
+    border-radius: var(--chat-radius);
+  }
+  body.mobile-chat:has(#conversation.session-draft:not([hidden])) > :is(#folder-dialog, .thread-instructions-dialog)[open] {
+    inset-block: var(--mobile-viewport-top, 0px) calc(100dvh - var(--mobile-viewport-height, 100dvh) - var(--mobile-viewport-top, 0px));
+    max-height: calc(var(--mobile-viewport-height, 100dvh) - var(--space-10));
+  }
+}
 body.mobile-chat .session-draft .conversation-content:has(> .error:not([hidden])) + #composer {
   min-height: 0;
 }
