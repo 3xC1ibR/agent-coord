@@ -507,8 +507,8 @@
       // Enter and the primary Answer button resolve decisions directly.
       form.onsubmit = event => {
         event?.preventDefault?.();
-        // A docked note cannot silently authorize the first listed outcome.
-        if (requiresOutcome && this.docked) {
+        // A note in either Inspector presentation must not authorize an outcome.
+        if (requiresOutcome) {
           entry.children[0]?.focus();
           return;
         }
@@ -635,7 +635,12 @@
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        reply.append(more);
+        if (requiresOutcome) {
+          send.hidden = true;
+          input.placeholder = copy.thread.optionNote;
+          input.setAttribute("aria-label", copy.thread.optionNote + ": " + ask.question);
+          entry.append(more);
+        } else reply.append(more);
         const sheetLabel = input.getAttribute("aria-label"), sheetPlaceholder = input.placeholder;
         record.updateLabel = () => {
           const label = requiresOutcome || selectedOption != null || commitsFields
@@ -646,16 +651,6 @@
           const placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
           input.placeholder = this.docked ? "" : optionControls.size ? placeholder : sheetPlaceholder;
         };
-        if (requiresOutcome) {
-          record.explicitOutcome = false;
-          record.layout = docked => {
-            if (docked === record.explicitOutcome) return;
-            record.explicitOutcome = docked;
-            send.hidden = docked;
-            if (docked) entry.append(more);
-            else reply.append(more);
-          };
-        }
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
           const view = this.document.defaultView, rect = more.getBoundingClientRect();
@@ -1510,7 +1505,6 @@
         }
       }
       const record = this.records.get(key);
-      record.layout?.(this.docked);
       record.updateLabel?.();
       record.update?.(ask);
       if (this.content.children[0] !== record.element) {

@@ -13923,7 +13923,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const requiresOutcome = !thread && !decision && (structured || !resolutions.includes("answered"));
       form.onsubmit = (event) => {
         event?.preventDefault?.();
-        if (requiresOutcome && this.docked) {
+        if (requiresOutcome) {
           entry.children[0]?.focus();
           return;
         }
@@ -14069,7 +14069,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        reply.append(more);
+        if (requiresOutcome) {
+          send.hidden = true;
+          input.placeholder = copy.thread.optionNote;
+          input.setAttribute("aria-label", copy.thread.optionNote + ": " + ask.question);
+          entry.append(more);
+        } else reply.append(more);
         const sheetLabel = input.getAttribute("aria-label"), sheetPlaceholder = input.placeholder;
         record.updateLabel = () => {
           const label = requiresOutcome || selectedOption != null || commitsFields ? copy.thread.optionNote : optionControls.size ? copy.thread.customAnswerLabel : copy.reply.label;
@@ -14079,16 +14084,6 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           const placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
           input.placeholder = this.docked ? "" : optionControls.size ? placeholder : sheetPlaceholder;
         };
-        if (requiresOutcome) {
-          record.explicitOutcome = false;
-          record.layout = (docked) => {
-            if (docked === record.explicitOutcome) return;
-            record.explicitOutcome = docked;
-            send.hidden = docked;
-            if (docked) entry.append(more);
-            else reply.append(more);
-          };
-        }
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
           const view = this.document.defaultView, rect = more.getBoundingClientRect();
@@ -15005,7 +15000,6 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         }
       }
       const record = this.records.get(key);
-      record.layout?.(this.docked);
       record.updateLabel?.();
       record.update?.(ask);
       if (this.content.children[0] !== record.element) {

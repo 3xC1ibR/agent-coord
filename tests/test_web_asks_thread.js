@@ -322,7 +322,7 @@ test("a structured decision has one visible Answer and validates all fields befo
   assert.deepEqual(posts(), [{path: "asks/21", body: {resolution: "answered", values: schema.values}}]);
 });
 
-test("a docked approval note requires an explicit outcome and retains sheet behavior", async () => {
+test("approval notes require an explicit outcome across dock and sheet transitions", async () => {
   const {ui, toggle, row, posts, control} = setup([approval], {resolved: []});
   await ui.refresh();
   await ui.showThread("thread-1");
@@ -335,7 +335,10 @@ test("a docked approval note requires an explicit outcome and retains sheet beha
   assert.deepEqual(posts(), []);
   assert.equal(control(editor, "Approve").focused, true);
   ui.thread.setSheet(true);
-  assert.equal(editor.byClass("ask-send")[0].hidden, false);
+  assert.equal(editor.byClass("ask-send")[0].hidden, true);
+  await submit(editor);
+  assert.deepEqual(posts(), []);
+  assert.equal(note.value, "Only after review");
   ui.thread.setSheet(false);
   assert.equal(row(), editor);
   await control(editor, "Decline").onclick();
@@ -366,4 +369,22 @@ test("choice changes relabel a docked draft without clearing it or changing the 
   assert.equal(label.textContent, "Custom answer");
   assert.equal(input.value, "Start next month");
   assert.deepEqual(posts(), []);
+});
+
+test("a sheet note cannot authorize an approval or grant a request", async () => {
+  for (const ask of [approval, request]) {
+    const {ui, toggle, row, posts, control} = setup([ask], {sheet: true, resolved: []});
+    await ui.refresh();
+    await ui.showThread("thread-1");
+    toggle.onclick();
+    const editor = row(), note = editor.byClass("ask-note")[0];
+    note.value = "Wait for review";
+    note.oninput();
+    await submit(editor);
+    assert.deepEqual(posts(), []);
+    assert.equal(editor.byClass("ask-send")[0].hidden, true);
+    assert.equal(note.placeholder, "Optional note");
+    await control(editor, "Decline").onclick();
+    assert.deepEqual(posts(), [{path: "asks/" + ask.id, body: {resolution: "declined", note: note.value}}]);
+  }
 });
