@@ -450,7 +450,7 @@ function toolInput(params) {
     area.children = [];
   };
   const writes = [], errors = [];
-  Object.assign(c, {URL, sessionPath: id => "sessions/" + id,
+  Object.assign(c, {URL, document: {createElementNS: (_, tag) => c.node(tag)}, sessionPath: id => "sessions/" + id,
     api: async (path, body) => { writes.push({path, body}); },
     refreshDetail: async () => {}, refreshList: async () => {}, showError: error => errors.push(error)});
   vm.runInNewContext(source.slice(source.indexOf("function requestButton("), source.indexOf("function approvalCommand("))
@@ -490,7 +490,12 @@ test("tool drafts and focus survive sibling changes only within the same definit
 
 test("reused sign-in keys replace destinations and discard invalid links", async () => {
   const {c, request, elements, writes} = toolInput({mode: "url", url: "https://first.example.test/path"});
-  assert.equal(elements("a")[0].href, request.params.url);
+  const link = elements("a")[0];
+  assert.equal(link.href, request.params.url);
+  assert.equal(link.target, "_blank");
+  assert.equal(link.rel, "noopener noreferrer");
+  assert.equal(link["aria-label"], "Sign in at first.example.test (opens in a new tab or window)");
+  assert.equal(elements("svg")[0]["aria-hidden"], "true");
   request.params.url = "http://second.example.test/";
   c.renderRequests();
   assert.equal(elements("a")[0].href, request.params.url);

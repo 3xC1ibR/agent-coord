@@ -1895,7 +1895,34 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
 }
 .tool-input button { min-height: var(--hit-target); padding-inline: var(--space-5); }
 .tool-input .quiet { color: var(--ink); border-color: var(--line-strong); }
-.tool-input .tool-continue { color: var(--accent); border-color: currentColor; font-weight: 550; }
+.tool-sign-in .tool-heading { display: block; }
+.tool-sign-in .tool-heading h3 { display: inline; }
+.tool-sign-in .tool-heading bdi {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  max-width: calc(100% - var(--space-2));
+  vertical-align: baseline;
+}
+.tool-sign-in a.primary { gap: var(--space-2); }
+.tool-sign-in a svg {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tool-sign-in .tool-continue {
+  border-color: var(--muted);
+  font-weight: 600;
+}
+.tool-sign-in .quiet { border-color: transparent; }
+@media (max-height: 28rem) {
+  .tool-sign-in .tool-fields { padding-block: var(--space-2); row-gap: var(--space-2); }
+  .tool-sign-in .actions { padding-block: var(--space-2); }
+}
 .tool-input :is(a, input, select, button) {
   outline-offset: var(--space-0-5);
   scroll-margin-block: var(--space-2);

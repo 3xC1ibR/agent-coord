@@ -22615,13 +22615,23 @@ function renderToolInput(request, box, actions) {
   box.append(body);
   const fields = [];
   if (signIn) {
+    box.classList.add("tool-sign-in");
     let url;
     try {
       url = new URL(params.url);
     } catch {
     }
     if (url && ["http:", "https:"].includes(url.protocol)) {
-      const link = node("a", "Sign in at " + url.host + " ↗", "primary");
+      const label = "Sign in at " + url.host;
+      const link = node("a", label, "primary");
+      link.setAttribute("aria-label", label + " (opens in a new tab or window)");
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", "M14 3h7v7M21 3 10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5");
+      icon.append(path);
+      link.append(icon);
       link.href = url.href;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
