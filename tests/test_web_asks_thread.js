@@ -216,6 +216,59 @@ test("Snooze changes the attention count and Show now restores it", async () => 
   assert.equal($("thread-asks-count").textContent, "1");
 });
 
+for (const sheet of [false, true]) {
+  test(`Snooze and Show now retain only the live ${sheet ? "sheet" : "dock"} response`, async () => {
+    const fields = [{id: "count", label: "Count", type: "number"}];
+    const {ui, toggle, row, control, select, posts} = setup([{...decision, fields}, request], {
+      sheet, resolved: [], respond: (path, body) => ({id: 1, snoozed_until: body.until == null ? null : snoozed.snoozed_until}),
+    });
+    await ui.refresh();
+    await ui.showThread("thread-1");
+    toggle.onclick();
+    const note = () => row().byClass("ask-note")[0];
+    const count = () => row().byClass("ask-fields")[0].byTag("input")[0];
+    const annual = () => row().byClass("ask-option")[1];
+    note().value = " First year ";
+    note().oninput();
+    count().value = "0";
+    count().oninput();
+    await annual().onclick();
+    await control(row(), "Snooze…").onclick();
+    await control(row(), "Tomorrow at 9 AM").onclick();
+    assert.equal(ui.thread.selected, request.id);
+    assert.equal(note().value, "");
+    await select(decision.id);
+    assert.equal(note().value, " First year ");
+    assert.equal(annual().getAttribute("aria-pressed"), "true");
+    assert.equal(count().value, "0");
+    note().value = "Second year";
+    note().oninput();
+    await control(row(), "Show now").onclick();
+    assert.equal(note().value, "Second year");
+    assert.equal(annual().getAttribute("aria-pressed"), "true");
+    assert.equal(count().value, "0");
+    assert.equal(posts().length, 2);
+    await submit(row());
+    assert.deepEqual(posts()[2].body, {resolution: "answered", option: "Annual", note: "Second year", values: {count: 0}});
+  });
+}
+
+test("leaving the conversation discards the Inspector draft", async () => {
+  const {ui, toggle, row} = setup([decision, elsewhere]);
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  row().byClass("ask-note")[0].value = "First conversation";
+  await row().byClass("ask-option")[0].onclick();
+  await ui.showThread("thread-2");
+  toggle.onclick();
+  assert.equal(row().byClass("ask-note")[0].value, "");
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  assert.equal(row().byClass("ask-note")[0].value, "");
+  assert.equal(row().byClass("ask-option")[0].getAttribute("aria-pressed"), "false");
+});
+
 test("Dismiss shows an outcome with Undo, and Reopen restores the same ask to attention", async () => {
   const {ui, state, toggle, row, control, posts, queue} = setup([request, decision], {resolved: [],
     respond(path, body) {
@@ -233,10 +286,12 @@ test("Dismiss shows an outcome with Undo, and Reopen restores the same ask to at
   await ui.showThread("thread-1");
   toggle.onclick();
   await queue.children[1].onclick();
+  row().byClass("ask-note")[0].value = "Deferred";
   await control(row(), "Dismiss").onclick();
   assert.match(row().text, /Dismissed/);
   await control(row(), "Undo dismissal").onclick();
-  assert.deepEqual(posts(), [{path: "asks/2", body: {resolution: "dismissed"}}, {path: "asks/2/reopen", body: {}}]);
+  assert.deepEqual(posts(), [{path: "asks/2", body: {resolution: "dismissed", note: "Deferred"}}, {path: "asks/2/reopen", body: {}}]);
+  assert.equal(row().byClass("ask-note")[0].value, "");
   assert.ok(control(row(), "Snooze…"));
 });
 

@@ -468,7 +468,7 @@
       const record = {element, controls, error, input};
       const text = () => input.value.trim();
       const note = () => text() ? {note: text()} : {};
-      let selectedOption;
+      let selectedOption = !thread && decision && ask.options?.includes(draft?.option) ? draft.option : undefined;
       const optionControls = new Map();
       record.sync = () => {
         hint.hidden = !thread || !text();
@@ -544,7 +544,7 @@
             record.sync();
           }, "ask-option");
           if (!thread) {
-            choice.setAttribute("aria-pressed", "false");
+            choice.setAttribute("aria-pressed", String(selectedOption === option));
             // The backend stores option strings. Preserve the exact selection even when displaying
             // an explicit recommendation marker separately from its label.
             const marked = option.match(/^Recommended:\s*(.+)$/i) || option.match(/^(.+?)\s*\(recommended\)$/i);
@@ -736,8 +736,6 @@
         input.title = hint.textContent;
         form.append(later);
         element.append(replied);
-        record.snoozed = snoozedSection;
-        record.readDraft = () => ({text: input.value, values: structured?.values});
         this.attachResponse(record, ask, form, structured, hint);
         record.sync();
       } else {
@@ -748,6 +746,8 @@
         record.sync();
       }
 
+      record.snoozed = snoozedSection;
+      record.readDraft = () => ({text: input.value, values: structured?.values, option: selectedOption});
       record.update = current => {
         const now = this.clock();
         const elapsed = formatAge(current.age_seconds);
@@ -1578,13 +1578,18 @@
         return;
       }
       const key = this.recordKey(ask);
-      if (!this.records.has(key)) {
-        if (ask.status === "resolved") {
+      const previous = this.records.get(key);
+      if (ask.status === "resolved") {
+        if (!previous) {
           const row = this.buildResolvedRow(ask, {thread: false});
           row.append(...source.reopenControls(ask, this.dismissed === ask.id ? "Undo dismissal" : "Reopen"));
           this.records.set(key, {element: row});
-        } else {
-          this.records.set(key, this.buildRow(ask, {thread: false, snoozed: this.isSnoozed(ask)}));
+        }
+      } else {
+        // Snooze changes the available actions. Carry the response over when this ask is next shown.
+        const snoozed = this.isSnoozed(ask);
+        if (previous?.snoozed !== snoozed) {
+          this.records.set(key, this.buildRow(ask, {thread: false, snoozed, draft: previous?.readDraft()}));
         }
       }
       const record = this.records.get(key);
@@ -1609,7 +1614,7 @@
     recordKey(ask) {
       return ask.status === "resolved"
         ? [ask.id, ask.resolution, ask.resolved_at, this.source.reopenEnabled].join(":")
-        : [ask.id, this.legacy, this.isSnoozed(ask)].join(":");
+        : [ask.id, this.legacy].join(":");
     }
     renderQueue(loggedCount) {
       const signature = JSON.stringify([this.thread, loggedCount, this.items.map(ask => [ask.id, ask.question,
