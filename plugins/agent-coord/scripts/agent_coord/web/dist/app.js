@@ -18576,11 +18576,13 @@ if (typeof module !== "undefined") module.exports = AgentTree;
 class ThreadInstructions {
   static MAXIMUM_BYTES = 32768;
   static PROVIDERS = { codex: "Codex", claude: "Claude Code", antigravity: "Google Antigravity", kimi: "Kimi Code", muse: "Muse Code" };
-  constructor({ document: doc = document, api: api2, onNewThread }) {
+  constructor({ document: doc = document, api: api2, onNewThread, reportError }) {
     this.doc = doc;
     this.api = api2;
     this.onNewThread = onNewThread;
+    this.reportError = reportError;
     this.catalogs = /* @__PURE__ */ new Map();
+    this.lookups = /* @__PURE__ */ new Map();
   }
   static normalized(binding) {
     const text = typeof binding?.system_instructions === "string" ? binding.system_instructions.trim() : "";
@@ -18616,10 +18618,16 @@ class ThreadInstructions {
     const key = client + "\n" + (cwd || "");
     const cached = this.catalogs.get(key);
     if (!refresh && cached && Date.now() - cached.at < 3e4) return cached.value;
-    const value = await this.api("roles?client=" + encodeURIComponent(client) + (cwd ? "&cwd=" + encodeURIComponent(cwd) : ""));
-    if (typeof value?.supports_system_instructions !== "boolean") throw new Error("Update Ribbon Field to use thread instructions.");
-    this.catalogs.set(key, { at: Date.now(), value });
-    return value;
+    const request = this.api("roles?client=" + encodeURIComponent(client) + (cwd ? "&cwd=" + encodeURIComponent(cwd) : ""));
+    this.lookups.set(key, request);
+    try {
+      const value = await request;
+      if (typeof value?.supports_system_instructions !== "boolean") throw new Error("Update Ribbon Field to use thread instructions.");
+      if (this.lookups.get(key) === request) this.catalogs.set(key, { at: Date.now(), value });
+      return value;
+    } finally {
+      if (this.lookups.get(key) === request) this.lookups.delete(key);
+    }
   }
   // Returns a sentence explaining why the draft's selection cannot be used, or null.
   static problem(binding, roles) {
@@ -18649,6 +18657,7 @@ class ThreadInstructions {
     return element;
   }
   dialog() {
+    this.element?.close();
     this.element?.remove();
     const dialog = this.node("dialog", "", "thread-instructions-dialog");
     dialog.setAttribute("aria-labelledby", "thread-instructions-title");
@@ -18667,7 +18676,7 @@ class ThreadInstructions {
     heading.id = "thread-instructions-rules-title";
     const provider = ThreadInstructions.provider(roles.client);
     const files = roles.rule_files || [];
-    section.append(heading, this.node("p", files.length ? provider + " also reads these files from the folder by itself. They stay separate from the thread's instructions." : "No rule files for " + provider + " in this folder.", "muted"));
+    section.append(heading, this.node("p", files.length ? provider + " reads these files separately." : "No rule files for " + provider + " in this folder.", "muted"));
     if (files.length) {
       const list = this.node("ul");
       for (const file of files.slice(0, 20)) list.append(this.node("li", file.path));
@@ -18677,18 +18686,40 @@ class ThreadInstructions {
     return section;
   }
   // Editable dialog for a New Session draft. Resolves after Save, Clear or Cancel.
-  async edit(draft, { onSave } = {}) {
+  async edit(draft, { onSave, isCurrent = () => true, trigger } = {}) {
     const client = draft.session.client || "codex";
-    const roles = await this.roles(client, draft.session.cwd, { refresh: true });
+    const { cwd } = draft.session;
+    if (this.element?.open) return null;
+    const request = Symbol();
+    this.editRequest = request;
+    const valid = () => this.editRequest === request && isCurrent() && !draft.createdId && (draft.session.client || "codex") === client && draft.session.cwd === cwd;
+    let roles;
+    try {
+      roles = await this.roles(client, cwd, { refresh: true });
+    } catch (error2) {
+      if (!valid()) return null;
+      throw error2;
+    }
+    if (!valid()) return null;
     const current = ThreadInstructions.normalized(draft.binding);
     const dialog = this.dialog();
+    dialog.classList.add("instruction-editor");
     const form = this.node("form");
+    const content = this.node("div", "", "instruction-fields");
     const title = this.node("h2", "Thread instructions");
     title.id = "thread-instructions-title";
-    form.append(title, this.node("p", roles.summary + " They can't be changed after the thread starts.", "muted"));
-    let agent = null;
+    content.append(title);
+    const agentField = this.node("div", "", "instruction-agent");
+    const fullName = this.node("p", "", "muted");
+    fullName.hidden = true;
+    const agentError = this.node("p", "", "instruction-error");
+    agentError.id = "instruction-agent-error";
+    let retainedAgent = current.primary_agent;
+    const remove = this.node("button", "Remove agent", "quiet");
+    remove.type = "button";
+    let agent = null, missingAgent = null;
     if (roles.supports_primary_agent) {
-      const agentField = this.node("label", "Agent");
+      const label = this.node("label", "Agent");
       agent = this.node("select");
       agent.append(new Option("None", ""));
       for (const item of roles.primary_agents) {
@@ -18696,38 +18727,43 @@ class ThreadInstructions {
         if (item.description) option.title = item.description;
         agent.append(option);
       }
-      if (current.primary_agent && !roles.primary_agents.some((item) => item.name === current.primary_agent))
-        agent.append(new Option(current.primary_agent + " (not found)", current.primary_agent));
+      if (current.primary_agent && !roles.primary_agents.some((item) => item.name === current.primary_agent)) {
+        missingAgent = current.primary_agent;
+        agent.append(new Option(missingAgent + " (not found)", missingAgent));
+      }
       agent.value = current.primary_agent || "";
-      agentField.append(agent);
+      label.append(agent);
+      agentField.append(label, fullName);
       if (!roles.primary_agents.length) agentField.append(this.node("span", "No agents found. " + roles.primary_agent_note, "muted"));
-      form.append(agentField);
-    } else {
-      form.append(this.node("p", roles.primary_agent_note, "muted"));
+    } else if (retainedAgent) {
+      agentField.append(this.node("strong", "Agent"), this.node("p", retainedAgent), remove);
+      remove.setAttribute("aria-describedby", agentError.id);
+    }
+    if (agent || retainedAgent) {
+      agentField.append(agentError);
+      content.append(agentField);
     }
     const field = this.node("label", "System instructions");
     const text = this.node("textarea");
-    text.rows = 10;
-    text.maxLength = 4e4;
-    text.placeholder = "For example: You review changes for correctness and test coverage. Don't edit files.";
+    text.rows = 8;
+    text.placeholder = roles.supports_system_instructions ? "For example, check each claim against its source." : "";
     text.value = current.system_instructions || "";
     text.disabled = !roles.supports_system_instructions && !text.value;
+    const hint = this.node("p", roles.summary, "muted");
+    hint.id = "instruction-provider";
     const count = this.node("span", "", "thread-instructions-count muted");
     count.setAttribute("role", "status");
-    const updateCount = () => {
-      const bytes = ThreadInstructions.bytes(text.value.trim());
-      count.textContent = bytes.toLocaleString() + " of " + roles.maximum_bytes.toLocaleString() + " bytes";
-      count.hidden = bytes < roles.maximum_bytes * 0.8;
-      count.classList.toggle("over-limit", bytes > roles.maximum_bytes);
-    };
-    text.addEventListener("input", updateCount);
-    updateCount();
-    field.append(text, count);
-    form.append(field);
-    form.append(this.rules(roles));
-    const error = this.node("p", "", "dialog-error");
-    error.setAttribute("role", "alert");
-    error.hidden = true;
+    const error = this.node("p", "", "instruction-error");
+    error.id = "instruction-text-error";
+    const feedback = this.node("div", "", "instruction-feedback");
+    feedback.append(error, count);
+    field.append(text);
+    const editor = this.node("div", "", "instruction-text");
+    editor.append(field, feedback, hint);
+    content.append(editor, this.rules(roles));
+    const footer = this.node("footer");
+    const note = this.node("p");
+    note.id = "instruction-commitment";
     const actions = this.node("div", "", "dialog-actions");
     const clear = this.node("button", "Clear", "quiet thread-instructions-clear");
     clear.type = "button";
@@ -18735,34 +18771,127 @@ class ThreadInstructions {
     cancel.type = "button";
     const save = this.node("button", "Save", "primary");
     save.type = "submit";
+    save.setAttribute("aria-describedby", note.id);
     actions.append(clear, cancel, save);
-    form.append(error, actions);
+    footer.append(note, actions);
+    form.append(content, footer);
     dialog.append(form);
+    const provider = ThreadInstructions.provider(client);
+    const reported = /* @__PURE__ */ new Set();
+    const showError2 = (notice, control, message, reason) => {
+      notice.hidden = !message;
+      if (notice.textContent !== message) notice.textContent = message;
+      if (message) {
+        control?.setAttribute("aria-invalid", "true");
+        if (!reported.has(reason)) {
+          reported.add(reason);
+          this.reportError?.({ name: "ValidationError", message: "Edit thread instructions: " + reason });
+        }
+      } else control?.removeAttribute("aria-invalid");
+    };
+    const validate = () => {
+      const binding = ThreadInstructions.normalized({ system_instructions: text.value, primary_agent: agent ? agent.value : retainedAgent });
+      const bytes = ThreadInstructions.bytes(binding.system_instructions);
+      const excess = bytes - roles.maximum_bytes;
+      count.hidden = bytes < roles.maximum_bytes * 0.8;
+      count.textContent = count.hidden ? "" : bytes.toLocaleString() + " of " + roles.maximum_bytes.toLocaleString() + " bytes";
+      count.classList.toggle("over-limit", excess > 0);
+      const missing = agent && binding.primary_agent && binding.primary_agent === missingAgent;
+      const unsupported = !agent && retainedAgent;
+      showError2(
+        agentError,
+        agent,
+        unsupported ? provider + " can’t use this agent. Remove it or switch providers." : missing ? "Unavailable in this folder. Choose another agent or select None." : "",
+        unsupported ? "unsupported agent" : "missing agent"
+      );
+      if (agent) {
+        if (missing) agent.setAttribute("aria-describedby", agentError.id);
+        else agent.removeAttribute("aria-describedby");
+      }
+      const incompatible = binding.system_instructions && !roles.supports_system_instructions;
+      showError2(
+        error,
+        text,
+        incompatible ? provider + " can’t use these instructions. Delete the text or switch providers." : excess > 0 ? "Remove " + excess.toLocaleString() + (excess === 1 ? " byte." : " bytes.") : "",
+        incompatible ? "unsupported instructions" : "byte limit exceeded"
+      );
+      (agentError.hidden ? agentError : error).removeAttribute("role");
+      (agentError.hidden ? error : agentError).setAttribute("role", "alert");
+      hint.hidden = !!incompatible;
+      text.setAttribute("aria-describedby", error.hidden ? hint.id : error.id);
+      clear.disabled = !current.primary_agent && !current.system_instructions && !binding.primary_agent && !binding.system_instructions;
+      const hasAgent = binding.primary_agent || current.primary_agent;
+      const commitment = hasAgent ? "Clear removes the agent and text. Both are fixed when the thread starts." : "You can edit saved instructions until the thread starts.";
+      if (note.textContent !== commitment) note.textContent = commitment;
+      clear.title = hasAgent ? "Clear the agent and instructions from the draft" : "Clear instructions from the draft";
+      save.disabled = !agentError.hidden || !error.hidden;
+      return binding;
+    };
+    remove.onclick = () => {
+      retainedAgent = null;
+      agentField.hidden = true;
+      validate();
+      (text.disabled ? cancel : text).focus();
+    };
+    const showName = () => {
+      const name = agent.selectedOptions[0]?.text || "";
+      fullName.textContent = name;
+      fullName.hidden = false;
+      fullName.classList.add("measure-agent");
+      fullName.hidden = fullName.scrollWidth <= agent.clientWidth;
+      fullName.classList.remove("measure-agent");
+    };
+    const view = this.doc.defaultView;
+    const observer = agent && view?.ResizeObserver ? new view.ResizeObserver(showName) : null;
+    if (agent) observer?.observe(agent);
+    agent?.addEventListener("change", () => {
+      showName();
+      validate();
+    });
+    text.addEventListener("input", () => {
+      const wasValid = error.hidden;
+      validate();
+      if (wasValid && !error.hidden) feedback.scrollIntoView({ block: "nearest" });
+    });
+    validate();
+    const viewport = view?.visualViewport;
+    const position = (event) => {
+      if (viewport?.scale !== 1) return;
+      dialog.style.setProperty("--instruction-height", viewport.height + "px");
+      dialog.style.setProperty("--instruction-top", viewport.offsetTop + "px");
+      if (event?.type === "resize" && content.contains(this.doc.activeElement))
+        this.doc.activeElement.scrollIntoView({ block: "nearest" });
+    };
+    position();
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
     return new Promise((resolve) => {
-      const finish = (value) => {
+      let result = null;
+      dialog.addEventListener("close", () => {
+        observer?.disconnect();
+        viewport?.removeEventListener("resize", position);
+        viewport?.removeEventListener("scroll", position);
+        if (!this.element && isCurrent()) trigger?.focus({ preventScroll: true });
+        resolve(result);
+      }, { once: true });
+      const commit = (binding) => {
+        if (valid() && dialog.open) {
+          result = binding;
+          onSave?.(binding);
+        }
         dialog.close();
-        resolve(value);
       };
-      cancel.onclick = () => finish(null);
-      clear.onclick = () => {
-        onSave?.({});
-        finish({});
-      };
-      dialog.addEventListener("cancel", () => resolve(null), { once: true });
+      cancel.onclick = () => dialog.close();
+      clear.onclick = () => commit({});
       form.onsubmit = (event) => {
         event.preventDefault();
-        const binding = ThreadInstructions.normalized({ system_instructions: text.value, primary_agent: agent?.value });
-        const problem = ThreadInstructions.problem(binding, roles);
-        if (problem) {
-          error.textContent = problem;
-          error.hidden = false;
-          return;
-        }
-        onSave?.(binding);
-        finish(binding);
+        const binding = validate();
+        if (!save.disabled) commit(binding);
       };
+      const focus = !agentError.hidden ? agent || remove : text.disabled ? cancel : text;
+      focus.autofocus = true;
       dialog.showModal();
-      (text.disabled ? cancel : text).focus();
+      focus.focus();
     });
   }
   // Read-only inspection of a bound thread's pinned selection.
@@ -21203,12 +21332,16 @@ function renderThreadInstructions(session) {
 async function editDraftInstructions() {
   const draft = isSessionDraft() && !state.newSessionDraft.createdId ? state.newSessionDraft : null;
   if (!draft) return;
-  await state.threadInstructions.edit(draft, { onSave: (binding) => {
-    draft.binding = binding;
-    draft.bindingCheck = { key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null };
-    renderStatus();
-    navigation?.remember?.();
-  } });
+  await state.threadInstructions.edit(draft, {
+    isCurrent: () => isSessionDraft() && state.newSessionDraft === draft,
+    trigger: $("draft-instructions"),
+    onSave: (binding) => {
+      draft.binding = binding;
+      draft.bindingCheck = { key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null };
+      renderStatus();
+      navigation?.remember?.();
+    }
+  });
 }
 async function newSessionWithInstructions({ client, binding }) {
   if (state.newSessionDraft?.createdId) state.newSessionDraft = null;
@@ -25679,7 +25812,7 @@ async function boot() {
   window.addEventListener("focus", refreshTimeFormats);
   const historyNavigation = new agentCoordNavigation.HistoryNavigation(window);
   state.permissionMenu = new PermissionMenu({ document, view: window });
-  state.threadInstructions = new ThreadInstructions({ document, api, onNewThread: (options) => action(() => newSessionWithInstructions(options)) });
+  state.threadInstructions = new ThreadInstructions({ document, api, reportError: errorAlerts.toast, onNewThread: (options) => action(() => newSessionWithInstructions(options)) });
   state.resizeComposer = setupComposerSizing($("message"));
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({

@@ -1050,17 +1050,145 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
 .draft-instructions.is-set { color: var(--ink); }
 .draft-instructions.has-problem { color: var(--danger); }
 .thread-instructions-dialog { width: min(var(--dialog-lg), calc(100% - var(--space-8))); overflow: auto; }
-.thread-instructions-dialog textarea { min-height: calc(var(--space-10) * 4); font-family: var(--font-mono); font-size: var(--text-xs); }
 .thread-instructions-count { align-self: flex-end; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .thread-instructions-count.over-limit { color: var(--danger); }
 .thread-instructions-agent { font-size: var(--text-sm); }
 .thread-instructions-heading { margin: 0 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; }
 .thread-instructions-dialog .thread-instructions-text { max-height: calc(var(--space-10) * 8); margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4); background: var(--tint); border-radius: var(--radius-md); }
-.thread-instructions-dialog form > label + label, .thread-instructions-dialog form > p.muted + label { margin-top: var(--space-2); }
-.thread-instructions-rules { margin-bottom: var(--space-6); }
-.thread-instructions-rules h3 { margin: 0 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; }
-.thread-instructions-rules ul { margin: 0; padding-left: var(--space-5); font-family: var(--font-mono); font-size: var(--text-xs); color: var(--muted); }
-.thread-instructions-dialog .thread-instructions-clear { margin-right: auto; }
+/* Draft instructions share the working folder dialog's viewport and action layout. */
+.instruction-editor {
+  --instruction-inset: var(--space-6);
+  --instruction-gap: var(--space-5);
+  --instruction-available: calc(var(--instruction-height, 100dvh) - var(--space-10) - 2 * var(--rule-width));
+  inset-block: var(--instruction-top, 0) calc(100dvh - var(--instruction-height, 100dvh) - var(--instruction-top, 0px));
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.instruction-editor form {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--instruction-available);
+}
+.instruction-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--instruction-gap);
+  padding: var(--instruction-inset);
+  overflow: auto;
+  scroll-padding: var(--space-3);
+}
+.instruction-fields > * { flex: none; }
+.instruction-editor h2 { margin: 0; font-size: var(--text-xl); }
+.instruction-editor :is(label, h3, strong) { margin: 0; font-size: var(--text-base); font-weight: 600; }
+.instruction-editor p, .instruction-fields span {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+}
+.instruction-editor :is(button, select) { min-height: var(--hit-target); min-width: var(--hit-target); }
+.instruction-editor :is(select, textarea) {
+  border-color: var(--muted);
+  border-radius: var(--radius-md);
+  font: 400 var(--text-lg)/var(--leading-normal) var(--font-sans);
+  outline-offset: var(--space-0-5);
+}
+.instruction-editor textarea {
+  padding: var(--space-3);
+  height: clamp(4lh, calc(var(--instruction-height, 100dvh) * .26), 10lh);
+  min-height: var(--hit-target);
+}
+.instruction-agent span { display: block; }
+.instruction-agent button { margin-top: var(--space-2); }
+.instruction-editor p.measure-agent { position: absolute; width: max-content; visibility: hidden; font-size: var(--text-lg); padding-inline: var(--space-6); }
+.instruction-editor [aria-invalid] { border-color: var(--danger); outline-color: var(--danger); }
+.instruction-error { color: var(--danger); }
+.instruction-feedback { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--space-2); }
+.thread-instructions-rules {
+  border-top: var(--rule-width) solid var(--line);
+  padding-top: var(--space-4);
+}
+.thread-instructions-rules p { margin-top: var(--space-1); }
+.thread-instructions-rules ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+}
+.thread-instructions-rules li { display: flex; gap: var(--space-2); }
+.thread-instructions-rules li::before {
+  content: "";
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-3);
+  margin-top: var(--space-1);
+  border: var(--rule-width) solid var(--muted);
+  background: linear-gradient(var(--muted), var(--muted)) center 35% / 65% var(--rule-width) no-repeat,
+    linear-gradient(var(--muted), var(--muted)) center 65% / 65% var(--rule-width) no-repeat;
+}
+.instruction-editor footer {
+  flex: none;
+  padding: var(--space-4) var(--instruction-inset);
+  border-top: var(--rule-width) solid var(--line);
+}
+.instruction-editor footer p { margin: 0 0 var(--space-3); }
+.instruction-editor .dialog-actions { flex-wrap: wrap; }
+.instruction-editor .dialog-actions button { padding-inline: var(--space-5); }
+.instruction-editor .dialog-actions .thread-instructions-clear { margin-right: auto; border-color: transparent; padding-inline: var(--space-2); }
+.instruction-editor .thread-instructions-count { margin-left: auto; }
+@media (max-width: 640px), (max-height: 520px) {
+  .instruction-editor {
+    --instruction-inset: var(--space-4);
+    --instruction-gap: var(--space-4);
+    --instruction-available: var(--instruction-height, 100dvh);
+    width: 100%;
+    max-width: none;
+    max-height: var(--instruction-available);
+    border: 0;
+    border-radius: 0;
+  }
+  .instruction-editor form { height: var(--instruction-available); overflow: auto; }
+  .instruction-fields { flex: 1; min-height: var(--space-24); padding-top: max(var(--instruction-inset), env(safe-area-inset-top)); }
+  .instruction-text, .instruction-text label { display: flex; flex: 1 0 auto; flex-direction: column; }
+  .instruction-editor textarea { flex: 1 0 auto; resize: none; }
+  .instruction-editor footer { padding-block: var(--space-3) max(var(--space-3), env(safe-area-inset-bottom)); }
+  .instruction-editor .dialog-actions button { padding-inline: var(--space-3); }
+  .instruction-editor .dialog-actions button:last-child { flex: 1; max-width: var(--space-24); }
+}
+@media (max-height: 520px) {
+  .instruction-editor { --instruction-inset: var(--space-3); --instruction-gap: var(--space-3); }
+  .instruction-editor footer { display: flex; align-items: center; gap: var(--space-3); }
+  .instruction-editor footer p { margin: 0; flex: 1; }
+  .instruction-editor .dialog-actions { flex: none; }
+}
+@media (max-height: 520px) and (min-width: 641px) {
+  .instruction-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    column-gap: var(--space-5);
+  }
+  .instruction-fields > :not(.thread-instructions-rules) { grid-column: 1; }
+  .instruction-fields:has(.instruction-agent:not([hidden])) { grid-template-rows: auto auto 1fr; }
+  .instruction-fields .thread-instructions-rules {
+    grid-area: 1 / 2 / span 3;
+    border: 0;
+    border-left: var(--rule-width) solid var(--line);
+    padding: 0 0 0 var(--space-4);
+  }
+  .thread-instructions-rules ul { flex-direction: column; }
+  .instruction-editor textarea { height: 4lh; }
+}
+@media (max-height: 520px) and (max-width: 640px) {
+  .instruction-editor footer { display: block; }
+  .instruction-editor footer p { margin-bottom: var(--space-2); }
+}
+@media (forced-colors: active) {
+  .instruction-editor [aria-invalid] { border-style: dashed; }
+}
 @media (max-width: 720px), (max-width: 1100px) and (hover: none) and (pointer: coarse) {
   .thread-instructions-dialog .dialog-actions button, .draft-instructions, .status-instructions { min-height: var(--hit-target); }
 }
@@ -2075,8 +2203,8 @@ body.mobile-chat .session-draft #composer {
     border-width: var(--chat-rule);
     border-radius: var(--chat-radius);
   }
-  /* The two setup dialogs enter the top layer outside the mobile frame. */
-  body.mobile-chat:has(#conversation.session-draft:not([hidden])) > :is(#folder-dialog, .thread-instructions-dialog)[open] {
+  /* The editable instructions dialog tracks its own visual viewport. */
+  body.mobile-chat:has(#conversation.session-draft:not([hidden])) > :is(#folder-dialog, .thread-instructions-dialog:not(.instruction-editor))[open] {
     inset-block: var(--mobile-viewport-top, 0px)
       calc(100dvh - var(--mobile-viewport-height, 100dvh) - var(--mobile-viewport-top, 0px));
     max-height: calc(var(--mobile-viewport-height, 100dvh) - var(--space-10));

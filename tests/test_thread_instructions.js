@@ -44,3 +44,105 @@ test("roles are cached per provider and folder and require a current backend", a
   assert.match(await view.check(draft), /No agent named missing/);
   assert.equal(await view.check({session: {client: "claude"}, binding: {}}), null);
 });
+
+function editorFixture() {
+  const nodes = [], saved = [], reports = [];
+  const document = {body: {append() {}}, createElement(tag) {
+    const element = Object.assign(new EventTarget(), {
+      tag, classList: {toggle() {}, add() {}}, style: {setProperty() {}},
+      append() {}, remove() {}, focus() {}, scrollIntoView() {},
+      setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.dispatchEvent(new Event("close")); },
+    });
+    nodes.push(element);
+    return element;
+  }};
+  const view = new ThreadInstructions({document, reportError: error => reports.push(error),
+    api: async () => roles({client: "codex", supports_primary_agent: false})});
+  const draft = {session: {client: "codex", cwd: "/work"}, binding: {system_instructions: "Review."}};
+  const edit = () => view.edit(draft, {onSave: binding => saved.push(binding)});
+  const find = name => nodes.findLast(node => node.tag === name || node.textContent === name);
+  return {view, draft, edit, find, saved, reports};
+}
+
+test("a pending catalog cannot open an obsolete editor or replace a later lookup", async () => {
+  for (const change of [{client: "claude"}, {cwd: "/other"}]) {
+    const {view, draft, edit} = editorFixture();
+    view.dialog = () => assert.fail("obsolete editor opened");
+    const pending = edit();
+    Object.assign(draft.session, change);
+    assert.equal(await pending, null);
+  }
+  const {view, edit, find} = editorFixture();
+  let release;
+  const lookup = view.api;
+  view.api = () => new Promise(resolve => { release = resolve; });
+  const earlier = edit();
+  view.api = lookup;
+  const later = edit();
+  await new Promise(setImmediate);
+  release(roles({supports_primary_agent: false}));
+  assert.equal(await earlier, null);
+  assert.equal((await view.roles("codex", "/work")).client, "codex");
+  find("Cancel").onclick();
+  assert.equal(await later, null);
+});
+
+test("an incompatible agent requires explicit removal and validation never reports draft data", async () => {
+  const {draft, edit, find, reports, saved} = editorFixture();
+  draft.binding.primary_agent = "private-agent";
+  const pending = edit();
+  await new Promise(setImmediate);
+  const submit = () => find("form").onsubmit(new Event("submit"));
+  submit();
+  assert.deepEqual(saved, []);
+  assert.equal(find("Save").disabled, true);
+  assert.equal(reports.length, 1);
+  assert.doesNotMatch(JSON.stringify(reports), /private-agent|Review\.|work/);
+  find("Remove agent").onclick();
+  assert.equal(find("Save").disabled, false);
+  const text = find("textarea");
+  text.value = "é".repeat(16385);
+  text.dispatchEvent(new Event("input"));
+  assert.equal(text["aria-invalid"], "true");
+  text.value = "  " + "é".repeat(16384);
+  text.dispatchEvent(new Event("input"));
+  assert.equal(text["aria-invalid"], undefined);
+  submit();
+  assert.deepEqual(await pending, {system_instructions: text.value.trim()});
+});
+
+test("neither Clear nor Save can commit changes to a different folder", async () => {
+  for (const action of ["Clear", "Save"]) {
+    const {draft, edit, find, saved} = editorFixture();
+    const pending = edit();
+    await new Promise(setImmediate);
+    draft.session.cwd = "/other";
+    if (action === "Clear") find(action).onclick();
+    else find("form").onsubmit(new Event("submit"));
+    assert.deepEqual(saved, []);
+    assert.equal(await pending, null);
+  }
+});
+
+test("a replaced draft cannot open or accept an edit and a failed catalog can be retried", async () => {
+  const {view, draft, find, saved} = editorFixture();
+  let active = draft;
+  const edit = () => view.edit(draft, {isCurrent: () => active === draft, onSave: value => saved.push(value)});
+  const obsolete = edit();
+  active = {...draft};
+  assert.equal(await obsolete, null);
+  assert.equal(find("dialog"), undefined);
+  active = draft;
+  const lookup = view.api;
+  view.api = async () => { throw new Error("Catalog unavailable"); };
+  await assert.rejects(edit(), /Catalog unavailable/);
+  view.api = lookup;
+  const retry = edit();
+  await new Promise(setImmediate);
+  active = {...draft};
+  find("Clear").onclick();
+  assert.equal(await retry, null);
+  assert.deepEqual(saved, []);
+});

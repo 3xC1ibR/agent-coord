@@ -2213,12 +2213,16 @@ function renderThreadInstructions(session) {
 async function editDraftInstructions() {
   const draft = isSessionDraft() && !state.newSessionDraft.createdId ? state.newSessionDraft : null;
   if (!draft) return;
-  await state.threadInstructions.edit(draft, {onSave: binding => {
-    draft.binding = binding;
-    draft.bindingCheck = {key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null};
-    renderStatus();
-    navigation?.remember?.();
-  }});
+  await state.threadInstructions.edit(draft, {
+    isCurrent: () => isSessionDraft() && state.newSessionDraft === draft,
+    trigger: $("draft-instructions"),
+    onSave: binding => {
+      draft.binding = binding;
+      draft.bindingCheck = {key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null};
+      renderStatus();
+      navigation?.remember?.();
+    },
+  });
 }
 async function newSessionWithInstructions({client, binding}) {
   // Start or reuse a fresh draft; the selection is copied, never linked.
@@ -6454,7 +6458,7 @@ async function boot() {
   window.addEventListener("focus", refreshTimeFormats);
   const historyNavigation = new agentCoordNavigation.HistoryNavigation(window);
   state.permissionMenu = new PermissionMenu({document, view: window});
-  state.threadInstructions = new ThreadInstructions({document, api, onNewThread: options => action(() => newSessionWithInstructions(options))});
+  state.threadInstructions = new ThreadInstructions({document, api, reportError: errorAlerts.toast, onNewThread: options => action(() => newSessionWithInstructions(options))});
   state.resizeComposer = setupComposerSizing($("message"));
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({timeline: $("timeline"), input: $("message"), composer: $("composer"),
