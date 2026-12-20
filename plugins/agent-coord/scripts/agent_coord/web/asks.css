@@ -191,16 +191,18 @@
 #asks-dialog .ask-later:has(.ask-snooze) { margin-block-start: var(--space-1); row-gap: var(--space-1); }
 #asks-dialog .ask-snooze-picker {
   display: inline-flex; position: relative; align-items: center;
+  color: color-mix(in srgb, var(--ink) 65%, var(--muted));
 }
+#asks-dialog .ask-snooze-picker:has(:enabled:is(:hover, :active, :focus-visible)) { color: var(--ink); }
 #asks-dialog .ask-snooze-picker::after {
-  content: ""; position: absolute; inset-inline-end: var(--space-5); pointer-events: none;
-  width: calc(var(--space-1) + var(--rule-width)); aspect-ratio: 1;
+  content: ""; position: absolute; inset-inline-end: calc(var(--space-5) - var(--rule-width)); pointer-events: none;
+  width: var(--chat-chevron-size); aspect-ratio: 1;
   border: solid currentColor; border-width: 0 var(--marker-width) var(--marker-width) 0;
-  transform: translateY(var(--offset-neg-xs)) rotate(45deg);
+  transform: translateY(var(--offset-neg-xs)) rotate(45deg) scale(.75);
 }
 #asks-dialog .ask-later .ask-snooze {
   width: max(var(--space-24), 3.5 * var(--text-md) + var(--space-12) + var(--marker-width));
-  padding-inline: var(--space-4) var(--space-7); cursor: pointer;
+  padding-inline: calc(var(--space-4) + var(--rule-width)) var(--space-7); cursor: pointer; color: inherit;
   border: var(--rule-width) solid transparent;
 }
 #asks-dialog .ask-snooze-description {
@@ -213,14 +215,20 @@
 @media (max-width: 760px) {
   #asks-dialog .ask-snooze-description { order: 1; flex-basis: 100%; }
 }
-#asks-dialog .ask-later .ask-snooze:enabled:active { border-color: var(--line-strong); }
-#asks-dialog :is(#close-asks, .ask-later button, .ask-snooze):enabled:hover {
+#asks-dialog .ask-later .ask-snooze:enabled:hover { background: var(--hover-bg); }
+#asks-dialog .ask-later .ask-snooze:enabled:active {
+  background: color-mix(in srgb, var(--line) 90%, var(--ink));
+}
+#asks-dialog .ask-later .ask-snooze:focus-visible {
+  outline: var(--marker-width) solid var(--accent); outline-offset: var(--offset-neg-xs);
+}
+#asks-dialog :is(#close-asks, .ask-later button):enabled:hover {
   background: var(--hover-bg); color: var(--ink);
 }
-#asks-dialog :is(#close-asks, .ask-later button, .ask-snooze):enabled:active {
+#asks-dialog :is(#close-asks, .ask-later button):enabled:active {
   background: var(--line); color: var(--ink);
 }
-#asks-dialog :is(#close-asks, .ask-later button, .ask-snooze, .ask-send):focus-visible {
+#asks-dialog :is(#close-asks, .ask-later button, .ask-send):focus-visible {
   outline: var(--marker-width) solid var(--accent); outline-offset: var(--space-0-5);
 }
 #asks-dialog .ask-row-resolved > button { margin-top: var(--space-2); }
