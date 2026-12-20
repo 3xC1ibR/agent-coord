@@ -6754,11 +6754,28 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   border-top: 0;
   padding-top: 0;
 }
+.tool-form label:has(input[type=checkbox]) {
+  font-weight: 400;
+}
+.tool-form .quiet {
+  border-color: color-mix(in srgb, var(--muted) 72%, var(--line-strong));
+}
+.tool-form .quiet:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+.tool-form .actions button:active:not(:disabled) {
+  border-color: var(--ink);
+}
 .tool-effect {
   align-self: center;
-  margin-inline-start: auto;
   max-block-size: 3lh;
   overflow: auto;
+}
+@container (width >= 32rem) {
+  .tool-effect {
+    flex: 1 1 12em;
+    margin-inline-start: var(--space-2);
+  }
 }
 @container (width < 32rem) {
   .tool-form .tool-fields {
