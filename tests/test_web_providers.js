@@ -133,6 +133,88 @@ test("suggestions remain editable, reject blanks and retain drafts across siblin
   assert.equal(area.ownerDocument.activeElement, inputs[0]);
 });
 
+test("Claude multi-select accepts choices and optional custom text as distinct ordered answers", () => {
+  const {inputs, buttons, submissions, fields, nodes} = providerQuestions("claude", [
+    {id: "0", question: "Which paths?", multiSelect: true, options: [
+      {label: "Garden", value: "east", description: "Through the garden"}, {label: "River"}]}]);
+  assert.deepEqual(inputs.map(i => i.type), ["checkbox", "checkbox", "text"]);
+  assert.ok(nodes.some(n => n.textContent === "Through the garden"));
+  const [garden, river, custom] = inputs;
+  assert.ok(!custom.required);
+  assert.match(custom["aria-label"], /Custom answer \(optional\)/);
+  const [send] = buttons;
+  function check(...expected) {
+    fields.oninput();
+    assert.equal(send.disabled, !expected.length);
+    assert.deepEqual(Array.from(send.form().answers["0"].answers), expected);
+    assert.deepEqual(submissions, []);
+  }
+  check();
+  custom.value = "   ";
+  check();
+  river.checked = true;
+  garden.checked = true;
+  check("east", "River");
+  custom.value = "east";
+  check("east", "River");
+  custom.value = "  River  ";
+  check("east", "River", "  River  ");
+  garden.checked = false;
+  check("River", "  River  ");
+  river.checked = false;
+  check("  River  ");
+  custom.value = "";
+  check();
+});
+
+test("secret multi-select prompts expose only a password field", () => {
+  const {inputs, nodes} = providerQuestions("claude", [{id: "0", question: "Code?", isSecret: true,
+    multiSelect: true, options: [{label: "Example", description: "Description"}]}]);
+  assert.deepEqual(inputs.map(i => i.type), ["password"]);
+  assert.ok(!nodes.some(n => ["Example", "Description"].includes(n.textContent)));
+});
+
+test("question drafts survive sibling changes but never replacement, resolution or a session switch", () => {
+  const question = {id: "0", question: "Routes?", multiSelect: true, options: [{label: "River"}]};
+  const {inputs, area, c, fields, buttons, nodes} = providerQuestions("claude", [question, {...question, id: "1"}]);
+  const [first, text, second, other] = inputs;
+  assert.notEqual(first.name, second.name);
+  first.checked = true;
+  text.value = "  Park  ";
+  other.value = "Bridge";
+  text.focus();
+  fields.oninput();
+  assert.deepEqual(Array.from(buttons[0].form().answers["1"].answers), ["Bridge"]);
+  const requests = c.state.detail.requests;
+  const original = requests[0];
+  requests.unshift({...original, key: "sibling"});
+  c.renderRequests();
+  assert.equal(area.children[1].children[0], fields);
+  assert.equal(area.ownerDocument.activeElement, text);
+  requests.shift();
+  c.renderRequests();
+  assert.equal(area.children[0].children[0], fields);
+  assert.equal(area.ownerDocument.activeElement, text);
+  assert.deepEqual(Array.from(buttons[0].form().answers["0"].answers), ["River", "  Park  "]);
+  function checkFresh() {
+    c.renderRequests();
+    const current = buttons.at(-1);
+    assert.equal(current.disabled, true);
+    assert.deepEqual(Array.from(current.form().answers["0"].answers), []);
+    const checkbox = nodes.find(n => n.type === "checkbox" && area.contains(n));
+    checkbox.checked = true;
+    assert.deepEqual(Array.from(current.form().answers["0"].answers), ["River"]);
+  }
+  requests[0] = {...original, params: {questions: [{...question, question: "Replacement?"}]}};
+  checkFresh();
+  c.state.selected = "another";
+  checkFresh();
+  const resolved = requests.pop();
+  c.renderRequests();
+  requests.push(resolved);
+  checkFresh();
+});
+
 test("a pending answer blocks duplicate sends and cancellation until the action settles", async () => {
   const {inputs, buttons, fields, submissions} = providerQuestions("claude", [{id: "reply", question: "Name?"}], true);
   const [send, cancel] = buttons;

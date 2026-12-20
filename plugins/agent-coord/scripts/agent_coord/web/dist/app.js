@@ -22561,27 +22561,34 @@ function renderRequests() {
     delete area.dataset.signature;
     return;
   }
-  const signature = JSON.stringify((state.detail?.requests || []).map((r) => r.key));
-  if (area.dataset.signature === signature) return;
+  const requests = state.detail?.requests || [];
+  const signature = JSON.stringify(requests.map((r) => [r.key, r.method]));
+  const definitions = /* @__PURE__ */ new Map();
+  for (const request of requests) {
+    if (request.method === "item/tool/requestUserInput") {
+      definitions.set(request.key, JSON.stringify([state.selected, request.key, request.params]));
+    }
+  }
   const drafts = /* @__PURE__ */ new Map();
   for (const section of area.childNodes) {
-    if (section.dataset?.questionKey) drafts.set(section.dataset.questionKey, section);
+    if (section.questionDefinition) drafts.set(section.questionDefinition, section);
   }
+  if (area.dataset.signature === signature && [...definitions.values()].every((key) => drafts.has(key))) return;
   const focused = area.ownerDocument?.activeElement;
   area.dataset.signature = signature;
   area.replaceChildren();
-  for (const request of state.detail?.requests || []) {
+  for (const request of requests) {
     const box = node("section", null, "request"), params = request.params;
     const actions = node("div", null, "actions");
     if (request.method === "item/tool/requestUserInput") {
-      const key = JSON.stringify([state.selected, request.key]);
-      const draft = drafts.get(key);
+      const definition = definitions.get(request.key);
+      const draft = drafts.get(definition);
       if (draft) {
         area.append(draft);
         if (draft.contains(focused)) focused.focus();
         continue;
       }
-      box.dataset.questionKey = key;
+      box.questionDefinition = definition;
       renderProviderQuestions(request, box, actions);
     } else if (request.method === "mcpServer/elicitation/request") {
       box.append(node("h3", "A tool needs your input"), node("p", params.message || ""));
@@ -22633,7 +22640,9 @@ function renderProviderQuestions(request, box, actions) {
     body.append(group);
     const options = question.options || [];
     const choices = node("div", null, "question-choices");
-    if (question.allowCustomAnswer === false && options.length) {
+    const fixed = question.allowCustomAnswer === false;
+    const multipleWithText = !fixed && question.multiSelect && !question.isSecret;
+    if (options.length && (fixed || multipleWithText)) {
       const controls = options.map((option) => {
         const label = node("label");
         const input2 = node("input");
@@ -22641,12 +22650,31 @@ function renderProviderQuestions(request, box, actions) {
         input2.name = JSON.stringify([request.key, index]);
         input2.value = option.value || option.label;
         input2.disabled = !input2.value.trim();
-        label.append(input2, node("span", option.label));
+        const caption = node("span", option.label);
+        if (multipleWithText && option.description) {
+          input2.setAttribute("aria-label", option.label);
+          input2.setAttribute("aria-description", option.description);
+          caption.append(node("span", option.description));
+        }
+        label.append(input2, caption);
         choices.append(label);
         return input2;
       });
       group.append(choices);
-      return () => [...new Set(controls.filter((input2) => input2.checked).map((input2) => input2.value))];
+      let custom;
+      if (multipleWithText) {
+        const label = node("label", "Custom answer (optional)", "question-custom");
+        custom = node("input", null, "question-answer");
+        custom.type = "text";
+        custom.setAttribute("aria-label", question.question + " Custom answer (optional)");
+        label.append(custom);
+        group.append(label);
+      }
+      return () => {
+        const values = new Set(controls.filter((input2) => input2.checked).map((input2) => input2.value));
+        if (custom?.value.trim()) values.add(custom.value);
+        return [...values];
+      };
     }
     const input = node("input", null, "question-answer");
     input.type = question.isSecret ? "password" : "text";
