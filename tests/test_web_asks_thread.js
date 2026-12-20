@@ -198,6 +198,44 @@ test("open Inspector options track edits and clearing without replacing the acti
   assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "dismissed", note: "Check first."}}]);
 });
 
+for (const sheet of [false, true]) {
+  test(`Snooze describes unsent ${sheet ? "sheet" : "dock"} text through edits and a failed write`, async () => {
+    const {ui, toggle, row, control, posts} = setup([decision], {
+      sheet, respond: () => { throw new Error("Snooze unavailable"); },
+    });
+    await ui.refresh();
+    await ui.showThread("thread-1");
+    toggle.onclick();
+    const [field] = row().byClass("ask-note");
+    const [back] = row().byClass("ask-snooze-toggle");
+    const [group] = row().byClass("ask-snooze-choices");
+    const check = expected => {
+      for (const element of [back, group]) assert.equal(element.getAttribute("aria-description"), expected);
+    };
+    await back.onclick();
+    check(null);
+    for (const value of ["T", "Typed answer", "", "  ", " Pasted answer "]) {
+      field.value = value;
+      field.oninput();
+      check(value.trim() ? "Answer stays unsent" : null);
+    }
+    await back.onclick();
+    check(null);
+    assert.equal(back.getAttribute("aria-label"), "Snooze: " + decision.question);
+    await control(row(), "Annual").onclick();
+    await back.onclick();
+    check("Note stays unsent");
+    assert.equal(back.getAttribute("aria-label"), "Snooze, back to more options");
+    assert.deepEqual(posts(), []);
+    await control(row(), "In 1 hour").onclick();
+    assert.equal(posts().length, 1);
+    assert.deepEqual(Object.keys(posts()[0].body), ["until"]);
+    assert.equal(row().byClass("ask-note")[0].value, " Pasted answer ");
+    assert.equal(control(row(), "Annual").getAttribute("aria-pressed"), "true");
+    assert.match(row().text, /Snooze unavailable/);
+  });
+}
+
 test("Inspector Snooze previews local destinations again after Back and midnight without writing", async () => {
   const {ui, toggle, state, row, posts} = setup([request]);
   await ui.refresh();

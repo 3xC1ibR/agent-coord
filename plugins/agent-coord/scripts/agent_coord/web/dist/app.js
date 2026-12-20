@@ -14055,6 +14055,15 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
             if (event.isPrimary) clearPress();
           });
         }
+        const updateSnoozeDraft = () => {
+          const isNote = requiresOutcome || selectedOption != null || commitsFields;
+          const description = !choices2.hidden && text() ? isNote ? "Note stays unsent" : "Answer stays unsent" : null;
+          if (snooze.getAttribute("aria-description") === description) return;
+          for (const element2 of [snooze, choices2]) {
+            if (description) element2.setAttribute("aria-description", description);
+            else element2.removeAttribute("aria-description");
+          }
+        };
         const setPicker = (open) => {
           clearPress();
           if (refresh != null) {
@@ -14067,6 +14076,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           snooze.textContent = open ? "Snooze" : "Snooze…";
           snooze.setAttribute("aria-label", open ? "Snooze, back to more options" : "Snooze: " + ask.question);
           snooze.setAttribute("aria-expanded", String(open));
+          updateSnoozeDraft();
           if (open) updateTimes();
         };
         const snooze = this.button("Snooze…", () => {
@@ -14085,6 +14095,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           controls.push(choice);
           choices2.append(choice);
         }
+        record.updateSnoozeDraft = updateSnoozeDraft;
         setPicker(false);
         later.addEventListener("beforetoggle", () => setPicker(false));
         controls.push(snooze);
@@ -14155,6 +14166,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           button.title = description;
         };
         record.updateDraft = () => {
+          record.updateSnoozeDraft?.();
           if (more.getAttribute("aria-expanded") !== "true") return;
           const hasNote = Boolean(text());
           if (hasNote) describe(converse, "Send comment", "Send this message to the thread now and keep the ask open.");

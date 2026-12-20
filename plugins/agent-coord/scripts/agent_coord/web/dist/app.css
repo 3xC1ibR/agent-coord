@@ -14564,6 +14564,15 @@ body.html-preview-page {
 }
 #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle {
   justify-content: start;
+  color: var(--accent);
+}
+#thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle::after {
+  content: attr(aria-description);
+  margin-inline-start: auto;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--muted) 60%, var(--ink));
+  font-weight: 400;
+  font-size: var(--text-md);
 }
 #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle::before {
   content: "";
@@ -14659,6 +14668,9 @@ body.html-preview-page {
     width: calc(var(--panel-xs) - var(--space-2));
     padding-inline: var(--space-1);
     box-shadow: var(--shadow-sm);
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle::after {
+    content: none;
   }
   #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices {
     grid-template-columns: minmax(0, 1fr);

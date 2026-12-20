@@ -629,6 +629,15 @@
         for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
           later.addEventListener(type, event => { if (event.isPrimary) clearPress(); });
         }
+        const updateSnoozeDraft = () => {
+          const isNote = requiresOutcome || selectedOption != null || commitsFields;
+          const description = !choices.hidden && text() ? (isNote ? "Note stays unsent" : "Answer stays unsent") : null;
+          if (snooze.getAttribute("aria-description") === description) return;
+          for (const element of [snooze, choices]) {
+            if (description) element.setAttribute("aria-description", description);
+            else element.removeAttribute("aria-description");
+          }
+        };
         const setPicker = open => {
           clearPress();
           if (refresh != null) { view.clearTimeout(refresh); refresh = null; }
@@ -638,6 +647,7 @@
           snooze.textContent = open ? "Snooze" : "Snooze…";
           snooze.setAttribute("aria-label", open ? "Snooze, back to more options" : "Snooze: " + ask.question);
           snooze.setAttribute("aria-expanded", String(open));
+          updateSnoozeDraft();
           if (open) updateTimes();
         };
         const snooze = this.button("Snooze…", () => {
@@ -655,6 +665,7 @@
           choice.append(destination);
           controls.push(choice); choices.append(choice);
         }
+        record.updateSnoozeDraft = updateSnoozeDraft;
         setPicker(false);
         later.addEventListener("beforetoggle", () => setPicker(false));
         controls.push(snooze); later.append(snooze, choices);
@@ -722,6 +733,7 @@
           button.title = description;
         };
         record.updateDraft = () => {
+          record.updateSnoozeDraft?.();
           if (more.getAttribute("aria-expanded") !== "true") return;
           const hasNote = Boolean(text());
           if (hasNote) describe(converse, "Send comment", "Send this message to the thread now and keep the ask open.");
