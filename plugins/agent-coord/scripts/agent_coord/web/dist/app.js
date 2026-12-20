@@ -3508,6 +3508,9 @@ const WorkingSet = (() => {
     return null;
   }
   const livePrompt = (t) => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  function markable(t) {
+    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) && t.attention !== "archived" && t.attention_reason !== "blocked" && t.status !== "stalled" && t.response_state !== "failed";
+  }
   function responseAction(t) {
     if (t.attention === "archived" || t.native_subagent) return null;
     switch (requestOf(t)) {
@@ -3516,10 +3519,13 @@ const WorkingSet = (() => {
       case "question":
         return t.open_ask.snoozed ? null : "Answer";
       case "needs-you":
-        return running(t) ? null : "Reply";
-      default:
-        return null;
+        return running(t) ? null : "Review";
+      case null:
+        if (running(t) || !(t.unread_result || t.unread || t.needs_attention)) return null;
+        if (["review", "blocked"].includes(grouping.reason(t).key)) return "Review";
+        if (t.response_state === "reply" || t.attention_reason === "reply") return "Reply";
     }
+    return null;
   }
   function dismissible(t) {
     const request = requestOf(t);
@@ -3671,7 +3677,7 @@ const WorkingSet = (() => {
       const working = active || familyWorking;
       const unread = !working && !!(t.unread_result || request === "needs-you" && t.unread);
       const stalled = !request && t.status === "stalled";
-      const label = active ? interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working" : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
+      const label = active ? interrupts(request) ? REQUEST_LABELS[request] : "Working" : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
       const children = data.agents.get(t.thread_id) || [];
       const scopedDescendants = [...children];
       for (let i = 0; i < scopedDescendants.length; i++) scopedDescendants.push(...data.agents.get(scopedDescendants[i].thread_id) || []);
@@ -3752,21 +3758,25 @@ const WorkingSet = (() => {
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
-      const shown2 = repeatsTitle ? "" : text;
+      const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
+      const shown2 = repeatsTitle ? "" : text.slice(prefix);
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown2) summary.append(el("span", "tl-text", shown2));
       if (summaryLabel || shown2) summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
       main.append(...[head, disclosure, summary].filter(Boolean));
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
-      li.append(el("span", "tl-phase", subagent ? "" : grouping.phaseLabel(t)));
+      const phase = subagent ? "" : grouping.phaseLabel(t);
+      li.append(el("span", "tl-phase", phase));
+      if (t.pinned && active && disclosure && phase && phase !== "New" && phase !== "Done")
+        main.append(el("span", "tl-pin-phase", phase));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1e3).toLocaleString();
       li.append(stamp);
       const actions = el("span", "tl-actions");
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
       const canDismiss = Boolean(onDismiss && dismissible(t));
-      const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
+      const canRead = Boolean(onRead && unread && markable(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
       const showRead = canRead && !showDismiss;
       const response = onRespond && responseAction(t);
@@ -3786,9 +3796,9 @@ const WorkingSet = (() => {
         read.dataset.action = "read";
         actions.append(read);
       }
-      if (onClose && t.attention !== "archived" && !(response && onMenu)) {
-        const stops = ["running", "needs input"].includes(t.status);
-        const compact = !stops && (showRead || showDismiss);
+      const stops = ["running", "needs input"].includes(t.status);
+      if (onClose && t.attention !== "archived" && !(stops && response && onMenu)) {
+        const compact = !stops && (response || showRead || showDismiss);
         const close = button(stops ? "Stop and close" : compact ? "×" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
         close.dataset.thread = t.thread_id;
         close.dataset.action = "close";
@@ -3921,7 +3931,7 @@ const WorkingSet = (() => {
       }
     };
   }
-  return { create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, escalates, parentOf };
+  return { create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, markable, escalates, parentOf };
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;
 const threadOrganization = /* @__PURE__ */ (() => {
@@ -18935,7 +18945,7 @@ function threadMenuItems(thread, { inbox = false, response = null } = {}) {
     items.push({ label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
   if (thread.attention === "later") items.unshift({ label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
   if (inbox && thread.attention !== "archived") {
-    if (thread.unread_result || thread.unread) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
+    if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });

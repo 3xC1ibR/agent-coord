@@ -392,15 +392,25 @@ const WorkingSet = (() => {
   }
   // A live approval or open question resolves only by answering, never by Dismiss or Mark read.
   const livePrompt = t => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  // A saved, nonblocking checkpoint may still have a separate unread receipt.
+  function markable(t) {
+    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) &&
+      t.attention !== "archived" && t.attention_reason !== "blocked" &&
+      t.status !== "stalled" && t.response_state !== "failed";
+  }
   // A response opens the relevant controls. It never approves or resolves on the user's behalf.
   function responseAction(t) {
     if (t.attention === "archived" || t.native_subagent) return null;
     switch (requestOf(t)) {
       case "approval": return "Review";
       case "question": return t.open_ask.snoozed ? null : "Answer";
-      case "needs-you": return running(t) ? null : "Reply";
-      default: return null;
+      case "needs-you": return running(t) ? null : "Review";
+      case null:
+        if (running(t) || !(t.unread_result || t.unread || t.needs_attention)) return null;
+        if (["review", "blocked"].includes(grouping.reason(t).key)) return "Review";
+        if (t.response_state === "reply" || t.attention_reason === "reply") return "Reply";
     }
+    return null;
   }
   // One rule for the inbox row's Dismiss action and the row menu's Dismiss from Attention.
   function dismissible(t) {
@@ -555,7 +565,7 @@ const WorkingSet = (() => {
       // Every row in Attention names why it is there: a request, a stall or an unread result.
       const stalled = !request && t.status === "stalled";
       // A supervisor's disclosure supplies the working agent count.
-      const label = active ? (interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working")
+      const label = active ? (interrupts(request) ? REQUEST_LABELS[request] : "Working")
         : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
       const children = data.agents.get(t.thread_id) || [];
       const scopedDescendants = [...children];
@@ -630,7 +640,9 @@ const WorkingSet = (() => {
       // An automatic title is often the opening request; repeating it adds nothing.
       const plain = value => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
-      const shown = repeatsTitle ? "" : text;
+      // Strip only redundant status prefixes. Preserve the rest, including commands and identifiers.
+      const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
+      const shown = repeatsTitle ? "" : text.slice(prefix);
       // Keep the running state available to screen readers and on otherwise empty rows.
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown) summary.append(el("span", "tl-text", shown));
@@ -641,14 +653,17 @@ const WorkingSet = (() => {
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
       // A provider's own subagent keeps no work phase.
-      li.append(el("span", "tl-phase", subagent ? "" : grouping.phaseLabel(t)));
+      const phase = subagent ? "" : grouping.phaseLabel(t);
+      li.append(el("span", "tl-phase", phase));
+      if (t.pinned && active && disclosure && phase && phase !== "New" && phase !== "Done")
+        main.append(el("span", "tl-pin-phase", phase));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1000).toLocaleString();
       li.append(stamp);
       const actions = el("span", "tl-actions");
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
       const canDismiss = Boolean(onDismiss && dismissible(t));
-      const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
+      const canRead = Boolean(onRead && unread && markable(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
       const showRead = canRead && !showDismiss;
       const response = onRespond && responseAction(t);
@@ -662,10 +677,10 @@ const WorkingSet = (() => {
         const read = button("Mark read", "tl-action tl-read", () => onRead(t), "Mark read · " + t.title);
         read.dataset.thread = t.thread_id; read.dataset.action = "read"; actions.append(read);
       }
-      // Keep destructive actions in options while a decision is pending.
-      if (onClose && t.attention !== "archived" && !(response && onMenu)) {
-        const stops = ["running", "needs input"].includes(t.status);
-        const compact = !stops && (showRead || showDismiss);
+      // A plain Close fits beside the response. Keep Stop and close in options on live prompts.
+      const stops = ["running", "needs input"].includes(t.status);
+      if (onClose && t.attention !== "archived" && !(stops && response && onMenu)) {
+        const compact = !stops && (response || showRead || showDismiss);
         const close = button(stops ? "Stop and close" : compact ? "×" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
         close.dataset.thread = t.thread_id; close.dataset.action = "close"; actions.append(close);
       }
@@ -760,6 +775,6 @@ const WorkingSet = (() => {
       },
     };
   }
-  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, escalates, parentOf};
+  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, markable, escalates, parentOf};
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;

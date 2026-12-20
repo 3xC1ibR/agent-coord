@@ -80,6 +80,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list {
   /* Scalar row metrics live in tokens.css; these derive positions from them per row. */
   --tl-phase: calc(4 * var(--control-xs));
+  --tl-spin: var(--icon-xs);
+  --tl-progress: conic-gradient(from -60deg, var(--accent) 120deg, color-mix(in srgb, var(--accent) 30%, var(--paper)) 120deg);
+  --tl-ring: radial-gradient(closest-side, transparent calc(100% - var(--space-0-5)), var(--ink) 0);
   --tl-pad: var(--tl-edge, 10px); --tl-trail: ; --tl-rail: var(--hover-line);
   --tl-title-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-logo) + 2 * var(--tl-gap));
   --tl-rail-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-gap) + var(--tl-logo) / 2);
@@ -125,7 +128,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 /* Status marks share one weight in a 16px column and differ in shape: an 8px orange dot needs you,
    a red diamond failed, a cobalt arc on a faint ring is working, a green dot is an unread result. */
 .thread-list .tl-mark { position: relative; grid-column: 1; grid-row: 1; box-sizing: border-box; justify-self: center; width: var(--tl-dot); height: var(--tl-dot); margin-top: calc((var(--tl-line) - var(--tl-dot)) / 2); border-radius: 50%; }
-.thread-list .tl-working .tl-mark { width: var(--tl-spin); height: var(--tl-spin); margin-top: calc((var(--tl-line) - var(--tl-spin)) / 2); border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent); animation: tl-turn 1s linear infinite; }
+.thread-list .tl-working .tl-mark { width: var(--tl-spin); height: var(--tl-spin); margin-top: calc((var(--tl-line) - var(--tl-spin)) / 2); background: var(--tl-progress); mask: var(--tl-ring); animation: tl-turn 1s linear infinite; } /* drift-ok: preserve the existing one-second rotation. */
 .thread-list :is(.tl-reply, .tl-request) .tl-mark { width: var(--tl-dot); height: var(--tl-dot); margin-top: calc((var(--tl-line) - var(--tl-dot)) / 2); border: 0; animation: none; }
 .thread-list .tl-reply .tl-mark { background: var(--responded); }
 .thread-list .tl-request .tl-mark { background: var(--warm); }
@@ -153,20 +156,49 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-summary { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-md); line-height: var(--tl-line); white-space: nowrap; }
 .thread-list .tl-label { flex: none; font-weight: 600; }
 .thread-list .tl-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* Give requests a shared reading edge on wide screens. In narrower columns
-   the reason leads the first line so the request has the entire measure. */
+/* Inline reasons share a line with the request until there is room for both columns. */
 .thread-list .tl-detail .tl-summary {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   white-space: normal; overflow-wrap: anywhere;
 }
-.thread-list .tl-detail .tl-label { margin-right: var(--space-2); }
+.thread-list .tl-detail .tl-label:has(+ .tl-text)::after {
+  content: "·"; margin-inline: var(--space-1); color: var(--muted); font-weight: 400;
+}
 .thread-list .tl-detail .tl-text { color: color-mix(in srgb, var(--ink) 68%, var(--muted)); }
-@container (min-width: 960px) {
-  .thread-list .tl-detail .tl-summary:has(.tl-label) {
-    display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: var(--space-2);
+/* Reserve 300px for requests after 472px of identity, gutters and metadata,
+   up to 112px of reason and a 12px gap. Touch also reserves 54px for options. */
+@supports (grid-template-columns: subgrid) {
+  @container (min-width: 896px) {
+    .thread-list [data-section="attention"] .tl-rows {
+      display: grid; column-gap: var(--tl-gap);
+      grid-template-columns: calc(var(--tl-pad) + var(--tl-mark)) var(--tl-logo)
+        calc(var(--tl-title) + var(--tl-title-gap) - var(--tl-gap))
+        fit-content(var(--tl-phase)) minmax(0, 1fr) var(--tl-phase)
+        var(--tl-end, calc(var(--tl-time) + var(--tl-pad)));
+    }
+    .thread-list .tl-row { grid-column: 1 / -1; }
+    .thread-list .tl-detail { grid-template-columns: subgrid; }
+    .thread-list .tl-detail .tl-main { grid-column: 3 / 6; grid-template-columns: subgrid; column-gap: inherit; }
+    .thread-list .tl-detail :is(.tl-open, .tl-supervisor) { margin-right: calc(var(--tl-title-gap) - var(--tl-gap)); }
+    .thread-list .tl-detail .tl-summary {
+      display: grid; grid-column: 2 / 4; grid-template-columns: subgrid; column-gap: var(--space-3);
+    }
+    .thread-list .tl-detail .tl-label::after { display: none; }
+    .thread-list .tl-detail .tl-text {
+      grid-column: 2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    }
+    .thread-list .tl-detail :is(.tl-phase, .tl-actions) { grid-column: 6; }
+    .thread-list .tl-detail .tl-time { grid-column: 7; }
+    @media (hover: none) {
+      .thread-list .tl-rows { --tl-end: var(--tl-time) calc(var(--tl-pad) + var(--tl-trail)); }
+      .thread-list .tl-detail .tl-actions { grid-column: 8; }
+      /* The title also grows by 36px at 960px. Keep touch previews inline until both fit. */
+      @container (width < 986px) {
+        .thread-list .tl-detail .tl-summary { display: -webkit-box; }
+        .thread-list .tl-detail .tl-text, .thread-list .tl-detail .tl-label::after { display: inline; }
+      }
+    }
   }
-  .thread-list .tl-detail .tl-label { margin: 0; }
-  .thread-list .tl-detail .tl-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 }
 .thread-list .tl-request .tl-label { color: var(--warm); }
 .thread-list .tl-failed .tl-label { color: var(--danger); }
@@ -174,6 +206,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 /* Stage and age stay on the first line when the request wraps. */
 .thread-list .tl-phase, .thread-list .tl-time { position: relative; z-index: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); font-weight: 400; line-height: var(--tl-line); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .thread-list .tl-phase { grid-column: 4; }
+.thread-list .tl-pin-phase { display: none; }
 .thread-list .tl-time { grid-column: 5; text-align: right; }
 .thread-list :is(.tl-main, .tl-phase, .tl-time) { align-self: baseline; }
 
@@ -206,7 +239,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-agent .tl-mark { position: absolute; z-index: 1; grid-row: auto; grid-column: auto; width: var(--tl-node); height: var(--tl-node); margin: 0; top: calc(var(--tl-node-y) - var(--tl-node) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-node) / 2 + .5px); border: 1.5px solid var(--muted); background: var(--paper); }
 .thread-list .tl-agent:is(:hover, :focus-within) .tl-mark { background: var(--hover-bg); }
 .thread-list .tl-agent:is(.tl-failed, .tl-request, .tl-reply) .tl-mark { width: var(--tl-dot); height: var(--tl-dot); margin: 0; top: calc(var(--tl-node-y) - var(--tl-dot) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-dot) / 2 + .5px); border: 0; }
-.thread-list .tl-agent.tl-working .tl-mark { width: var(--tl-spin); height: var(--tl-spin); margin: 0; top: calc(var(--tl-node-y) - var(--tl-spin) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-spin) / 2 + .5px); border: 2px solid color-mix(in srgb, var(--accent) 30%, var(--paper)); border-top-color: var(--accent); }
+.thread-list .tl-agent.tl-working .tl-mark { width: var(--tl-spin); height: var(--tl-spin); margin: 0; top: calc(var(--tl-node-y) - var(--tl-spin) / 2); left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-spin) / 2 + .5px); border: 0; background: var(--tl-progress); }
 .thread-list .tl-agent.tl-failed .tl-mark { width: 7px; height: 7px; background: var(--danger); }
 .thread-list .tl-agent.tl-request .tl-mark { background: var(--warm); }
 .thread-list .tl-agent.tl-reply .tl-mark { background: var(--responded); }
@@ -263,7 +296,13 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-phase { display: none; }
   .thread-list .tl-open { font-size: 15px; }
   .thread-list .tl-summary { font-size: var(--text-base); }
-  .thread-list .tl-detail .tl-label { margin-right: var(--space-1); }
+  .thread-list .tl-detail:not(.tl-reply) .tl-summary { -webkit-line-clamp: 3; }
+  .thread-list .tl-detail .tl-label { font-weight: 600; }
+  .thread-list .tl-main:has(.tl-pin-phase) { grid-template-columns: minmax(0, 1fr) auto; }
+  .thread-list .tl-pin-phase {
+    display: block; grid-column: 2; grid-row: 2; color: var(--muted); font-size: var(--text-sm);
+    margin-left: var(--space-2); line-height: var(--tl-line-2);
+  }
   .thread-list .tl-agents { font-size: var(--text-md); }
   .thread-list .tl-time { grid-column: 4; font-size: var(--text-md); }
   .thread-list .tl-heading, .thread-list .tl-section:first-child > .tl-heading { padding: var(--space-2) var(--tl-pad) var(--space-1); font-size: 17px; line-height: 22px; } /* drift-ok: retain the existing List heading scale on phones. */
@@ -338,25 +377,39 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .view-utilities { flex: 1 1 100%; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .unified-views .search-field { flex: 1; width: auto; }
 }
-/* On phones keep the open conversations within thumb reach below the inbox. */
+/* On phones keep a single set of triage controls at the bottom of the scroller.
+   The sticky toolbar occupies its own space after the last result. */
 @media (max-width: 720px) {
   html:not(.native-titlebar) main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar { min-height: var(--header-tabs-height); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1); }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .conversation-tab-strip > .conversation-tabs {
-    order: 1; border-top: 1px solid var(--line); border-bottom: 0;
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome {
+    --tl-safe-area: env(safe-area-inset-bottom);
+    --tl-toolbar: calc(var(--hit-target) + 2 * var(--space-1) + var(--tl-safe-area));
+    display: flex; flex-direction: column; container-type: size;
+    padding: 0; scroll-padding-bottom: var(--tl-toolbar);
   }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome > * { flex-shrink: 0; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview { padding-block: 0; gap: var(--space-0-5); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #mobile-project-activity { display: none; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #send-work-mobile-open { border: 0; background: transparent; color: var(--ink); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #welcome-new { position: relative; min-height: 34px; margin-inline: var(--space-1) var(--space-0-5); padding: 0 var(--space-3); gap: 5px; border-radius: var(--radius-md); font-size: 15px; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #welcome-new::after { content: ""; position: absolute; inset: -6px -4px; } /* drift-ok: extends the 34px button to a 46px target. */
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview .view-menu > summary { min-width: 40px; }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome { padding: 0 0 var(--space-4); }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .workspace-tools { position: relative; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: var(--space-1); margin: 0; padding: var(--space-0-5) var(--space-1); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .workspace-tools {
+    position: sticky; bottom: 0; z-index: var(--layer-sticky); order: 1;
+    grid-template-columns: var(--hit-target) minmax(0, 1fr) var(--hit-target);
+    height: var(--tl-toolbar); margin: auto 0 0; gap: var(--space-1);
+    padding: 0 var(--space-2) var(--tl-safe-area); border: 0;
+    background: var(--paper); box-shadow: inset 0 1px var(--line);
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu .filter-panel {
+    top: auto; bottom: calc(100% + var(--space-2));
+    max-height: calc(100cqh - var(--tl-toolbar) - var(--space-3)); overflow-y: auto;
+  }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field { position: relative; order: 1; grid-column: 1; justify-content: center; width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; overflow: hidden; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field > span[aria-hidden] { width: 18px; height: 18px; background: var(--ink); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field input { position: absolute; inset: 0; width: 100%; padding: 0 var(--space-3) 0 var(--space-10); color: transparent; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field input::placeholder { color: transparent; }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) { position: absolute; z-index: 3; inset: var(--space-0-5) var(--space-1); width: auto; justify-content: flex-start; padding-left: var(--space-3); background: var(--tint); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) { position: absolute; z-index: 3; inset: var(--space-1) var(--space-2) calc(var(--space-1) + var(--tl-safe-area)); width: auto; justify-content: flex-start; padding-left: var(--space-3); background: var(--tint); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) > span[aria-hidden] { background: var(--muted); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) input { color: var(--ink); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:focus-within input::placeholder { color: var(--muted); }

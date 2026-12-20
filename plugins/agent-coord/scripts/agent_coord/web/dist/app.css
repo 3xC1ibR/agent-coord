@@ -9469,6 +9469,17 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .thread-list {
   --tl-phase: calc(4 * var(--control-xs));
+  --tl-spin: var(--icon-xs);
+  --tl-progress:
+    conic-gradient(
+      from -60deg,
+      var(--accent) 120deg,
+      color-mix(in srgb, var(--accent) 30%, var(--paper)) 120deg);
+  --tl-ring:
+    radial-gradient(
+      closest-side,
+      transparent calc(100% - var(--space-0-5)),
+      var(--ink) 0);
   --tl-pad: var(--tl-edge, 10px);
   --tl-trail: ;
   --tl-rail: var(--hover-line);
@@ -9635,8 +9646,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   width: var(--tl-spin);
   height: var(--tl-spin);
   margin-top: calc((var(--tl-line) - var(--tl-spin)) / 2);
-  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-top-color: var(--accent);
+  background: var(--tl-progress);
+  mask: var(--tl-ring);
   animation: tl-turn 1s linear infinite;
 }
 .thread-list :is(.tl-reply, .tl-request) .tl-mark {
@@ -9766,29 +9777,78 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-detail .tl-summary {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.thread-list .tl-detail .tl-label {
-  margin-right: var(--space-2);
+.thread-list .tl-detail .tl-label:has(+ .tl-text)::after {
+  content: "·";
+  margin-inline: var(--space-1);
+  color: var(--muted);
+  font-weight: 400;
 }
 .thread-list .tl-detail .tl-text {
   color: color-mix(in srgb, var(--ink) 68%, var(--muted));
 }
-@container (min-width: 960px) {
-  .thread-list .tl-detail .tl-summary:has(.tl-label) {
-    display: grid;
-    grid-template-columns: 9em minmax(0, 1fr);
-    gap: var(--space-2);
-  }
-  .thread-list .tl-detail .tl-label {
-    margin: 0;
-  }
-  .thread-list .tl-detail .tl-text {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
+@supports (grid-template-columns: subgrid) {
+  @container (min-width: 896px) {
+    .thread-list [data-section=attention] .tl-rows {
+      display: grid;
+      column-gap: var(--tl-gap);
+      grid-template-columns: calc(var(--tl-pad) + var(--tl-mark)) var(--tl-logo) calc(var(--tl-title) + var(--tl-title-gap) - var(--tl-gap)) fit-content(var(--tl-phase)) minmax(0, 1fr) var(--tl-phase) var(--tl-end, calc(var(--tl-time) + var(--tl-pad)));
+    }
+    .thread-list .tl-row {
+      grid-column: 1 / -1;
+    }
+    .thread-list .tl-detail {
+      grid-template-columns: subgrid;
+    }
+    .thread-list .tl-detail .tl-main {
+      grid-column: 3 / 6;
+      grid-template-columns: subgrid;
+      column-gap: inherit;
+    }
+    .thread-list .tl-detail :is(.tl-open, .tl-supervisor) {
+      margin-right: calc(var(--tl-title-gap) - var(--tl-gap));
+    }
+    .thread-list .tl-detail .tl-summary {
+      display: grid;
+      grid-column: 2 / 4;
+      grid-template-columns: subgrid;
+      column-gap: var(--space-3);
+    }
+    .thread-list .tl-detail .tl-label::after {
+      display: none;
+    }
+    .thread-list .tl-detail .tl-text {
+      grid-column: 2;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    .thread-list .tl-detail :is(.tl-phase, .tl-actions) {
+      grid-column: 6;
+    }
+    .thread-list .tl-detail .tl-time {
+      grid-column: 7;
+    }
+    @media (hover: none) {
+      .thread-list .tl-rows {
+        --tl-end: var(--tl-time) calc(var(--tl-pad) + var(--tl-trail));
+      }
+      .thread-list .tl-detail .tl-actions {
+        grid-column: 8;
+      }
+      @container (width < 986px) {
+        .thread-list .tl-detail .tl-summary {
+          display: -webkit-box;
+        }
+        .thread-list .tl-detail .tl-text,
+        .thread-list .tl-detail .tl-label::after {
+          display: inline;
+        }
+      }
+    }
   }
 }
 .thread-list .tl-request .tl-label {
@@ -9818,6 +9878,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .thread-list .tl-phase {
   grid-column: 4;
+}
+.thread-list .tl-pin-phase {
+  display: none;
 }
 .thread-list .tl-time {
   grid-column: 5;
@@ -9966,8 +10029,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   margin: 0;
   top: calc(var(--tl-node-y) - var(--tl-spin) / 2);
   left: calc(var(--tl-rail-x) + var(--tl-indent) * (var(--tl-depth) - 1) - var(--tl-spin) / 2 + .5px);
-  border: 2px solid color-mix(in srgb, var(--accent) 30%, var(--paper));
-  border-top-color: var(--accent);
+  border: 0;
+  background: var(--tl-progress);
 }
 .thread-list .tl-agent.tl-failed .tl-mark {
   width: 7px;
@@ -10176,8 +10239,23 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-summary {
     font-size: var(--text-base);
   }
+  .thread-list .tl-detail:not(.tl-reply) .tl-summary {
+    -webkit-line-clamp: 3;
+  }
   .thread-list .tl-detail .tl-label {
-    margin-right: var(--space-1);
+    font-weight: 600;
+  }
+  .thread-list .tl-main:has(.tl-pin-phase) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .thread-list .tl-pin-phase {
+    display: block;
+    grid-column: 2;
+    grid-row: 2;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    margin-left: var(--space-2);
+    line-height: var(--tl-line-2);
   }
   .thread-list .tl-agents {
     font-size: var(--text-md);
@@ -10509,10 +10587,17 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
     min-height: var(--header-tabs-height);
     padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
   }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .conversation-tab-strip > .conversation-tabs {
-    order: 1;
-    border-top: 1px solid var(--line);
-    border-bottom: 0;
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome {
+    --tl-safe-area: env(safe-area-inset-bottom);
+    --tl-toolbar: calc(var(--hit-target) + 2 * var(--space-1) + var(--tl-safe-area));
+    display: flex;
+    flex-direction: column;
+    container-type: size;
+    padding: 0;
+    scroll-padding-bottom: var(--tl-toolbar);
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome > * {
+    flex-shrink: 0;
   }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview {
     padding-block: 0;
@@ -10543,15 +10628,25 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview .view-menu > summary {
     min-width: 40px;
   }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome {
-    padding: 0 0 var(--space-4);
-  }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .workspace-tools {
-    position: relative;
-    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    position: sticky;
+    bottom: 0;
+    z-index: var(--layer-sticky);
+    order: 1;
+    grid-template-columns: var(--hit-target) minmax(0, 1fr) var(--hit-target);
+    height: var(--tl-toolbar);
+    margin: auto 0 0;
     gap: var(--space-1);
-    margin: 0;
-    padding: var(--space-0-5) var(--space-1);
+    padding: 0 var(--space-2) var(--tl-safe-area);
+    border: 0;
+    background: var(--paper);
+    box-shadow: inset 0 1px var(--line);
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu .filter-panel {
+    top: auto;
+    bottom: calc(100% + var(--space-2));
+    max-height: calc(100cqh - var(--tl-toolbar) - var(--space-3));
+    overflow-y: auto;
   }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field {
     position: relative;
@@ -10584,7 +10679,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) {
     position: absolute;
     z-index: 3;
-    inset: var(--space-0-5) var(--space-1);
+    inset: var(--space-1) var(--space-2) calc(var(--space-1) + var(--tl-safe-area));
     width: auto;
     justify-content: flex-start;
     padding-left: var(--space-3);

@@ -875,7 +875,7 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
   if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
     // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.
-    if (thread.unread_result || thread.unread) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
+    if (WorkingSet.markable(thread)) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
     if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
     if (response) items.unshift({label: response, run: () => action(() => respondFromList(thread))});
