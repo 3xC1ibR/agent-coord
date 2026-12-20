@@ -22442,16 +22442,28 @@ function requestButton(label, decision, request, form) {
   return button;
 }
 function approvalCommand(command) {
-  if (typeof command !== "string" || command.length > 4096) return node("pre", command);
+  if (typeof command !== "string") return node("pre", JSON.stringify(command, null, 2));
+  if (command.length > 4096) return node("pre", command);
+  const parts = command.split(/(\s+)/);
+  if (parts.length > 255) return node("pre", command);
   const operation = node("pre");
-  for (const part of command.split(/(\s+|\/)/)) {
-    operation.append(part.includes("-") ? node("span", part) : part);
+  for (const part of parts) {
+    if (!part) continue;
+    if (!/\S/.test(part)) {
+      operation.append(part);
+      continue;
+    }
+    const start = part.lastIndexOf("/") + 1;
+    const argument = node("span", part.slice(0, start || part.length));
+    if (start && start < part.length) argument.append(node("span", part.slice(start)));
+    operation.append(argument);
   }
   return operation;
 }
-function approvalDetails(label, value) {
+function approvalDetails(label, value, permissions = false) {
   const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   const operation = node("pre", raw);
+  if (raw.length > 16384) return operation;
   let fields = value;
   if (typeof value === "string") {
     try {
@@ -22466,7 +22478,7 @@ function approvalDetails(label, value) {
   }
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) return operation;
   for (const [key, item] of Object.entries(fields)) {
-    if (key === "fileSystem" && item && typeof item === "object" && Object.keys(item).length) {
+    if (permissions && key === "fileSystem" && item && typeof item === "object" && Object.keys(item).length) {
       for (const [mode, paths] of Object.entries(item)) {
         if (!["read", "write"].includes(mode) || !Array.isArray(paths) || !paths.length) return operation;
         for (const path of paths) {
@@ -22474,7 +22486,7 @@ function approvalDetails(label, value) {
           add(mode === "read" ? "Read" : "Write", path);
         }
       }
-    } else if (key === "network" && typeof item?.enabled === "boolean" && Object.keys(item).length === 1) {
+    } else if (permissions && key === "network" && typeof item?.enabled === "boolean" && Object.keys(item).length === 1) {
       add("Network", item.enabled ? "Enabled" : "Disabled");
     } else {
       if (!key.trim() || typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean") return operation;
@@ -22495,8 +22507,9 @@ function renderApproval(request, box, actions, position) {
   const provider = { muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude", codex: "Codex" }[client] || client;
   const permissions = method === "item/permissions/requestApproval";
   const files = method === "item/fileChange/requestApproval";
-  const tool = client === "claude" && params.command;
-  const purpose = permissions ? "use these permissions" : files ? "change files" : params.networkApprovalContext ? "access the network" : tool ? "use this tool" : "run this command";
+  const tool = ["claude", "kimi", "antigravity", "muse"].includes(client);
+  const hasInput = params.command != null && params.command !== "";
+  const purpose = permissions ? "use these permissions" : files ? "change files" : params.networkApprovalContext ? "access the network" : tool ? "use this tool" : hasInput ? "run this command" : "proceed";
   const title = "Allow " + provider + " to " + purpose + "?";
   const heading = node("h3", title);
   const logo = globalThis.providerLogo?.(client);
@@ -22507,12 +22520,12 @@ function renderApproval(request, box, actions, position) {
   review.tabIndex = 0;
   review.append(heading);
   if (params.reason) review.append(node("p", params.reason));
-  if (params.command) review.append(tool ? approvalDetails("Tool input", params.command) : approvalCommand(params.command));
+  if (hasInput) review.append(tool ? approvalDetails("Tool input", params.command) : approvalCommand(params.command));
   if (params.grantRoot) review.append(node("pre", params.grantRoot));
-  if (params.permissions) review.append(approvalDetails("Permission details", params.permissions));
+  if (params.permissions) review.append(approvalDetails("Permission details", params.permissions, true));
   if (params.networkApprovalContext) review.append(approvalDetails("Network details", params.networkApprovalContext));
-  if (!params.command && !params.grantRoot && !params.permissions && !params.networkApprovalContext) {
-    review.append(node("pre", "Apply the file changes shown above."));
+  if (!hasInput && !params.grantRoot && !params.permissions && !params.networkApprovalContext) {
+    review.append(files ? node("pre", "Apply the file changes shown above.") : node("p", "No operation details provided."));
   }
   box.append(review);
   const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);

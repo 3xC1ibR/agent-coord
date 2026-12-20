@@ -152,3 +152,49 @@ test("only Claude with both refusal choices describes the interruption within ea
     assert.ok(buttons.every(button => !button["aria-describedby"]));
   }
 });
+
+test("tool providers preserve exact input and reason without deriving the tool or permissions", () => {
+  const {c, node} = approvalRenderer();
+  const reason = "  Review <input>\nwithout changes";
+  function review(client, command, method = "commandExecution") {
+    c.state.detail.work_thread.client = client;
+    const box = node("section");
+    c.renderApproval({method: "item/" + method + "/requestApproval", params: {command, reason}},
+      box, node("div"), 0);
+    return box.children[0].children;
+  }
+  const input = ' { "tool": "arbitrary", "path": "<file>" } ';
+  for (const [client, name] of Object.entries({kimi: "Kimi", antigravity: "Antigravity", muse: "Muse Code", claude: "Claude"})) {
+    const [heading, rationale, fields] = review(client, input);
+    assert.equal(heading.text, "Allow " + name + " to use this tool?");
+    assert.equal(rationale.text, reason);
+    assert.equal(fields.children[0].tag, "dl");
+    assert.equal(fields.children[1].children[1].text, input);
+    const missing = review(client, "");
+    assert.equal(missing[0].text, heading.text);
+    assert.equal(missing[2].text, "No operation details provided.");
+    for (const raw of ['{"network":{"enabled":true}}', '[{"unknown":1}]', "not JSON"]) {
+      const fallback = review(client, raw)[2];
+      assert.equal(fallback.tag, "pre");
+      assert.equal(fallback.text, raw);
+    }
+  }
+  assert.equal(review("muse", "echo hello")[2].text, "echo hello");
+  assert.equal(review("muse", {args: [1]})[2].text, JSON.stringify({args: [1]}, null, 2));
+  assert.equal(review("codex")[2].text, "No operation details provided.");
+  assert.equal(review("codex", undefined, "fileChange")[2].text, "Apply the file changes shown above.");
+});
+
+test("approval command wrapping retains literal paths, whitespace and bounded rendering", () => {
+  const {c} = approvalRenderer();
+  const text = part => typeof part === "string" ? part : (part.text || "") + part.children.map(text).join("");
+  const command = "  run\t--target  /demo/a-b.svg\n'other path' / <tag>  ";
+  const operation = c.approvalCommand(command);
+  assert.equal(text(operation), command);
+  assert.ok(operation.children.some(child => text(child) === "/demo/a-b.svg"));
+  for (const script of ["x ".repeat(400), "y".repeat(5000)]) {
+    const raw = c.approvalCommand(script);
+    assert.equal(raw.children.length, 0);
+    assert.equal(raw.text, script);
+  }
+});
