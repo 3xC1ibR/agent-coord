@@ -6182,11 +6182,10 @@ body.mobile-chat #requests:has(> .approval:only-child) {
     grid-column: 1 / -1;
   }
   .approval dl {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+    gap: var(--space-1) var(--space-3);
   }
-  .approval dt:not(:first-child) {
-    margin-top: var(--space-2);
+  .approval summary {
+    font-weight: 550;
   }
 }
 @media (max-width: 360px) {

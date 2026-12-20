@@ -1486,8 +1486,8 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
   .approval .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .approval .actions button { margin: 0; padding-inline: var(--space-1); min-height: var(--hit-target); }
   .approval button:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
-  .approval dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .approval dt:not(:first-child) { margin-top: var(--space-2); }
+  .approval dl { gap: var(--space-1) var(--space-3); }
+  .approval summary { font-weight: 550; }
 }
 @media (max-width: 360px) {
   #requests .approval:only-child { max-height: 60dvh; }
