@@ -2182,7 +2182,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   box-shadow: inset var(--space-1) 0 var(--accent);
 }
 #folder-dialog #folder-locations strong { font-weight: 600; }
-#folder-dialog #folder-locations span { color: var(--muted); font-size: var(--text-md); white-space: pre-wrap; }
+#folder-dialog #folder-locations span { color: color-mix(in srgb, var(--ink) 25%, var(--muted)); font-size: var(--text-md); white-space: pre-wrap; }
 #folder-dialog #folder-locations small { font-size: var(--text-sm); }
 #folder-dialog[data-mode="working"] .dialog-actions {
   flex: none;

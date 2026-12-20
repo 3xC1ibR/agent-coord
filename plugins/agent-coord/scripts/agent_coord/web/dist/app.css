@@ -7086,7 +7086,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   font-weight: 600;
 }
 #folder-dialog #folder-locations span {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--ink) 25%, var(--muted));
   font-size: var(--text-md);
   white-space: pre-wrap;
 }
