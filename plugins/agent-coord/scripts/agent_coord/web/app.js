@@ -3711,7 +3711,7 @@ function approvalDetails(label, value) {
   return review;
 }
 
-function renderApproval(request, box, actions) {
+function renderApproval(request, box, actions, position) {
   const {params, method} = request;
   const client = state.detail?.work_thread?.client || "codex";
   const provider = {muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude", codex: "Codex"}[client] || client;
@@ -3741,12 +3741,21 @@ function renderApproval(request, box, actions) {
   const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
   const labels = {accept: permissions && client === "codex" ? "Allow for this turn" : "Allow once",
     acceptForSession: "Allow for session", decline: "Decline", cancel: "Cancel"};
+  let consequence;
+  if (client === "claude" && choices.includes("decline") && choices.includes("cancel")) {
+    consequence = node("span", "Cancel also interrupts Claude.", "approval-consequence");
+    consequence.id = "approval-consequence-" + position;
+  }
   for (const decision of choices) {
     if (typeof decision !== "string" || !Object.hasOwn(labels, decision)) continue;
     const button = requestButton(labels[decision], decision, request);
     if (decision === "accept" || decision === "acceptForSession") button.classList.add("grant");
+    if (consequence && (decision === "decline" || decision === "cancel")) {
+      button.setAttribute("aria-describedby", consequence.id);
+    }
     actions.append(button);
   }
+  if (consequence) actions.append(consequence);
 }
 function renderRequests() {
   const area = $("requests");
@@ -3796,7 +3805,7 @@ function renderRequests() {
       }
       actions.append(requestButton("Continue", "accept", request, () => ({content: Object.fromEntries(fields.map(([key, schema, input]) => [key, schema.type === "boolean" ? input.checked : ["number", "integer"].includes(schema.type) ? Number(input.value) : input.value]))})), requestButton("Cancel", "cancel", request));
     } else if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(request.method)) {
-      renderApproval(request, box, actions);
+      renderApproval(request, box, actions, area.childElementCount);
     } else {
       box.append(node("h3", "This request is not supported yet"), node("p", "Cancel this request to continue."));
       actions.append(requestButton("Cancel request", "cancel", request));

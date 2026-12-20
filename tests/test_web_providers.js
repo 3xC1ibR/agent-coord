@@ -97,15 +97,20 @@ test("Kimi questions preserve multiple selections and offer cancel", () => {
   assert.equal(nodes.find(n => n.tag === "h3").textContent, "Kimi has a question");
 });
 
-test("approval decisions retain provider order and name the Codex permission duration", () => {
+function approvalRenderer() {
   function node(tag, text) {
-    return {tag, text, children: [], classList: {add() {}}, setAttribute() {},
+    return {tag, text, children: [], classList: {add() {}}, setAttribute(name, value) { this[name] = value; },
       append(...items) { this.children.push(...items); },
       get childElementCount() { return this.children.length; }};
   }
   const c = {node, state: {detail: {work_thread: {client: "codex"}}},
     requestButton: (label, decision) => node(decision, label)};
   vm.runInNewContext(source.slice(source.indexOf("function approvalCommand("), source.indexOf("function renderRequests(")), c);
+  return {c, node};
+}
+
+test("approval decisions retain provider order and name the Codex permission duration", () => {
+  const {c, node} = approvalRenderer();
   function decisions(client, availableDecisions) {
     c.state.detail.work_thread.client = client;
     const actions = node("div");
@@ -120,4 +125,30 @@ test("approval decisions retain provider order and name the Codex permission dur
   const raw = c.approvalDetails("Permission details", permissions);
   assert.equal(raw.tag, "pre");
   assert.equal(raw.text, JSON.stringify(permissions, null, 2));
+});
+
+test("only Claude with both refusal choices describes the interruption within each request", () => {
+  const {c, node} = approvalRenderer();
+  function controls(client, availableDecisions, position) {
+    c.state.detail.work_thread.client = client;
+    const actions = node("div");
+    c.renderApproval({method: "item/commandExecution/requestApproval", params: {availableDecisions}},
+      node("section"), actions, position);
+    return actions.children;
+  }
+  const pair = ["decline", "cancel"];
+  const [grant, decline, cancel, note] = controls("claude", ["accept", ...pair], 0);
+  assert.equal(note.text, "Cancel also interrupts Claude.");
+  assert.ok(note.id);
+  assert.equal(grant["aria-describedby"], undefined);
+  assert.equal(decline["aria-describedby"], note.id);
+  assert.equal(cancel["aria-describedby"], note.id);
+  const second = controls("claude", pair, 1);
+  assert.notEqual(second[2].id, note.id);
+  assert.equal(second[0]["aria-describedby"], second[2].id);
+  for (const [client, choices] of [["codex", pair], ["claude", ["decline"]], ["claude", ["cancel"]]]) {
+    const buttons = controls(client, choices, 2);
+    assert.deepEqual(buttons.map(button => button.tag), choices);
+    assert.ok(buttons.every(button => !button["aria-describedby"]));
+  }
 });

@@ -6083,6 +6083,7 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   outline-offset: calc(-1 * var(--space-1));
 }
 .approval h3 {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -6090,6 +6091,14 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   font-size: var(--text-lg);
   font-weight: 600;
   line-height: var(--leading-tight);
+}
+.approval h3::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(-1 * var(--space-3));
+  height: var(--icon-md);
+  border-inline-start: var(--space-1) solid var(--warm);
+  border-radius: var(--radius-sm);
 }
 .approval h3 .provider-logo {
   color: var(--ink);
@@ -6153,8 +6162,23 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   color: var(--ink);
   border-color: var(--hover-line);
 }
-.approval :where(.grant + button:not(.grant)) {
+@container (width > 32rem) {
+  .approval .actions:has(> button:first-child:nth-last-child(2 of button)) {
+    column-gap: var(--space-4);
+  }
+}
+.approval :where(.actions:has(> button:nth-child(3)) .grant + button:not(.grant)) {
   margin-inline-start: auto;
+}
+.approval-consequence {
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+  color: var(--ink);
+}
+.approval .grant ~ .approval-consequence {
+  text-align: end;
 }
 @media (any-pointer: coarse), (max-width: 900px) {
   .approval button {
@@ -6178,8 +6202,11 @@ body.mobile-chat #requests:has(> .approval:only-child) {
     padding-inline: var(--space-1);
     min-height: var(--hit-target);
   }
-  .approval button:first-child:nth-last-child(odd) {
+  .approval button:first-child:nth-last-child(odd of button) {
     grid-column: 1 / -1;
+  }
+  .approval .actions .approval-consequence {
+    text-align: center;
   }
   .approval dl {
     gap: var(--space-1) var(--space-3);
