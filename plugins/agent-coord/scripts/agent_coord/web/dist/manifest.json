@@ -18,7 +18,7 @@
     "openui.css": "d01684132f48495bea20df8a6742e0daca6c3fade9863c9c5d02a464f53e4bec",
     "project-scratchpad.css": "81137a80b1fe92946b1da885cbd794224a6611b097714d237edeff1b415e5e27",
     "provider-usage.css": "d04a2b1f4040f6bb108f7b454aee190e88e72da1bf23b5c2ace817286329aed4",
-    "reviews.css": "3e2865c925cf358a7947bf05bdd2c1f0cc185665594f42bc8c13a483fca7c3be",
+    "reviews.css": "a9aa120e21eec8070c78f1ed742fa5999c34ec97ba12a74515fcc51011546671",
     "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
@@ -182,8 +182,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 459366,
-      "sha256": "6dc1cd7bdcf34010ce723d49b4e96178204080737883e46aa727d97272687166"
+      "bytes": 459393,
+      "sha256": "3683848689a843138669851212579aba7dbaf5a7ab47b76e9ad95ef3a8949fe9"
     },
     "dist/app.js": {
       "bytes": 1292238,

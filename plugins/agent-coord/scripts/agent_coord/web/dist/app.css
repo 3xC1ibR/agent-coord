@@ -13330,8 +13330,8 @@ body.html-preview-page {
   margin: 0 0 var(--space-2);
   line-height: var(--leading-tight);
 }
-.review-dialog h2:focus {
-  outline: none;
+.review-dialog h2:focus-visible {
+  outline-offset: var(--space-0-5);
 }
 .review-dialog p {
   margin: 0;

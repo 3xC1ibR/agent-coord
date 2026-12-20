@@ -14,7 +14,7 @@
 }
 .review-body { overflow: auto; padding: var(--review-inset); scroll-padding: var(--space-3); }
 .review-dialog h2 { margin: 0 0 var(--space-2); line-height: var(--leading-tight); }
-.review-dialog h2:focus { outline: none; }
+.review-dialog h2:focus-visible { outline-offset: var(--space-0-5); }
 .review-dialog p { margin: 0; font-size: var(--text-base); line-height: var(--leading-normal); }
 .review-summary { color: var(--muted); }
 .review-summary strong { color: var(--ink); font-weight: 550; }

@@ -210,3 +210,17 @@ test("a missing saved model requires an explicit replacement and a compatible ef
   form.submit();
   assert.equal(ui.settings.get("owner").model, "replacement");
 });
+
+test("review opens on the heading with keyboard focus visible and the standard first in tab order", async () => {
+  const {open, pending, ui} = reviewFixture();
+  const form = open();
+  pending.shift().resolve(catalog("current"));
+  await form.ready;
+  const nodes = walk(ui.dialog);
+  const heading = nodes.find(node => node.autofocus);
+  assert.equal(heading.tagName, "h2");
+  assert.equal(heading.tabIndex, -1);
+  assert.equal(nodes.find(node => ["textarea", "select", "button"].includes(node.tagName)), form.standard);
+  const styles = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/reviews.css"), "utf8");
+  assert.doesNotMatch(styles, /h2:focus(?:-visible)?\s*\{[^}]*outline:\s*(?:none|0)/);
+});
