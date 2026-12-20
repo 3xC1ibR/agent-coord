@@ -14045,16 +14045,14 @@ body.html-preview-page {
   }
 }
 #thread-asks[data-sheet] {
-  --sheet-inset: clamp(var(--space-4), 5vw, var(--space-6));
-  max-width: var(--dialog-md);
-  margin-inline: auto;
+  --sheet-edge: max(env(safe-area-inset-left), env(safe-area-inset-right), (100% - var(--dialog-md)) / 2);
+  --sheet-inset: calc(var(--sheet-edge) + clamp(var(--space-4), 5vw, var(--space-6)));
   background: var(--surface);
   border-color: var(--muted);
-  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
 #thread-asks[data-sheet] .ask-inspector-header {
   gap: 0;
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--sheet-inset);
+  padding: var(--space-1) calc(var(--sheet-edge) + var(--space-2)) var(--space-1) var(--sheet-inset);
   border: none;
 }
 #thread-asks[data-sheet] #thread-asks-title {
@@ -14064,6 +14062,22 @@ body.html-preview-page {
 }
 #thread-asks[data-sheet] #thread-asks-position:not(:has(button)) + .ask-inspector-navigation {
   display: none;
+}
+#thread-asks[data-sheet] .ask-inspector-navigation {
+  gap: 0;
+}
+#thread-asks[data-sheet] #thread-asks-position:has(button) ~ #thread-asks-close {
+  position: relative;
+  margin-inline-start: var(--space-2);
+}
+#thread-asks[data-sheet] #thread-asks-position:has(button) ~ #thread-asks-close::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(-1 * var(--space-1));
+  top: 25%;
+  height: 50%;
+  width: var(--rule-width);
+  background: var(--line-strong);
 }
 #thread-asks[data-sheet] #thread-asks-position {
   min-width: 0;
@@ -14107,6 +14121,7 @@ body.html-preview-page {
 #thread-asks[data-sheet][data-list-open] #thread-asks-queue {
   display: block;
   max-height: none;
+  padding-inline: calc(var(--sheet-inset) - var(--space-2));
   padding-bottom: max(env(safe-area-inset-bottom), var(--space-3));
 }
 #thread-asks[data-sheet][data-list-open] .ask-inspector-item {
@@ -14127,6 +14142,9 @@ body.html-preview-page {
   content: "Snoozed";
   margin-inline-start: auto;
   font-size: var(--text-sm);
+}
+#thread-asks[data-sheet] #thread-asks-content > .ask-inspector-empty {
+  margin-inline: var(--sheet-inset);
 }
 #thread-asks[data-sheet] :is(.ask-inspector-body, .ask-row-resolved) {
   padding: var(--space-2) var(--sheet-inset) var(--space-4);
@@ -14330,16 +14348,18 @@ body.html-preview-page {
     margin-block: var(--space-1) var(--space-2);
   }
   #thread-asks[data-sheet] .ask-choices {
-    margin-top: var(--space-3);
+    margin-top: var(--space-5);
   }
-  #thread-asks[data-sheet] .ask-option {
-    min-height: var(--space-12);
+  @media (height < 720px) {
+    #thread-asks[data-sheet] .ask-choices {
+      margin-top: var(--space-3);
+    }
+    #thread-asks[data-sheet] .ask-option {
+      min-height: var(--space-12);
+    }
   }
   #thread-asks[data-sheet] .ask-inspector-footer {
     padding-block: var(--space-2) max(var(--space-2), env(safe-area-inset-bottom));
-  }
-  #thread-asks[data-sheet] .ask-response-label {
-    margin-bottom: calc(-1 * var(--space-1));
   }
 }
 @media (min-width: 560px) {

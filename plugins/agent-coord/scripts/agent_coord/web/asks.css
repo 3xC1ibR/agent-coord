@@ -467,19 +467,26 @@
 
 /* Compact Inspector. The position switches between the request and its index. */
 #thread-asks[data-sheet] {
-  --sheet-inset: clamp(var(--space-4), 5vw, var(--space-6));
-  max-width: var(--dialog-md);
-  margin-inline: auto;
+  /* Extend both surfaces to the screen edges. Keep their controls on one measure. */
+  --sheet-edge: max(env(safe-area-inset-left), env(safe-area-inset-right), (100% - var(--dialog-md)) / 2);
+  --sheet-inset: calc(var(--sheet-edge) + clamp(var(--space-4), 5vw, var(--space-6)));
   background: var(--surface);
   border-color: var(--muted);
-  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 
   & .ask-inspector-header {
-    gap: 0; padding: var(--space-1) var(--space-2) var(--space-1) var(--sheet-inset);
+    gap: 0; padding: var(--space-1) calc(var(--sheet-edge) + var(--space-2)) var(--space-1) var(--sheet-inset);
     border: none;
   }
   & #thread-asks-title { margin-inline-end: var(--space-2); font-size: var(--text-base); font-weight: 500; }
   & #thread-asks-position:not(:has(button)) + .ask-inspector-navigation { display: none; }
+  & .ask-inspector-navigation { gap: 0; }
+  & #thread-asks-position:has(button) ~ #thread-asks-close {
+    position: relative; margin-inline-start: var(--space-2);
+    &::before {
+      content: ""; position: absolute; inset-inline-start: calc(-1 * var(--space-1));
+      top: 25%; height: 50%; width: var(--rule-width); background: var(--line-strong);
+    }
+  }
   & #thread-asks-position { min-width: 0; font-size: var(--text-md); }
   & .ask-inspector-header button {
     background: transparent; border: none; color: var(--ink); font-size: var(--text-2xl);
@@ -498,7 +505,8 @@
     & .ask-list-toggle::after { transform: translateY(var(--space-0-5)) rotate(225deg); }
     & #thread-asks-content { display: none; }
     & #thread-asks-queue {
-      display: block; max-height: none; padding-bottom: max(env(safe-area-inset-bottom), var(--space-3));
+      display: block; max-height: none; padding-inline: calc(var(--sheet-inset) - var(--space-2));
+      padding-bottom: max(env(safe-area-inset-bottom), var(--space-3));
     }
     & .ask-inspector-item { min-height: var(--hit-target); font-size: var(--text-base); }
     & .ask-inspector-item[aria-current] { color: var(--accent); background: var(--user-message-bg); }
@@ -506,6 +514,7 @@
     & .ask-inspector-item[data-state="snoozed"]::after { content: "Snoozed"; margin-inline-start: auto; font-size: var(--text-sm); }
   }
 
+  & #thread-asks-content > .ask-inspector-empty { margin-inline: var(--sheet-inset); }
   & :is(.ask-inspector-body, .ask-row-resolved) {
     padding: var(--space-2) var(--sheet-inset) var(--space-4); scroll-padding-block: var(--space-2);
   }
@@ -583,10 +592,12 @@
     & .ask-field-control:has(input[type=range]) { --ask-number-width: var(--panel-xs); }
     & .ask-field-control > button { min-width: var(--hit-target); min-height: var(--hit-target); }
     & .ask-meta { margin-block: var(--space-1) var(--space-2); }
-    & .ask-choices { margin-top: var(--space-3); }
-    & .ask-option { min-height: var(--space-12); }
+    & .ask-choices { margin-top: var(--space-5); }
+    @media (height < 720px) {
+      & .ask-choices { margin-top: var(--space-3); }
+      & .ask-option { min-height: var(--space-12); }
+    }
     & .ask-inspector-footer { padding-block: var(--space-2) max(var(--space-2), env(safe-area-inset-bottom)); }
-    & .ask-response-label { margin-bottom: calc(-1 * var(--space-1)); }
   }
   @media (min-width: 560px) {
     & .ask-field:has(.ask-field-choices, input[type=number]):not(:has(input[type=range])) {
