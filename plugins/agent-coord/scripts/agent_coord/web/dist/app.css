@@ -14589,6 +14589,17 @@ body.html-preview-page {
   content: " · ";
   white-space: pre;
 }
+#thread-asks:not([data-sheet]) .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
+  max-height: var(--ask-picker-limit, calc(100dvh - var(--space-4)));
+}
+#thread-asks:not([data-sheet]) .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button {
+  font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  #thread-asks:not([data-sheet]) .ask-later:popover-open:has(.ask-snooze-choices:not([hidden]))[data-short-rows] button {
+    min-height: var(--control-sm);
+  }
+}
 #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
   --ask-options-placement: above;
   width: calc(100% - 2 * var(--sheet-inset));

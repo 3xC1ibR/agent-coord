@@ -738,6 +738,13 @@
     & span:first-child:not(:empty)::after { content: " · "; white-space: pre; }
   }
 }
+#thread-asks:not([data-sheet]) .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
+  max-height: var(--ask-picker-limit, calc(100dvh - var(--space-4)));
+  & .ask-snooze-choices button { font-weight: 500; }
+  @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+    &[data-short-rows] button { min-height: var(--control-sm); }
+  }
+}
 #thread-asks[data-sheet] {
   & .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) {
     --ask-options-placement: above;

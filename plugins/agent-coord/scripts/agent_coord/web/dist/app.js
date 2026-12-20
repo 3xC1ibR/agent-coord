@@ -14025,12 +14025,17 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const updateTimes = () => {
           const now = this.clock();
           const today = new Date(now).toDateString();
+          let dateChanged = false;
           for (const [value, { day, time }] of destinations) {
             const date = new Date(snoozeUntil(value, now) * 1e3);
             time.textContent = date.toLocaleTimeString(void 0, { hour: "numeric", minute: "2-digit" });
-            day.textContent = date.toDateString() === today ? "" : date.toLocaleDateString(void 0, { weekday: "short", month: "short", day: "numeric" });
+            const label = date.toDateString() === today ? "" : date.toLocaleDateString(void 0, { weekday: "short", month: "short", day: "numeric" });
+            if (day.textContent !== label) {
+              day.textContent = label;
+              dateChanged = true;
+            }
           }
-          record.positionOptions?.();
+          if (this.sheet || refresh == null || dateChanged) record.positionOptions?.();
           if (later.matches?.(":popover-open")) refresh = view.setTimeout(updateTimes, 6e4 - now % 6e4);
         };
         let pressed;
@@ -14058,6 +14063,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           }
           for (const child of later.children) child.hidden = open && child !== snooze && child !== choices2;
           choices2.hidden = !open;
+          if (!open) delete later.dataset.shortRows;
           snooze.textContent = open ? "Snooze" : "Snooze…";
           snooze.setAttribute("aria-label", open ? "Snooze, back to more options" : "Snooze: " + ask.question);
           snooze.setAttribute("aria-expanded", String(open));
@@ -14160,11 +14166,18 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const closeOptions = () => later.hidePopover();
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
-          const height = later.offsetHeight;
           const picking = later.querySelector(".ask-snooze-choices:not([hidden])");
+          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
+          const dock = picking && !this.sheet ? later.closest("#thread-asks").getBoundingClientRect() : null;
+          const bottom = dock ? Math.min(view.innerHeight, dock.bottom) : view.innerHeight;
+          if (dock) later.style.setProperty("--ask-picker-limit", bottom - 2 * gap + "px");
+          let height = later.offsetHeight;
           if (picking && this.sheet) later.parentElement.style.setProperty("--ask-picker-height", height + "px");
           const rect = more.getBoundingClientRect();
-          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
+          if (dock && rect.bottom + height + 2 * gap > bottom) {
+            later.dataset.shortRows = "";
+            height = later.offsetHeight;
+          }
           const width = later.offsetWidth;
           const placement = view.getComputedStyle(later).getPropertyValue("--ask-options-placement").trim();
           let left = rect.right - width, top = rect.top - height - gap;
@@ -14173,14 +14186,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           } else if (placement === "beside") {
             left = rect.right + gap;
             top = rect.bottom - height;
-          } else if (placement === "below" && rect.bottom + gap + height <= view.innerHeight - gap) {
+          } else if (placement === "below" && rect.bottom + gap + height <= bottom - gap) {
             top = rect.bottom + gap;
-          } else if (placement === "below" && picking) {
-            left = input.getBoundingClientRect().left - width - gap;
+          } else if (dock) {
+            left = dock.left - width - gap;
             top = rect.bottom - height;
           }
           later.style.left = Math.max(gap, Math.min(left, view.innerWidth - width - gap)) + "px";
-          later.style.top = Math.max(gap, Math.min(top, view.innerHeight - height - gap)) + "px";
+          later.style.top = Math.max(gap, Math.min(top, bottom - height - gap)) + "px";
         };
         later.addEventListener("beforetoggle", (event) => {
           const open = event.newState === "open";
