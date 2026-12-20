@@ -6044,6 +6044,183 @@ body.mobile-chat main > .conversation .composer-model :is(#model-trigger, #effor
     padding-inline: 0;
   }
 }
+#requests:has(> .approval:only-child) {
+  margin-inline: max(var(--chat-reading-inset), calc((100% - var(--chat-reading-width)) / 2));
+  max-height: none;
+  flex-shrink: 1;
+  display: flex;
+  flex-direction: column;
+}
+body.mobile-chat #requests:has(> .approval:only-child) {
+  margin-inline: var(--chat-message-padding);
+}
+#requests .approval {
+  container-type: inline-size;
+  background: var(--surface);
+  border-color: var(--line);
+  border-radius: var(--chat-radius);
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+#requests .approval:only-child {
+  display: flex;
+  flex-direction: column;
+  max-height: 52dvh;
+  min-height: 0;
+}
+.approval-review {
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.approval:only-child .approval-review {
+  overflow: auto;
+}
+.approval-review:focus-visible {
+  outline-offset: calc(-1 * var(--space-1));
+}
+.approval h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+}
+.approval h3 .provider-logo {
+  color: var(--ink);
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+.approval p {
+  margin: 0;
+  line-height: var(--leading-normal);
+}
+.approval pre,
+.approval dl {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--paper);
+  border-radius: var(--radius-md);
+  font: var(--chat-code-size)/var(--leading-relaxed) var(--font-mono);
+  white-space: pre-wrap;
+  max-height: none;
+  overflow: visible;
+}
+.approval pre span {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+}
+.approval dl {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+.approval dt {
+  font-family: var(--font-sans);
+  font-weight: 550;
+}
+.approval dt::first-letter {
+  text-transform: uppercase;
+}
+.approval dd {
+  margin: 0;
+}
+.approval summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: var(--text-md);
+  line-height: var(--control-sm);
+}
+.approval details:not([open]) {
+  margin-bottom: calc(-1 * var(--space-2));
+}
+.approval .actions {
+  flex: none;
+  margin: 0;
+  border-top: var(--chat-rule) solid var(--line);
+  padding: var(--space-3) var(--space-4);
+}
+.approval .actions:empty {
+  display: none;
+}
+.approval .quiet {
+  color: var(--ink);
+  border-color: var(--hover-line);
+}
+.approval :where(.grant + button:not(.grant)) {
+  margin-inline-start: auto;
+}
+@media (any-pointer: coarse), (max-width: 900px) {
+  .approval button {
+    min-height: var(--hit-target);
+  }
+  .approval summary {
+    line-height: var(--hit-target);
+  }
+}
+@container (max-width: 32rem) {
+  .approval-review,
+  .approval .actions {
+    padding: var(--space-3);
+  }
+  .approval .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .approval .actions button {
+    margin: 0;
+    padding-inline: var(--space-1);
+    min-height: var(--hit-target);
+  }
+  .approval button:first-child:nth-last-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .approval dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .approval dt:not(:first-child) {
+    margin-top: var(--space-2);
+  }
+}
+@media (max-width: 360px) {
+  #requests .approval:only-child {
+    max-height: 60dvh;
+  }
+}
+@media (max-height: 480px) {
+  #requests .approval:only-child {
+    margin-bottom: var(--space-2);
+  }
+  @container (min-width: 40rem) {
+    .approval-review:has(> div:last-child:nth-child(3)) {
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: auto auto 1fr;
+      padding-block: var(--space-2);
+      gap: var(--space-1) var(--space-3);
+    }
+    .approval-review > div:last-child:nth-child(3) {
+      display: contents;
+    }
+    .approval-review > div:last-child:nth-child(3) dl {
+      grid-area: 1 / 2 / 4 / 3;
+      align-self: start;
+    }
+    .approval dl {
+      gap: 0 var(--space-3);
+      padding-block: var(--space-1);
+    }
+    .approval .actions {
+      padding-block: var(--space-2);
+    }
+  }
+}
 .thread-hover {
   position: fixed;
   z-index: var(--layer-drawer);

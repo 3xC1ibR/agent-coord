@@ -96,3 +96,28 @@ test("Kimi questions preserve multiple selections and offer cancel", () => {
   assert.equal(buttons[1].decision, "cancel");
   assert.equal(nodes.find(n => n.tag === "h3").textContent, "Kimi has a question");
 });
+
+test("approval decisions retain provider order and name the Codex permission duration", () => {
+  function node(tag, text) {
+    return {tag, text, children: [], classList: {add() {}}, setAttribute() {},
+      append(...items) { this.children.push(...items); },
+      get childElementCount() { return this.children.length; }};
+  }
+  const c = {node, state: {detail: {work_thread: {client: "codex"}}},
+    requestButton: (label, decision) => node(decision, label)};
+  vm.runInNewContext(source.slice(source.indexOf("function approvalCommand("), source.indexOf("function renderRequests(")), c);
+  function decisions(client, availableDecisions) {
+    c.state.detail.work_thread.client = client;
+    const actions = node("div");
+    c.renderApproval({method: "item/permissions/requestApproval", params: {permissions: {}, availableDecisions}}, node("section"), actions);
+    return actions.children.map(button => [button.tag, button.text]);
+  }
+  assert.deepEqual(decisions("codex"), [["accept", "Allow for this turn"], ["decline", "Decline"]]);
+  assert.deepEqual(decisions("claude", ["cancel", {}, "accept", "other", "acceptForSession"]),
+    [["cancel", "Cancel"], ["accept", "Allow once"], ["acceptForSession", "Allow for session"]]);
+  assert.deepEqual(decisions("codex", []), []);
+  const permissions = {fileSystem: {read: ["/demo"]}, extra: {unknown: true}};
+  const raw = c.approvalDetails("Permission details", permissions);
+  assert.equal(raw.tag, "pre");
+  assert.equal(raw.text, JSON.stringify(permissions, null, 2));
+});

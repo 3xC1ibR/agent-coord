@@ -22441,6 +22441,94 @@ function requestButton(label, decision, request, form) {
   }, button);
   return button;
 }
+function approvalCommand(command) {
+  if (typeof command !== "string" || command.length > 4096) return node("pre", command);
+  const operation = node("pre");
+  for (const part of command.split(/(\s+|\/)/)) {
+    operation.append(part.includes("-") ? node("span", part) : part);
+  }
+  return operation;
+}
+function approvalDetails(label, value) {
+  const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const operation = node("pre", raw);
+  let fields = value;
+  if (typeof value === "string") {
+    try {
+      fields = JSON.parse(value);
+    } catch {
+      return operation;
+    }
+  }
+  const rows = node("dl");
+  function add(name, item) {
+    rows.append(node("dt", name), node("dd", item));
+  }
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return operation;
+  for (const [key, item] of Object.entries(fields)) {
+    if (key === "fileSystem" && item && typeof item === "object" && Object.keys(item).length) {
+      for (const [mode, paths] of Object.entries(item)) {
+        if (!["read", "write"].includes(mode) || !Array.isArray(paths) || !paths.length) return operation;
+        for (const path of paths) {
+          if (typeof path !== "string" || !path.trim()) return operation;
+          add(mode === "read" ? "Read" : "Write", path);
+        }
+      }
+    } else if (key === "network" && typeof item?.enabled === "boolean" && Object.keys(item).length === 1) {
+      add("Network", item.enabled ? "Enabled" : "Disabled");
+    } else {
+      if (!key.trim() || typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean") return operation;
+      if (typeof item === "string" && (!item.trim() || item.includes("\n"))) return operation;
+      add(key === "file_path" ? "File path" : key, String(item));
+    }
+  }
+  if (!rows.childElementCount) return operation;
+  const details = node("details");
+  details.append(node("summary", label), operation);
+  const review = node("div");
+  review.append(rows, details);
+  return review;
+}
+function renderApproval(request, box, actions) {
+  const { params, method } = request;
+  const client = state.detail?.work_thread?.client || "codex";
+  const provider = { muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude", codex: "Codex" }[client] || client;
+  const permissions = method === "item/permissions/requestApproval";
+  const files = method === "item/fileChange/requestApproval";
+  const tool = client === "claude" && params.command;
+  const purpose = permissions ? "use these permissions" : files ? "change files" : params.networkApprovalContext ? "access the network" : tool ? "use this tool" : "run this command";
+  const title = "Allow " + provider + " to " + purpose + "?";
+  const heading = node("h3", title);
+  const logo = globalThis.providerLogo?.(client);
+  if (logo) heading.prepend(logo);
+  box.classList.add("approval");
+  box.setAttribute("aria-label", title);
+  const review = node("div", null, "approval-review");
+  review.tabIndex = 0;
+  review.append(heading);
+  if (params.reason) review.append(node("p", params.reason));
+  if (params.command) review.append(tool ? approvalDetails("Tool input", params.command) : approvalCommand(params.command));
+  if (params.grantRoot) review.append(node("pre", params.grantRoot));
+  if (params.permissions) review.append(approvalDetails("Permission details", params.permissions));
+  if (params.networkApprovalContext) review.append(approvalDetails("Network details", params.networkApprovalContext));
+  if (!params.command && !params.grantRoot && !params.permissions && !params.networkApprovalContext) {
+    review.append(node("pre", "Apply the file changes shown above."));
+  }
+  box.append(review);
+  const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
+  const labels = {
+    accept: permissions && client === "codex" ? "Allow for this turn" : "Allow once",
+    acceptForSession: "Allow for session",
+    decline: "Decline",
+    cancel: "Cancel"
+  };
+  for (const decision of choices) {
+    if (typeof decision !== "string" || !Object.hasOwn(labels, decision)) continue;
+    const button = requestButton(labels[decision], decision, request);
+    if (decision === "accept" || decision === "acceptForSession") button.classList.add("grant");
+    actions.append(button);
+  }
+}
 function renderRequests() {
   const area = $("requests");
   if (state.detailRefreshing || state.conversations?.get(state.selected)?.requestsRefreshing) {
@@ -22511,12 +22599,7 @@ function renderRequests() {
       }
       actions.append(requestButton("Continue", "accept", request, () => ({ content: Object.fromEntries(fields.map(([key, schema, input]) => [key, schema.type === "boolean" ? input.checked : ["number", "integer"].includes(schema.type) ? Number(input.value) : input.value])) })), requestButton("Cancel", "cancel", request));
     } else if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(request.method)) {
-      box.append(node("h3", (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex") + " is requesting approval"));
-      if (params.reason) box.append(node("p", params.reason));
-      box.append(node("pre", params.command || (params.permissions || params.networkApprovalContext ? JSON.stringify(params.permissions || params.networkApprovalContext, null, 2) : params.grantRoot || "Apply the file changes shown above.")));
-      const choices = params.availableDecisions || (request.method === "item/permissions/requestApproval" ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
-      const labels = { accept: "Allow once", acceptForSession: "Allow for session", decline: "Decline", cancel: "Cancel" };
-      for (const decision of choices) if (typeof decision === "string" && labels[decision]) actions.append(requestButton(labels[decision], decision, request));
+      renderApproval(request, box, actions);
     } else {
       box.append(node("h3", "This request is not supported yet"), node("p", "Cancel this request to continue."));
       actions.append(requestButton("Cancel request", "cancel", request));
