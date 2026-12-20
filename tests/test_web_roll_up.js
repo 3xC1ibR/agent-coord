@@ -268,6 +268,7 @@ function projectAppFixture({known = true} = {}) {
   for (const [start, end] of [["async function refreshList(", "function currentProjectDispatcher("],
     ["function threadsInProject(", "async function restoreProjectTab("],
     ["async function openProjectDirectory(", "function renderFolders("],
+    ["function conversationTitleControl(", "function startTitleEdit("],
     ["async function select(", "async function refreshDetail("],
     ["function goHome(", "function openProjectScratchpad("],
     ["  setupRollUp(", '  window.addEventListener("agent-coord-pane-state"']]) {

@@ -39,6 +39,7 @@ function setup() {
   c.inProject = require("../plugins/agent-coord/scripts/agent_coord/web/folders.js").inProject;
   vm.createContext(c);
   vm.runInContext(source.slice(source.indexOf("function reconcileAttentionSnapshot("), source.indexOf("async function markThreadHandled(")), c);
+  vm.runInContext(source.slice(source.indexOf("function conversationTitleControl("), source.indexOf("function startTitleEdit(")), c);
   vm.runInContext(source.slice(source.indexOf("function conversationEntry("), source.indexOf("function renderThread(")), c);
   return c;
 }
