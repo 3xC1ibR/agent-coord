@@ -403,32 +403,53 @@
   }
   & .ask-row-resolved { padding-top: 0; }
   & .ask-response-label {
-    grid-column: 1 / -1; margin: 0; color: var(--ink); font-size: var(--text-md); font-weight: 600;
+    grid-column: 1 / -1; margin: 0 0 calc(-1 * var(--space-1)); color: var(--ink);
+    font-size: var(--text-sm); line-height: var(--leading-normal); font-weight: 600;
   }
   & .ask-meta { margin: 0; }
   & .ask-row-error { overflow-wrap: anywhere; }
-  & .ask-inspector-footer {
-    padding-block: var(--space-3) var(--space-4);
+  & .ask-inspector-footer { padding-block: var(--space-2) var(--space-3); }
+  & .ask-choices { gap: var(--space-1); margin-top: var(--space-3); }
+  & .ask-option, & .ask-field-choices button {
+    min-height: var(--hit-target); background: var(--paper); color: var(--ink);
+    border-color: var(--line-strong);
   }
-  & .ask-choices { gap: 0; }
-  & .ask-option { border-color: transparent; padding-inline: var(--space-2); }
-  & .ask-option:hover { background: var(--tint); }
+  & .ask-option { width: 100%; padding-inline: var(--space-3); }
   & .ask-option:not([aria-pressed=true])::before { border-color: var(--muted); }
-  & .ask-option[aria-pressed=true], & .ask-field-choices button[aria-pressed=true] {
-    background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-color: var(--accent); color: var(--ink);
+  & .ask-option:hover, & .ask-field-choices button:hover {
+    background: var(--hover-bg); border-color: var(--muted);
+  }
+  & .ask-option[aria-pressed=true] {
+    background: var(--user-message-bg); border-color: var(--accent);
+  }
+  & .ask-recommended, & .ask-send:disabled {
+    color: color-mix(in srgb, var(--muted) 70%, var(--ink));
   }
   & .ask-field-choices { gap: var(--space-1); max-width: 100%; }
   & .ask-field-choices button {
-    min-width: var(--hit-target); min-height: var(--hit-target); max-width: 100%; overflow-wrap: anywhere;
-    border-color: var(--line-strong); background: var(--paper);
+    min-width: var(--hit-target); max-width: 100%; overflow-wrap: anywhere;
+  }
+  /* Six targets fit the dock. Longer scales wrap as individual choices. */
+  & .ask-field-choices:not(:has(button:nth-child(7))) {
+    display: grid; gap: 0; grid-template-columns: repeat(var(--ask-choice-count), minmax(var(--hit-target), 1fr));
+    & button:not(:first-child) { border-start-start-radius: 0; border-end-start-radius: 0; }
+    & button:not(:last-child) { border-start-end-radius: 0; border-end-end-radius: 0; border-inline-end: none; }
+  }
+  /* Switch inverse foregrounds and backgrounds together. */
+  & .ask-field-choices button, & .ask-send { transition-property: border-color, box-shadow; }
+  & .ask-field-choices button[aria-pressed=true] {
+    background: var(--accent); border-color: var(--accent); color: var(--on-accent);
   }
   & .ask-field-choices button:focus-visible {
-    outline: var(--space-0-5) solid var(--accent); outline-offset: var(--space-0-5);
+    position: relative; outline: var(--space-0-5) solid var(--accent); outline-offset: var(--space-0-5);
   }
-  & .ask-note { background: var(--paper); }
+  & .ask-note, & .ask-field-control :is(input:not([type=range]), textarea, select) {
+    background: var(--paper); border-color: var(--muted);
+  }
+  & .ask-note:focus-visible { outline-offset: var(--space-0-5); }
   & .ask-reply { grid-template-columns: 1fr auto; }
   & .ask-reply .ask-send { min-height: var(--control-md); justify-self: start; font-weight: 600; padding-inline: var(--space-5); }
-  & .ask-send:disabled { opacity: 1; background: var(--tint); color: var(--muted); }
+  & .ask-send:disabled { opacity: 1; background: var(--tint); }
   & .ask-entry button { max-width: 100%; overflow-wrap: anywhere; }
   & .ask-entry .ask-affirm { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   & .ask-entry .ask-affirm:hover { background: var(--accent-hover); }

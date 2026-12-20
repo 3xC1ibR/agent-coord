@@ -13914,9 +13914,10 @@ body.html-preview-page {
 }
 #thread-asks:not([data-sheet]) .ask-response-label {
   grid-column: 1 / -1;
-  margin: 0;
+  margin: 0 0 calc(-1 * var(--space-1));
   color: var(--ink);
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
   font-weight: 600;
 }
 #thread-asks:not([data-sheet]) .ask-meta {
@@ -13926,26 +13927,38 @@ body.html-preview-page {
   overflow-wrap: anywhere;
 }
 #thread-asks:not([data-sheet]) .ask-inspector-footer {
-  padding-block: var(--space-3) var(--space-4);
+  padding-block: var(--space-2) var(--space-3);
 }
 #thread-asks:not([data-sheet]) .ask-choices {
-  gap: 0;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+#thread-asks:not([data-sheet]) .ask-option,
+#thread-asks:not([data-sheet]) .ask-field-choices button {
+  min-height: var(--hit-target);
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--line-strong);
 }
 #thread-asks:not([data-sheet]) .ask-option {
-  border-color: transparent;
-  padding-inline: var(--space-2);
-}
-#thread-asks:not([data-sheet]) .ask-option:hover {
-  background: var(--tint);
+  width: 100%;
+  padding-inline: var(--space-3);
 }
 #thread-asks:not([data-sheet]) .ask-option:not([aria-pressed=true])::before {
   border-color: var(--muted);
 }
-#thread-asks:not([data-sheet]) .ask-option[aria-pressed=true],
-#thread-asks:not([data-sheet]) .ask-field-choices button[aria-pressed=true] {
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+#thread-asks:not([data-sheet]) .ask-option:hover,
+#thread-asks:not([data-sheet]) .ask-field-choices button:hover {
+  background: var(--hover-bg);
+  border-color: var(--muted);
+}
+#thread-asks:not([data-sheet]) .ask-option[aria-pressed=true] {
+  background: var(--user-message-bg);
   border-color: var(--accent);
-  color: var(--ink);
+}
+#thread-asks:not([data-sheet]) .ask-recommended,
+#thread-asks:not([data-sheet]) .ask-send:disabled {
+  color: color-mix(in srgb, var(--muted) 70%, var(--ink));
 }
 #thread-asks:not([data-sheet]) .ask-field-choices {
   gap: var(--space-1);
@@ -13953,18 +13966,44 @@ body.html-preview-page {
 }
 #thread-asks:not([data-sheet]) .ask-field-choices button {
   min-width: var(--hit-target);
-  min-height: var(--hit-target);
   max-width: 100%;
   overflow-wrap: anywhere;
-  border-color: var(--line-strong);
-  background: var(--paper);
+}
+#thread-asks:not([data-sheet]) .ask-field-choices:not(:has(button:nth-child(7))) {
+  display: grid;
+  gap: 0;
+  grid-template-columns: repeat(var(--ask-choice-count), minmax(var(--hit-target), 1fr));
+}
+#thread-asks:not([data-sheet]) .ask-field-choices:not(:has(button:nth-child(7))) button:not(:first-child) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+#thread-asks:not([data-sheet]) .ask-field-choices:not(:has(button:nth-child(7))) button:not(:last-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-inline-end: none;
+}
+#thread-asks:not([data-sheet]) .ask-field-choices button,
+#thread-asks:not([data-sheet]) .ask-send {
+  transition-property: border-color, box-shadow;
+}
+#thread-asks:not([data-sheet]) .ask-field-choices button[aria-pressed=true] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 #thread-asks:not([data-sheet]) .ask-field-choices button:focus-visible {
+  position: relative;
   outline: var(--space-0-5) solid var(--accent);
   outline-offset: var(--space-0-5);
 }
-#thread-asks:not([data-sheet]) .ask-note {
+#thread-asks:not([data-sheet]) .ask-note,
+#thread-asks:not([data-sheet]) .ask-field-control :is(input:not([type=range]), textarea, select) {
   background: var(--paper);
+  border-color: var(--muted);
+}
+#thread-asks:not([data-sheet]) .ask-note:focus-visible {
+  outline-offset: var(--space-0-5);
 }
 #thread-asks:not([data-sheet]) .ask-reply {
   grid-template-columns: 1fr auto;
@@ -13978,7 +14017,6 @@ body.html-preview-page {
 #thread-asks:not([data-sheet]) .ask-send:disabled {
   opacity: 1;
   background: var(--tint);
-  color: var(--muted);
 }
 #thread-asks:not([data-sheet]) .ask-entry button {
   max-width: 100%;
