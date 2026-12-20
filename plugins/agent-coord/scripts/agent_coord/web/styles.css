@@ -1838,7 +1838,7 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   line-height: var(--leading-snug);
   white-space: pre-wrap;
 }
-.tool-heading > bdi, .tool-heading .tool-attribution {
+.tool-effect, .tool-heading .tool-attribution {
   color: color-mix(in srgb, var(--muted) 75%, var(--ink));
   font-size: var(--text-md);
 }
@@ -1867,8 +1867,6 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   align-items: center;
   gap: var(--space-2);
   min-height: var(--hit-target);
-  font-weight: 400;
-  font-size: var(--text-base);
   cursor: pointer;
 }
 .tool-fields input[type=checkbox] {
@@ -1930,3 +1928,24 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
 }
 .tool-sign-in .tool-fields { padding-bottom: var(--space-2); }
 .tool-sign-in .actions { border-top: 0; padding-top: 0; }
+
+.tool-effect {
+  align-self: center;
+  margin-inline-start: auto;
+  max-block-size: 3lh;
+  overflow: auto;
+}
+@container (width < 32rem) {
+  .tool-form .tool-fields { padding-bottom: var(--space-2); }
+  .tool-form .actions { padding-block: var(--space-2) var(--space-3); }
+  .tool-effect { order: -1; flex-basis: 100%; }
+  .tool-form label:has(select, input[type=number]) {
+    flex: 1 1 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .tool-form select { flex: 1 1 10em; }
+  .tool-form input[type=number] { flex: 1 1 7em; }
+}

@@ -22603,6 +22603,7 @@ function renderRequests() {
   }
 }
 const pendingToolDecisions = /* @__PURE__ */ new Map();
+let toolDescriptionSequence = 0;
 function renderToolInput(request, box, actions) {
   const params = request.params;
   const signIn = params.mode === "url";
@@ -22610,13 +22611,10 @@ function renderToolInput(request, box, actions) {
   const body = node("div", null, "tool-fields");
   const heading = node("div", null, "tool-heading");
   heading.append(node("h3", params.message || (signIn ? "Sign in" : "Tool input")));
-  if (params.serverName) {
-    const server = node("bdi", params.serverName);
-    if (signIn) {
-      const attribution = node("span", "Requested by ", "tool-attribution");
-      attribution.append(server);
-      heading.append(attribution);
-    } else heading.append(server);
+  if (signIn && params.serverName) {
+    const attribution = node("span", "Requested by ", "tool-attribution");
+    attribution.append(node("bdi", params.serverName));
+    heading.append(attribution);
   }
   body.append(heading);
   box.append(body);
@@ -22698,6 +22696,16 @@ function renderToolInput(request, box, actions) {
     };
   }
   actions.append(accept, cancel);
+  if (!signIn) {
+    box.classList.add("tool-form");
+    const effect = fields.length ? "Continue sends your input" : "Continue sends your acceptance";
+    const description = node("span", effect, "tool-effect");
+    if (params.serverName) description.append(" to ", node("bdi", params.serverName));
+    description.append(".");
+    description.id = "tool-effect-" + ++toolDescriptionSequence;
+    accept.setAttribute("aria-describedby", description.id);
+    actions.append(description);
+  }
 }
 function renderProviderQuestions(request, box, actions) {
   const { questions = [], allowCancel } = request.params;

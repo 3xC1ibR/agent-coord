@@ -55,7 +55,9 @@ function providerQuestions(client, questions, allowCancel = false) {
     const item = {tag, textContent: text, className, value: "", children: [], dataset: {}, classList: {add() {}},
       setAttribute(name, value) { this[name] = value; },
       getAttribute(name) { return this[name]; },
-      append(...children) { this.children.push(...children); },
+      append(...children) {
+        this.children.push(...children.map(child => typeof child === "string" ? node("#text", child) : child));
+      },
       replaceChildren() { this.children = []; },
       contains(child) { return this === child || this.children.some(item => item.contains(child)); },
       scrollIntoView({block}) { this.scrollAlignment = block; },
@@ -586,4 +588,32 @@ for (const fail of [false, true]) test(`tool decision survives remount until ${f
   await cancel.onclick();
   assert.equal(writes.length, 2);
   assert.equal(writes[1].body.decision, "cancel");
+});
+
+test("each tool form describes only its own response and recipient", () => {
+  const {c, request, elements} = toolInput({serverName: "map-library", requestedSchema: {properties: {title: {type: "string"}}}});
+  c.state.detail.requests.push({...request, key: "second", params: {}});
+  c.renderRequests();
+  const [first, second] = elements("span").filter(item => item.className === "tool-effect");
+  const [accept, cancel, otherAccept, otherCancel] = elements("button");
+  assert.notEqual(first.id, second.id);
+  assert.equal(accept["aria-describedby"], first.id);
+  assert.equal(otherAccept["aria-describedby"], second.id);
+  assert.equal(cancel["aria-describedby"], undefined);
+  assert.equal(otherCancel["aria-describedby"], undefined);
+  assert.equal(first.textContent, "Continue sends your input");
+  assert.equal(elements("bdi", first)[0].textContent, "map-library");
+  assert.equal(second.textContent, "Continue sends your acceptance");
+  assert.equal(elements("bdi", second).length, 0);
+});
+
+test("native tool choices preserve distinct scalar types even with identical display strings", async () => {
+  const choices = [0, false, "0"];
+  const {elements, writes} = toolInput({requestedSchema: {properties: {value: {enum: choices}}}});
+  const select = elements("select")[0];
+  for (const index of choices.keys()) {
+    select.selectedIndex = index;
+    await elements("button")[0].onclick();
+  }
+  assert.deepEqual(writes.map(write => write.body.content.value), choices);
 });
