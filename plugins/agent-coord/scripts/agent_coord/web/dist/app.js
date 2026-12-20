@@ -21012,7 +21012,16 @@ function renderSessionSettings() {
   const directoryChoice = $("draft-working-directory");
   if (directoryChoice) {
     directoryChoice.hidden = !isSessionDraft() || !!state.newSessionDraft?.createdId;
-    directoryChoice.title = "Working directory: " + (session?.cwd || "");
+    if (!directoryChoice.hidden) {
+      const path = $("draft-path"), destination = session?.cwd || "Folder…";
+      if (path.textContent !== destination) {
+        const parts = destination.split("/");
+        if (parts.length === 1) path.textContent = destination;
+        else path.replaceChildren(parts[0], ...parts.slice(1).flatMap((part) => ["/", node("wbr"), part]));
+      }
+      directoryChoice.title = "Working directory: " + destination;
+      directoryChoice.setAttribute?.("aria-label", "Choose working directory: " + destination);
+    }
   }
   renderThreadInstructions(session);
   const group = state.organization?.projects?.find((group2) => group2.id === work?.project_id);
@@ -21028,8 +21037,13 @@ function renderSessionSettings() {
   $("edit-permissions").disabled = sessionPermissionsUnavailable();
   state.permissionMenu?.sync(composerDraftId(), $("edit-permissions").disabled);
   const feedback = state.selected === "new-session" ? state.newSessionDraft?.commandFeedback : state.commandFeedback.get(state.selected);
-  const permissions = /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
+  const permissions = state.selected === "new-session" && session?.permission_mode ? null : /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
   $("command-feedback").textContent = permissions === "yolo" ? "YOLO · Full access, no approvals" : permissions === "default" ? "Permissions · Approval prompts enabled" : feedback || "";
+  if (state.selected === "new-session" && state.newSessionDraft) {
+    const access = $("draft-access");
+    access.hidden = !!state.newSessionDraft.createdId || /^Permissions: /.test(feedback || "");
+    access.textContent = label || (session.yolo ? "Full access, no approvals" : "Approval prompts enabled");
+  }
   $("command-feedback").title = permissions ? feedback : "";
   $("command-feedback").hidden = !browserSession || !feedback;
   renderModelPicker();
@@ -21128,10 +21142,14 @@ async function saveSessionPermissions(mode, { id = state.selected, client = stat
   if (localDraft) {
     Object.assign(draft.session, body);
     (draft.permissionChoices ||= {})[client] = mode;
-    draft.commandFeedback = null;
+    if (/^Permissions: /.test(draft.commandFeedback)) draft.commandFeedback = null;
   } else {
     const session = await api(sessionPath(draft?.createdId && id === "new-session" ? draft.createdId : id), body);
-    if (id === state.selected && state.detail) state.detail.session = session;
+    if (id === state.selected && state.detail) {
+      state.detail.session = session;
+      if (id === "new-session" && draft === state.newSessionDraft && /^Permissions: /.test(draft?.commandFeedback))
+        draft.commandFeedback = null;
+    }
   }
   if (id === state.selected) renderStatus();
   if (!localDraft) await refreshList();
@@ -21239,7 +21257,7 @@ function renderStatus() {
   const openingCold = state.detailRefreshing && !state.detail && !thread;
   let prompt = archived || openingCold ? $("composer-hint").textContent : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message…";
   const mobilePrompt = prompt;
-  if (!archived && !openingCold && !dispatcher && !running && typeof document !== "undefined" && document.activeElement === $("message") && !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
+  if (state.selected !== "new-session" && !archived && !openingCold && !dispatcher && !running && typeof document !== "undefined" && document.activeElement === $("message") && !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
   $("message").placeholder = prompt;
   $("composer-tooltip").textContent = $("composer-hint").textContent;
   state.mobileChat?.placeholder(prompt, mobilePrompt);
@@ -23791,16 +23809,27 @@ async function loadSessionDefaults(session = state.detail?.session) {
 function sessionModelClients() {
   return isSessionDraft() && !state.newSessionDraft.createdId ? ["codex", "claude", "antigravity", "kimi", "muse"] : [state.detail?.session?.client || "codex"];
 }
+async function updateDraftWorkingDirectory(cwd) {
+  if (!isSessionDraft()) await newSession();
+  const draft = state.newSessionDraft;
+  if (!draft || draft.createdId) return;
+  draft.session.cwd = cwd;
+  Object.assign(draft.work_thread, { cwd, project_cwd: cwd });
+  renderSessionSettings();
+  renderFolders();
+}
 function selectDraftModel({ client, model }) {
-  if (!isSessionDraft() || state.newSessionDraft.createdId || state.busy || state.detailRefreshing) return;
-  if (state.newSessionDraft.session.client !== client) {
-    delete state.newSessionDraft.session.permission_mode;
-    delete state.newSessionDraft.session.permission_modes;
-    const remembered = state.newSessionDraft.permissionChoices?.[client];
-    if (remembered) state.newSessionDraft.session.permission_mode = remembered.id;
+  const draft = state.newSessionDraft;
+  if (!isSessionDraft() || draft.createdId || state.busy || state.detailRefreshing) return;
+  if (draft.session.client !== client) {
+    if (/^Permissions: /.test(draft.commandFeedback)) draft.commandFeedback = null;
+    delete draft.session.permission_mode;
+    delete draft.session.permission_modes;
+    const remembered = draft.permissionChoices?.[client];
+    if (remembered) draft.session.permission_mode = remembered.id;
   }
-  Object.assign(state.newSessionDraft.session, { client, model: model || null, effort: null });
-  state.newSessionDraft.work_thread.client = client;
+  Object.assign(draft.session, { client, model: model || null, effort: null });
+  draft.work_thread.client = client;
   renderStatus();
 }
 function renderModelPicker() {
@@ -23972,7 +24001,7 @@ async function newSession() {
   if (typeof layoutContext === "function") layoutContext();
   $("page-location").textContent = "New session";
   state.timelineThread = null;
-  $("timeline").replaceChildren(node("p", "Choose a model and send a message to start.", "empty"));
+  $("timeline").replaceChildren();
   state.timelineScroll?.reset();
   $("requests").replaceChildren();
   delete $("requests").dataset.signature;
@@ -25848,13 +25877,7 @@ async function boot() {
     onOpened: switchProject,
     hostProjects: () => state.workspaceProjects || [],
     hasThreads: () => !!state.sessions?.length,
-    onWorkingDirectory: async (cwd) => {
-      if (!isSessionDraft()) await newSession();
-      if (!state.newSessionDraft || state.newSessionDraft.createdId) return;
-      Object.assign(state.newSessionDraft.session, { cwd });
-      Object.assign(state.newSessionDraft.work_thread, { cwd, project_cwd: cwd });
-      renderFolders();
-    }
+    onWorkingDirectory: updateDraftWorkingDirectory
   });
   state.projectTabs = new ProjectTabs({
     document,

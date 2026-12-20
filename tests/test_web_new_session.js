@@ -876,3 +876,62 @@ test("native draft choices remain provider-specific while the legacy preference 
   c.selectDraftModel({client: "claude", model: "sonnet"});
   assert.equal(c.state.detail.session.permission_mode, "plan");
 });
+
+test("provider round trips discard obsolete permission feedback and retain unrelated feedback", async () => {
+  for (const legacy of ["default", "yolo"]) {
+    const c = setup();
+    await c.newSession();
+    vm.runInContext(source.slice(source.indexOf("async function saveSessionPermissions("), source.indexOf("function renderStatus()")), c);
+    c.sessionPermissionsUnavailable = () => false;
+    c.sessionPermissionLabel = session => session.permission_mode;
+    const draft = c.state.newSessionDraft;
+    draft.commandFeedback = "Saved draft";
+    await c.saveSessionPermissions({id: "full-access", label: "Full access"});
+    assert.equal(draft.commandFeedback, "Saved draft");
+    c.selectDraftModel({client: "claude", model: "sonnet"});
+    assert.equal(draft.commandFeedback, "Saved draft");
+    c.$("message").value = "/permissions " + legacy;
+    await c.sendMessage();
+    assert.ok(draft.commandFeedback.startsWith("Permissions: " + legacy));
+    c.selectDraftModel({client: "codex", model: "gpt-test"});
+    assert.equal(draft.commandFeedback, null);
+    assert.equal(draft.session.permission_mode, "full-access");
+    c.$("message").value = "/permissions";
+    await c.sendMessage();
+    assert.match(draft.commandFeedback, /full-access/);
+    c.selectDraftModel({client: "claude", model: "sonnet"});
+    assert.equal(draft.commandFeedback, null);
+    assert.equal(draft.session.permission_mode, undefined);
+    assert.equal(draft.session.yolo, legacy === "yolo");
+    assert.equal(c.calls.some(call => call.path === "sessions"), false);
+  }
+});
+
+test("accepting a working directory refreshes the destination and checks the binding in place", async () => {
+  const c = setup();
+  await c.newSession();
+  c.ThreadInstructions = require("../plugins/agent-coord/scripts/agent_coord/web/thread-instructions.js");
+  c.state.config.threadInstructions = true;
+  const draft = c.state.newSessionDraft, checked = [];
+  draft.binding = {primary_agent: "editor"};
+  c.state.threadInstructions = {async check(current) {
+    checked.push(current.session.cwd);
+    return "Agent unavailable here";
+  }};
+  const trigger = c.$("draft-instructions");
+  trigger.classList.toggle = () => {};
+  trigger.setAttribute = c.$("status-instructions").setAttribute = () => {};
+  vm.runInContext(source.slice(source.indexOf("function sessionPermissionsUnavailable("), source.indexOf("function renderStatus()")), c);
+  c.renderStatus = c.renderSessionSettings;
+  assert.match(source, /onWorkingDirectory: updateDraftWorkingDirectory/);
+  c.$("message").value = "Keep these edits";
+  await c.updateDraftWorkingDirectory("/workspace/library");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.$("draft-path").children.filter(part => typeof part === "string").join(""), "/workspace/library");
+  assert.equal(c.$("draft-working-directory").title, "Working directory: /workspace/library");
+  assert.equal(c.state.folders.selected.cwd, "/workspace");
+  assert.equal(c.$("message").value, "Keep these edits");
+  assert.deepEqual(checked, ["/workspace/library"]);
+  assert.equal(trigger.title, "Agent unavailable here");
+  assert.equal(c.state.newSessionDraft, draft);
+});

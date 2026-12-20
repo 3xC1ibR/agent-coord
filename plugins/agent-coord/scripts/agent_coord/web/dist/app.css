@@ -5001,7 +5001,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   align-items: center;
   gap: var(--space-1) var(--space-3);
 }
-.draft-settings:not(:has(> :not([hidden]))) {
+.draft-settings:not(:has(> button:not([hidden]))) {
   display: none;
 }
 .draft-instructions {
@@ -6800,6 +6800,139 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   }
   .tool-form input[type=number] {
     flex: 1 1 7em;
+  }
+}
+.session-draft .conversation-content {
+  flex: none;
+}
+.session-draft #timeline {
+  display: none;
+}
+.session-draft #composer {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 60%;
+  min-height: 0;
+  margin-block: auto;
+  padding: var(--space-3) var(--space-6);
+}
+.session-draft .draft-settings {
+  border-bottom: var(--chat-rule) solid var(--line);
+  padding-bottom: var(--space-2);
+  gap: 0 var(--space-3);
+  min-height: 0;
+  max-height: 35%;
+  overflow-y: auto;
+}
+.session-draft .draft-settings > button {
+  padding-inline: var(--space-1);
+  min-width: var(--hit-target);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.session-draft .draft-settings > button:focus-visible {
+  outline-offset: calc(-1 * var(--space-0-5));
+}
+.session-draft #draft-working-directory {
+  font-size: var(--text-base);
+}
+.session-draft #draft-working-directory svg {
+  flex: none;
+  width: var(--text-lg);
+  height: var(--text-lg);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.session-draft #draft-path {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.session-draft #draft-access {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.session-draft #composer .composer-draft {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: none;
+  flex: 1;
+  padding: var(--space-4) var(--space-1);
+}
+.session-draft #composer #message {
+  flex: 1;
+  min-height: var(--chat-editor-height);
+  max-height: none;
+  padding: 0;
+  overflow-y: auto;
+  font-size: var(--text-lg);
+}
+.session-draft .composer-toolbar {
+  border-top: var(--chat-rule) solid var(--line);
+  padding-top: var(--space-2);
+}
+.session-draft .composer-model .attach-image {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--hit-target);
+  height: var(--hit-target);
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  font-size: var(--text-xl);
+}
+.session-draft #composer :is(#model-trigger, #effort-trigger) {
+  min-width: var(--hit-target);
+  gap: var(--space-2);
+}
+.session-draft :is(.slash-commands, .thread-mentions) {
+  bottom: calc(var(--hit-target) + var(--space-6));
+}
+body.mobile-chat .session-draft #composer {
+  width: 100%;
+  max-width: none;
+  flex: 1;
+  margin: 0;
+  padding: var(--space-2) var(--mobile-chat-inset) max(var(--space-2), env(safe-area-inset-bottom));
+  border: 0;
+  border-radius: 0;
+}
+body.mobile-chat .session-draft #draft-working-directory {
+  flex-basis: 100%;
+}
+body.mobile-chat .session-draft #composer .composer-toolbar {
+  margin: 0;
+}
+@media (max-height: 520px) {
+  .session-draft #composer {
+    flex-basis: 100%;
+  }
+  body.mobile-chat .session-draft #draft-working-directory {
+    flex-basis: auto;
+  }
+  .session-draft #composer .composer-draft {
+    padding-block: var(--space-2);
+  }
+}
+@media (min-width: 900px) {
+  body:not(.mobile-chat) .session-draft #draft-working-directory {
+    max-width: 58%;
+  }
+}
+@container configuration (min-width: 360px) {
+  .session-draft #effort-picker:has(option:checked[value=""]) + #effort-trigger .model-trigger-name::before {
+    content: "Effort · ";
+    color: var(--muted);
+  }
+}
+@media (forced-colors: active) {
+  .session-draft #message:focus {
+    outline: var(--chat-rule) solid Highlight;
   }
 }
 .thread-hover {
