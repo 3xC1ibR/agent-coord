@@ -1410,7 +1410,7 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
 #requests .approval {
   container-type: inline-size;
   background: var(--surface);
-  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--warm) 70%, var(--line));
   border-radius: var(--chat-radius);
   padding: 0;
   overflow-wrap: anywhere;
@@ -1432,7 +1432,6 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
 .approval:only-child .approval-review { overflow: auto; }
 .approval-review:focus-visible { outline-offset: calc(-1 * var(--space-1)); }
 .approval h3 {
-  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1440,14 +1439,6 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
   font-size: var(--text-lg);
   font-weight: 600;
   line-height: var(--leading-tight);
-}
-.approval h3::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: calc(-1 * var(--space-3));
-  height: var(--icon-md);
-  border-inline-start: var(--space-1) solid var(--warm);
-  border-radius: var(--radius-sm);
 }
 .approval h3 .provider-logo { color: var(--ink); width: var(--icon-md); height: var(--icon-md); }
 .approval p { margin: 0; line-height: var(--leading-normal); }
@@ -1487,8 +1478,22 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
 .approval .quiet { color: var(--ink); border-color: var(--hover-line); }
 @container (width > 32rem) {
   .approval .actions:has(> button:first-child:nth-last-child(2 of button)) { column-gap: var(--space-4); }
+  .approval .actions:has(> button:nth-child(3)) > :is(.grant + button:not(.grant), button:not(.grant) + .grant) {
+    margin-inline-start: var(--space-4);
+  }
+  .approval button:not(.grant) + .approval-consequence { text-align: end; }
+  /* Keep the explanation under its buttons even when their labels wrap. */
+  .approval .actions:has(.approval-consequence) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, max-content));
+  }
+  .approval .actions:has(button:nth-child(3) + .approval-consequence) {
+    grid-template-columns: repeat(3, minmax(0, max-content));
+  }
+  .approval .actions:has(button:nth-child(4) + .approval-consequence) {
+    grid-template-columns: repeat(4, minmax(0, max-content));
+  }
 }
-.approval :where(.actions:has(> button:nth-child(3)) .grant + button:not(.grant)) { margin-inline-start: auto; }
 .approval-consequence {
   flex-basis: 100%;
   grid-column: 1 / -1;
@@ -1496,7 +1501,6 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
   line-height: var(--leading-normal);
   color: var(--ink);
 }
-.approval .grant ~ .approval-consequence { text-align: end; }
 @media (any-pointer: coarse), (max-width: 900px) {
   .approval button { min-height: var(--hit-target); }
   .approval summary { line-height: var(--hit-target); }
@@ -1514,7 +1518,11 @@ body.mobile-chat #requests:has(> .approval:only-child) { margin-inline: var(--ch
   #requests .approval:only-child { max-height: 60dvh; }
 }
 @media (max-height: 480px) {
-  #requests .approval:only-child { margin-bottom: var(--space-2); }
+  #requests .approval:only-child { margin-bottom: var(--space-2); overflow: auto; }
+  /* On short phones, wrapped decisions can consume the entire panel. */
+  @container (width < 40rem) {
+    .approval:only-child .approval-review { flex: none; overflow: visible; }
+  }
   @container (min-width: 40rem) {
     .approval-review:has(> div:last-child:nth-child(3)) {
       grid-template-columns: 1fr 1fr;

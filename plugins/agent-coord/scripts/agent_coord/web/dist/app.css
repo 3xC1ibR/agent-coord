@@ -6057,7 +6057,7 @@ body.mobile-chat #requests:has(> .approval:only-child) {
 #requests .approval {
   container-type: inline-size;
   background: var(--surface);
-  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--warm) 70%, var(--line));
   border-radius: var(--chat-radius);
   padding: 0;
   overflow-wrap: anywhere;
@@ -6083,7 +6083,6 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   outline-offset: calc(-1 * var(--space-1));
 }
 .approval h3 {
-  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -6091,14 +6090,6 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   font-size: var(--text-lg);
   font-weight: 600;
   line-height: var(--leading-tight);
-}
-.approval h3::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: calc(-1 * var(--space-3));
-  height: var(--icon-md);
-  border-inline-start: var(--space-1) solid var(--warm);
-  border-radius: var(--radius-sm);
 }
 .approval h3 .provider-logo {
   color: var(--ink);
@@ -6166,9 +6157,22 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   .approval .actions:has(> button:first-child:nth-last-child(2 of button)) {
     column-gap: var(--space-4);
   }
-}
-.approval :where(.actions:has(> button:nth-child(3)) .grant + button:not(.grant)) {
-  margin-inline-start: auto;
+  .approval .actions:has(> button:nth-child(3)) > :is(.grant + button:not(.grant), button:not(.grant) + .grant) {
+    margin-inline-start: var(--space-4);
+  }
+  .approval button:not(.grant) + .approval-consequence {
+    text-align: end;
+  }
+  .approval .actions:has(.approval-consequence) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, max-content));
+  }
+  .approval .actions:has(button:nth-child(3) + .approval-consequence) {
+    grid-template-columns: repeat(3, minmax(0, max-content));
+  }
+  .approval .actions:has(button:nth-child(4) + .approval-consequence) {
+    grid-template-columns: repeat(4, minmax(0, max-content));
+  }
 }
 .approval-consequence {
   flex-basis: 100%;
@@ -6176,9 +6180,6 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   font-size: var(--text-md);
   line-height: var(--leading-normal);
   color: var(--ink);
-}
-.approval .grant ~ .approval-consequence {
-  text-align: end;
 }
 @media (any-pointer: coarse), (max-width: 900px) {
   .approval button {
@@ -6223,6 +6224,13 @@ body.mobile-chat #requests:has(> .approval:only-child) {
 @media (max-height: 480px) {
   #requests .approval:only-child {
     margin-bottom: var(--space-2);
+    overflow: auto;
+  }
+  @container (width < 40rem) {
+    .approval:only-child .approval-review {
+      flex: none;
+      overflow: visible;
+    }
   }
   @container (min-width: 40rem) {
     .approval-review:has(> div:last-child:nth-child(3)) {
