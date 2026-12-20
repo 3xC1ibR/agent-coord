@@ -3508,6 +3508,19 @@ const WorkingSet = (() => {
     return null;
   }
   const livePrompt = (t) => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  function responseAction(t) {
+    if (t.attention === "archived" || t.native_subagent) return null;
+    switch (requestOf(t)) {
+      case "approval":
+        return "Review";
+      case "question":
+        return t.open_ask.snoozed ? null : "Answer";
+      case "needs-you":
+        return running(t) ? null : "Reply";
+      default:
+        return null;
+    }
+  }
   function dismissible(t) {
     const request = requestOf(t);
     return !running(t) && t.attention !== "archived" && !livePrompt(t) && Boolean(t.can_handle_response ?? (t.unhandled_response || request === "failed" || request === "needs-you"));
@@ -3622,7 +3635,7 @@ const WorkingSet = (() => {
     const s = Math.max(0, now - at);
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
-  function createList({ document: document2, onOpen, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1e3 }) {
+  function createList({ document: document2, onOpen, onRespond, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1e3 }) {
     const el = (tag, cls, text) => {
       const n = document2.createElement(tag);
       if (cls) n.className = cls;
@@ -3734,11 +3747,13 @@ const WorkingSet = (() => {
       const activity = active ? grouping.status(t).label : "";
       const statusLabel = activity && activity !== "Working" ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
       const summaryLabel = [subagent && !supervisor && "Subagent", source2, statusLabel].filter(Boolean).join(" · ");
-      if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
-      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
+      const checkpoint = request === "needs-you" ? (t.prior_response || t).checkpoint : t.checkpoint;
+      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const shown2 = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
+      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      const shown2 = repeatsTitle ? "" : text;
+      if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown2) summary.append(el("span", "tl-text", shown2));
       if (summaryLabel || shown2) summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
       main.append(...[head, disclosure, summary].filter(Boolean));
@@ -3754,7 +3769,13 @@ const WorkingSet = (() => {
       const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
       const showRead = canRead && !showDismiss;
-      if (showDismiss) {
+      const response = onRespond && responseAction(t);
+      if (response) {
+        const respond = button(response, "tl-action tl-respond", () => onRespond(t), response + " · " + t.title);
+        respond.dataset.thread = t.thread_id;
+        respond.dataset.action = "respond";
+        actions.append(respond);
+      } else if (showDismiss) {
         const dismiss = button("Dismiss", "tl-action tl-dismiss", () => onDismiss(t), "Dismiss · " + t.title);
         dismiss.dataset.thread = t.thread_id;
         dismiss.dataset.action = "dismiss";
@@ -3765,15 +3786,16 @@ const WorkingSet = (() => {
         read.dataset.action = "read";
         actions.append(read);
       }
-      if (onClose && t.attention !== "archived") {
+      if (onClose && t.attention !== "archived" && !(response && onMenu)) {
         const stops = ["running", "needs input"].includes(t.status);
-        const close = button(stops ? "Stop and close" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+        const compact = !stops && (showRead || showDismiss);
+        const close = button(stops ? "Stop and close" : compact ? "×" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
         close.dataset.thread = t.thread_id;
         close.dataset.action = "close";
         actions.append(close);
       }
       if (onMenu) {
-        const more = button("", "tl-action tl-options", (event) => onMenu(t, more, event), "Thread options · " + t.title);
+        const more = button("", "tl-action tl-options", (event) => onMenu(t, more, event, response), "Thread options · " + t.title);
         more.append(icon("options"));
         more.dataset.thread = t.thread_id;
         more.dataset.action = "more";
@@ -6530,8 +6552,10 @@ class SavedViews {
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
     this.changed();
-    const badges = this.badgeCounts(threads, this.getLayout(), Date.now() / 1e3);
-    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()]]);
+    const layout = this.getLayout();
+    const badges = this.badgeCounts(threads, layout, Date.now() / 1e3);
+    const standalone = layout === "list" && !this.items.some((view) => view.kind === "group");
+    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()], standalone]);
     if (signature === this.signature) return;
     this.signature = signature;
     const tabs = this.$("saved-view-tabs"), hadFocus = tabs.contains(this.doc.activeElement);
@@ -6565,11 +6589,12 @@ class SavedViews {
       tab.setAttribute("aria-selected", String(selected));
       tab.setAttribute("aria-controls", "welcome");
       tab.tabIndex = selected || !this.local(this.current()) && index === 0 ? 0 : -1;
-      tab.title = view.name;
-      tab.setAttribute("aria-label", view.name + (counts2.attention ? " · " + counts2.attention + " need attention" : "") + (counts2.active ? " · Working" : counts2.completed ? " · New responses" : ""));
+      const name = standalone && view.id === "all" ? "All threads" : view.name;
+      tab.title = name;
+      tab.setAttribute("aria-label", name + (counts2.attention ? " · " + counts2.attention + " need attention" : "") + (counts2.active ? " · Working" : counts2.completed ? " · New responses" : ""));
       const label = this.doc.createElement("span");
       label.className = "view-tab-name";
-      label.textContent = view.name;
+      label.textContent = name;
       tab.append(label);
       if (counts2.attention) {
         const badge = this.doc.createElement("span");
@@ -18879,7 +18904,14 @@ function threadCard(thread, compact = false, inAttention = false) {
   }
   return button;
 }
-function threadMenuItems(thread, { inbox = false } = {}) {
+async function respondFromList(thread) {
+  await select(thread.thread_id);
+  const inspector = state.asks?.thread;
+  if (state.selected !== thread.thread_id || inspector?.thread !== thread.thread_id) return;
+  const id = thread.open_ask?.id;
+  if (thread.status !== "needs input" && id != null && inspector.openItems?.some((ask) => ask.id === id && !ask.snoozed)) inspector.open(id);
+}
+function threadMenuItems(thread, { inbox = false, response = null } = {}) {
   thread = { ...thread };
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -18906,6 +18938,7 @@ function threadMenuItems(thread, { inbox = false } = {}) {
     if (thread.unread_result || thread.unread) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
+    if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
     items.push({ label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
@@ -19040,7 +19073,7 @@ function renderList() {
   $("release-stops-open").textContent = stopped + " stopped…";
   $("release-stops-open").title = "Release " + stopped + (stopped === 1 ? " stopped conversation" : " stopped conversations");
   $("release-stops-open").ariaLabel = $("release-stops-open").title;
-  $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") + " · " + projects + (projects === 1 ? " group" : " groups") + (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
+  $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") + (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") + (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
   if (signature === state.listSignature) {
     if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
     renderStatus();
@@ -19141,11 +19174,12 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.threadList ||= WorkingSet.createList({
       document,
       onOpen: (id) => action(() => select(id)),
+      onRespond: (thread) => action(() => respondFromList(thread)),
       onShowAgents: (id) => action(() => state.agentTreeController.open(id)),
       onDismiss: (thread) => action(() => markThreadHandled(thread)),
       onRead: (thread) => action(() => markThreadRead(thread)),
       onClose: (thread) => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true }), event)
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true, response }), event)
     });
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {

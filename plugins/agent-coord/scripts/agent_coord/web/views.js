@@ -622,8 +622,10 @@ class SavedViews {
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
     this.changed();
-    const badges = this.badgeCounts(threads, this.getLayout(), Date.now() / 1000);
-    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()]]);
+    const layout = this.getLayout();
+    const badges = this.badgeCounts(threads, layout, Date.now() / 1000);
+    const standalone = layout === "list" && !this.items.some(view => view.kind === "group");
+    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()], standalone]);
     if (signature === this.signature) return;
     this.signature = signature;
     const tabs = this.$("saved-view-tabs"), hadFocus = tabs.contains(this.doc.activeElement);
@@ -651,10 +653,11 @@ class SavedViews {
       tab.type = "button"; tab.className = "saved-view-tab"; tab.dataset.viewId = view.id;
       tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(selected));
       tab.setAttribute("aria-controls", "welcome"); tab.tabIndex = selected || (!this.local(this.current()) && index === 0) ? 0 : -1;
-      tab.title = view.name;
-      tab.setAttribute("aria-label", view.name + (counts.attention ? " · " + counts.attention + " need attention" : "") +
+      const name = standalone && view.id === "all" ? "All threads" : view.name;
+      tab.title = name;
+      tab.setAttribute("aria-label", name + (counts.attention ? " · " + counts.attention + " need attention" : "") +
         (counts.active ? " · Working" : counts.completed ? " · New responses" : ""));
-      const label = this.doc.createElement("span"); label.className = "view-tab-name"; label.textContent = view.name;
+      const label = this.doc.createElement("span"); label.className = "view-tab-name"; label.textContent = name;
       tab.append(label);
       if (counts.attention) {
         const badge = this.doc.createElement("span"); badge.className = "view-attention";

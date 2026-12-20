@@ -846,7 +846,14 @@ function threadCard(thread, compact = false, inAttention = false) {
   }
   return button;
 }
-function threadMenuItems(thread, {inbox = false} = {}) {
+async function respondFromList(thread) {
+  await select(thread.thread_id);
+  const inspector = state.asks?.thread;
+  if (state.selected !== thread.thread_id || inspector?.thread !== thread.thread_id) return;
+  const id = thread.open_ask?.id;
+  if (thread.status !== "needs input" && id != null && inspector.openItems?.some(ask => ask.id === id && !ask.snoozed)) inspector.open(id);
+}
+function threadMenuItems(thread, {inbox = false, response = null} = {}) {
   thread = {...thread};
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -871,6 +878,7 @@ function threadMenuItems(thread, {inbox = false} = {}) {
     if (thread.unread_result || thread.unread) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
     if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
+    if (response) items.unshift({label: response, run: () => action(() => respondFromList(thread))});
     // Phone rows keep one options control; Close lives here instead of beside it.
     items.push({label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
@@ -983,7 +991,7 @@ function renderList() {
   $("release-stops-open").title = "Release " + stopped + (stopped === 1 ? " stopped conversation" : " stopped conversations");
   $("release-stops-open").ariaLabel = $("release-stops-open").title;
   $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") +
-    " · " + projects + (projects === 1 ? " group" : " groups") +
+    (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") +
     (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
   if (signature === state.listSignature) { if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads); renderStatus(); state.dispatchDock?.flush(); return; }
   state.listSignature = signature;
@@ -1067,11 +1075,12 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
   if (list && listHost && !$("welcome").hidden) {
     state.threadList ||= WorkingSet.createList({document,
       onOpen: id => action(() => select(id)),
+      onRespond: thread => action(() => respondFromList(thread)),
       onShowAgents: id => action(() => state.agentTreeController.open(id)),
       onDismiss: thread => action(() => markThreadHandled(thread)),
       onRead: thread => action(() => markThreadRead(thread)),
       onClose: thread => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, {inbox: true}), event)});
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, {inbox: true, response}), event)});
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,

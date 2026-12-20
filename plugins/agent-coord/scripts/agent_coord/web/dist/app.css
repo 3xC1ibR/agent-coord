@@ -9468,6 +9468,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   --tl-segment-edge: var(--line-strong);
 }
 .thread-list {
+  --tl-phase: calc(4 * var(--control-xs));
   --tl-pad: var(--tl-edge, 10px);
   --tl-trail: ;
   --tl-rail: var(--hover-line);
@@ -9510,7 +9511,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   transform: rotate(90deg);
 }
 .thread-list .tl-section + .tl-section {
-  margin-top: 13px;
+  margin-top: var(--space-2);
 }
 .thread-list .tl-heading {
   position: sticky;
@@ -9527,7 +9528,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   line-height: 20px;
 }
 .thread-list .tl-section:first-child > .tl-heading {
-  padding-top: 18px;
+  padding-top: var(--space-3);
 }
 .thread-list .tl-heading::after {
   content: "";
@@ -9681,6 +9682,12 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-logo .provider-logo path {
   fill: currentColor;
 }
+.thread-list .tl-logo :is(.provider-logo-muse, .provider-logo-kimi, .provider-logo-antigravity) {
+  color: color-mix(in srgb, var(--muted) 80%, var(--paper));
+}
+.thread-list .tl-logo .provider-logo-antigravity {
+  transform: scale(.85);
+}
 .thread-list .tl-main {
   grid-column: 3;
   grid-row: 1;
@@ -9755,6 +9762,34 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.thread-list .tl-detail .tl-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.thread-list .tl-detail .tl-label {
+  margin-right: var(--space-2);
+}
+.thread-list .tl-detail .tl-text {
+  color: color-mix(in srgb, var(--ink) 68%, var(--muted));
+}
+@container (min-width: 960px) {
+  .thread-list .tl-detail .tl-summary:has(.tl-label) {
+    display: grid;
+    grid-template-columns: 9em minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+  .thread-list .tl-detail .tl-label {
+    margin: 0;
+  }
+  .thread-list .tl-detail .tl-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
 }
 .thread-list .tl-request .tl-label {
   color: var(--warm);
@@ -9840,7 +9875,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   align-items: center;
   gap: var(--space-0-5);
   margin: calc((var(--tl-line) - 26px) / 2) -6px;
-  padding-left: 10px;
+  padding-left: 0;
   background: var(--hover-bg);
 }
 .thread-list .tl-row:hover .tl-actions,
@@ -9868,6 +9903,21 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-action:hover:not(:disabled) {
   background: var(--surface);
   color: var(--ink);
+}
+.thread-list .tl-actions :is(.tl-read, .tl-dismiss) {
+  padding-inline: var(--space-1);
+}
+.thread-list .tl-action + .tl-close {
+  width: var(--control-2xs);
+  padding: 0;
+  font-size: var(--text-lg);
+}
+.thread-list .tl-respond {
+  color: var(--accent);
+  font-weight: 600;
+}
+.thread-list .tl-respond:hover:not(:disabled) {
+  color: var(--accent);
 }
 .thread-list .tl-options {
   width: 28px;
@@ -10005,8 +10055,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-main,
   .thread-list .tl-agent .tl-main {
     grid-column: 3 / 6;
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: var(--space-2);
+    grid-template-columns: minmax(0, 1fr);
     row-gap: var(--tl-line-gap);
     align-items: center;
     align-self: start;
@@ -10036,18 +10085,13 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     font-size: var(--text-sm);
     line-height: 18px;
   }
-  .thread-list .tl-detail .tl-summary {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-  }
-  .thread-list .tl-detail .tl-label {
-    margin-right: 6px;
-  }
   .thread-list .tl-agents {
     grid-row: 2;
     grid-column: 1;
+    max-width: 100%;
+    flex-wrap: wrap;
+    row-gap: 0;
+    white-space: normal;
   }
   .thread-list .tl-summary {
     grid-row: 2;
@@ -10055,7 +10099,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     line-height: var(--tl-line-2);
   }
   .thread-list .tl-agents + .tl-summary {
-    grid-column: 2;
+    grid-row: 3;
   }
   .thread-list .tl-phase,
   .thread-list .tl-time {
@@ -10077,9 +10121,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     padding: 0;
     background: none;
   }
-  .thread-list .tl-read,
-  .thread-list .tl-dismiss,
-  .thread-list .tl-close {
+  .thread-list .tl-actions > :not(.tl-options) {
     display: none;
   }
   .thread-list .tl-options {
@@ -10093,14 +10135,14 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 @media (max-width: 720px) {
   .thread-list {
-    --tl-pad: 12px;
-    --tl-gap: 9px;
+    --tl-pad: var(--space-3);
+    --tl-gap: calc(var(--space-3) / 2);
     --tl-indent: 22px;
     --tl-line: 20px;
     --tl-line-2: 19px;
     --tl-line-gap: 1px;
-    --tl-row-pad: 10px;
-    --tl-trail: 20px;
+    --tl-row-pad: var(--space-2);
+    --tl-trail: var(--space-6);
     --tl-disclosure: 26px;
     --tl-disclosure-hit: 44px;
     --tl-target: 44px;
@@ -10134,6 +10176,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-summary {
     font-size: var(--text-base);
   }
+  .thread-list .tl-detail .tl-label {
+    margin-right: var(--space-1);
+  }
   .thread-list .tl-agents {
     font-size: var(--text-md);
   }
@@ -10143,7 +10188,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   }
   .thread-list .tl-heading,
   .thread-list .tl-section:first-child > .tl-heading {
-    padding: var(--space-3) var(--tl-pad) var(--space-2);
+    padding: var(--space-2) var(--tl-pad) var(--space-1);
     font-size: 17px;
     line-height: 22px;
   }
@@ -10163,9 +10208,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     padding: 0;
     background: none;
   }
-  .thread-list .tl-read,
-  .thread-list .tl-dismiss,
-  .thread-list .tl-close {
+  .thread-list .tl-actions > :not(.tl-options) {
     display: none;
   }
   .thread-list .tl-options {
@@ -10242,6 +10285,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #filter
   background: currentColor;
   -webkit-mask: var(--tl-icon-chevron) center / contain no-repeat;
   mask: var(--tl-icon-chevron) center / contain no-repeat;
+}
+main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .groups-menu:has(#groups-empty:not([hidden])) {
+  display: none;
 }
 main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placement-switch {
   gap: 0;
@@ -10463,6 +10509,11 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
     min-height: var(--header-tabs-height);
     padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
   }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .conversation-tab-strip > .conversation-tabs {
+    order: 1;
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+  }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview {
     padding-block: 0;
     gap: var(--space-0-5);
@@ -10500,7 +10551,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
     grid-template-columns: 44px minmax(0, 1fr) 44px;
     gap: var(--space-1);
     margin: 0;
-    padding: 6px 6px;
+    padding: var(--space-0-5) var(--space-1);
   }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field {
     position: relative;
@@ -10533,7 +10584,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) {
     position: absolute;
     z-index: 3;
-    inset: 6px 6px;
+    inset: var(--space-0-5) var(--space-1);
     width: auto;
     justify-content: flex-start;
     padding-left: var(--space-3);

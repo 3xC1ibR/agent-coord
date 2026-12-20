@@ -392,6 +392,16 @@ const WorkingSet = (() => {
   }
   // A live approval or open question resolves only by answering, never by Dismiss or Mark read.
   const livePrompt = t => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  // A response opens the relevant controls. It never approves or resolves on the user's behalf.
+  function responseAction(t) {
+    if (t.attention === "archived" || t.native_subagent) return null;
+    switch (requestOf(t)) {
+      case "approval": return "Review";
+      case "question": return t.open_ask.snoozed ? null : "Answer";
+      case "needs-you": return running(t) ? null : "Reply";
+      default: return null;
+    }
+  }
   // One rule for the inbox row's Dismiss action and the row menu's Dismiss from Attention.
   function dismissible(t) {
     const request = requestOf(t);
@@ -518,7 +528,7 @@ const WorkingSet = (() => {
     const s = Math.max(0, now - at);
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
-  function createList({document, onOpen, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
+  function createList({document, onOpen, onRespond, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text); b.type = "button";
@@ -614,14 +624,17 @@ const WorkingSet = (() => {
         ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
       // Beneath its parent a subagent has no relationship line, so its summary names it.
       const summaryLabel = [subagent && !supervisor && "Subagent", source, statusLabel].filter(Boolean).join(" · ");
-      if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
-      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
+      const checkpoint = request === "needs-you" ? (t.prior_response || t).checkpoint : t.checkpoint;
+      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       // An automatic title is often the opening request; repeating it adds nothing.
       const plain = value => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const shown = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
+      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      const shown = repeatsTitle ? "" : text;
+      // Keep the running state available to screen readers and on otherwise empty rows.
+      if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown) summary.append(el("span", "tl-text", shown));
-      // A wide row clamps the reason and summary to one line; the tooltip keeps the full text.
+      // Long previews retain the full request in the tooltip.
       if (summaryLabel || shown) summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
       main.append(...[head, disclosure, summary].filter(Boolean));
       // The title cell gains a relationship line: a family's disclosure or the app agent's supervisor.
@@ -638,20 +651,26 @@ const WorkingSet = (() => {
       const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
       const showRead = canRead && !showDismiss;
-      if (showDismiss) {
+      const response = onRespond && responseAction(t);
+      if (response) {
+        const respond = button(response, "tl-action tl-respond", () => onRespond(t), response + " · " + t.title);
+        respond.dataset.thread = t.thread_id; respond.dataset.action = "respond"; actions.append(respond);
+      } else if (showDismiss) {
         const dismiss = button("Dismiss", "tl-action tl-dismiss", () => onDismiss(t), "Dismiss · " + t.title);
         dismiss.dataset.thread = t.thread_id; dismiss.dataset.action = "dismiss"; actions.append(dismiss);
       } else if (showRead) {
         const read = button("Mark read", "tl-action tl-read", () => onRead(t), "Mark read · " + t.title);
         read.dataset.thread = t.thread_id; read.dataset.action = "read"; actions.append(read);
       }
-      if (onClose && t.attention !== "archived") {
+      // Keep destructive actions in options while a decision is pending.
+      if (onClose && t.attention !== "archived" && !(response && onMenu)) {
         const stops = ["running", "needs input"].includes(t.status);
-        const close = button(stops ? "Stop and close" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+        const compact = !stops && (showRead || showDismiss);
+        const close = button(stops ? "Stop and close" : compact ? "×" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
         close.dataset.thread = t.thread_id; close.dataset.action = "close"; actions.append(close);
       }
       if (onMenu) {
-        const more = button("", "tl-action tl-options", event => onMenu(t, more, event), "Thread options · " + t.title);
+        const more = button("", "tl-action tl-options", event => onMenu(t, more, event, response), "Thread options · " + t.title);
         more.append(icon("options"));
         more.dataset.thread = t.thread_id; more.dataset.action = "more"; more.setAttribute("aria-haspopup", "menu"); actions.append(more);
       }
