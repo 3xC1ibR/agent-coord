@@ -472,7 +472,7 @@
       const optionControls = new Map();
       record.sync = () => {
         hint.hidden = !thread || !text();
-        if (thread) record.updateDraft?.();
+        record.updateDraft?.();
         if (!thread || decision) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
       };
       input.oninput = record.sync;
@@ -621,8 +621,9 @@
         };
         controls.push(select); later.append(select);
       }
+      let dismiss;
       if (!legacy && (!thread || resolutions.includes("dismissed"))) {
-        const dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
+        dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
         dismiss.title = "Close this ask without acting on it. The agent is told.";
         dismiss.className += " ask-dismiss";
         controls.push(dismiss); later.append(dismiss);
@@ -660,6 +661,25 @@
           if (responseLabel.textContent !== label) responseLabel.textContent = label;
           input.setAttribute("aria-label", label + ": " + ask.question);
         };
+        // Shift+Tab can return to the note with the popover still open.
+        // Match the trimmed text used by both actions without replacing focused controls.
+        const describe = (button, label, description) => {
+          if (button.textContent === label && button.title === description) return;
+          button.textContent = label;
+          button.setAttribute("aria-label", label);
+          button.setAttribute("aria-description", description);
+          button.title = description;
+        };
+        record.updateDraft = () => {
+          if (more.getAttribute("aria-expanded") !== "true") return;
+          const hasNote = Boolean(text());
+          if (hasNote) describe(converse, "Send comment", "Send this message to the thread now and keep the ask open.");
+          else if (this.source.compose) describe(converse, "Quote in thread", "Quote the ask in the composer without sending anything.");
+          else describe(converse, copy.reply.converse, "Open the thread without sending anything.");
+          if (dismiss) describe(dismiss, copy.resolve.dismissed, hasNote
+            ? "Close the ask and notify the agent with your note."
+            : "Close the ask and notify the agent.");
+        };
         const view = this.document.defaultView;
         const closeOptions = () => later.hidePopover();
         record.positionOptions = () => {
@@ -693,10 +713,7 @@
             for (const child of later.children) child.hidden = child === choices;
             later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
           }
-          const label = text() ? "Send comment" : this.source.compose ? "Quote in thread" : copy.reply.converse;
-          converse.textContent = label;
-          converse.setAttribute("aria-label", label);
-          converse.title = text() ? "Send to this thread and keep the ask open." : copy.reply.converseHereTitle;
+          record.updateDraft();
           view.addEventListener("resize", closeOptions, {once: true});
           view.requestAnimationFrame(record.positionOptions);
         });

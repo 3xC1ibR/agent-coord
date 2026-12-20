@@ -167,6 +167,37 @@ test("Shift+Enter sends a non-resolving reply and Discuss puts a reference in th
   assert.equal(draft.focused, true);
 });
 
+test("open Inspector options track edits and clearing without replacing the actions", async () => {
+  const {ui, toggle, row, control, posts} = setup([approval]);
+  ui.thread.document.defaultView = {addEventListener() {}, requestAnimationFrame() {}};
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const field = row().byClass("ask-note")[0], options = row().byClass("ask-later")[0];
+  options.querySelector = () => null;
+  options.dispatch("beforetoggle", {newState: "open"});
+  const reply = control(options, "Quote in thread"), dismiss = control(options, "Dismiss");
+  assert.match(reply.title, /without sending/);
+  for (const value of ["C", "Check", "", "Paste", "   ", "  Check first.  "]) {
+    field.value = value;
+    field.oninput();
+    const hasNote = Boolean(value.trim());
+    for (const [button, name] of [[reply, hasNote ? "Send comment" : "Quote in thread"],
+      [dismiss, "Dismiss"]]) {
+      assert.equal(control(options, name), button);
+      assert.equal(button.getAttribute("aria-label"), name);
+      assert.equal(button.getAttribute("aria-description"), button.title);
+      assert.equal(button.hidden, false);
+    }
+    assert.match(reply.title, hasNote ? /keep the ask open/ : /without sending/);
+    assert.match(dismiss.title, /Close the ask and notify/);
+    assert.equal(dismiss.title.includes("your note"), hasNote);
+  }
+  assert.deepEqual(posts(), []);
+  await dismiss.onclick();
+  assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "dismissed", note: "Check first."}}]);
+});
+
 test("Snooze changes the attention count and Show now restores it", async () => {
   const {ui, $, toggle, row, control, posts} = setup([request], {resolved: [],
     respond: (path, body) => ({id: 2, snoozed_until: body.until == null ? null : "2026-11-23T15:00:00+00:00"})});
