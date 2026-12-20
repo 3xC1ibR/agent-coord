@@ -1968,20 +1968,30 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   padding: var(--space-3) var(--space-6);
 }
 .session-draft .draft-settings {
+  container: draft-setup / inline-size;
   border-bottom: var(--chat-rule) solid var(--line);
   padding-bottom: var(--space-2);
-  gap: 0 var(--space-3);
+  gap: var(--space-2);
   min-height: 0;
   max-height: 35%;
   overflow-y: auto;
 }
-.session-draft .draft-settings > button {
-  padding-inline: var(--space-1);
+.session-draft #composer .draft-settings > button {
+  padding-inline: var(--space-2);
   min-width: var(--hit-target);
+  align-self: flex-start;
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: start;
+  background: var(--paper);
+  border-color: var(--line);
 }
+.session-draft #composer .draft-settings > button:not(.has-problem) { color: var(--ink); }
+.session-draft #composer .draft-settings > button:hover {
+  background: var(--hover-bg);
+  border-color: var(--hover-line);
+}
+.session-draft #composer .draft-settings > button:active { background: var(--tint); border-color: var(--accent); }
 .session-draft .draft-settings > button:focus-visible { outline-offset: calc(-1 * var(--space-0-5)); }
 .session-draft #draft-working-directory { font-size: var(--text-base); }
 .session-draft #draft-working-directory svg {
@@ -1989,7 +1999,25 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   fill: none; stroke: currentColor; stroke-width: 1.5;
 }
 .session-draft #draft-path { min-width: 0; white-space: pre-wrap; }
-.session-draft #draft-access { margin-inline-start: auto; color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.session-draft .draft-settings > :is(#draft-access, #command-feedback) {
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+  max-height: none;
+}
+@container draft-setup (max-width: 340px) {
+  .session-draft #composer .draft-settings > button { padding-inline: var(--space-1); gap: var(--space-1); }
+}
+@container draft-setup (max-width: 520px) {
+  .session-draft #draft-working-directory { flex: 1 1 50%; }
+  .session-draft #draft-instructions { max-width: 44%; justify-content: center; }
+  .session-draft .draft-settings > :is(#draft-access, #command-feedback) { flex-basis: 100%; }
+}
 .session-draft #composer .composer-draft {
   display: flex;
   flex-direction: column;
@@ -2030,15 +2058,13 @@ body.mobile-chat .session-draft #composer {
   border: 0;
   border-radius: 0;
 }
-body.mobile-chat .session-draft #draft-working-directory { flex-basis: 100%; }
 body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
 @media (max-height: 520px) {
   .session-draft #composer { flex-basis: 100%; }
-  body.mobile-chat .session-draft #draft-working-directory { flex-basis: auto; }
   .session-draft #composer .composer-draft { padding-block: var(--space-2); }
 }
-@media (min-width: 900px) {
-  body:not(.mobile-chat) .session-draft #draft-working-directory { max-width: 58%; }
+@container draft-setup (min-width: 521px) {
+  .session-draft #draft-working-directory { max-width: 56%; }
 }
 @container configuration (min-width: 360px) {
   .session-draft #effort-picker:has(option:checked[value=""]) + #effort-trigger .model-trigger-name::before {

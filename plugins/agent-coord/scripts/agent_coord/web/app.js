@@ -2152,17 +2152,28 @@ function renderSessionSettings() {
   if ($("edit-permissions").textContent !== permissionLabel) $("edit-permissions").textContent = permissionLabel;
   $("edit-permissions").disabled = sessionPermissionsUnavailable();
   state.permissionMenu?.sync(composerDraftId(), $("edit-permissions").disabled);
-  const feedback = state.selected === "new-session" ? state.newSessionDraft?.commandFeedback : state.commandFeedback.get(state.selected);
-  const permissions = state.selected === "new-session" && session?.permission_mode ? null : /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
-  $("command-feedback").textContent = permissions === "yolo" ? "YOLO · Full access, no approvals"
-    : permissions === "default" ? "Permissions · Approval prompts enabled" : feedback || "";
-  if (state.selected === "new-session" && state.newSessionDraft) {
-    const access = $("draft-access");
-    access.hidden = !!state.newSessionDraft.createdId || /^Permissions: /.test(feedback || "");
-    access.textContent = label || (session.yolo ? "Full access, no approvals" : "Approval prompts enabled");
+  const draft = state.selected === "new-session" ? state.newSessionDraft : null;
+  const feedback = draft ? draft.commandFeedback : state.commandFeedback.get(state.selected);
+  const message = $("command-feedback");
+  const access = draft && $("draft-access");
+  const localPermission = draft && !draft.createdId && /^Permissions: /.test(feedback);
+  // Keep one live region. Only move it when entering or leaving local permission feedback.
+  if (localPermission) {
+    if (message.parentElement !== access.parentElement) access.after(message);
+  } else if (message.previousElementSibling?.id === "draft-access") {
+    $("queued-messages").after(message);
   }
-  $("command-feedback").title = permissions ? feedback : "";
-  $("command-feedback").hidden = !browserSession || !feedback;
+  if (draft) {
+    access.hidden = !!draft.createdId || localPermission;
+    const value = label || (session.yolo ? "Full access, no approvals" : "Approval prompts enabled");
+    if (access.textContent !== value) access.textContent = value;
+  }
+  const permissions = draft && session?.permission_mode ? null : /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
+  const summary = permissions === "yolo" ? "YOLO · Full access, no approvals"
+    : permissions === "default" ? "Permissions · Approval prompts enabled" : feedback || "";
+  message.title = permissions ? feedback : "";
+  message.hidden = !browserSession || !feedback;
+  if (message.textContent !== summary) message.textContent = summary;
   renderModelPicker();
 }
 // New Session's Instructions control and a bound thread's read-only indicator.

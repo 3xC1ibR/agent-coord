@@ -935,3 +935,47 @@ test("accepting a working directory refreshes the destination and checks the bin
   assert.equal(trigger.title, "Agent unavailable here");
   assert.equal(c.state.newSessionDraft, draft);
 });
+
+test("only local permission feedback moves into draft setup and announces once across refreshes", async () => {
+  const c = setup();
+  await c.newSession();
+  vm.runInContext(source.slice(source.indexOf("function sessionPermissionsUnavailable("), source.indexOf("function renderStatus()")), c);
+  c.$("status-instructions").setAttribute = () => {};
+  const access = c.$("draft-access"), message = c.$("command-feedback"), queue = c.$("queued-messages");
+  const moves = [], announcements = [];
+  for (const [id, anchor] of [["draft-access", access], ["queued-messages", queue]]) {
+    anchor.id = id;
+    anchor.parentElement = {};
+    anchor.after = element => {
+      assert.equal(element, message);
+      moves.push(id);
+      element.parentElement = anchor.parentElement;
+      element.previousElementSibling = anchor;
+    };
+  }
+  message.parentElement = queue.parentElement;
+  Object.defineProperty(message, "textContent", {
+    get() { return announcements.at(-1) ?? ""; },
+    set(value) { announcements.push(value); },
+  });
+  c.renderStatus = c.renderSessionSettings;
+  for (const command of ["/permissions default", "/yolo"]) {
+    c.$("message").value = command;
+    await c.sendMessage();
+    c.renderStatus();
+    assert.equal(access.hidden, true);
+    assert.equal(message.hidden, false);
+    assert.equal(message.parentElement, access.parentElement);
+  }
+  assert.deepEqual(moves, ["draft-access"]);
+  assert.deepEqual(announcements, ["Permissions · Approval prompts enabled", "YOLO · Full access, no approvals"]);
+  await c.saveSessionPermissions({id: "plan", label: "Plan"});
+  assert.equal(message.hidden, true);
+  assert.equal(access.hidden, false);
+  assert.equal(access.textContent, "Plan");
+  c.state.newSessionDraft.commandFeedback = "Available models";
+  c.renderStatus();
+  assert.equal(message.parentElement, queue.parentElement);
+  assert.equal(message.textContent, "Available models");
+  assert.deepEqual(moves, ["draft-access", "queued-messages"]);
+});
