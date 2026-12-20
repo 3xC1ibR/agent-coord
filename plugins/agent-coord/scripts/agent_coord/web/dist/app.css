@@ -13326,7 +13326,7 @@ body.html-preview-page {
   transform: translateY(var(--offset-neg-xs)) rotate(45deg);
 }
 #asks-dialog .ask-later .ask-snooze {
-  width: var(--space-24);
+  width: max(var(--space-24), 3.5 * var(--text-md) + var(--space-12) + var(--marker-width));
   padding-inline: var(--space-4) var(--space-7);
   cursor: pointer;
   border: var(--rule-width) solid transparent;
