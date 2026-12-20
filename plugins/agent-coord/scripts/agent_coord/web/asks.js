@@ -592,20 +592,48 @@
         const choices = this.node("div", "", "ask-snooze-choices"); choices.hidden = true;
         choices.setAttribute("role", "group"); choices.setAttribute("aria-label", "Snooze until");
         choices.id = "ask-snooze-choices-" + ask.id;
-        const snooze = this.button("Snooze…", () => {
-          const open = choices.hidden;
+        const destinations = new Map();
+        const view = this.document.defaultView;
+        let refresh;
+        const updateTimes = () => {
+          const now = this.clock();
+          const today = new Date(now).toDateString();
+          for (const [value, {day, time}] of destinations) {
+            const date = new Date(snoozeUntil(value, now) * 1000);
+            time.textContent = date.toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
+            day.textContent = date.toDateString() === today ? "" :
+              date.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"});
+          }
+          record.positionOptions?.();
+          // Only an open picker needs a clock. Align updates to local minute changes.
+          if (later.matches?.(":popover-open")) refresh = view.setTimeout(updateTimes, 60000 - now % 60000);
+        };
+        const setPicker = open => {
+          if (refresh != null) { view.clearTimeout(refresh); refresh = null; }
           for (const child of later.children) child.hidden = open && child !== snooze && child !== choices;
           choices.hidden = !open;
+          snooze.textContent = open ? "Snooze" : "Snooze…";
+          snooze.setAttribute("aria-label", open ? "Snooze, back to more options" : "Snooze: " + ask.question);
           snooze.setAttribute("aria-expanded", String(open));
-          record.positionOptions?.();
+          if (open) updateTimes();
+        };
+        const snooze = this.button("Snooze…", () => {
+          setPicker(choices.hidden);
+          if (choices.hidden) record.positionOptions?.();
         }, "ask-text-control ask-snooze-toggle");
-        snooze.setAttribute("aria-label", "Snooze: " + ask.question);
-        snooze.setAttribute("aria-expanded", "false");
         snooze.setAttribute("aria-controls", choices.id);
         for (const [value, label] of SNOOZE_CHOICES) {
-          const choice = this.button(label, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          const duration = value === "week" ? "In 7 days" : value === "tomorrow" ? "Tomorrow" : label;
+          const choice = this.button(duration, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          const destination = this.node("span", "", "ask-snooze-time");
+          const day = this.node("span"), time = this.node("span");
+          destinations.set(value, {day, time});
+          destination.append(day, time);
+          choice.append(destination);
           controls.push(choice); choices.append(choice);
         }
+        setPicker(false);
+        later.addEventListener("beforetoggle", () => setPicker(false));
         controls.push(snooze); later.append(snooze, choices);
       } else {
         const select = this.node("select", "", "ask-snooze");
@@ -684,9 +712,12 @@
         const closeOptions = () => later.hidePopover();
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
+          const height = later.offsetHeight;
+          const picking = later.querySelector(".ask-snooze-choices:not([hidden])");
+          if (picking && this.sheet) later.parentElement.style.setProperty("--ask-picker-height", height + "px");
           const rect = more.getBoundingClientRect();
           const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
-          const width = later.offsetWidth, height = later.offsetHeight;
+          const width = later.offsetWidth;
           const placement = view.getComputedStyle(later).getPropertyValue("--ask-options-placement").trim();
           let left = rect.right - width, top = rect.top - height - gap;
           if (placement === "above-label") {
@@ -696,6 +727,10 @@
             top = rect.bottom - height;
           } else if (placement === "below" && rect.bottom + gap + height <= view.innerHeight - gap) {
             top = rect.bottom + gap;
+          } else if (placement === "below" && picking) {
+            // A short dock has space alongside the Inspector.
+            left = input.getBoundingClientRect().left - width - gap;
+            top = rect.bottom - height;
           }
           later.style.left = Math.max(gap, Math.min(left, view.innerWidth - width - gap)) + "px";
           later.style.top = Math.max(gap, Math.min(top, view.innerHeight - height - gap)) + "px";
@@ -707,11 +742,6 @@
           if (!open) {
             view.removeEventListener("resize", closeOptions);
             return;
-          }
-          const choices = later.querySelector(".ask-snooze-choices");
-          if (choices) {
-            for (const child of later.children) child.hidden = child === choices;
-            later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
           }
           record.updateDraft();
           view.addEventListener("resize", closeOptions, {once: true});

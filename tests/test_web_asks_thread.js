@@ -198,6 +198,32 @@ test("open Inspector options track edits and clearing without replacing the acti
   assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "dismissed", note: "Check first."}}]);
 });
 
+test("Inspector Snooze previews local destinations again after Back and midnight without writing", async () => {
+  const {ui, toggle, state, row, posts} = setup([request]);
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const [picker] = row().byClass("ask-snooze-toggle");
+  const [choices] = row().byClass("ask-snooze-choices");
+  for (const now of [new Date(2026, 2, 7, 23, 59), new Date(2026, 2, 8, 0, 0), new Date(2026, 10, 1, 0, 30)]) {
+    state.now = now.getTime();
+    await picker.onclick();
+    assert.equal(choices.hidden, false);
+    const expected = [1, 3].map(hours => new Date(now.getFullYear(), now.getMonth(), now.getDate(),
+      now.getHours() + hours, now.getMinutes()));
+    for (const days of [1, 7]) expected.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 9));
+    assert.deepEqual(choices.byClass("ask-snooze-time").map(node => node.text), expected.map(date => {
+      const day = date.toDateString() === now.toDateString() ? "" :
+        date.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"}) + " ";
+      return day + date.toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
+    }));
+    await picker.onclick();
+    assert.equal(choices.hidden, true);
+    assert.equal(picker.textContent, "Snooze…");
+  }
+  assert.deepEqual(posts(), []);
+});
+
 test("Snooze changes the attention count and Show now restores it", async () => {
   const {ui, $, toggle, row, control, posts} = setup([request], {resolved: [],
     respond: (path, body) => ({id: 2, snoozed_until: body.until == null ? null : "2026-11-23T15:00:00+00:00"})});
@@ -205,7 +231,7 @@ test("Snooze changes the attention count and Show now restores it", async () => 
   await ui.showThread("thread-1");
   toggle.onclick();
   await control(row(), "Snooze…").onclick();
-  await control(row(), "Tomorrow at 9 AM").onclick();
+  await control(row(), "Tomorrow").onclick();
   assert.equal(posts()[0].path, "asks/2/snooze");
   assert.equal($("asks-count").hidden, true);
   assert.equal($("thread-asks-count").hidden, true);
@@ -234,7 +260,7 @@ for (const sheet of [false, true]) {
     count().oninput();
     await annual().onclick();
     await control(row(), "Snooze…").onclick();
-    await control(row(), "Tomorrow at 9 AM").onclick();
+    await control(row(), "Tomorrow").onclick();
     assert.equal(ui.thread.selected, request.id);
     assert.equal(note().value, "");
     await select(decision.id);
