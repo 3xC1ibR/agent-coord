@@ -3850,6 +3850,10 @@ function renderProviderQuestions(request, box, actions) {
   const fields = questions.map((question, index) => {
     const group = node("fieldset");
     const legend = node("legend", question.question);
+    const options = question.options || [];
+    const fixed = question.allowCustomAnswer === false;
+    const suggestionsAllowed = options.length && !fixed && !question.multiSelect && !question.isSecret;
+    if (suggestionsAllowed) legend.append(node("span", "Choose or type your answer", "question-guidance"));
     if (questions.length > 1) {
       const required = node("span", "Required", "question-required");
       requiredLabels.push(required);
@@ -3857,9 +3861,7 @@ function renderProviderQuestions(request, box, actions) {
     }
     group.append(legend);
     body.append(group);
-    const options = question.options || [];
     const choices = node("div", null, "question-choices");
-    const fixed = question.allowCustomAnswer === false;
     const multipleWithText = !fixed && question.multiSelect && !question.isSecret;
     if (options.length && (fixed || multipleWithText)) {
       const controls = options.map(option => {
@@ -3905,7 +3907,7 @@ function renderProviderQuestions(request, box, actions) {
     input.required = true;
     input.setAttribute("aria-label", question.question);
     input.placeholder = "Type your answer";
-    if (options.length && !question.isSecret) {
+    if (suggestionsAllowed) {
       const suggestions = options.map(option => {
         const button = node("button", option.label);
         button.type = "button";
@@ -3920,12 +3922,8 @@ function renderProviderQuestions(request, box, actions) {
         return button;
       });
       const response = node("div", null, "question-suggestions");
-      const label = node("label");
-      const caption = node("span", "Your answer");
-      caption.append(node("span", " · Suggestions are optional"));
       input.setAttribute("aria-label", "Your answer · " + question.question);
-      label.append(caption, input);
-      response.append(choices, label);
+      response.append(choices, input);
       group.append(response);
       function reflectSuggestion() {
         suggestions.forEach((button, i) =>

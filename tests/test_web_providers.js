@@ -156,14 +156,15 @@ test("single suggestions precede the labelled answer and reflect only exact matc
   const {area, inputs, buttons, submissions, fields} = providerQuestions("claude", [
     {id: "route", question: "Which route?", options: [
       {label: "River", description: "By the water"}, {label: "Garden"}]}]);
-  const [choices, label] = fields.children[0].children[1].children;
+  const [legend, response] = fields.children[0].children;
+  assert.equal(legend.textContent, "Which route?");
+  assert.equal(legend.children[0].textContent, "Choose or type your answer");
+  const [choices, field] = response.children;
   const [river, garden] = choices.children;
   const [answer] = inputs;
   assert.equal(river.children[0].textContent, "By the water");
-  assert.equal(label.children[0].textContent, "Your answer");
-  assert.match(label.children[0].children[0].textContent, /Suggestions are optional/);
-  assert.equal(label.children[1], answer);
-  assert.match(answer["aria-label"], /Which route\?/);
+  assert.equal(field, answer);
+  assert.equal(answer["aria-label"], "Your answer · Which route?");
   assert.equal(buttons[0].disabled, true);
   river.onclick();
   assert.equal(area.ownerDocument.activeElement, answer);
@@ -186,7 +187,10 @@ test("multi-question legends identify unanswered groups without moving or replac
     {id: "b", question: "Maps?", multiSelect: true, options: [{label: "Local"}]},
     {id: "c", question: "Path?", allowCustomAnswer: false, options: [{label: "West"}]}
   ]);
-  const labels = fields.children.map(group => group.children[0].children[0]);
+  const legends = fields.children.map(group => group.children[0]);
+  const labels = legends.map(legend => legend.children.find(child => child.className === "question-required"));
+  assert.deepEqual(legends.map(legend => legend.textContent), ["Name?", "Maps?", "Path?"]);
+  assert.deepEqual(legends.map(legend => legend.children.length), [2, 1, 1]);
   assert.ok(labels.every(label => label.textContent === "Required"));
   function check(...answered) {
     fields.oninput();
@@ -205,7 +209,12 @@ test("multi-question legends identify unanswered groups without moving or replac
   custom.value = "";
   check(true, false, true);
   map.checked = true;
+  name.value = "Garden ";
+  name.oninput();
+  check(true, true, true);
+  assert.equal(nodes.find(n => n.textContent === "Garden")["aria-pressed"], "false");
   name.value = "";
+  name.oninput();
   check(false, true, true);
   assert.ok(inputs.every(input => fields.contains(input)));
   const single = providerQuestions("codex", [{id: "s", question: "Name?"}]);
