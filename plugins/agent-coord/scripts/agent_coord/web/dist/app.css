@@ -5114,7 +5114,6 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .instruction-editor [aria-invalid] {
   border-color: var(--danger);
-  outline-color: var(--danger);
 }
 .instruction-error {
   color: var(--danger);
@@ -5189,6 +5188,15 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .instruction-editor .thread-instructions-clear:focus-visible {
   outline-color: var(--accent);
+}
+.instruction-editor .dialog-actions .primary {
+  transition: none;
+}
+.instruction-editor .dialog-actions .primary:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--ink) 20%, var(--muted));
+  background: var(--line);
+  border-color: var(--line);
 }
 .instruction-editor .thread-instructions-count {
   margin-left: auto;
@@ -5289,6 +5297,13 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 @media (forced-colors: active) {
   .instruction-editor [aria-invalid] {
     border-style: dashed;
+  }
+  .instruction-editor [aria-invalid]:focus-visible {
+    outline-color: Highlight;
+  }
+  .instruction-editor .dialog-actions .primary:disabled {
+    color: GrayText;
+    border-color: GrayText;
   }
   .instruction-editor .thread-instructions-clear:disabled {
     color: GrayText;

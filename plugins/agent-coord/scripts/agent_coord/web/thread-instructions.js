@@ -211,7 +211,6 @@ class ThreadInstructions {
     clearScope.id = "instruction-clear-scope";
     clearScope.hidden = true;
     clear.setAttribute("aria-describedby", clearScope.id);
-    save.setAttribute("aria-describedby", note.id);
     actions.append(clear, cancel, save);
     footer.append(note, actions, clearScope);
     form.append(content, footer);
@@ -251,8 +250,11 @@ class ThreadInstructions {
         : excess > 0 ? "Remove " + excess.toLocaleString() + (excess === 1 ? " byte." : " bytes.") : "",
         incompatible ? "unsupported instructions" : "byte limit exceeded");
       // Keep one alert region attached to the first blocking field.
-      (agentError.hidden ? agentError : error).removeAttribute("role");
-      (agentError.hidden ? error : agentError).setAttribute("role", "alert");
+      const alert = agentError.hidden ? error : agentError;
+      if (alert.getAttribute("role") !== "alert") {
+        (agentError.hidden ? agentError : error).removeAttribute("role");
+        alert.setAttribute("role", "alert");
+      }
       hint.hidden = !!incompatible;
       text.setAttribute("aria-describedby", error.hidden ? hint.id : error.id);
       // Clear also removes saved draft settings that were deselected in this editor.
@@ -265,7 +267,11 @@ class ThreadInstructions {
         clear.title = description;
         clearScope.textContent = description;
       }
-      save.disabled = !agentError.hidden || !error.hidden;
+      const blockers = [agentError, error].filter(notice => !notice.hidden);
+      const saveDescription = [...blockers, note].map(node => node.id).join(" ");
+      if (save.getAttribute("aria-describedby") !== saveDescription)
+        save.setAttribute("aria-describedby", saveDescription);
+      save.disabled = blockers.length > 0;
       return binding;
     };
     remove.onclick = () => {

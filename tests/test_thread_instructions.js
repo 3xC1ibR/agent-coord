@@ -51,6 +51,7 @@ function editorFixture() {
     const element = Object.assign(new EventTarget(), {
       tag, classList: {toggle() {}, add() {}}, style: {setProperty() {}},
       append() {}, remove() {}, focus() {}, scrollIntoView() {},
+      getAttribute(key) { return this[key]; },
       setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
       showModal() { this.open = true; },
       close() { this.open = false; this.dispatchEvent(new Event("close")); },
@@ -152,7 +153,7 @@ test("Clear describes the entire binding even after removing an incompatible age
   draft.binding.primary_agent = "reviewer";
   const pending = edit();
   await new Promise(setImmediate);
-  const clear = find("Clear"), note = find(find("Save")["aria-describedby"]);
+  const clear = find("Clear"), note = find("instruction-commitment");
   assert.match(note.textContent, /draft.*instructions.*thread starts/i);
   assert.doesNotMatch(note.textContent, /agent/i);
   const commitment = note.textContent;
@@ -187,5 +188,40 @@ test("Clear identifies agent-only and text-only drafts without exposing names or
     clear.onclick();
     assert.deepEqual(await pending, {});
     assert.deepEqual(saved, [{}]);
+  }
+});
+
+test("Save describes the draft and only current blockers as either field is corrected", async () => {
+  for (const agentFirst of [true, false]) {
+    const {draft, edit, find, saved, reports} = editorFixture();
+    draft.binding = {primary_agent: "reviewer", system_instructions: "é".repeat(16385)};
+    const pending = edit();
+    await new Promise(setImmediate);
+    const save = find("Save"), text = find("textarea");
+    const note = find("instruction-commitment");
+    const agentError = find("instruction-agent-error"), textError = find("instruction-text-error");
+    const check = (...errors) => {
+      assert.equal(save.disabled, Boolean(errors.length));
+      assert.deepEqual(save["aria-describedby"].split(" "), [...errors, note].map(node => node.id));
+      assert.equal([agentError, textError].filter(node => node.role === "alert").length, 1);
+      assert.equal(text["aria-describedby"], errors.includes(textError) ? textError.id : "instruction-provider");
+      if (errors.length) {
+        find("form").onsubmit(new Event("submit"));
+        assert.deepEqual(saved, []);
+      }
+    };
+    const correctText = () => {
+      text.value = "é".repeat(16384);
+      text.dispatchEvent(new Event("input"));
+    };
+    const removeAgent = () => find("Remove agent").onclick();
+    check(agentError, textError);
+    if (agentFirst) removeAgent(); else correctText();
+    check(agentFirst ? textError : agentError);
+    if (agentFirst) correctText(); else removeAgent();
+    check();
+    assert.equal(reports.length, 2);
+    find("Cancel").onclick();
+    assert.equal(await pending, null);
   }
 });

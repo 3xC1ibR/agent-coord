@@ -1102,7 +1102,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
 .instruction-agent span { display: block; }
 .instruction-agent button { margin-top: var(--space-2); }
 .instruction-editor p.measure-agent { position: absolute; width: max-content; visibility: hidden; font-size: var(--text-lg); padding-inline: var(--space-6); }
-.instruction-editor [aria-invalid] { border-color: var(--danger); outline-color: var(--danger); }
+.instruction-editor [aria-invalid] { border-color: var(--danger); }
 .instruction-error { color: var(--danger); }
 .instruction-feedback { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--space-2); }
 .thread-instructions-rules {
@@ -1151,6 +1151,14 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
   transition: none;
 }
 .instruction-editor .thread-instructions-clear:focus-visible { outline-color: var(--accent); }
+/* Switch ink and background together when validation changes. */
+.instruction-editor .dialog-actions .primary { transition: none; }
+.instruction-editor .dialog-actions .primary:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--ink) 20%, var(--muted));
+  background: var(--line);
+  border-color: var(--line);
+}
 .instruction-editor .thread-instructions-count { margin-left: auto; }
 @media (max-width: 640px), (max-height: 520px) {
   .instruction-editor {
@@ -1201,6 +1209,8 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
 }
 @media (forced-colors: active) {
   .instruction-editor [aria-invalid] { border-style: dashed; }
+  .instruction-editor [aria-invalid]:focus-visible { outline-color: Highlight; }
+  .instruction-editor .dialog-actions .primary:disabled { color: GrayText; border-color: GrayText; }
   .instruction-editor .thread-instructions-clear:disabled { color: GrayText; opacity: 1; }
   .instruction-editor .thread-instructions-clear:enabled:hover { text-decoration: underline; }
   .instruction-editor .dialog-actions .thread-instructions-clear:enabled:active { border: var(--rule-width) dashed ButtonText; }
