@@ -11,6 +11,7 @@
     other: "Other requests",
     navigation: "↑ ↓ Move between asks · → Respond",
     custom: "Custom answer or note…",
+    optionHint: "Enter sends your answer. Pick a choice to attach this as a note. Shift+Enter discusses in thread.",
     note: "Optional note…",
     decisionKinds: {choice: "Choice", question: "Question", structured: "Form"},
     actionHint: label => "Enter: " + label + " · Shift+Enter discusses in thread",
@@ -382,10 +383,12 @@
       const snoozed = this.node("span", "", "ask-flag");
       // In a conversation the meta line reads in priority order: Blocking leads, separated by dots.
       if (!thread) meta.append(blocking);
-      meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || (thread && copy.decisionKinds[ask.kind]) || ask.kind, "ask-kind"));
+      const status = thread ? this.node("span", "", "ask-status") : meta;
+      status.append(this.node("span", copy.kinds[ask.kind || "decision"] || (thread && copy.decisionKinds[ask.kind]) || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
-      if (effort) meta.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
-      meta.append(age, ...(thread ? [this.threadControl(ask), blocking] : []), stale, due, snoozed);
+      if (effort) status.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
+      if (thread) meta.append(this.threadControl(ask), status);
+      status.append(age, ...(thread ? [blocking] : []), stale, due, snoozed);
       // The link is where the user starts, so it sits with the title's meta, not at the far edge.
       const link = this.linkControl(ask);
       if (link) meta.append(link);
@@ -412,7 +415,9 @@
 
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
-      const resolutions = ask.resolutions || ["answered", "dismissed"];
+      const resolutions = thread && kind === "action" ? ["done", "not_done"]
+        : thread && kind === "approval" ? ["approved", "declined"]
+        : ask.resolutions || ["answered", "dismissed"];
       const decision = kind === "decision" || thread && Object.hasOwn(copy.decisionKinds, kind);
       const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
       // The asks view can open over the conversation that shows the same ask; distinct prefixes keep field IDs unique.
@@ -524,6 +529,7 @@
         const [affirm, ...others] = resolutions.filter(resolution => resolution !== "dismissed");
         if (affirm) {
           const primary = this.button(copy.resolve[affirm] || affirm, resolveWith(affirm), "ask-affirm");
+          if (thread) hint.textContent = copy.actionHint(primary.textContent);
           controls.push(primary); entry.append(primary);
         }
         for (const resolution of others) {
@@ -573,7 +579,7 @@
       } else {
         const select = this.node("select", "", "ask-snooze");
         select.setAttribute("aria-label", "Snooze: " + ask.question);
-        const placeholder = this.node("option", "Snooze…"); placeholder.value = "";
+        const placeholder = this.node("option", "Snooze"); placeholder.value = "";
         select.append(placeholder, ...SNOOZE_CHOICES.map(([value, label]) => {
           const option = this.node("option", label); option.value = value; return option;
         }));
@@ -587,6 +593,7 @@
       if (!legacy) {
         const dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
         dismiss.title = "Close this ask without acting on it. The agent is told.";
+        if (thread) dismiss.className += " ask-dismiss";
         controls.push(dismiss); later.append(dismiss);
       }
       if (!thread) {
@@ -629,6 +636,10 @@
           form.dataset.responses = decision ? "options" : "actions";
           form.append(entry);
         }
+        if (form.dataset.responses === "options" && !legacy) hint.textContent = copy.optionHint;
+        hint.id = "queue-answer-help-" + ask.id;
+        input.setAttribute("aria-describedby", hint.id);
+        input.title = hint.textContent;
         form.append(later);
         element.append(replied);
         record.snoozed = snoozedSection;
@@ -963,11 +974,10 @@
       });
       response.addEventListener("toggle", () => {
         if (!response.open || !response.isConnected) return;
-        if (form.dataset.responses === "options") input.placeholder = copy.custom;
+        if (form.dataset.responses === "options" && !this.legacy) input.placeholder = copy.custom;
         if (form.dataset.responses === "actions") {
           input.placeholder = copy.note;
           input.setAttribute("aria-label", copy.note + " " + ask.question);
-          hint.textContent = copy.actionHint(form.querySelector(".ask-affirm").textContent);
         }
         this.revealResponse(element);
       });

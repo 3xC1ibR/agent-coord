@@ -161,7 +161,7 @@ test("the open section shows each ask's kind, gain, effort, thread and state", a
   assert.deepEqual(list.byClass("ask-row").map(node => node.dataset.id), ["1", "2", "4", "3", "5", "6"]);
   const first = row(1);
   assert.equal(first.byClass("ask-title")[0].textContent, "Add payout billing details in Apify");
-  assert.equal(first.byClass("ask-meta")[0].text, "Action takes about 10 min asked 9h ago Checkout <b> Open console.apify.com");
+  assert.equal(first.byClass("ask-meta")[0].text, "Checkout <b> Action takes about 10 min asked 9h ago Open console.apify.com");
   assert.equal(first.byClass("ask-unblocks")[0].text, "Unblocks Pricing for all 18 verified actors.");
   const link = first.byClass("ask-link")[0];
   assert.deepEqual([link.tagName, link.href, link.target, link.rel, link.textContent],
@@ -174,7 +174,7 @@ test("the open section shows each ask's kind, gain, effort, thread and state", a
     assert.deepEqual([field.hidden, field.placeholder, field.parent.className], [false, "Type an answer…", "ask-reply"], "ask " + id);
     assert.equal(row(id).byClass("ask-replied")[0].hidden, true);
   }
-  assert.equal(row(2).byClass("ask-meta")[0].text, "Approval asked 3d ago Checkout <b> Overdue · due Nov 20");
+  assert.equal(row(2).byClass("ask-meta")[0].text, "Checkout <b> Approval asked 3d ago Overdue · due Nov 20");
   assert.equal(row(2).byClass("ask-flag-attention").filter(node => !node.hidden).length, 1);
   assert.deepEqual(row(2).byTag("button").map(button => button.textContent).slice(1), ["Answer", "Approve", "Decline", "Discuss in thread", "Dismiss"]);
   assert.deepEqual(row(4).byTag("button").map(button => button.textContent).slice(1), ["Answer", "Grant", "Decline", "Discuss in thread", "Dismiss"]);
@@ -188,9 +188,26 @@ test("the open section shows each ask's kind, gain, effort, thread and state", a
   assert.equal(row(3).byClass("ask-context")[0].textContent, "Default: CSV.");
   // A stale ask says why, and a closed thread is named before the user resolves anything.
   assert.match(row(5).byClass("ask-meta")[0].text, /Stale · thread idle 8d$/);
-  assert.match(row(6).byClass("ask-meta")[0].text, /asked just now Checkout <b> Stale · thread closed$/);
+  assert.match(row(6).byClass("ask-meta")[0].text, /Checkout <b> Decision asked just now Stale · thread closed$/);
   await control(row(3), "Crawler").onclick();
   assert.deepEqual(opened, ["thread-3"]);
+});
+
+test("the same question records completion for actions and authorization for approvals", async () => {
+  const question = "Run the scheduled export?";
+  for (const [ask, labels, outcomes] of [
+    [action, ["Mark done", "Not done"], ["done", "not_done"]],
+    [approval, ["Approve", "Decline"], ["approved", "declined"]],
+  ]) {
+    for (const [index, label] of labels.entries()) {
+      const {view, row, control, posts} = setup([{...ask, question}]);
+      await view.refresh();
+      const current = row(ask.id);
+      assert.deepEqual(current.byClass("ask-entry")[0].byTag("button").map(button => button.textContent), labels);
+      await control(current, label).onclick();
+      assert.deepEqual(posts(), [{path: "asks/" + ask.id, body: {resolution: outcomes[index]}}]);
+    }
+  }
 });
 
 test("resolutions post the kind's outcome with the note and remove the row", async () => {
@@ -225,6 +242,9 @@ test("Enter and Answer resolve asks directly while preset options attach typed t
   await view.refresh();
   const input = row(3).byClass("ask-note")[0];
   assert.equal(control(row(3), "Answer").type, "submit");
+  const instructions = row(3).byClass("ask-hint")[0];
+  assert.equal(input.getAttribute("aria-describedby"), instructions.id);
+  assert.match(instructions.textContent, /choice.*note.*Shift\+Enter/);
   // Empty input focuses the field and sends nothing.
   await row(3).byTag("form")[0].onsubmit({preventDefault() {}});
   assert.equal(posts().length, 0);
@@ -257,7 +277,7 @@ test("Shift+Enter and Discuss in thread send a non-resolving comment and leave t
   assert.equal(hint.hidden, true);
   field.value = "  what do you need for dataforseo?  ";
   field.oninput();
-  assert.deepEqual([hint.hidden, hint.textContent], [false, "Enter resolves · Shift+Enter discusses in thread"]);
+  assert.deepEqual([hint.hidden, hint.textContent], [false, "Enter: Mark done · Shift+Enter discusses in thread"]);
   let prevented = false;
   await field.onkeydown({key: "Enter", shiftKey: true, preventDefault() { prevented = true; }});
   assert.equal(prevented, true);
@@ -419,7 +439,7 @@ test("refreshing preserves an unfinished note and updates the ask's age", async 
   await view.refresh();
   assert.equal(row(1), element);
   assert.equal(input.value, "Unfinished note");
-  assert.match(element.byClass("ask-meta")[0].text, /asked 2d ago .* Stale · thread idle 4d Open console\.apify\.com$/);
+  assert.match(element.byClass("ask-meta")[0].text, /Checkout <b> Action takes about 10 min asked 2d ago Stale · thread idle 4d Open console\.apify\.com$/);
   state.open = [state.open[0]];
   await view.refresh();
   assert.equal(row(1), element);
@@ -439,7 +459,7 @@ test("snoozing moves an ask to the snoozed section, where it can be shown again"
   await view.refresh();
   assert.deepEqual(rows().map(node => node.dataset.id), ["1"]);
   const select = row(1).byTag("select")[0];
-  assert.deepEqual(select.children.map(option => option.textContent), ["Snooze…", "In 1 hour", "In 3 hours", "Tomorrow at 9 AM", "Next week"]);
+  assert.deepEqual(select.children.map(option => option.textContent), ["Snooze", "In 1 hour", "In 3 hours", "Tomorrow at 9 AM", "Next week"]);
   select.value = "three_hours";
   await select.onchange();
   assert.deepEqual(posts().at(-1), {path: "asks/1/snooze", body: {until: Math.floor(NOW / 1000) + 3 * 3600}});
@@ -578,7 +598,7 @@ test("an older backend gets decisions only, answered with the bodies it accepts"
   assert.deepEqual([$("asks-notice").hidden, $("asks-notice").textContent, $("asks-sections").hidden],
     [false, AsksCopy.legacyNotice, true]);
   assert.deepEqual(list.byClass("ask-group-title").map(node => node.text), ["Blocking 1", "No project 1"]);
-  assert.equal(row(40).byClass("ask-meta")[0].text, "Decision asked 1h ago Apify");
+  assert.equal(row(40).byClass("ask-meta")[0].text, "Apify Decision asked 1h ago");
   assert.deepEqual(row(40).byTag("button").map(button => button.textContent),
     ["Apify", "Answer", "Staging", "Production", "Discuss in thread"]);
   assert.equal(row(40).byTag("select").length, 0);
