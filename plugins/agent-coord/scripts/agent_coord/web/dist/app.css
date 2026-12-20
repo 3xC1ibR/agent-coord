@@ -14625,23 +14625,13 @@ body.html-preview-page {
   .ask-marker-title {
     text-wrap: balance;
   }
-  @media (width >= 450px) {
-    .ask-timeline-marker + .ask-timeline-marker::before {
-      inset-block-start: var(--space-1);
-    }
-    .ask-timeline-marker:has(+ .ask-timeline-marker)::before {
-      inset-block-end: var(--space-1);
-    }
-  }
 }
-@media (width < 450px) {
-  .timeline .ask-timeline-marker + .ask-timeline-marker {
-    margin-block-start: var(--space-1);
-    padding-block-start: calc(var(--space-2) - var(--space-0-5));
-  }
-  .timeline .ask-timeline-marker:has(+ .ask-timeline-marker) {
-    padding-block-end: calc(var(--space-2) - var(--space-0-5));
-  }
+.timeline .ask-timeline-marker + .ask-timeline-marker {
+  margin-block-start: var(--space-1);
+  padding-block-start: calc(var(--space-2) - var(--space-0-5));
+}
+.timeline .ask-timeline-marker:has(+ .ask-timeline-marker) {
+  padding-block-end: calc(var(--space-2) - var(--space-0-5));
 }
 @container request-marker (min-width: 28em) {
   .ask-marker-title {
