@@ -608,7 +608,24 @@
           // Only an open picker needs a clock. Align updates to local minute changes.
           if (later.matches?.(":popover-open")) refresh = view.setTimeout(updateTimes, 60000 - now % 60000);
         };
+        // Touch browsers can defer :active until release. Leave activation to the native click.
+        let pressed;
+        const clearPress = () => {
+          if (pressed) delete pressed.dataset.pressed;
+          pressed = null;
+        };
+        later.addEventListener("pointerdown", event => {
+          if (choices.hidden || event.pointerType !== "touch" || !event.isPrimary) return;
+          const button = event.target.closest("button");
+          if (!button || button.disabled) return;
+          pressed = button;
+          pressed.dataset.pressed = "";
+        });
+        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+          later.addEventListener(type, event => { if (event.isPrimary) clearPress(); });
+        }
         const setPicker = open => {
+          clearPress();
           if (refresh != null) { view.clearTimeout(refresh); refresh = null; }
           for (const child of later.children) child.hidden = open && child !== snooze && child !== choices;
           choices.hidden = !open;

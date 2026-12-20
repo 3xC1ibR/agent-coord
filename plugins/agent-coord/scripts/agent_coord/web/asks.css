@@ -709,18 +709,23 @@
   width: var(--panel-lg); border-radius: var(--radius-lg); border-color: var(--line-strong);
   & button {
     display: flex; gap: var(--space-2); align-items: center; justify-content: space-between;
-    color: var(--ink); padding: var(--space-1) var(--space-3); white-space: normal;
+    min-height: var(--hit-target); font-weight: 600; color: var(--ink); padding: var(--space-1) var(--space-3); white-space: normal;
     @media (hover: hover) { &:enabled:hover { background: var(--tint); } }
+    &:enabled:is(:active, [data-pressed]) { background: var(--user-message-bg); color: var(--accent); }
     &:focus-visible {
       outline: var(--space-0-5) solid var(--accent); outline-offset: var(--offset-neg-xs);
       background: var(--user-message-bg);
+    }
+    @media (forced-colors: active) {
+      &:enabled:is(:hover, :active, [data-pressed]), &:focus-visible { outline: var(--space-0-5) solid Highlight; outline-offset: var(--offset-neg-xs); }
+      &:enabled:is(:active, [data-pressed]) { outline-style: dashed; }
     }
     @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
       min-height: var(--control-md);
     }
   }
   & .ask-snooze-toggle {
-    justify-content: start; font-weight: 600;
+    justify-content: start;
     &::before {
       content: ""; width: var(--space-2); height: var(--space-2);
       border: solid currentColor; border-width: 0 0 var(--space-0-5) var(--space-0-5); transform: rotate(45deg);
@@ -728,7 +733,7 @@
   }
   & .ask-snooze-choices { border-top: var(--rule-width) solid var(--line); }
   & .ask-snooze-time {
-    font-weight: 400; font-variant-numeric: tabular-nums; font-size: var(--text-md);
+    color: color-mix(in srgb, var(--ink) 65%, var(--muted)); font-weight: 400; font-variant-numeric: tabular-nums; font-size: var(--text-md);
     & span { display: inline-block; }
     & span:first-child:not(:empty)::after { content: " · "; white-space: pre; }
   }
@@ -740,7 +745,16 @@
     & .ask-snooze-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     & .ask-snooze-choices button {
       min-height: calc(var(--hit-target) + var(--space-3)); flex-direction: column; justify-content: center; align-items: start;
-      gap: var(--space-1); padding-inline: var(--space-2); font-weight: 600;
+      position: relative; gap: var(--space-1); padding-inline: var(--space-2);
+      &::before, &::after {
+        content: ""; position: absolute; pointer-events: none;
+      }
+      &:nth-child(even)::before {
+        inset: var(--space-2) auto var(--space-2) 0; border-inline-start: var(--rule-width) solid var(--line-strong);
+      }
+      &:nth-child(n + 3)::after {
+        inset: 0 var(--space-2) auto; border-top: var(--rule-width) solid var(--line-strong);
+      }
     }
     @media (width < 380px), (width >= 840px) and (height < 560px) {
       & .ask-snooze-time span:first-child:not(:empty) {
@@ -754,7 +768,13 @@
     @media (width >= 840px) and (height < 560px) {
       --ask-options-placement: beside;
       width: var(--panel-xs); box-shadow: var(--shadow-sm);
-      & .ask-snooze-choices { grid-template-columns: minmax(0, 1fr); }
+      & .ask-snooze-choices {
+        grid-template-columns: minmax(0, 1fr);
+        & button:nth-child(even)::before { content: none; }
+        & button:nth-child(2)::after {
+          inset: 0 var(--space-2) auto; border-top: var(--rule-width) solid var(--line-strong);
+        }
+      }
     }
   }
   @media (width < 840px), (height >= 560px) {

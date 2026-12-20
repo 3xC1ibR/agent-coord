@@ -14033,7 +14033,25 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           record.positionOptions?.();
           if (later.matches?.(":popover-open")) refresh = view.setTimeout(updateTimes, 6e4 - now % 6e4);
         };
+        let pressed;
+        const clearPress = () => {
+          if (pressed) delete pressed.dataset.pressed;
+          pressed = null;
+        };
+        later.addEventListener("pointerdown", (event) => {
+          if (choices2.hidden || event.pointerType !== "touch" || !event.isPrimary) return;
+          const button = event.target.closest("button");
+          if (!button || button.disabled) return;
+          pressed = button;
+          pressed.dataset.pressed = "";
+        });
+        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+          later.addEventListener(type, (event) => {
+            if (event.isPrimary) clearPress();
+          });
+        }
         const setPicker = (open) => {
+          clearPress();
           if (refresh != null) {
             view.clearTimeout(refresh);
             refresh = null;

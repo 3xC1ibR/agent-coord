@@ -14527,6 +14527,8 @@ body.html-preview-page {
   gap: var(--space-2);
   align-items: center;
   justify-content: space-between;
+  min-height: var(--hit-target);
+  font-weight: 600;
   color: var(--ink);
   padding: var(--space-1) var(--space-3);
   white-space: normal;
@@ -14536,10 +14538,24 @@ body.html-preview-page {
     background: var(--tint);
   }
 }
+#thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) button:enabled:is(:active, [data-pressed]) {
+  background: var(--user-message-bg);
+  color: var(--accent);
+}
 #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) button:focus-visible {
   outline: var(--space-0-5) solid var(--accent);
   outline-offset: var(--offset-neg-xs);
   background: var(--user-message-bg);
+}
+@media (forced-colors: active) {
+  #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) button:enabled:is(:hover, :active, [data-pressed]),
+  #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) button:focus-visible {
+    outline: var(--space-0-5) solid Highlight;
+    outline-offset: var(--offset-neg-xs);
+  }
+  #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) button:enabled:is(:active, [data-pressed]) {
+    outline-style: dashed;
+  }
 }
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) button {
@@ -14548,7 +14564,6 @@ body.html-preview-page {
 }
 #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle {
   justify-content: start;
-  font-weight: 600;
 }
 #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-toggle::before {
   content: "";
@@ -14562,6 +14577,7 @@ body.html-preview-page {
   border-top: var(--rule-width) solid var(--line);
 }
 #thread-asks .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-time {
+  color: color-mix(in srgb, var(--ink) 65%, var(--muted));
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   font-size: var(--text-md);
@@ -14587,9 +14603,23 @@ body.html-preview-page {
   flex-direction: column;
   justify-content: center;
   align-items: start;
+  position: relative;
   gap: var(--space-1);
   padding-inline: var(--space-2);
-  font-weight: 600;
+}
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button::before,
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(even)::before {
+  inset: var(--space-2) auto var(--space-2) 0;
+  border-inline-start: var(--rule-width) solid var(--line-strong);
+}
+#thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(n+3)::after {
+  inset: 0 var(--space-2) auto;
+  border-top: var(--rule-width) solid var(--line-strong);
 }
 @media (width < 380px), (width >= 840px) and (height < 560px) {
   #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-time span:first-child:not(:empty) {
@@ -14612,6 +14642,13 @@ body.html-preview-page {
   }
   #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices {
     grid-template-columns: minmax(0, 1fr);
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(even)::before {
+    content: none;
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:has(.ask-snooze-choices:not([hidden])) .ask-snooze-choices button:nth-child(2)::after {
+    inset: 0 var(--space-2) auto;
+    border-top: var(--rule-width) solid var(--line-strong);
   }
 }
 @media (width < 840px), (height >= 560px) {
