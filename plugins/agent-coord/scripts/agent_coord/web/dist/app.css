@@ -6974,10 +6974,18 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
     max-width: 56%;
   }
 }
-@container configuration (min-width: 360px) {
-  .session-draft #effort-picker:has(option:checked[value=""]) + #effort-trigger .model-trigger-name::before {
-    content: "Effort · ";
-    color: var(--muted);
+.session-draft #composer #effort-trigger {
+  max-width: calc(50% - var(--space-4));
+}
+@container configuration (max-width: 220px) {
+  .session-draft #composer #effort-trigger {
+    gap: var(--space-1);
+  }
+}
+@container configuration (min-width: 248px) {
+  .session-draft #effort-trigger .draft-effort-value::after {
+    content: " effort";
+    text-transform: none;
   }
 }
 @media (forced-colors: active) {

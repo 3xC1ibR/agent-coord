@@ -1012,3 +1012,42 @@ test("draft sizing follows the last visible line on keyboard shrink without movi
   }
   assert.equal(scheduled, 1, "A height notification does not schedule a second measurement");
 });
+
+test("draft effort presentation survives cached picker transitions and equal explicit choices", async () => {
+  const c = setup();
+  const trigger = c.$("effort-trigger"), picker = c.$("effort-picker");
+  let signature;
+  c.effortPicker = {sync() {
+    const option = picker.children.find(item => item.value === picker.value);
+    picker.selectedOptions = [{textContent: option.text}];
+    const next = JSON.stringify([picker.children, picker.value]);
+    if (next === signature) return;
+    signature = next;
+    trigger.firstElementChild = {textContent: option.text, classList: {toggle(name, active) {
+      assert.equal(name, "draft-effort-value");
+      trigger.compact = active;
+    }}};
+  }};
+  await c.newSession();
+  const draft = c.state.newSessionDraft;
+  c.state.modelCatalogs.set("codex", [{model: "gpt-test", supportedReasoningEfforts: [{reasoningEffort: "high"}]}]);
+  for (const selected of ["existing", "new-session", "existing", "new-session"]) {
+    c.state.selected = selected;
+    c.state.detail = selected === "new-session" ? draft : {session: {...draft.session}, work_thread: {}};
+    c.renderModelPicker();
+    assert.equal(trigger.firstElementChild.textContent, selected === "new-session" ? "high" : "high (configured)");
+    assert.equal(trigger.compact, selected === "new-session");
+    assert.equal(picker.value, "");
+    assert.equal(picker.children[0].text, "high (configured)");
+  }
+  for (const value of ["high", "", "high"]) {
+    picker.value = value;
+    await c.changeSessionEffort();
+    assert.equal(trigger.firstElementChild.textContent, "high");
+    assert.equal(picker.value, value);
+    assert.equal(draft.session.effort, value || null);
+    assert.equal(picker.children[0].text, "high (configured)");
+  }
+  await c.sendSessionDraft("Compare the two options", []);
+  assert.equal(c.calls.find(call => call.path === "sessions").body.effort, "high");
+});

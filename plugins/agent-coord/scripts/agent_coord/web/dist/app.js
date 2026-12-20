@@ -23877,18 +23877,19 @@ function renderModelPicker() {
   $("model-picker-status").textContent = errors.length ? errors.map((provider) => (provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi" : provider === "antigravity" ? "Antigravity" : provider === "claude" ? "Claude Code" : "Codex") + " models unavailable").join(" · ") : "";
   if (["antigravity", "kimi", "muse"].includes(client) && state.modelErrors?.has(client)) $("model-picker-status").textContent = state.modelErrors.get(client);
   globalThis.modelPicker?.sync();
-  renderEffortPicker();
+  renderEffortPicker(draft);
   if (!saved) loadSessionDefaults(session);
 }
-function renderEffortPicker() {
+function renderEffortPicker(draft = false) {
   const session = state.detail?.session, picker = $("effort-picker");
   const effective = session ? effectiveSessionSettings(session) : {};
   const models = state.modelCatalogs?.get(session?.client || "codex") || [];
   const model = models.find((item) => item.model === session?.model || item.model === effective.model || item.resolvedModel === effective.model && effective.model);
   const efforts = model?.supportedReasoningEfforts || [];
   const inheritedEffort = session && state.sessionDefaults?.get(defaultsKey(session))?.effort;
-  const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort]);
-  if (picker.dataset.signature !== signature) {
+  const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort, draft]);
+  const changed = picker.dataset.signature !== signature;
+  if (changed) {
     picker.dataset.signature = signature;
     picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" : effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
@@ -23898,9 +23899,16 @@ function renderEffortPicker() {
   }
   picker.value = session?.effort || "";
   picker.disabled = $("model-picker").disabled || !efforts.length;
-  $("effort-trigger").hidden = !efforts.length;
-  $("effort-trigger").title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
+  const trigger = $("effort-trigger");
+  trigger.hidden = !efforts.length;
+  trigger.title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
   globalThis.effortPicker?.sync();
+  if (changed && trigger.firstElementChild) {
+    const name = trigger.firstElementChild;
+    name.classList.toggle("draft-effort-value", !!(draft && effective.effort));
+    if (!picker.value && inheritedEffort)
+      name.textContent = draft ? inheritedEffort : picker.selectedOptions[0].textContent;
+  }
 }
 async function changeSessionEffort() {
   const id = state.selected, draft = isSessionDraft(), effort = $("effort-picker").value || null;
