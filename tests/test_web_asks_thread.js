@@ -234,7 +234,7 @@ test("a phone steps through the same queue and resizing keeps the answer and sel
   toggle.onclick();
   assert.equal(dialog.modal, true);
   assert.equal($("thread-asks-previous").disabled, true);
-  assert.equal($("thread-asks-position").textContent, "1 of 5 · 2 open");
+  assert.equal($("thread-asks-position").text, "1 of 5 · 2 open");
   $("thread-asks-next").onclick();
   assert.equal(row().dataset.id, "2");
   const original = row();
@@ -345,7 +345,7 @@ test("approval notes require an explicit outcome across dock and sheet transitio
   assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "declined", note: note.value}}]);
 });
 
-test("choice changes relabel a docked draft without clearing it or changing the sheet", async () => {
+test("choice changes relabel a draft in both Inspector layouts", async () => {
   const {ui, toggle, row, posts} = setup([decision], {resolved: []});
   await ui.refresh();
   await ui.showThread("thread-1");
@@ -360,10 +360,10 @@ test("choice changes relabel a docked draft without clearing it or changing the 
   assert.equal(label.textContent, "Optional note");
   assert.equal(input.value, "Start next month");
   ui.thread.setSheet(true);
-  assert.equal(label.hidden, true);
-  assert.equal(input.placeholder, "Optional note");
+  assert.equal(label.hidden, false);
+  assert.equal(label.textContent, "Optional note");
   await choice.onclick();
-  assert.equal(input.placeholder, "Add a note, or answer in your own words");
+  assert.equal(label.textContent, "Custom answer");
   ui.thread.setSheet(false);
   assert.equal(label.hidden, false);
   assert.equal(label.textContent, "Custom answer");
@@ -383,8 +383,25 @@ test("a sheet note cannot authorize an approval or grant a request", async () =>
     await submit(editor);
     assert.deepEqual(posts(), []);
     assert.equal(editor.byClass("ask-send")[0].hidden, true);
-    assert.equal(note.placeholder, "Optional note");
+    assert.equal(editor.byClass("ask-response-label")[0].textContent, "Optional note");
     await control(editor, "Decline").onclick();
     assert.deepEqual(posts(), [{path: "asks/" + ask.id, body: {resolution: "declined", note: note.value}}]);
   }
+});
+
+test("the sheet list jumps to a request and releases the list on resize", async () => {
+  const {ui, $, dialog, toggle, row, select, posts} = setup([request, decision], {sheet: true});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const button = $("thread-asks-position").children[0];
+  await button.onclick();
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  await select(12);
+  assert.equal(row().dataset.id, "12");
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  await button.onclick();
+  ui.thread.setSheet(false);
+  assert.equal(dialog.dataset.listOpen, undefined);
+  assert.deepEqual(posts(), []);
 });

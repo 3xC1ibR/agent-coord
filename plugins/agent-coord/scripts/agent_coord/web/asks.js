@@ -36,7 +36,6 @@
       empty: "There are no asks in this conversation.",
       failed: "Asks couldn’t be refreshed. Open Queue to try again.",
       noMore: count => count + " earlier in the Queue.",
-      customAnswer: "Add a note, or answer in your own words",
       customAnswerLabel: "Custom answer",
       optionNote: "Optional note",
     },
@@ -637,19 +636,14 @@
         controls.push(more);
         if (requiresOutcome) {
           send.hidden = true;
-          input.placeholder = copy.thread.optionNote;
-          input.setAttribute("aria-label", copy.thread.optionNote + ": " + ask.question);
           entry.append(more);
         } else reply.append(more);
-        const sheetLabel = input.getAttribute("aria-label"), sheetPlaceholder = input.placeholder;
+        input.placeholder = "";
         record.updateLabel = () => {
           const label = requiresOutcome || selectedOption != null || commitsFields
             ? copy.thread.optionNote : optionControls.size ? copy.thread.customAnswerLabel : copy.reply.label;
-          responseLabel.hidden = !this.docked;
           if (responseLabel.textContent !== label) responseLabel.textContent = label;
-          input.setAttribute("aria-label", this.docked ? label + ": " + ask.question : sheetLabel);
-          const placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
-          input.placeholder = this.docked ? "" : optionControls.size ? placeholder : sheetPlaceholder;
+          input.setAttribute("aria-label", label + ": " + ask.question);
         };
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
@@ -1266,6 +1260,9 @@
       this.badge = $("thread-asks-count");
       this.position = $("thread-asks-position");
       this.queue = $("thread-asks-queue");
+      this.listToggle = this.button("", () => this.showList(!this.listOpen), "ask-list-toggle");
+      this.listToggle.setAttribute("aria-controls", "thread-asks-queue");
+      this.listToggle.setAttribute("aria-expanded", "false");
       this.content = $("thread-asks-content");
       this.previous = $("thread-asks-previous");
       this.next = $("thread-asks-next");
@@ -1282,6 +1279,12 @@
       // WebKit can cancel the modal on Escape while its options popover is still open.
       element.addEventListener("keydown", event => {
         if (event.key !== "Escape") return;
+        if (this.listOpen) {
+          event.preventDefault();
+          this.showList(false);
+          this.listToggle.focus();
+          return;
+        }
         const options = element.querySelector("[popover]:popover-open");
         if (!options) return;
         event.preventDefault();
@@ -1342,11 +1345,20 @@
       const due = source.clock() - (source.resolvedReadAt ?? -Infinity) >= RESOLVED_REREAD_MILLISECONDS;
       return thread && this.element && due ? source.readResolved() : Promise.resolve();
     }
+    showList(open) {
+      this.listOpen = open;
+      this.listToggle.setAttribute("aria-expanded", String(open));
+      if (open) {
+        this.element.dataset.listOpen = "";
+        this.queueEntries.find(entry => Number(entry.dataset.ask) === this.selected)?.focus();
+      } else delete this.element.dataset.listOpen;
+    }
     setSheet(sheet) {
       if (this.sheet === sheet) return;
       const {element, document} = this, active = document.activeElement;
       const open = element.open;
       if (open) element.close();
+      this.showList(false);
       this.sheet = sheet;
       if (sheet) element.dataset.sheet = "";
       else delete element.dataset.sheet;
@@ -1378,6 +1390,7 @@
     close({restoreFocus = true} = {}) {
       if (!this.element?.open) return;
       const wasInside = this.element.contains(this.document.activeElement);
+      this.showList(false);
       this.element.close();
       this.toggle.setAttribute("aria-expanded", "false");
       this.render();
@@ -1389,6 +1402,10 @@
       this.origin = null;
     }
     select(id, focus) {
+      if (this.listOpen) {
+        this.showList(false);
+        focus ??= this.listToggle;
+      }
       const unchanged = id === this.selected;
       this.selected = id;
       this.render();
@@ -1488,7 +1505,19 @@
       this.next.disabled = selectedIndex >= this.items.length - 1;
       const position = this.sheet && this.items.length > 1
         ? copy.thread.position(selectedIndex, this.items.length, waiting.length) : copy.thread.open(waiting.length);
-      if (this.position.textContent !== position) this.position.textContent = position;
+      if (this.sheet && this.items.length > 1) {
+        if (this.listToggle.textContent !== position) {
+          this.listToggle.textContent = position;
+          this.listToggle.setAttribute("aria-label", "Asks, " + position);
+        }
+        if (this.position.children[0] !== this.listToggle) this.position.replaceChildren(this.listToggle);
+      } else {
+        if (this.listOpen) {
+          this.showList(false);
+          this.closeButton.focus();
+        }
+        if (this.position.textContent !== position) this.position.textContent = position;
+      }
       this.renderQueue(logged.length);
       if (!ask) {
         this.content.replaceChildren(this.node("p", source.failure ? copy.thread.failed : copy.thread.empty, "ask-inspector-empty"));
@@ -1543,7 +1572,7 @@
             : state === "open" && ask.overdue ? copy.groups.overdue : "";
           if (urgency) button.append(this.node("span", urgency, "ask-urgency"));
           button.addEventListener("keydown", event => {
-            if (!this.docked || event.altKey || event.ctrlKey || event.metaKey) return;
+            if ((!this.docked && !this.listOpen) || event.altKey || event.ctrlKey || event.metaKey) return;
             const index = this.queueEntries.indexOf(button);
             const target = {ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: this.queueEntries.length - 1}[event.key];
             if (Number.isInteger(target)) {
