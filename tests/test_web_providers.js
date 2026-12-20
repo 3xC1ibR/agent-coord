@@ -54,6 +54,7 @@ function providerQuestions(client, questions, allowCancel = false) {
   function node(tag, text, className) {
     const item = {tag, textContent: text, className, value: "", children: [], dataset: {}, classList: {add() {}},
       setAttribute(name, value) { this[name] = value; },
+      getAttribute(name) { return this[name]; },
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children = []; },
       contains(child) { return this === child || this.children.some(item => item.contains(child)); },
@@ -177,6 +178,38 @@ test("single suggestions precede the labelled answer and reflect only exact matc
     assert.equal(buttons[0].disabled, !value);
     assert.deepEqual(submissions, []);
   }
+});
+
+test("multi-question legends identify unanswered groups without moving or replacing controls", () => {
+  const {fields, nodes, inputs, submissions, buttons} = providerQuestions("claude", [
+    {id: "a", question: "Name?", options: [{label: "Garden"}]},
+    {id: "b", question: "Maps?", multiSelect: true, options: [{label: "Local"}]},
+    {id: "c", question: "Path?", allowCustomAnswer: false, options: [{label: "West"}]}
+  ]);
+  const labels = fields.children.map(group => group.children[0].children[0]);
+  assert.ok(labels.every(label => label.textContent === "Required"));
+  function check(...answered) {
+    fields.oninput();
+    assert.deepEqual(labels.map(label => label["aria-hidden"]), answered.map(String));
+    assert.equal(buttons[0].disabled, !answered.every(Boolean));
+    assert.deepEqual(submissions, []);
+  }
+  const [name, map, custom, path] = inputs;
+  name.value = "   ";
+  check(false, false, false);
+  nodes.find(n => n.textContent === "Garden").onclick();
+  check(true, false, false);
+  custom.value = "Atlas";
+  path.checked = true;
+  check(true, true, true);
+  custom.value = "";
+  check(true, false, true);
+  map.checked = true;
+  name.value = "";
+  check(false, true, true);
+  assert.ok(inputs.every(input => fields.contains(input)));
+  const single = providerQuestions("codex", [{id: "s", question: "Name?"}]);
+  assert.equal(single.fields.children[0].children[0].children.length, 0);
 });
 
 test("Claude multi-select accepts choices and optional custom text as distinct ordered answers", () => {

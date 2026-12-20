@@ -22634,9 +22634,16 @@ function renderProviderQuestions(request, box, actions) {
   box.classList.add("provider-questions");
   const body = node("div", null, "question-fields");
   box.append(body);
+  const requiredLabels = [];
   const fields = questions.map((question, index) => {
     const group = node("fieldset");
-    group.append(node("legend", question.question));
+    const legend = node("legend", question.question);
+    if (questions.length > 1) {
+      const required = node("span", "Required", "question-required");
+      requiredLabels.push(required);
+      legend.append(required);
+    }
+    group.append(legend);
     body.append(group);
     const options = question.options || [];
     const choices = node("div", null, "question-choices");
@@ -22730,6 +22737,10 @@ function renderProviderQuestions(request, box, actions) {
   let pending = false;
   function updateDraft() {
     const responses = fields.map((read) => read());
+    requiredLabels.forEach((label, index) => {
+      const answered = String(responses[index].length > 0);
+      if (label.getAttribute("aria-hidden") !== answered) label.setAttribute("aria-hidden", answered);
+    });
     const count = responses.filter((values) => values.length).length;
     send.disabled = pending || !count || count !== fields.length;
     const progress = fields.length > 1 ? count + " of " + fields.length + " answered" : questions[0]?.multiSelect ? responses[0].length + " selected" : "";
