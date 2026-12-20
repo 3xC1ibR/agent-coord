@@ -13336,6 +13336,11 @@ body.html-preview-page {
   color: inherit;
   border: var(--rule-width) solid transparent;
 }
+@media (any-pointer: coarse) {
+  #asks-dialog select.ask-snooze {
+    min-height: var(--hit-target);
+  }
+}
 #asks-dialog .ask-snooze-description {
   color: var(--muted);
   font-size: var(--text-sm);

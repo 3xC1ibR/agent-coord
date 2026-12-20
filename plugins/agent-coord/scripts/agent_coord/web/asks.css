@@ -205,6 +205,9 @@
   padding-inline: calc(var(--space-3) - var(--rule-width)) var(--space-6); cursor: pointer; color: inherit;
   border: var(--rule-width) solid transparent;
 }
+@media (any-pointer: coarse) {
+  #asks-dialog select.ask-snooze { min-height: var(--hit-target); }
+}
 #asks-dialog .ask-snooze-description {
   color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-normal);
 }
