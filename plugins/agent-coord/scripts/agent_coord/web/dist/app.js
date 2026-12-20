@@ -22656,6 +22656,10 @@ function renderProviderQuestions(request, box, actions) {
           input2.setAttribute("aria-description", option.description);
           caption.append(node("span", option.description));
         }
+        input2.onfocus = () => {
+          label.scrollIntoView({ block: "nearest" });
+          if (label.offsetHeight > body.clientHeight) input2.scrollIntoView({ block: "center" });
+        };
         label.append(input2, caption);
         choices.append(label);
         return input2;

@@ -3868,6 +3868,11 @@ function renderProviderQuestions(request, box, actions) {
           input.setAttribute("aria-description", option.description);
           caption.append(node("span", option.description));
         }
+        // Native focus scrolling only reveals the small checkbox or radio.
+        input.onfocus = () => {
+          label.scrollIntoView({block: "nearest"});
+          if (label.offsetHeight > body.clientHeight) input.scrollIntoView({block: "center"});
+        };
         label.append(input, caption);
         choices.append(label);
         return input;

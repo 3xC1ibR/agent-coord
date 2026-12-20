@@ -57,7 +57,8 @@ function providerQuestions(client, questions, allowCancel = false) {
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children = []; },
       contains(child) { return this === child || this.children.some(item => item.contains(child)); },
-      focus() { area.ownerDocument.activeElement = this; }};
+      scrollIntoView({block}) { this.scrollAlignment = block; },
+      focus() { area.ownerDocument.activeElement = this; this.onfocus?.(); }};
     nodes.push(item);
     return item;
   }
@@ -93,6 +94,23 @@ test("Antigravity requires a choice and submits the native radio value", () => {
   assert.equal(buttons[0].disabled, false);
   assert.equal(buttons[0].form().answers.interaction_1.answers[0], "native-b");
   assert.equal(status.textContent, "Antigravity");
+});
+
+test("keyboard focus reveals the choice row and keeps oversized choices operable", () => {
+  const {inputs, fields, submissions} = providerQuestions("kimi", [false, true].map((multiSelect, i) =>
+    ({id: String(i), question: "Route?", multiSelect, allowCustomAnswer: false, options: [{label: "Garden"}]})));
+  fields.clientHeight = 52;
+  inputs.forEach((input, i) => {
+    const label = fields.children[i].children[1].children[0];
+    label.offsetHeight = 44;
+    input.focus();
+    assert.equal(label.scrollAlignment, "nearest");
+    assert.equal(input.scrollAlignment, undefined);
+    label.offsetHeight = 120;
+    input.focus();
+    assert.equal(input.scrollAlignment, "center");
+  });
+  assert.deepEqual(submissions, []);
 });
 
 test("Kimi preserves distinct selections in provider order and offers cancel", () => {
