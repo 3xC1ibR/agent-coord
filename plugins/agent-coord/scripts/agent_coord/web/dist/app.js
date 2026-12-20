@@ -15142,7 +15142,6 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       return this.source.open.filter((ask) => ask.session_id === this.thread).sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
     setTimeline(timeline, thread, focus) {
-      if (this.markerGroup && !timeline.contains(this.markerGroup)) this.markerGroup.replaceChildren();
       this.timeline = timeline;
       this.timelineThread = thread;
       this.renderMarkers();
@@ -15151,43 +15150,79 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     renderMarkers() {
       if (this.timelineThread !== this.thread || !this.timeline) return;
       const asks = this.openItems || [];
-      const ordered = asks.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id);
-      const live = new Set(ordered.map((ask) => ask.id));
-      const fallback = [];
+      const live = new Set(asks.map((ask) => ask.id));
       for (const [id, marker] of this.markers) {
         if (!live.has(id)) {
           marker.remove();
           this.markers.delete(id);
         }
       }
-      let messages;
-      for (const ask of ordered) {
-        let marker = this.markers.get(ask.id);
-        if (!marker) {
-          marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
-          marker.setAttribute("aria-controls", "thread-asks");
-          this.markers.set(ask.id, marker);
-        }
-        const blocking = ask.blocking && !this.isSnoozed(ask);
-        const title = splitQuestion(ask.question).title;
-        if (marker.textContent !== title) marker.textContent = title;
-        marker.setAttribute("aria-label", (blocking ? "Blocking ask: " : "Ask: ") + title);
-        marker.setAttribute("aria-expanded", String(this.element.open && this.selected === ask.id));
-        marker.classList.toggle("ask-marker-blocking", blocking);
-        if (this.timeline.contains(marker)) continue;
-        messages ??= [...this.timeline.querySelectorAll(".message > time[datetime]")].map((time) => ({ at: Date.parse(time.dateTime), message: time.parentElement }));
+      if (!asks.length) {
+        this.markerGroup?.remove();
+        return;
+      }
+      const messages = [...this.timeline.querySelectorAll(":scope > .message > .message-footer > time[datetime]")].map((time) => ({ at: Date.parse(time.dateTime), message: time.parentElement.parentElement })).filter((entry) => Number.isFinite(entry.at)).sort((a, b) => a.at - b.at);
+      const ordered = asks.map((ask) => {
         const at = Date.parse(ask.created_at);
-        const later = messages.findIndex((entry) => entry.at > at);
-        const preceding = later > 0 ? messages[later - 1].message : null;
-        if (preceding) preceding.after(marker);
-        else fallback.unshift(marker);
+        return { ask, at: Number.isFinite(at) ? at : Infinity };
+      }).sort((a, b) => a.at - b.at || a.ask.id - b.ask.id);
+      const focus = this.document.activeElement;
+      const fallback = [];
+      let later = 0, previous;
+      for (const { ask, at } of ordered) {
+        const marker = this.updateMarker(ask);
+        while (later < messages.length && messages[later].at <= at) previous = messages[later++].message;
+        if (!previous || later === messages.length) {
+          fallback.push(marker);
+          continue;
+        }
+        if (previous.nextElementSibling !== marker) this.timeline.insertBefore(marker, previous.nextElementSibling);
+        previous = marker;
       }
       if (fallback.length) {
         this.markerGroup ??= this.node("div", "", "ask-timeline-unplaced");
-        this.markerGroup.append(...fallback);
-        if (!this.timeline.contains(this.markerGroup)) this.timeline.append(this.markerGroup);
+        let next = this.markerGroup.firstElementChild;
+        for (const marker of fallback) {
+          if (marker !== next) this.markerGroup.insertBefore(marker, next);
+          next = marker.nextElementSibling;
+        }
+        if (this.timeline.lastElementChild !== this.markerGroup) this.timeline.append(this.markerGroup);
+      } else {
+        this.markerGroup?.remove();
       }
-      if (this.markerGroup && !this.markerGroup.children.length) this.markerGroup.remove();
+      if (focus?.isConnected && focus !== this.document.activeElement && [...this.markers.values()].includes(focus)) {
+        focus.focus({ preventScroll: true });
+      }
+    }
+    updateMarker(ask) {
+      let marker = this.markers.get(ask.id);
+      if (!marker) {
+        marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
+        marker.setAttribute("aria-controls", "thread-asks");
+        marker.append(
+          this.node("span", "", "ask-marker-title"),
+          this.node("span", "", "ask-marker-status"),
+          this.node("span", "", "ask-marker-action")
+        );
+        this.markers.set(ask.id, marker);
+      }
+      const snoozed = this.isSnoozed(ask);
+      const blocking = ask.blocking && !snoozed;
+      const expanded = this.element.open && this.selected === ask.id;
+      const title = splitQuestion(ask.question).title;
+      const status = snoozed ? copy.sections.snoozed : blocking ? copy.groups.blocking : ask.overdue ? "" : "Waiting";
+      const detail = [status, ask.overdue && copy.groups.overdue].filter(Boolean).join(" · ");
+      const [question, state2, action2] = marker.children;
+      if (question.textContent !== title) question.textContent = title;
+      if (state2.textContent !== detail) state2.textContent = detail;
+      const label = expanded ? "Viewing" : "Open";
+      if (action2.textContent !== label) action2.textContent = label;
+      marker.setAttribute("aria-label", label + " ask: " + title + " · " + detail);
+      marker.setAttribute("aria-expanded", String(expanded));
+      marker.classList.toggle("ask-marker-blocking", blocking);
+      marker.classList.toggle("ask-marker-overdue", ask.overdue && !snoozed);
+      marker.classList.toggle("ask-marker-snoozed", snoozed);
+      return marker;
     }
     render() {
       if (!this.element) return;

@@ -582,3 +582,108 @@ test("sheet required labels follow resize without replacing field help, values o
   assert.equal(input.value, "0");
   assert.deepEqual(posts(), []);
 });
+
+// Extend only the timeline fixture with moving insertions and sibling navigation.
+async function markerTimeline(asks, dates = []) {
+  const {ui} = setup(asks);
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  const thread = ui.thread, counts = {moves: 0, scans: 0, reads: 0};
+  class TimelineElement extends Element {
+    get nextElementSibling() { return this.parent.children[this.parent.children.indexOf(this) + 1] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1); }
+    remove() {
+      if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
+      this.parent = null;
+    }
+    insertBefore(child, reference) {
+      counts.moves++;
+      child.remove();
+      child.parent = this;
+      this.children.splice(reference ? this.children.indexOf(reference) : this.children.length, 0, child);
+    }
+    append(...children) { for (const child of children) this.insertBefore(child, null); }
+  }
+  thread.document.createElement = tag => new TimelineElement(tag);
+  const timeline = new TimelineElement("div");
+  const createMessage = date => {
+    const message = new TimelineElement("article"), footer = new TimelineElement("div");
+    message.className = "message";
+    footer.className = "message-footer";
+    footer.parentElement = message;
+    message.date = date;
+    message.time = {parentElement: footer, get dateTime() { counts.reads++; return message.date; }};
+    return message;
+  };
+  const messages = dates.map(createMessage);
+  timeline.append(...messages);
+  timeline.querySelectorAll = selector => {
+    counts.scans++;
+    return selector === ":scope > .message > .message-footer > time[datetime]" ? messages.map(m => m.time) : [];
+  };
+  thread.setTimeline(timeline, "thread-1");
+  return {thread, timeline, messages, counts, createMessage};
+}
+
+test("markers use direct message footers and parsed offsets, after equal times", async () => {
+  const {timeline, thread, messages} = await markerTimeline([
+    {...request, created_at: "2026-11-22T05:01:00-05:00"},
+    {...decision, created_at: "2026-11-22T10:00:00Z"}, elsewhere,
+  ], ["2026-11-22T10:00:00Z", "invalid", "2026-11-22T10:02:00Z"]);
+  assert.equal(timeline.children[1], thread.markers.get(1));
+  assert.equal(timeline.children[2], thread.markers.get(2));
+  assert.equal(timeline.children[3], messages[1]);
+  assert.equal(thread.markers.size, 2);
+});
+
+test("refresh inserts earlier requests before retained fallback buttons and reorders corrected times", async () => {
+  const {thread, counts} = await markerTimeline([{...request, created_at: resolvedAt(1)}]);
+  const original = thread.markers.get(2);
+  thread.source.open.push({...decision, created_at: resolvedAt(2)});
+  thread.render();
+  const order = () => thread.markerGroup.children.map(button => button === original ? 2 : 1);
+  assert.deepEqual(order(), [1, 2]);
+  thread.source.open[0].created_at = resolvedAt(3);
+  thread.render();
+  assert.deepEqual(order(), [2, 1]);
+  const moves = counts.moves;
+  thread.render();
+  assert.equal(counts.moves, moves);
+  assert.equal(thread.markers.get(2), original);
+});
+
+test("history and corrected timestamps rehome the same buttons, with unknown times last", async () => {
+  const {thread, timeline, messages, createMessage} = await markerTimeline([
+    {...approval, created_at: "invalid"}, {...request, created_at: resolvedAt(2)},
+    {...decision, created_at: resolvedAt(2), overdue: true}, {...snoozed, blocking: true},
+  ], [resolvedAt(1), resolvedAt(0)]);
+  const buttons = [1, 2, 3, 4].map(id => thread.markers.get(id));
+  assert.deepEqual(thread.markerGroup.children, buttons);
+  assert.match(buttons[0].text, /Blocking · Overdue/);
+  assert.match(buttons[3].text, /Snoozed/);
+  assert.doesNotMatch(buttons[3].getAttribute("aria-label"), /Blocking/);
+  const earlier = createMessage(resolvedAt(3));
+  timeline.insertBefore(earlier, messages[0]);
+  messages.unshift(earlier);
+  thread.renderMarkers();
+  assert.deepEqual(timeline.children.slice(1, 3), buttons.slice(0, 2));
+  assert.deepEqual(thread.markerGroup.children, buttons.slice(2));
+  earlier.date = "invalid";
+  thread.renderMarkers();
+  assert.deepEqual(thread.markerGroup.children, buttons);
+  thread.openItems = [];
+  thread.renderMarkers();
+  assert.equal(thread.markers.size, 0);
+  assert.deepEqual(timeline.children, messages);
+});
+
+test("a large timeline refresh reads each footer once and moves no stable markers", async () => {
+  const dates = Array.from({length: 2000}, (_, index) => new Date(NOW + index * 1000).toISOString());
+  const asks = Array.from({length: 200}, (_, index) => ({...request, id: index + 100, created_at: dates[index * 10]}));
+  const {thread, counts} = await markerTimeline(asks, dates);
+  assert.equal(thread.markers.size, asks.length);
+  Object.assign(counts, {moves: 0, scans: 0, reads: 0});
+  thread.renderMarkers();
+  assert.deepEqual(counts, {moves: 0, scans: 1, reads: dates.length});
+});
