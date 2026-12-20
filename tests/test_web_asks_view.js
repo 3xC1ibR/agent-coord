@@ -538,7 +538,7 @@ test("snoozing moves an ask to the snoozed section, where it can be shown again"
   for (const value of ["Draft", "   ", "Another draft", ""]) {
     note.value = value;
     note.oninput();
-    assert.equal(description.textContent, value.trim() ? "Snoozing keeps your draft unsent." : "");
+    assert.equal(description.textContent, value.trim() ? "Snooze won’t send your draft." : "");
   }
   select.value = "three_hours";
   await select.onchange();

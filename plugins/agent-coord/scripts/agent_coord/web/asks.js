@@ -687,7 +687,7 @@
         description.id = "queue-snooze-help-" + ask.id;
         select.setAttribute("aria-describedby", description.id);
         record.updateSnoozeDraft = () => {
-          description.textContent = text() ? "Snoozing keeps your draft unsent." : "";
+          description.textContent = text() ? "Snooze won’t send your draft." : "";
         };
         controls.push(select); later.append(picker, description);
       }

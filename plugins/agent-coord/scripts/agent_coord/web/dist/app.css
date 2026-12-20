@@ -13321,7 +13321,7 @@ body.html-preview-page {
 #asks-dialog .ask-snooze-picker::after {
   content: "";
   position: absolute;
-  inset-inline-end: calc(var(--space-4) + var(--marker-width));
+  inset-inline-end: var(--space-3);
   pointer-events: none;
   width: var(--chat-chevron-size);
   aspect-ratio: 1;
@@ -13330,8 +13330,8 @@ body.html-preview-page {
   transform: translateY(var(--offset-neg-xs)) rotate(45deg) scale(.9);
 }
 #asks-dialog .ask-later .ask-snooze {
-  width: max(var(--space-24), 3.5 * var(--text-md) + var(--space-12) + var(--marker-width));
-  padding-inline: calc(var(--space-4) + var(--rule-width)) var(--space-7);
+  width: max(var(--space-16) + var(--space-5), 3.5 * var(--text-md) + var(--space-9) + var(--marker-width));
+  padding-inline: calc(var(--space-3) - var(--rule-width)) var(--space-6);
   cursor: pointer;
   color: inherit;
   border: var(--rule-width) solid transparent;
@@ -13362,7 +13362,13 @@ body.html-preview-page {
   #asks-dialog .ask-snooze-description {
     grid-area: 2 / 2 / auto / -1;
     text-wrap: balance;
-    padding-inline-start: calc(var(--space-4) + var(--marker-width));
+    padding-inline-start: var(--space-3);
+  }
+  @container snooze-actions (width < 24em) {
+    #asks-dialog .ask-snooze-description {
+      grid-column: 1 / -1;
+      padding-inline-start: 0;
+    }
   }
   @container snooze-actions (width < 21em) {
     #asks-dialog .ask-later button:first-child {
@@ -13374,8 +13380,7 @@ body.html-preview-page {
       grid-column: -2;
     }
     #asks-dialog .ask-snooze-description {
-      grid-area: 3 / 1 / auto / -1;
-      padding-inline-start: 0;
+      grid-row: 3;
     }
   }
 }
