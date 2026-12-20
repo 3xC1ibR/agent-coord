@@ -530,3 +530,40 @@ test("tool decisions exclude each other during submission and allow deliberate r
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [response, response, {decision: "cancel"}]
     .map(body => ({path: "sessions/one/requests/form%2F1", body})));
 });
+
+for (const fail of [false, true]) test(`tool decision survives remount until ${fail ? "failure" : "success"}`, async () => {
+  const {c, request, elements, writes, errors} = toolInput({mode: "url"});
+  const send = c.api;
+  let settle;
+  const response = new Promise(resolve => { settle = resolve; });
+  c.api = async (...args) => {
+    await send(...args);
+    await response;
+    if (fail) throw new Error("Unavailable");
+  };
+  function render(session, ...requests) {
+    c.state.selected = session;
+    c.state.detail.requests = requests;
+    c.renderRequests();
+    return elements("button");
+  }
+  const pending = elements("button")[0].onclick();
+  render("one");
+  const restored = render("one", structuredClone(request));
+  restored[1].onclick();
+  assert.equal(writes.length, 1);
+  assert.ok(restored.every(button => button.disabled));
+  assert.ok(render("two", request).every(button => !button.disabled));
+  const [accept, cancel, otherAccept, otherCancel] = render("one", request, {...request, key: "other"});
+  assert.ok(accept.disabled && cancel.disabled);
+  assert.ok(!otherAccept.disabled && !otherCancel.disabled);
+  settle();
+  await pending;
+  assert.equal(errors.length, Number(fail));
+  assert.ok(!accept.disabled && !cancel.disabled);
+  assert.equal(writes.length, 1);
+  c.api = send;
+  await cancel.onclick();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].body.decision, "cancel");
+});

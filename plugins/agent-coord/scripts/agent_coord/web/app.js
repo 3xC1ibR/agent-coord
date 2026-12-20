@@ -3826,6 +3826,11 @@ function renderRequests() {
     box.append(actions); area.append(box);
   }
 }
+
+// A refresh may remove and recreate the controls before the response arrives.
+// Track only unresolved endpoints and their most recently mounted buttons.
+const pendingToolDecisions = new Map();
+
 function renderToolInput(request, box, actions) {
   const params = request.params;
   const signIn = params.mode === "url";
@@ -3882,15 +3887,23 @@ function renderToolInput(request, box, actions) {
   }));
   if (signIn) accept.className = "tool-continue";
   const cancel = requestButton("Cancel", "cancel", request);
-  // Both decisions resolve the same request. Keep requestButton's error and refresh path.
-  let pending = false;
-  for (const button of [accept, cancel]) {
+  const endpoint = JSON.stringify([state.selected, request.key]);
+  const buttons = [accept, cancel];
+  function lockDecisions() {
+    pendingToolDecisions.set(endpoint, buttons);
+    for (const button of buttons) button.disabled = true;
+  }
+  if (pendingToolDecisions.has(endpoint)) lockDecisions();
+  for (const button of buttons) {
     const submit = button.onclick;
     button.onclick = async () => {
-      if (pending) return;
-      pending = accept.disabled = cancel.disabled = true;
+      if (pendingToolDecisions.has(endpoint)) return;
+      lockDecisions();
       try { await submit(); }
-      finally { pending = accept.disabled = cancel.disabled = false; }
+      finally {
+        for (const current of pendingToolDecisions.get(endpoint)) current.disabled = false;
+        pendingToolDecisions.delete(endpoint);
+      }
     };
   }
   actions.append(accept, cancel);

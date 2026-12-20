@@ -22602,6 +22602,7 @@ function renderRequests() {
     area.append(box);
   }
 }
+const pendingToolDecisions = /* @__PURE__ */ new Map();
 function renderToolInput(request, box, actions) {
   const params = request.params;
   const signIn = params.mode === "url";
@@ -22659,16 +22660,23 @@ function renderToolInput(request, box, actions) {
   }));
   if (signIn) accept.className = "tool-continue";
   const cancel = requestButton("Cancel", "cancel", request);
-  let pending = false;
-  for (const button of [accept, cancel]) {
+  const endpoint = JSON.stringify([state.selected, request.key]);
+  const buttons = [accept, cancel];
+  function lockDecisions() {
+    pendingToolDecisions.set(endpoint, buttons);
+    for (const button of buttons) button.disabled = true;
+  }
+  if (pendingToolDecisions.has(endpoint)) lockDecisions();
+  for (const button of buttons) {
     const submit = button.onclick;
     button.onclick = async () => {
-      if (pending) return;
-      pending = accept.disabled = cancel.disabled = true;
+      if (pendingToolDecisions.has(endpoint)) return;
+      lockDecisions();
       try {
         await submit();
       } finally {
-        pending = accept.disabled = cancel.disabled = false;
+        for (const current of pendingToolDecisions.get(endpoint)) current.disabled = false;
+        pendingToolDecisions.delete(endpoint);
       }
     };
   }
