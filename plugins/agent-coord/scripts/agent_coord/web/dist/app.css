@@ -5177,12 +5177,14 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   color: var(--ink);
   border-color: var(--line-strong);
 }
+.instruction-editor .thread-instructions-clear:enabled {
+  color: var(--ink);
+  background: transparent;
+}
 .instruction-editor .thread-instructions-clear:enabled:hover {
-  color: color-mix(in srgb, var(--ink) 25%, var(--muted));
   background: var(--hover-bg);
 }
-.instruction-editor .thread-instructions-clear:enabled:active {
-  color: color-mix(in srgb, var(--ink) 50%, var(--muted));
+.instruction-editor .thread-instructions-clear:enabled:is(:active, .touch-pressed) {
   background: var(--line-strong);
   transition: none;
 }
@@ -5312,7 +5314,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   .instruction-editor .thread-instructions-clear:enabled:hover {
     text-decoration: underline;
   }
-  .instruction-editor .dialog-actions .thread-instructions-clear:enabled:active {
+  .instruction-editor .dialog-actions .thread-instructions-clear:enabled:is(:active, .touch-pressed) {
     border: var(--rule-width) dashed ButtonText;
   }
   .instruction-editor .thread-instructions-clear:focus-visible {

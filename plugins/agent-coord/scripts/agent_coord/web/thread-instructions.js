@@ -211,6 +211,13 @@ class ThreadInstructions {
     clearScope.id = "instruction-clear-scope";
     clearScope.hidden = true;
     clear.setAttribute("aria-describedby", clearScope.id);
+    // Touch browsers can dispatch a tap without matching :active during the press.
+    clear.addEventListener("pointerdown", event => {
+      if (event.pointerType === "touch" && event.isPrimary && !clear.disabled)
+        clear.classList.add("touch-pressed");
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+      clear.addEventListener(type, () => clear.classList.remove("touch-pressed"));
     actions.append(clear, cancel, save);
     footer.append(note, actions, clearScope);
     form.append(content, footer);
@@ -239,7 +246,8 @@ class ThreadInstructions {
       const missing = agent && binding.primary_agent && binding.primary_agent === missingAgent;
       const unsupported = !agent && retainedAgent;
       showError(agentError, agent, unsupported ? provider + " can’t use this agent. Removing it keeps your instructions."
-        : missing ? "Unavailable in this folder. Choose another agent or select None to keep just the instructions." : "",
+        : missing ? "Unavailable in this folder. To save, choose " +
+          (roles.primary_agents.length ? "another agent or " : "") + "None to keep just the instructions." : "",
         unsupported ? "unsupported agent" : "missing agent");
       if (agent) {
         if (missing) agent.setAttribute("aria-describedby", agentError.id);

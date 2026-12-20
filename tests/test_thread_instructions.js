@@ -49,7 +49,7 @@ function editorFixture() {
   const nodes = [], saved = [], reports = [];
   const document = {body: {append() {}}, createElement(tag) {
     const element = Object.assign(new EventTarget(), {
-      tag, classList: {toggle() {}, add() {}}, style: {setProperty() {}},
+      tag, classList: {toggle() {}, add() {}, remove() {}}, style: {setProperty() {}},
       append() {}, remove() {}, focus() {}, scrollIntoView() {},
       getAttribute(key) { return this[key]; },
       setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
@@ -224,4 +224,51 @@ test("Save describes the draft and only current blockers as either field is corr
     find("Cancel").onclick();
     assert.equal(await pending, null);
   }
+});
+
+test("missing agent recovery offers only available choices and None preserves instructions", async t => {
+  globalThis.Option = class {};
+  t.after(() => { delete globalThis.Option; });
+  for (const alternatives of [[], [{name: "reviewer"}]]) {
+    const {view, draft, edit, find, saved, reports} = editorFixture();
+    view.api = async () => roles({primary_agents: alternatives});
+    draft.session.client = "claude";
+    draft.binding.primary_agent = "private-agent";
+    const pending = edit();
+    await new Promise(setImmediate);
+    const agent = find("select"), error = find("instruction-agent-error");
+    assert.match(error.textContent, /folder.*to save.*None.*keep.*instructions/i);
+    assert.equal(error.textContent.includes("another agent"), alternatives.length > 0);
+    assert.equal(agent["aria-describedby"], error.id);
+    assert.equal(find("Save").disabled, true);
+    const submit = () => find("form").onsubmit(new Event("submit"));
+    submit();
+    assert.deepEqual(saved, []);
+    assert.equal(reports.length, 1);
+    assert.doesNotMatch(JSON.stringify(reports), /private-agent|Review\.|work/);
+    agent.selectedOptions = [{text: "None"}];
+    agent.value = "";
+    agent.dispatchEvent(new Event("change"));
+    assert.equal(agent["aria-describedby"], undefined);
+    assert.equal(find("Save").disabled, false);
+    submit();
+    assert.deepEqual(await pending, {system_instructions: "Review."});
+  }
+});
+
+test("Clear releases touch feedback without committing on pointer events", async () => {
+  const {edit, find, saved} = editorFixture();
+  const pending = edit();
+  await new Promise(setImmediate);
+  const clear = find("Clear"), classes = new Set();
+  clear.classList = {add: name => classes.add(name), remove: name => classes.delete(name)};
+  for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    clear.dispatchEvent(Object.assign(new Event("pointerdown"), {pointerType: "touch", isPrimary: true}));
+    assert.ok(classes.has("touch-pressed"));
+    clear.dispatchEvent(new Event(end));
+    assert.equal(classes.size, 0);
+    assert.deepEqual(saved, []);
+  }
+  find("Cancel").onclick();
+  assert.equal(await pending, null);
 });

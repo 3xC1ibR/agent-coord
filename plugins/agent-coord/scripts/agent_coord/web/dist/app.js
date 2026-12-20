@@ -18775,6 +18775,12 @@ class ThreadInstructions {
     clearScope.id = "instruction-clear-scope";
     clearScope.hidden = true;
     clear.setAttribute("aria-describedby", clearScope.id);
+    clear.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch" && event.isPrimary && !clear.disabled)
+        clear.classList.add("touch-pressed");
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+      clear.addEventListener(type, () => clear.classList.remove("touch-pressed"));
     actions.append(clear, cancel, save);
     footer.append(note, actions, clearScope);
     form.append(content, footer);
@@ -18804,7 +18810,7 @@ class ThreadInstructions {
       showError2(
         agentError,
         agent,
-        unsupported ? provider + " can’t use this agent. Removing it keeps your instructions." : missing ? "Unavailable in this folder. Choose another agent or select None to keep just the instructions." : "",
+        unsupported ? provider + " can’t use this agent. Removing it keeps your instructions." : missing ? "Unavailable in this folder. To save, choose " + (roles.primary_agents.length ? "another agent or " : "") + "None to keep just the instructions." : "",
         unsupported ? "unsupported agent" : "missing agent"
       );
       if (agent) {

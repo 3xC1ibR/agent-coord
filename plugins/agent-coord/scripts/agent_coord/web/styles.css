@@ -1141,12 +1141,9 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
 .instruction-editor .dialog-actions button { padding-inline: var(--space-5); }
 .instruction-editor .dialog-actions .thread-instructions-clear { margin-right: auto; border-color: transparent; padding-inline: var(--space-2); }
 .instruction-editor .dialog-actions .quiet:not(.thread-instructions-clear) { color: var(--ink); border-color: var(--line-strong); }
-.instruction-editor .thread-instructions-clear:enabled:hover {
-  color: color-mix(in srgb, var(--ink) 25%, var(--muted));
-  background: var(--hover-bg);
-}
-.instruction-editor .thread-instructions-clear:enabled:active {
-  color: color-mix(in srgb, var(--ink) 50%, var(--muted));
+.instruction-editor .thread-instructions-clear:enabled { color: var(--ink); background: transparent; }
+.instruction-editor .thread-instructions-clear:enabled:hover { background: var(--hover-bg); }
+.instruction-editor .thread-instructions-clear:enabled:is(:active, .touch-pressed) {
   background: var(--line-strong);
   transition: none;
 }
@@ -1213,7 +1210,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
   .instruction-editor .dialog-actions .primary:disabled { color: GrayText; border-color: GrayText; }
   .instruction-editor .thread-instructions-clear:disabled { color: GrayText; opacity: 1; }
   .instruction-editor .thread-instructions-clear:enabled:hover { text-decoration: underline; }
-  .instruction-editor .dialog-actions .thread-instructions-clear:enabled:active { border: var(--rule-width) dashed ButtonText; }
+  .instruction-editor .dialog-actions .thread-instructions-clear:enabled:is(:active, .touch-pressed) { border: var(--rule-width) dashed ButtonText; }
   .instruction-editor .thread-instructions-clear:focus-visible { outline-color: Highlight; }
 }
 @media (max-width: 720px), (max-width: 1100px) and (hover: none) and (pointer: coarse) {
