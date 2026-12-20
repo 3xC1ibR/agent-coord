@@ -717,10 +717,16 @@ function threadCard(thread, compact = false, inAttention = false) {
   button.setAttribute("aria-current", state.selected === thread.thread_id ? "true" : "false");
   const title = node("div", null, "session-title");
   if (compact) {
-    if (status === "running") title.append(node("span", statusLabel, "sr-only"));
-    else {
-      const dot = node("span", "", "dot " + status); dot.setAttribute("aria-label", statusLabel);
-      title.append(dot);
+    const dot = node("span", "", "dot " + status);
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", statusLabel);
+    title.append(dot);
+    if (thread.pinned) {
+      const pin = node("span", null, "sidebar-pin");
+      pin.setAttribute("role", "img");
+      pin.setAttribute("aria-label", "Pinned");
+      pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 3 7 7-3 1-4 5v4L4 10h4l5-4zM9 15l-6 6"/></svg>';
+      title.append(pin);
     }
     title.append(node("span", thread.title));
 
@@ -1021,15 +1027,31 @@ function renderList() {
   }
   const groups = threadGrouping.groupThreads(agentTree.roots);
   const filtered = Boolean(query || $("phase-filter").value || ["attention", "completed"].includes($("view").value) || $("repository").value || $("project").value);
+  const expansion = state.sidebarExpansion ||= new Map();
+  const selectionChanged = state.sidebarSelection !== state.selected;
+  state.sidebarSelection = state.selected;
   function addSidebarGroup(key, label, sidebarItems) {
     if (!sidebarItems.length) return;
-    const section = node("section", null, "thread-group " + key), heading = groupHeading(label);
+    const section = node("details", null, "thread-group " + key), heading = groupHeading(label, "summary");
+    const disclosureKey = JSON.stringify([viewId, groupBy, key]);
+    const defaultOpen = filtered || groupBy !== "phase" || archived || key === "later";
     section.setAttribute("aria-label", label);
     section.dataset.group = key;
-    if (key === "priority") heading.className += " sr-only";
+    heading.append(node("span", String(sidebarItems.length), "sidebar-total"));
     section.append(heading);
     for (const thread of sidebarItems) section.append(sidebarCard(thread, key));
+    // Reveal a new selection, but let the user fold it again while updates arrive.
+    const selected = state.selected && section.querySelector?.('[aria-current="true"]');
+    if (selected && selectionChanged) expansion.delete(disclosureKey);
+    section.open = expansion.get(disclosureKey) ?? Boolean(defaultOpen || selected);
+    let opened = section.open;
+    section.ontoggle = () => {
+      if (!section.isConnected || section.open === opened) return;
+      opened = section.open;
+      expansion.set(disclosureKey, opened);
+    };
     $("sessions").append(section);
+    if (focusGroup === key && !focused && inSidebar) heading.focus({preventScroll: true});
   }
   state.schedules?.renderUpcoming($("overview"), upcoming);
   if (groupBy === "domain") {
@@ -1044,7 +1066,19 @@ function renderList() {
   } else {
     if (groups.priority.length) addSidebarGroup("priority", "Attention", groups.priority);
     const organized = groupBy === "phase" ? groups.phases : threadOrganization.groupThreads(groups.phases.flatMap(group => group.threads), groupBy);
-    for (const group of organized) addSidebarGroup(group.key, group.label, group.threads);
+    // Pins are direct shortcuts. Requests keep their stakes-first position in Attention.
+    if (groupBy === "phase") {
+      const shortcuts = node("div", null, "sidebar-shortcuts");
+      shortcuts.setAttribute("role", "group");
+      shortcuts.setAttribute("aria-label", "Pinned threads");
+      for (const group of organized) {
+        for (const thread of group.threads) if (thread.pinned) shortcuts.append(sidebarCard(thread, "shortcut"));
+      }
+      if (shortcuts.children.length) $("sessions").append(shortcuts);
+    }
+    for (const group of organized) {
+      addSidebarGroup(group.key, group.label, groupBy === "phase" ? group.threads.filter(t => !t.pinned) : group.threads);
+    }
   }
   if (!threads.length && !upcoming.length) {
     $("sessions").append(node("p", filtered ? "No matching threads" : "Nothing here yet", "empty"));
@@ -1251,7 +1285,8 @@ function agentThreadChildren(parent, tree, compact) {
   const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= new Map();
   const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
-  details.open = expansion.get(key) ?? true;
+  const shortcut = compact && parent.pinned;
+  details.open = expansion.get(key) ?? (!shortcut || scoped.some(child => child.thread_id === state.selected));
   details.ontoggle = () => { if (details.isConnected) expansion.set(key, details.open); };
   const working = children.filter(thread => threadGrouping.status(thread).key === "running").length;
   // As in the inbox, only what escalates (approval or stall) counts toward the parent's "needs you".
@@ -1263,6 +1298,7 @@ function agentThreadChildren(parent, tree, compact) {
     summary.textContent = familyLabel;
     summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
   }
+  if (shortcut && !outsideScope) summary.append(node("span", familyLabel));
   const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
@@ -4875,6 +4911,10 @@ function openProjectScratchpad() {
 }
 $("open-project-scratchpad").onclick = () => openProjectScratchpad();
 $("back-home").onclick = goHome;
+$("sidebar-inbox").onclick = goHome;
+new MutationObserver(() => {
+  $("sidebar-inbox").setAttribute("aria-current", $("welcome").hidden ? "false" : "page");
+}).observe($("welcome"), {attributeFilter: ["hidden"]});
 $("sidebar-search").onclick = () => { goHome(); $("search").focus(); $("search").select(); };
 const sidebarProjects = $("sidebar-projects");
 document.addEventListener("pointerdown", event => { if (!sidebarProjects.contains(event.target)) sidebarProjects.open = false; });
@@ -4899,7 +4939,7 @@ $("settings-dialog").addEventListener("close", () => {
   const button = $("open-settings").getClientRects().length ? $("open-settings") : $("menu-toggle");
   button.focus({preventScroll: true});
 });
-const mobileNavigation = window.matchMedia("(max-width: 720px)");
+const mobileNavigation = window.matchMedia("(max-width: 1024px)");
 let sidebarCollapsed = false;
 try { sidebarCollapsed = localStorage.getItem("agent-coord.sidebar-collapsed") === "true"; } catch { /* Storage may be unavailable. */ }
 function setNavigation(open) {

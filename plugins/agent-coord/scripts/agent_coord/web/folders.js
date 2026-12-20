@@ -220,9 +220,10 @@ class ProjectTabs {
     picker.append(open);
     picker.value = this.folders.selected?.cwd || "";
     const attention = this.doc.getElementById("mobile-project-attention"), activity = this.doc.getElementById("mobile-project-activity");
-    if (attention) {
-      attention.textContent = String(selectedCounts.attention || ""); attention.hidden = !selectedCounts.attention;
-      attention.setAttribute("aria-label", (selectedCounts.attention || 0) + " need attention");
+    for (const badge of [attention, this.doc.getElementById("sidebar-attention")]) {
+      if (!badge) continue;
+      badge.textContent = String(selectedCounts.attention || ""); badge.hidden = !selectedCounts.attention;
+      badge.setAttribute("aria-label", (selectedCounts.attention || 0) + " need attention");
     }
     if (activity) {
       activity.hidden = !selectedCounts.action && !selectedCounts.active && !selectedCounts.completed;

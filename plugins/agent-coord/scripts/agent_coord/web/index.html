@@ -28,10 +28,15 @@
       <button id="open-folder" class="sidebar-icon" type="button" aria-label="Add project" title="Add project · ⌘O"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z M12 10v7 M8.5 13.5h7"/></svg></button>
       <button id="new-session" class="sidebar-icon" type="button" aria-label="New thread" title="New thread · ⌘N"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7 M14 5l5-3 3 3-3 5-8 8-5 1 1-5Z M17 4l3 3"/></svg></button>
     </div>
-    <a id="open-asks-view" class="asks-entry" href="/asks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13 6.5 5h11L20 13v6H4v-6Z M4 13h5l1 2.5h4l1-2.5h5"/></svg><span id="asks-entry-label"></span><span id="asks-count" class="asks-count" hidden></span></a>
+    <div class="sidebar-destinations">
+      <button id="sidebar-inbox" class="asks-entry" aria-current="page" type="button" aria-controls="welcome"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13 6.5 5h11L20 13v6H4v-6Z M4 13h5l1 2.5h4l1-2.5h5"/></svg>Inbox<span id="sidebar-attention" hidden></span></button>
+      <a id="open-asks-view" class="asks-entry" href="/asks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 2 2 4-4M12 7h9M3 13h18M3 18h13"/></svg><span id="asks-entry-label"></span><span id="asks-count" class="asks-count" hidden></span></a>
+    </div>
     <nav id="sessions" aria-label="Work threads"><p class="muted">Loading threads…</p></nav>
-    <a id="open-usage" class="usage-nav" href="/usage" aria-label="Usage" title="Usage and limits"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10 M12 20V4 M20 20v-7"/></svg><span>Usage</span></a>
-    <a id="open-activity" class="usage-nav" href="/activity" aria-label="Activity" title="Your recorded activity"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Activity</span></a>
+    <div class="sidebar-destinations">
+      <a id="open-usage" class="usage-nav" href="/usage" aria-label="Usage" title="Usage and limits"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10 M12 20V4 M20 20v-7"/></svg><span>Usage</span></a>
+      <a id="open-activity" class="usage-nav" href="/activity" aria-label="Activity" title="Your recorded activity"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Activity</span></a>
+    </div>
     <div class="sidebar-footer" role="group" aria-label="Workspace tools">
       <button id="scheduled-prompts" class="sidebar-icon" type="button" aria-label="Scheduled prompts" title="Scheduled prompts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button>
       <button id="roll-up-start" class="sidebar-icon" type="button" aria-label="Roll up waiting threads" aria-pressed="false" title="Roll up waiting threads · ⌥⌘R"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16 M4 11h11 M4 17h7 M16 14l4 4-4 4 M13 18h7"/></svg></button>

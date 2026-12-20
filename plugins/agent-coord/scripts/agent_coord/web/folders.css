@@ -88,3 +88,35 @@ html.native-titlebar-uncovered body > main { padding-top: var(--native-titlebar-
   html.native-titlebar .header-tabs .project-tab:has([aria-selected="true"]) { height: calc(var(--native-titlebar-tab-height) + 1px); }
   html.native-titlebar .header-tabs #open-project-tab { margin-bottom: 1px; }
 }
+
+/* Keep the project and primary action on one centerline, clear of the window controls. */
+@media (min-width: 721px) {
+  body:not(.dispatcher-workspace) > main:has(> #welcome:not([hidden])) > .workspace-bar.header-tabs {
+    padding-top: 0;
+    & .projects-bar, & .view-tabs { align-items: center; }
+    & .view-tabs { padding-block: 0; }
+    & .project-tab {
+      height: var(--control-sm); margin: 0; border: none; border-radius: var(--radius-md);
+    }
+    & .project-tab:has([aria-selected="true"]) { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
+    & .project-tab .view-tab { font-size: var(--text-base); }
+    & .project-tab:has([aria-selected="true"]) .project-folder-icon { color: var(--ink); }
+    & #open-project-tab { margin: 0; width: var(--control-sm); }
+    & #start-dispatcher { border-color: transparent; color: var(--ink); }
+    & #welcome-new { gap: var(--space-2); flex-direction: row-reverse; }
+  }
+}
+@media (max-width: 720px) {
+  body:not(.dispatcher-workspace) > main:has(> #welcome:not([hidden])) > .workspace-bar {
+    background: var(--panel);
+    & #menu-toggle { color: var(--ink); }
+    & #welcome-new { flex-direction: row-reverse; }
+  }
+}
+
+@media (min-width: 721px) and (pointer: coarse) {
+  html:not(.native-titlebar) body:not(.dispatcher-workspace) > main:has(> #welcome:not([hidden])) > .workspace-bar.header-tabs {
+    & #menu-toggle, & #open-project-tab, & .project-tab-close { min-width: var(--hit-target); }
+    & #menu-toggle, & #open-project-tab, & .project-tab, & .project-tab-close, & .workspace-actions button { height: var(--hit-target); }
+  }
+}
