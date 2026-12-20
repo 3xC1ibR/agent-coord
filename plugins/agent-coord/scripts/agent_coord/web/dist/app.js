@@ -18762,7 +18762,7 @@ class ThreadInstructions {
     editor.append(field, feedback, hint);
     content.append(editor, this.rules(roles));
     const footer = this.node("footer");
-    const note = this.node("p");
+    const note = this.node("p", agent ? "Save updates the draft. The agent and instructions lock when the thread starts." : "Save updates the draft. Instructions lock when the thread starts.");
     note.id = "instruction-commitment";
     const actions = this.node("div", "", "dialog-actions");
     const clear = this.node("button", "Clear", "quiet thread-instructions-clear");
@@ -18771,9 +18771,13 @@ class ThreadInstructions {
     cancel.type = "button";
     const save = this.node("button", "Save", "primary");
     save.type = "submit";
+    const clearScope = this.node("span");
+    clearScope.id = "instruction-clear-scope";
+    clearScope.hidden = true;
+    clear.setAttribute("aria-describedby", clearScope.id);
     save.setAttribute("aria-describedby", note.id);
     actions.append(clear, cancel, save);
-    footer.append(note, actions);
+    footer.append(note, actions, clearScope);
     form.append(content, footer);
     dialog.append(form);
     const provider = ThreadInstructions.provider(client);
@@ -18801,7 +18805,7 @@ class ThreadInstructions {
       showError2(
         agentError,
         agent,
-        unsupported ? provider + " can’t use this agent. Remove it or switch providers." : missing ? "Unavailable in this folder. Choose another agent or select None." : "",
+        unsupported ? provider + " can’t use this agent. Removing it keeps your instructions." : missing ? "Unavailable in this folder. Choose another agent or select None to keep just the instructions." : "",
         unsupported ? "unsupported agent" : "missing agent"
       );
       if (agent) {
@@ -18819,11 +18823,15 @@ class ThreadInstructions {
       (agentError.hidden ? error : agentError).setAttribute("role", "alert");
       hint.hidden = !!incompatible;
       text.setAttribute("aria-describedby", error.hidden ? hint.id : error.id);
-      clear.disabled = !current.primary_agent && !current.system_instructions && !binding.primary_agent && !binding.system_instructions;
       const hasAgent = binding.primary_agent || current.primary_agent;
-      const commitment = hasAgent ? "Clear removes the agent and text. Both are fixed when the thread starts." : "You can edit saved instructions until the thread starts.";
-      if (note.textContent !== commitment) note.textContent = commitment;
-      clear.title = hasAgent ? "Clear the agent and instructions from the draft" : "Clear instructions from the draft";
+      const hasText = binding.system_instructions || current.system_instructions;
+      clear.disabled = !hasAgent && !hasText;
+      const removed = hasAgent && hasText ? "the agent and instructions" : hasAgent ? "the agent" : "instructions";
+      const description = clear.disabled ? "" : "Remove " + removed + " from this draft. Keep the message.";
+      if (clear.title !== description) {
+        clear.title = description;
+        clearScope.textContent = description;
+      }
       save.disabled = !agentError.hidden || !error.hidden;
       return binding;
     };
@@ -18854,11 +18862,17 @@ class ThreadInstructions {
       if (wasValid && !error.hidden) feedback.scrollIntoView({ block: "nearest" });
     });
     validate();
+    const sizeForm = () => {
+      if (!dialog.open || !view) return;
+      form.style.removeProperty("--instruction-form-height");
+      form.style.setProperty("--instruction-form-height", form.getBoundingClientRect().height + "px");
+    };
     const viewport = view?.visualViewport;
     const position = (event) => {
       if (viewport?.scale !== 1) return;
       dialog.style.setProperty("--instruction-height", viewport.height + "px");
       dialog.style.setProperty("--instruction-top", viewport.offsetTop + "px");
+      if (event?.type === "resize") sizeForm();
       if (event?.type === "resize" && content.contains(this.doc.activeElement))
         this.doc.activeElement.scrollIntoView({ block: "nearest" });
     };
@@ -18891,6 +18905,7 @@ class ThreadInstructions {
       const focus = !agentError.hidden ? agent || remove : text.disabled ? cancel : text;
       focus.autofocus = true;
       dialog.showModal();
+      sizeForm();
       focus.focus();
     });
   }

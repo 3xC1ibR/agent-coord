@@ -62,7 +62,7 @@ function editorFixture() {
     api: async () => roles({client: "codex", supports_primary_agent: false})});
   const draft = {session: {client: "codex", cwd: "/work"}, binding: {system_instructions: "Review."}};
   const edit = () => view.edit(draft, {onSave: binding => saved.push(binding)});
-  const find = name => nodes.findLast(node => node.tag === name || node.textContent === name);
+  const find = name => nodes.findLast(node => node.id === name || node.tag === name || node.textContent === name);
   return {view, draft, edit, find, saved, reports};
 }
 
@@ -145,4 +145,47 @@ test("a replaced draft cannot open or accept an edit and a failed catalog can be
   find("Clear").onclick();
   assert.equal(await retry, null);
   assert.deepEqual(saved, []);
+});
+
+test("Clear describes the entire binding even after removing an incompatible agent locally", async () => {
+  const {draft, edit, find, saved} = editorFixture();
+  draft.binding.primary_agent = "reviewer";
+  const pending = edit();
+  await new Promise(setImmediate);
+  const clear = find("Clear"), note = find(find("Save")["aria-describedby"]);
+  assert.match(note.textContent, /draft.*instructions.*thread starts/i);
+  assert.doesNotMatch(note.textContent, /agent/i);
+  const commitment = note.textContent;
+  find("Remove agent").onclick();
+  const text = find("textarea");
+  assert.equal(text.value, "Review.");
+  for (const value of ["", "Changed locally"]) {
+    text.value = value;
+    text.dispatchEvent(new Event("input"));
+    assert.equal(clear.disabled, false);
+    assert.match(clear.title, /agent and instructions/);
+    assert.equal(find(clear["aria-describedby"]).textContent, clear.title);
+    assert.equal(note.textContent, commitment);
+  }
+  find("Cancel").onclick();
+  assert.equal(await pending, null);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(draft.binding, {primary_agent: "reviewer", system_instructions: "Review."});
+});
+
+test("Clear identifies agent-only and text-only drafts without exposing names or text", async () => {
+  for (const binding of [{primary_agent: "reviewer"}, {system_instructions: "Review."}]) {
+    const {draft, edit, find, saved} = editorFixture();
+    draft.binding = binding;
+    const pending = edit();
+    await new Promise(setImmediate);
+    const clear = find("Clear");
+    assert.equal(clear.disabled, false);
+    assert.match(clear.title, binding.primary_agent ? /agent/ : /instructions/);
+    assert.doesNotMatch(clear.title, binding.primary_agent ? /instructions|reviewer/ : /agent|Review/);
+    assert.equal(find(clear["aria-describedby"]).textContent, clear.title);
+    clear.onclick();
+    assert.deepEqual(await pending, {});
+    assert.deepEqual(saved, [{}]);
+  }
 });
