@@ -624,7 +624,7 @@
       if (!legacy && (!thread || resolutions.includes("dismissed"))) {
         const dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
         dismiss.title = "Close this ask without acting on it. The agent is told.";
-        if (thread) dismiss.className += " ask-dismiss";
+        dismiss.className += " ask-dismiss";
         controls.push(dismiss); later.append(dismiss);
       }
       if (!thread) {
@@ -660,24 +660,45 @@
           if (responseLabel.textContent !== label) responseLabel.textContent = label;
           input.setAttribute("aria-label", label + ": " + ask.question);
         };
+        const view = this.document.defaultView;
+        const closeOptions = () => later.hidePopover();
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
-          const view = this.document.defaultView, rect = more.getBoundingClientRect();
+          const rect = more.getBoundingClientRect();
           const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
-          later.style.left = Math.max(gap, Math.min(rect.right - later.offsetWidth, view.innerWidth - later.offsetWidth - gap)) + "px";
-          later.style.top = Math.max(gap, rect.top - later.offsetHeight - gap) + "px";
+          const width = later.offsetWidth, height = later.offsetHeight;
+          const placement = view.getComputedStyle(later).getPropertyValue("--ask-options-placement").trim();
+          let left = rect.right - width, top = rect.top - height - gap;
+          if (placement === "above-label") {
+            top = responseLabel.getBoundingClientRect().top - height - gap;
+          } else if (placement === "beside") {
+            left = rect.right + gap;
+            top = rect.bottom - height;
+          } else if (placement === "below" && rect.bottom + gap + height <= view.innerHeight - gap) {
+            top = rect.bottom + gap;
+          }
+          later.style.left = Math.max(gap, Math.min(left, view.innerWidth - width - gap)) + "px";
+          later.style.top = Math.max(gap, Math.min(top, view.innerHeight - height - gap)) + "px";
         };
-        later.addEventListener("toggle", event => {
+        // Native toggle events can coalesce across a quick Escape and reopen.
+        later.addEventListener("beforetoggle", event => {
           const open = event.newState === "open";
           more.setAttribute("aria-expanded", String(open));
-          if (open) record.positionOptions();
-          else {
-            const choices = later.querySelector(".ask-snooze-choices");
-            if (choices) {
-              for (const child of later.children) child.hidden = child === choices;
-              later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
-            }
+          if (!open) {
+            view.removeEventListener("resize", closeOptions);
+            return;
           }
+          const choices = later.querySelector(".ask-snooze-choices");
+          if (choices) {
+            for (const child of later.children) child.hidden = child === choices;
+            later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
+          }
+          const label = text() ? "Send comment" : this.source.compose ? "Quote in thread" : copy.reply.converse;
+          converse.textContent = label;
+          converse.setAttribute("aria-label", label);
+          converse.title = text() ? "Send to this thread and keep the ask open." : copy.reply.converseHereTitle;
+          view.addEventListener("resize", closeOptions, {once: true});
+          view.requestAnimationFrame(record.positionOptions);
         });
         later.addEventListener("click", event => {
           if (event.target.closest("button") && !event.target.closest(".ask-snooze-toggle") && !event.target.disabled) later.hidePopover();

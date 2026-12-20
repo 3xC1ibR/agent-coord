@@ -340,6 +340,82 @@
 .thread-asks .ask-later:popover-open { display: grid; gap: 0; }
 .thread-asks .ask-later:not(:popover-open) { display: none; }
 .thread-asks .ask-later button { width: 100%; min-height: var(--hit-target); padding-inline: var(--space-3); text-align: start; color: var(--ink); }
+
+/* Top-level Inspector commands. The duration picker retains its own list. */
+#thread-asks {
+  & .ask-options-toggle[aria-expanded=true] {
+    background: var(--user-message-bg); color: var(--accent); border-color: var(--accent);
+    &:focus { outline: var(--space-0-5) solid var(--accent); outline-offset: var(--offset-neg-xs); }
+  }
+  & .ask-later:popover-open {
+    min-width: 0; max-height: calc(100dvh - var(--space-4)); overflow-y: auto;
+    width: var(--panel-md);
+  }
+  & .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) {
+    --ask-options-placement: below;
+    width: var(--panel-sm); padding: var(--space-1); border-radius: var(--radius-lg);
+    border-color: var(--line-strong);
+    & > button {
+      color: var(--ink); padding-inline: var(--space-3); font-weight: 500;
+      white-space: normal; overflow-wrap: anywhere;
+      &:enabled:hover { background: var(--tint); }
+      &:focus-visible { outline: var(--space-0-5) solid var(--accent); outline-offset: var(--offset-neg-xs); }
+      @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+        min-height: var(--control-md);
+      }
+    }
+    & > .ask-dismiss {
+      color: var(--danger); margin-top: var(--space-2); position: relative;
+      &:enabled:hover { background: var(--danger-tint); }
+      &::before {
+        content: ""; position: absolute; inset-inline: var(--space-2); top: var(--offset-neg-sm);
+        border-top: var(--rule-width) solid var(--line);
+      }
+    }
+  }
+}
+/* Keep the trigger in place. Opening a command under the original tap
+   would turn a second tap into a potentially irreversible action. */
+@media (width < 840px), (height >= 560px) {
+  #thread-asks[data-sheet] {
+    & .ask-inspector-footer:has(.ask-later:popover-open):not(:has(.ask-snooze-choices:not([hidden]))) {
+      max-height: max(55%, var(--panel-md));
+      & .ask-note { margin-bottom: var(--space-16); }
+      @media (min-width: 560px) {
+        & .ask-reply:has(.ask-options-toggle) {
+          & .ask-note { margin-bottom: 0; }
+          margin-top: var(--space-16);
+        }
+      }
+    }
+    & .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) {
+      --ask-options-placement: above;
+      @media (min-width: 560px) {
+        .ask-reply:has(.ask-options-toggle) ~ & { --ask-options-placement: above-label; }
+      }
+      width: calc(100% - 2 * var(--sheet-inset)); grid-auto-flow: column; grid-auto-columns: auto;
+      background: var(--surface); box-shadow: var(--shadow-sm);
+      & > button {
+        text-align: center; padding-inline: var(--space-1); min-height: var(--hit-target);
+      }
+      & > .ask-dismiss {
+        margin-top: 0; margin-inline-start: var(--space-1); width: auto;
+        &::before {
+          inset: var(--space-2) auto var(--space-2) var(--offset-neg-xs);
+          border: none; border-inline-start: var(--rule-width) solid var(--line);
+        }
+      }
+    }
+  }
+}
+/* Short, wide sheets have room beside the response column. */
+@media (width >= 840px) and (height < 560px) {
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) {
+    --ask-options-placement: beside;
+    width: var(--panel-xs);
+    & > button { min-height: var(--hit-target); padding-inline: var(--space-2); }
+  }
+}
 .ask-inspector-empty { margin: var(--space-3) var(--space-4); color: var(--muted); font-size: var(--text-sm); }
 .thread-asks .ask-row-resolved > button { margin-top: var(--space-4); }
 /* Structured responses use the existing ask row, without an additional card. */

@@ -13739,6 +13739,116 @@ body.html-preview-page {
   text-align: start;
   color: var(--ink);
 }
+#thread-asks .ask-options-toggle[aria-expanded=true] {
+  background: var(--user-message-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+#thread-asks .ask-options-toggle[aria-expanded=true]:focus {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+#thread-asks .ask-later:popover-open {
+  min-width: 0;
+  max-height: calc(100dvh - var(--space-4));
+  overflow-y: auto;
+  width: var(--panel-md);
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) {
+  --ask-options-placement: below;
+  width: var(--panel-sm);
+  padding: var(--space-1);
+  border-radius: var(--radius-lg);
+  border-color: var(--line-strong);
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > button {
+  color: var(--ink);
+  padding-inline: var(--space-3);
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > button:enabled:hover {
+  background: var(--tint);
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > button:focus-visible {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  #thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > button {
+    min-height: var(--control-md);
+  }
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > .ask-dismiss {
+  color: var(--danger);
+  margin-top: var(--space-2);
+  position: relative;
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > .ask-dismiss:enabled:hover {
+  background: var(--danger-tint);
+}
+#thread-asks .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > .ask-dismiss::before {
+  content: "";
+  position: absolute;
+  inset-inline: var(--space-2);
+  top: var(--offset-neg-sm);
+  border-top: var(--rule-width) solid var(--line);
+}
+@media (width < 840px), (height >= 560px) {
+  #thread-asks[data-sheet] .ask-inspector-footer:has(.ask-later:popover-open):not(:has(.ask-snooze-choices:not([hidden]))) {
+    max-height: max(55%, var(--panel-md));
+  }
+  #thread-asks[data-sheet] .ask-inspector-footer:has(.ask-later:popover-open):not(:has(.ask-snooze-choices:not([hidden]))) .ask-note {
+    margin-bottom: var(--space-16);
+  }
+  @media (min-width: 560px) {
+    #thread-asks[data-sheet] .ask-inspector-footer:has(.ask-later:popover-open):not(:has(.ask-snooze-choices:not([hidden]))) .ask-reply:has(.ask-options-toggle) {
+      margin-top: var(--space-16);
+    }
+    #thread-asks[data-sheet] .ask-inspector-footer:has(.ask-later:popover-open):not(:has(.ask-snooze-choices:not([hidden]))) .ask-reply:has(.ask-options-toggle) .ask-note {
+      margin-bottom: 0;
+    }
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) {
+    --ask-options-placement: above;
+    width: calc(100% - 2 * var(--sheet-inset));
+    grid-auto-flow: column;
+    grid-auto-columns: auto;
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+  }
+  @media (min-width: 560px) {
+    .ask-reply:has(.ask-options-toggle) ~ :is(#thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden])))) {
+      --ask-options-placement: above-label;
+    }
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > button {
+    text-align: center;
+    padding-inline: var(--space-1);
+    min-height: var(--hit-target);
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > .ask-dismiss {
+    margin-top: 0;
+    margin-inline-start: var(--space-1);
+    width: auto;
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > .ask-dismiss::before {
+    inset: var(--space-2) auto var(--space-2) var(--offset-neg-xs);
+    border: none;
+    border-inline-start: var(--rule-width) solid var(--line);
+  }
+}
+@media (width >= 840px) and (height < 560px) {
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) {
+    --ask-options-placement: beside;
+    width: var(--panel-xs);
+  }
+  #thread-asks[data-sheet] .ask-later:popover-open:not(:has(.ask-snooze-choices:not([hidden]))) > button {
+    min-height: var(--hit-target);
+    padding-inline: var(--space-2);
+  }
+}
 .ask-inspector-empty {
   margin: var(--space-3) var(--space-4);
   color: var(--muted);
