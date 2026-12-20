@@ -119,7 +119,7 @@ test("approval decisions retain provider order and name the Codex permission dur
   }
   assert.deepEqual(decisions("codex"), [["accept", "Allow for this turn"], ["decline", "Decline"]]);
   assert.deepEqual(decisions("claude", ["cancel", {}, "accept", "other", "acceptForSession"]),
-    [["cancel", "Cancel"], ["accept", "Allow once"], ["acceptForSession", "Allow for session"]]);
+    [["cancel", "Cancel"], ["accept", "Allow once"], ["acceptForSession", "Allow for this session"]]);
   assert.deepEqual(decisions("codex", []), []);
   const permissions = {fileSystem: {read: ["/demo"]}, extra: {unknown: true}};
   const raw = c.approvalDetails("Permission details", permissions);

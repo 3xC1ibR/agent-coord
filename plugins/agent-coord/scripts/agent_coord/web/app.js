@@ -3764,7 +3764,7 @@ function renderApproval(request, box, actions, position) {
   box.append(review);
   const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
   const labels = {accept: permissions && client === "codex" ? "Allow for this turn" : "Allow once",
-    acceptForSession: "Allow for session", decline: "Decline", cancel: "Cancel"};
+    acceptForSession: "Allow for this session", decline: "Decline", cancel: "Cancel"};
   let consequence;
   if (client === "claude" && choices.includes("decline") && choices.includes("cancel")) {
     consequence = node("span", "Cancel also interrupts Claude.", "approval-consequence");

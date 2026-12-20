@@ -22534,7 +22534,7 @@ function renderApproval(request, box, actions, position) {
   const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
   const labels = {
     accept: permissions && client === "codex" ? "Allow for this turn" : "Allow once",
-    acceptForSession: "Allow for session",
+    acceptForSession: "Allow for this session",
     decline: "Decline",
     cancel: "Cancel"
   };

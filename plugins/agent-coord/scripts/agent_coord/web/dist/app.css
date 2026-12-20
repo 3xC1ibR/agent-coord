@@ -6067,6 +6067,7 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   flex-direction: column;
   max-height: 52dvh;
   min-height: 0;
+  overflow: auto;
 }
 .approval-review {
   padding: var(--space-4);
@@ -6078,6 +6079,7 @@ body.mobile-chat #requests:has(> .approval:only-child) {
 }
 .approval:only-child .approval-review {
   overflow: auto;
+  min-height: var(--space-16);
 }
 .approval-review:focus-visible {
   outline-offset: calc(-1 * var(--space-1));
@@ -6147,6 +6149,7 @@ body.mobile-chat #requests:has(> .approval:only-child) {
   gap: var(--space-2);
   padding-inline: var(--space-3);
   min-height: var(--control-sm);
+  border-top: var(--chat-rule) solid var(--line);
   cursor: pointer;
   color: var(--accent);
   font-size: var(--text-md);
@@ -6166,8 +6169,23 @@ body.mobile-chat #requests:has(> .approval:only-child) {
 .approval details[open] summary::before {
   transform: rotate(135deg);
 }
+.approval summary:hover {
+  background: var(--hover-bg);
+}
+.approval :is(summary, button) {
+  scroll-margin-block: var(--space-2);
+}
+.approval :is(summary, button):focus-visible {
+  outline: var(--space-0-5) solid var(--ink);
+  outline-offset: var(--space-0-5);
+}
 .approval summary:focus-visible {
   outline-offset: calc(-1 * var(--space-1));
+}
+@media (forced-colors: active) {
+  .approval :is(summary, button):focus-visible {
+    outline-color: Highlight;
+  }
 }
 .approval details pre {
   padding-top: 0;
@@ -6231,8 +6249,9 @@ body.mobile-chat #requests:has(> .approval:only-child) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .approval .actions button {
+    text-wrap: balance;
     margin: 0;
-    padding-inline: var(--space-1);
+    padding: var(--space-1);
     min-height: var(--hit-target);
   }
   .approval button:first-child:nth-last-child(odd of button) {
@@ -6242,7 +6261,7 @@ body.mobile-chat #requests:has(> .approval:only-child) {
     text-align: center;
   }
   .approval dl {
-    gap: var(--space-1) var(--space-3);
+    gap: calc(var(--space-1) + var(--space-0-5)) var(--space-3);
   }
   .approval summary {
     font-weight: 550;
@@ -6256,7 +6275,6 @@ body.mobile-chat #requests:has(> .approval:only-child) {
 @media (max-height: 480px) {
   #requests .approval:only-child {
     margin-bottom: var(--space-2);
-    overflow: auto;
   }
   @container (width < 40rem) {
     .approval:only-child .approval-review {
