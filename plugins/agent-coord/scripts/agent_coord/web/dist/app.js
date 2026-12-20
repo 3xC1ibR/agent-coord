@@ -13914,8 +13914,13 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const primaryResolution = resolutions.find((r) => r !== "dismissed") || resolutions[0] || "answered";
         return this.resolve(ask, primaryResolution === "answered" ? { resolution: "answered", answer: text() } : { resolution: primaryResolution, note: text() }, record);
       };
+      const requiresOutcome = !thread && !decision && (structured || !resolutions.includes("answered"));
       form.onsubmit = (event) => {
         event?.preventDefault?.();
+        if (requiresOutcome && this.docked) {
+          entry.children[0]?.focus();
+          return;
+        }
         return submitAnswer();
       };
       input.onkeydown = (event) => {
@@ -14058,6 +14063,19 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
         reply.append(more);
+        if (requiresOutcome) {
+          const placeholder = input.placeholder, label = input.getAttribute("aria-label");
+          record.explicitOutcome = false;
+          record.layout = (docked) => {
+            if (docked === record.explicitOutcome) return;
+            record.explicitOutcome = docked;
+            send.hidden = docked;
+            input.placeholder = docked ? copy.thread.optionNote : placeholder;
+            input.setAttribute("aria-label", docked ? copy.thread.optionNote + ": " + ask.question : label);
+            if (docked) entry.append(more);
+            else reply.append(more);
+          };
+        }
         record.positionOptions = () => {
           if (!later.matches?.(":popover-open")) return;
           const view = this.document.defaultView, rect = more.getBoundingClientRect();
@@ -14830,6 +14848,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         this.render();
         const focus = element.contains(active) && active.getClientRects().length ? active : this.closeButton;
         focus.focus({ preventScroll: true });
+        if (this.docked) this.revealSelection();
+        if (focus !== this.closeButton) focus.scrollIntoView?.({ block: "nearest" });
         this.onLayout?.();
       }
     }
@@ -14861,8 +14881,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.origin = null;
     }
     select(id, focus) {
+      const unchanged = id === this.selected;
       this.selected = id;
       this.render();
+      if (unchanged && this.docked) this.revealSelection();
       focus?.focus({ preventScroll: true });
     }
     step(offset) {
@@ -14970,12 +14992,23 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         }
       }
       const record = this.records.get(key);
+      record.layout?.(this.docked);
       record.update?.(ask);
       if (this.content.children[0] !== record.element) {
         const focused = this.content.contains(document2.activeElement);
         this.content.replaceChildren(record.element);
         if (focused) this.closeButton.focus({ preventScroll: true });
+        if (this.docked) this.revealSelection();
       }
+    }
+    revealSelection() {
+      const current = this.queueEntries.find((entry) => Number(entry.dataset.ask) === this.selected);
+      if (!current?.getBoundingClientRect) return;
+      const viewport = this.queue.getBoundingClientRect();
+      const top = current.getBoundingClientRect().top - viewport.top;
+      const bottom = this.content.getBoundingClientRect().bottom - viewport.bottom;
+      if (top < 0) this.queue.scrollTop += top;
+      else if (bottom > 0) this.queue.scrollTop += Math.min(top, bottom);
     }
     recordKey(ask) {
       return ask.status === "resolved" ? [ask.id, ask.resolution, ask.resolved_at, this.source.reopenEnabled].join(":") : [ask.id, this.legacy, this.isSnoozed(ask)].join(":");
@@ -14986,6 +15019,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         ask.question,
         ask.status,
         ask.blocking,
+        ask.overdue,
         this.isSnoozed(ask)
       ])]);
       if (signature !== this.queueSignature) {
@@ -14996,22 +15030,43 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           const title = splitQuestion(ask.question).title;
           const button = this.button("", () => this.select(ask.id), "ask-inspector-item");
           button.append(this.node("span", title));
+          const urgency = state2 === "blocking" ? copy.groups.blocking : state2 === "open" && ask.overdue ? copy.groups.overdue : "";
+          if (urgency) button.append(this.node("span", urgency, "ask-urgency"));
+          button.addEventListener("keydown", (event) => {
+            if (!this.docked || event.altKey || event.ctrlKey || event.metaKey) return;
+            const index = this.queueEntries.indexOf(button);
+            const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: this.queueEntries.length - 1 }[event.key];
+            if (Number.isInteger(target)) {
+              event.preventDefault();
+              this.queueEntries[target]?.focus();
+            }
+          });
           if (state2 !== "open") button.setAttribute("aria-label", title + ", " + state2);
           button.dataset.ask = String(ask.id);
           button.dataset.state = state2;
           return button;
         });
         this.queueEntries = entries;
-        this.queue.replaceChildren(...entries);
+        if (this.content.parentElement === this.queue) {
+          for (const child of [...this.queue.children]) if (child !== this.content) child.remove();
+          const split = entries.findIndex((entry) => Number(entry.dataset.ask) === this.selected) + 1;
+          this.content.before(...entries.slice(0, split));
+          this.content.after(...entries.slice(split));
+        } else this.queue.replaceChildren(...entries);
         if (loggedCount > THREAD_HISTORY_ROWS) {
           this.queue.append(this.node("p", copy.thread.noMore(loggedCount - THREAD_HISTORY_ROWS), "ask-inspector-empty"));
         }
         if (active) (entries.find((entry) => Number(entry.dataset.ask) === active) ?? this.closeButton).focus({ preventScroll: true });
       }
       for (const entry of this.queueEntries) {
-        if (Number(entry.dataset.ask) === this.selected) entry.setAttribute("aria-current", "true");
+        const current = Number(entry.dataset.ask) === this.selected;
+        entry.setAttribute("aria-expanded", String(current));
+        entry.setAttribute("aria-controls", "thread-asks-content");
+        if (current) entry.setAttribute("aria-current", "true");
         else entry.removeAttribute("aria-current");
+        if (current && this.docked && entry.nextElementSibling !== this.content) entry.after?.(this.content);
       }
+      if ((!this.docked || !this.items.length) && this.content.parentElement === this.queue) this.queue.after(this.content);
     }
   }
   class AsksUI2 {

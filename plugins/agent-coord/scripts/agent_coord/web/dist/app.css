@@ -13839,6 +13839,152 @@ body.html-preview-page {
     width: 100%;
   }
 }
+#thread-asks:not([data-sheet]) #thread-asks-queue {
+  flex: 1;
+  max-height: none;
+  padding: 0;
+  border: none;
+  scrollbar-width: thin;
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item {
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  border: none;
+  border-radius: 0;
+  border-bottom: var(--rule-width) solid var(--line);
+  line-height: var(--leading-normal);
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item:hover {
+  background: var(--tint);
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item:focus-visible {
+  outline-offset: calc(-1 * var(--space-0-5));
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item[aria-current] {
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
+  color: var(--ink);
+  padding-block: var(--space-4) var(--space-1);
+  background: var(--surface);
+  border: none;
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item[aria-current]:focus-visible {
+  outline: none;
+  box-shadow: inset var(--space-1) 0 var(--accent);
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item[aria-current] span {
+  display: block;
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item[aria-current]::before,
+#thread-asks:not([data-sheet]) .ask-inspector-item[aria-current] .ask-urgency,
+#thread-asks:not([data-sheet]) .ask-title {
+  display: none;
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item .ask-urgency {
+  margin-inline-start: auto;
+  flex: none;
+  font-size: var(--text-sm);
+  color: var(--warm);
+  font-weight: 600;
+}
+#thread-asks:not([data-sheet]) .ask-inspector-item:has(.ask-urgency)::before {
+  background: var(--warm);
+}
+#thread-asks:not([data-sheet]) #thread-asks-content,
+#thread-asks:not([data-sheet]) .ask-row,
+#thread-asks:not([data-sheet]) .ask-resolve,
+#thread-asks:not([data-sheet]) .ask-inspector-body {
+  display: block;
+  overflow: visible;
+}
+#thread-asks:not([data-sheet]) #thread-asks-content {
+  background: var(--surface);
+  border-bottom: var(--rule-width) solid var(--line);
+}
+#thread-asks:not([data-sheet]) .ask-inspector-body,
+#thread-asks:not([data-sheet]) .ask-row-resolved {
+  padding-top: 0;
+}
+#thread-asks:not([data-sheet]) .ask-meta {
+  margin: 0;
+}
+#thread-asks:not([data-sheet]) .ask-row-error {
+  overflow-wrap: anywhere;
+}
+#thread-asks:not([data-sheet]) .ask-inspector-footer {
+  padding-block: 0 var(--space-4);
+  max-height: none;
+  border: none;
+  overflow: visible;
+}
+#thread-asks:not([data-sheet]) .ask-choices {
+  gap: 0;
+}
+#thread-asks:not([data-sheet]) .ask-option {
+  border-color: transparent;
+  padding-inline: var(--space-2);
+}
+#thread-asks:not([data-sheet]) .ask-option:hover {
+  background: var(--tint);
+}
+#thread-asks:not([data-sheet]) .ask-option:not([aria-pressed=true])::before {
+  border-color: var(--muted);
+}
+#thread-asks:not([data-sheet]) .ask-option[aria-pressed=true],
+#thread-asks:not([data-sheet]) .ask-field-choices button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border-color: var(--accent);
+  color: var(--ink);
+}
+#thread-asks:not([data-sheet]) .ask-field-choices {
+  gap: 0;
+  max-width: 100%;
+}
+#thread-asks:not([data-sheet]) .ask-field-choices button {
+  min-height: var(--control-md);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#thread-asks:not([data-sheet]) .ask-field-choices button:not(:first-child) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+#thread-asks:not([data-sheet]) .ask-field-choices button:not(:last-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+#thread-asks:not([data-sheet]) .ask-note {
+  background: var(--paper);
+}
+#thread-asks:not([data-sheet]) .ask-reply {
+  grid-template-columns: 1fr auto;
+}
+#thread-asks:not([data-sheet]) .ask-reply .ask-send {
+  min-height: var(--control-md);
+  justify-self: start;
+  font-weight: 600;
+  padding-inline: var(--space-5);
+}
+#thread-asks:not([data-sheet]) .ask-send:disabled {
+  opacity: 1;
+  background: var(--tint);
+  color: var(--muted);
+}
+#thread-asks:not([data-sheet]) .ask-entry button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#thread-asks:not([data-sheet]) .ask-entry .ask-affirm {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+#thread-asks:not([data-sheet]) .ask-entry .ask-affirm:hover {
+  background: var(--accent-hover);
+}
+#thread-asks:not([data-sheet]) .ask-entry .ask-options-toggle {
+  margin-inline-start: auto;
+}
 dialog.send-work-dialog {
   width: min(var(--dialog-lg), calc(100vw - var(--space-12)));
   max-width: none;

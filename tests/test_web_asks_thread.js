@@ -321,3 +321,23 @@ test("a structured decision has one visible Answer and validates all fields befo
   await submit(editor);
   assert.deepEqual(posts(), [{path: "asks/21", body: {resolution: "answered", values: schema.values}}]);
 });
+
+test("a docked approval note requires an explicit outcome and retains sheet behavior", async () => {
+  const {ui, toggle, row, posts, control} = setup([approval], {resolved: []});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const editor = row(), note = editor.byClass("ask-note")[0];
+  note.value = "Only after review";
+  note.oninput();
+  assert.equal(editor.byClass("ask-send")[0].hidden, true);
+  await submit(editor);
+  assert.deepEqual(posts(), []);
+  assert.equal(control(editor, "Approve").focused, true);
+  ui.thread.setSheet(true);
+  assert.equal(editor.byClass("ask-send")[0].hidden, false);
+  ui.thread.setSheet(false);
+  assert.equal(row(), editor);
+  await control(editor, "Decline").onclick();
+  assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "declined", note: note.value}}]);
+});
