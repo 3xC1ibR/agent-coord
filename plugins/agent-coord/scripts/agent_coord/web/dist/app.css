@@ -14033,6 +14033,17 @@ body.html-preview-page {
 #thread-asks:not([data-sheet]) .ask-entry .ask-options-toggle {
   margin-inline-start: auto;
 }
+@media (any-pointer: coarse) {
+  #thread-asks:not([data-sheet]) .ask-inspector-header button,
+  #thread-asks:not([data-sheet]) .ask-inspector-item,
+  #thread-asks:not([data-sheet]) .ask-reply :is(button, .ask-note),
+  #thread-asks:not([data-sheet]) .ask-entry button,
+  #thread-asks:not([data-sheet]) .ask-row .ask-more,
+  #thread-asks:not([data-sheet]) .ask-row-resolved > button {
+    min-width: var(--hit-target);
+    min-height: var(--hit-target);
+  }
+}
 dialog.send-work-dialog {
   width: min(var(--dialog-lg), calc(100vw - var(--space-12)));
   max-width: none;

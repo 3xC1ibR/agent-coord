@@ -454,4 +454,13 @@
   & .ask-entry .ask-affirm { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   & .ask-entry .ask-affirm:hover { background: var(--accent-hover); }
   & .ask-entry .ask-options-toggle { margin-inline-start: auto; }
+
+  /* Wide touchscreens can keep the dock even when the compact sheet is inactive. */
+  @media (any-pointer: coarse) {
+    & .ask-inspector-header button, & .ask-inspector-item,
+    & .ask-reply :is(button, .ask-note), & .ask-entry button,
+    & .ask-row .ask-more, & .ask-row-resolved > button {
+      min-width: var(--hit-target); min-height: var(--hit-target);
+    }
+  }
 }
