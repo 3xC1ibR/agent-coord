@@ -13335,11 +13335,21 @@ body.html-preview-page {
     font-size: var(--text-lg);
   }
   #asks-dialog .ask-row :is(.ask-thread, .ask-link) {
-    min-height: var(--control-xs);
-    margin-block: var(--offset-neg-sm);
+    min-width: var(--hit-target);
+    min-height: var(--hit-target);
+  }
+  #asks-dialog .ask-row .ask-thread {
+    margin-block: var(--offset-neg-md);
+    padding-block: var(--space-2);
+  }
+  #asks-dialog .ask-row .ask-link {
+    display: inline-flex;
+    align-items: center;
   }
   #asks-dialog .ask-origin {
+    flex-wrap: wrap;
     gap: var(--space-1);
+    max-width: calc(100% - var(--control-lg));
   }
   #asks-dialog .ask-source {
     column-gap: var(--space-3);

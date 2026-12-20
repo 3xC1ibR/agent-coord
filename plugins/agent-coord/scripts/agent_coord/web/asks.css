@@ -205,10 +205,13 @@
 @media (max-width: 760px), (pointer: coarse) {
   #asks-dialog :is(.ask-entry button, .ask-reply button, .ask-note, .ask-later button, .ask-snooze, .asks-filters input, .asks-filters select) { min-height: var(--hit-target); }
   #asks-dialog :is(.ask-note, .ask-field-control input, .ask-field-control select, .ask-field-control textarea) { font-size: var(--text-lg); }
+  /* Keep source links clear of the disclosure even when a title takes one line. */
   #asks-dialog .ask-row :is(.ask-thread, .ask-link) {
-    min-height: var(--control-xs); margin-block: var(--offset-neg-sm);
+    min-width: var(--hit-target); min-height: var(--hit-target);
   }
-  #asks-dialog .ask-origin { gap: var(--space-1); }
+  #asks-dialog .ask-row .ask-thread { margin-block: var(--offset-neg-md); padding-block: var(--space-2); }
+  #asks-dialog .ask-row .ask-link { display: inline-flex; align-items: center; }
+  #asks-dialog .ask-origin { flex-wrap: wrap; gap: var(--space-1); max-width: calc(100% - var(--control-lg)); }
   #asks-dialog .ask-source { column-gap: var(--space-3); }
   #asks-dialog .ask-source .ask-project::after { margin-left: var(--space-1); }
   #asks-dialog .ask-entry button { flex: 1 1 calc(var(--space-16) + var(--space-5)); padding-inline: var(--space-2); text-wrap: balance; }
