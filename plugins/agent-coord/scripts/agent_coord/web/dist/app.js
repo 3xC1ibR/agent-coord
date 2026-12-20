@@ -13461,7 +13461,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
   };
   const SECTIONS = ["open", "snoozed", "resolved"];
-  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "Next week"]];
+  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "In 7 days at 9 AM"]];
   const REFRESH_MILLISECONDS = 5e3;
   const RESOLVED_REREAD_MILLISECONDS = 6e4;
   const LONG_TEXT_CHARACTERS = 240, LONG_TEXT_LINES = 3;
@@ -14115,8 +14115,16 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           select2.value = "";
           if (until != null) return this.snooze(ask, until, record);
         };
+        const picker = this.node("span", "", "ask-snooze-picker");
+        picker.append(select2);
+        const description = this.node("span", "", "ask-snooze-description");
+        description.id = "queue-snooze-help-" + ask.id;
+        select2.setAttribute("aria-describedby", description.id);
+        record.updateSnoozeDraft = () => {
+          description.textContent = text() ? "Snoozing keeps your draft unsent." : "";
+        };
         controls.push(select2);
-        later.append(select2);
+        later.append(picker, description);
       }
       let dismiss;
       if (!legacy && (!thread || resolutions.includes("dismissed"))) {
@@ -14600,6 +14608,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       record.updateDraft = () => {
         const changed = ask.fields?.some((field) => structured.values[field.id] !== (field.default ?? null));
         draft.hidden = !input.value.trim() && !changed;
+        record.updateSnoozeDraft?.();
       };
       if (structured) {
         for (const type of ["click", "input", "change"]) form.addEventListener(type, record.updateDraft);

@@ -67,7 +67,7 @@
     },
   };
   const SECTIONS = ["open", "snoozed", "resolved"];
-  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "Next week"]];
+  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "In 7 days at 9 AM"]];
   const REFRESH_MILLISECONDS = 5000;
   // The resolved log changes rarely, so a conversation rereads it at most this often.
   const RESOLVED_REREAD_MILLISECONDS = 60000;
@@ -681,7 +681,15 @@
           select.value = "";
           if (until != null) return this.snooze(ask, until, record);
         };
-        controls.push(select); later.append(select);
+        const picker = this.node("span", "", "ask-snooze-picker");
+        picker.append(select);
+        const description = this.node("span", "", "ask-snooze-description");
+        description.id = "queue-snooze-help-" + ask.id;
+        select.setAttribute("aria-describedby", description.id);
+        record.updateSnoozeDraft = () => {
+          description.textContent = text() ? "Snoozing keeps your draft unsent." : "";
+        };
+        controls.push(select); later.append(picker, description);
       }
       let dismiss;
       if (!legacy && (!thread || resolutions.includes("dismissed"))) {
@@ -1136,6 +1144,7 @@
       record.updateDraft = () => {
         const changed = ask.fields?.some(field => structured.values[field.id] !== (field.default ?? null));
         draft.hidden = !input.value.trim() && !changed;
+        record.updateSnoozeDraft?.();
       };
       if (structured) {
         for (const type of ["click", "input", "change"]) form.addEventListener(type, record.updateDraft);

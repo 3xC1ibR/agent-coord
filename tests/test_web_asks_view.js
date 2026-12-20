@@ -532,7 +532,14 @@ test("snoozing moves an ask to the snoozed section, where it can be shown again"
   await view.refresh();
   assert.deepEqual(rows().map(node => node.dataset.id), ["1"]);
   const select = row(1).byTag("select")[0];
-  assert.deepEqual(select.children.map(option => option.textContent), ["Snooze", "In 1 hour", "In 3 hours", "Tomorrow at 9 AM", "Next week"]);
+  assert.deepEqual(select.children.map(option => option.textContent), ["Snooze", "In 1 hour", "In 3 hours", "Tomorrow at 9 AM", "In 7 days at 9 AM"]);
+  const description = row(1).byClass("ask-snooze-description")[0];
+  const note = row(1).byClass("ask-note")[0];
+  for (const value of ["Draft", "   ", "Another draft", ""]) {
+    note.value = value;
+    note.oninput();
+    assert.equal(description.textContent, value.trim() ? "Snoozing keeps your draft unsent." : "");
+  }
   select.value = "three_hours";
   await select.onchange();
   assert.deepEqual(posts().at(-1), {path: "asks/1/snooze", body: {until: Math.floor(NOW / 1000) + 3 * 3600}});
