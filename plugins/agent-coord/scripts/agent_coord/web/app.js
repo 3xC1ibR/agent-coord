@@ -3787,32 +3787,26 @@ function renderRequests() {
   // Preserve partially entered answers while unrelated events stream.
   const signature = JSON.stringify((state.detail?.requests || []).map(r => r.key));
   if (area.dataset.signature === signature) return;
+  // A sibling request can arrive or resolve while a question is being edited.
+  const drafts = new Map();
+  for (const section of area.childNodes) {
+    if (section.dataset?.questionKey) drafts.set(section.dataset.questionKey, section);
+  }
+  const focused = area.ownerDocument?.activeElement;
   area.dataset.signature = signature; area.replaceChildren();
   for (const request of state.detail?.requests || []) {
     const box = node("section", null, "request"), params = request.params;
     const actions = node("div", null, "actions");
     if (request.method === "item/tool/requestUserInput") {
-      box.append(node("h3", (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex") + " has a question"));
-      const fields = [];
-      for (const question of params.questions || []) {
-        const label = node("label", question.question);
-        const fixed = question.allowCustomAnswer === false && question.options?.length;
-        const input = node(fixed ? "select" : "input");
-        if (fixed) {
-          input.multiple = !!question.multiSelect;
-          for (const option of question.options) {
-            const choice = node("option", option.label); choice.value = option.value || option.label; input.append(choice);
-          }
-        } else input.type = question.isSecret ? "password" : "text";
-        if (!fixed && question.options?.length) {
-          const options = node("datalist"); options.id = "options-" + request.key + "-" + fields.length;
-          for (const option of question.options) options.append(node("option", option.label));
-          input.setAttribute("list", options.id); label.append(options);
-        }
-        label.append(input); box.append(label); fields.push([question.id, input]);
+      const key = JSON.stringify([state.selected, request.key]);
+      const draft = drafts.get(key);
+      if (draft) {
+        area.append(draft);
+        if (draft.contains(focused)) focused.focus();
+        continue;
       }
-      actions.append(requestButton("Send answer", "accept", request, () => ({answers: Object.fromEntries(fields.map(([id, input]) => [id, {answers: input.multiple ? Array.from(input.selectedOptions, option => option.value) : [input.value]}]))})));
-      if (params.allowCancel) actions.append(requestButton("Cancel", "cancel", request));
+      box.dataset.questionKey = key;
+      renderProviderQuestions(request, box, actions);
     } else if (request.method === "mcpServer/elicitation/request") {
       box.append(node("h3", "A tool needs your input"), node("p", params.message || ""));
       const fields = [];
@@ -3835,6 +3829,104 @@ function renderRequests() {
       actions.append(requestButton("Cancel request", "cancel", request));
     }
     box.append(actions); area.append(box);
+  }
+}
+function renderProviderQuestions(request, box, actions) {
+  const {questions = [], allowCancel} = request.params;
+  const client = state.detail?.work_thread?.client;
+  const provider = ({muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude"})[client] || "Codex";
+  box.classList.add("provider-questions");
+  const body = node("div", null, "question-fields");
+  box.append(body);
+  const fields = questions.map((question, index) => {
+    const group = node("fieldset");
+    group.append(node("legend", question.question));
+    body.append(group);
+    const options = question.options || [];
+    const choices = node("div", null, "question-choices");
+    if (question.allowCustomAnswer === false && options.length) {
+      const controls = options.map(option => {
+        const label = node("label");
+        const input = node("input");
+        input.type = question.multiSelect ? "checkbox" : "radio";
+        input.name = JSON.stringify([request.key, index]);
+        input.value = option.value || option.label;
+        input.disabled = !input.value.trim();
+        label.append(input, node("span", option.label));
+        choices.append(label);
+        return input;
+      });
+      group.append(choices);
+      return () => [...new Set(controls.filter(input => input.checked).map(input => input.value))];
+    }
+    const input = node("input", null, "question-answer");
+    input.type = question.isSecret ? "password" : "text";
+    input.required = true;
+    input.setAttribute("aria-label", question.question);
+    input.placeholder = options.length && !question.isSecret ? "Type an answer or choose below" : "Type your answer";
+    group.append(input);
+    if (options.length && !question.isSecret) {
+      const suggestions = options.map(option => {
+        const button = node("button", option.label);
+        button.type = "button";
+        if (option.description) button.append(node("span", option.description));
+        button.onclick = () => {
+          input.value = option.label;
+          reflectSuggestion();
+          updateDraft();
+          input.focus();
+        };
+        choices.append(button);
+        return button;
+      });
+      group.append(choices);
+      function reflectSuggestion() {
+        suggestions.forEach((button, i) =>
+          button.setAttribute("aria-pressed", String(input.value === options[i].label)));
+      }
+      input.oninput = reflectSuggestion;
+      reflectSuggestion();
+    }
+    return () => input.value.trim() ? [input.value] : [];
+  });
+
+  const status = node("span");
+  status.setAttribute("role", "status");
+  const send = requestButton(fields.length > 1 ? "Send answers" : "Send answer", "accept", request,
+    () => ({answers: Object.fromEntries(fields.map((read, i) => [questions[i].id, {answers: read()}]))}));
+  const cancel = allowCancel && requestButton("Cancel", "cancel", request);
+  actions.append(status);
+  if (cancel) actions.append(cancel);
+  actions.append(send);
+
+  let pending = false;
+  function updateDraft() {
+    const responses = fields.map(read => read());
+    const count = responses.filter(values => values.length).length;
+    send.disabled = pending || !count || count !== fields.length;
+    const progress = fields.length > 1 ? count + " of " + fields.length + " answered"
+      : questions[0]?.multiSelect ? responses[0].length + " selected" : "";
+    const summary = progress ? provider + " · " + progress : provider;
+    if (status.textContent !== summary) status.textContent = summary;
+  }
+  body.oninput = updateDraft;
+  updateDraft();
+  for (const button of [send, cancel].filter(Boolean)) {
+    const submit = button.onclick;
+    button.onclick = async () => {
+      if (pending || button.disabled) return;
+      pending = true;
+      body.inert = true;
+      if (cancel) cancel.disabled = true;
+      updateDraft();
+      try { await submit(); }
+      finally {
+        pending = false;
+        body.inert = false;
+        if (cancel) cancel.disabled = false;
+        updateDraft();
+      }
+    };
   }
 }
 function scheduleTimelineRender({userMessage = false} = {}) {

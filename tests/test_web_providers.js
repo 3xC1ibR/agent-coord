@@ -49,52 +49,104 @@ for (const client of ["claude", "muse"]) test(`${client} explicit queue keeps th
   assert.equal(calls[0].body.expectedTurnId, undefined);
 });
 
-test("Antigravity fixed questions render a select and submit the native option ID", () => {
-  const nodes = [];
-  const node = (tag, text) => {
-    const item = {tag, textContent: text, children: [], dataset: {},
-      append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }};
-    nodes.push(item); return item;
-  };
+function providerQuestions(client, questions, allowCancel = false) {
+  const nodes = [], buttons = [], submissions = [];
+  function node(tag, text, className) {
+    const item = {tag, textContent: text, className, value: "", children: [], dataset: {}, classList: {add() {}},
+      setAttribute(name, value) { this[name] = value; },
+      append(...children) { this.children.push(...children); },
+      replaceChildren() { this.children = []; },
+      contains(child) { return this === child || this.children.some(item => item.contains(child)); },
+      focus() { area.ownerDocument.activeElement = this; }};
+    nodes.push(item);
+    return item;
+  }
   const area = node("div");
-  const c = {node, $: () => area,
-    state: {detail: {work_thread: {client: "antigravity"}, requests: [{key: "q", method: "item/tool/requestUserInput", params: {
-      questions: [{id: "interaction_1", question: "Which?", allowCustomAnswer: false,
-        options: [{value: "native-a", label: "First"}, {value: "native-b", label: "Second"}]}]}}]}},
-    requestButton: (label, decision, request, form) => { c.form = form; return node("button", label); }};
-  vm.createContext(c);
-  vm.runInContext(source.slice(source.indexOf("function renderRequests()"), source.indexOf("function applyEvent(")), c);
+  Object.defineProperty(area, "childNodes", {get: () => area.children});
+  area.ownerDocument = {};
+  const request = {key: "q", method: "item/tool/requestUserInput", params: {allowCancel, questions}};
+  const c = {node, $: () => area, state: {detail: {work_thread: {client}, requests: [request]}},
+    requestButton(label, decision, request, form) {
+      const button = node("button", label);
+      button.onclick = () => submissions.push(decision);
+      buttons.push(Object.assign(button, {decision, form}));
+      return button;
+    }};
+  vm.runInNewContext(source.slice(source.indexOf("function renderRequests()"), source.indexOf("function applyEvent(")), c);
   c.renderRequests();
-  const select = nodes.find(n => n.tag === "select");
-  assert.deepEqual(select.children.map(n => [n.textContent, n.value]), [["First", "native-a"], ["Second", "native-b"]]);
-  select.value = "native-b";
-  assert.equal(c.form().answers.interaction_1.answers[0], "native-b");
-  assert.equal(nodes.find(n => n.tag === "h3").textContent, "Antigravity has a question");
+  const fields = nodes.find(n => n.className === "question-fields");
+  return {nodes, buttons, submissions, inputs: nodes.filter(n => n.tag === "input"), fields, area, c,
+    status: nodes.find(n => n.role === "status")};
+}
+
+test("Antigravity requires a choice and submits the native radio value", () => {
+  const {inputs, buttons, fields, status} = providerQuestions("antigravity", [
+    {id: "interaction_1", question: "Which?", allowCustomAnswer: false,
+      options: [{value: "native-a", label: "First"}, {value: "native-b", label: "Second"}]}]);
+  assert.deepEqual(fields.children[0].children[1].children.map(label =>
+    [label.children[1].textContent, label.children[0].value]), [["First", "native-a"], ["Second", "native-b"]]);
+  assert.ok(inputs.every(input => input.type === "radio" && input.name === inputs[0].name));
+  assert.equal(buttons.length, 1);
+  assert.equal(buttons[0].disabled, true);
+  inputs[1].checked = true;
+  fields.oninput();
+  assert.equal(buttons[0].disabled, false);
+  assert.equal(buttons[0].form().answers.interaction_1.answers[0], "native-b");
+  assert.equal(status.textContent, "Antigravity");
 });
 
-
-test("Kimi questions preserve multiple selections and offer cancel", () => {
-  const nodes = [], buttons = [];
-  const node = (tag, text) => {
-    const item = {tag, textContent: text, children: [], dataset: {},
-      append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }};
-    nodes.push(item); return item;
-  };
-  const area = node("div");
-  const c = {node, $: () => area,
-    state: {detail: {work_thread: {client: "kimi"}, requests: [{key: "q", method: "item/tool/requestUserInput", params: {
-      allowCancel: true, questions: [{id: "q0", question: "Platforms?", allowCustomAnswer: false, multiSelect: true,
-        options: [{value: "macOS", label: "Mac"}, {value: "Linux", label: "Linux"}]}]}}]}},
-    requestButton: (label, decision, request, form) => { buttons.push({label, decision, form}); return node("button", label); }};
-  vm.createContext(c);
-  vm.runInContext(source.slice(source.indexOf("function renderRequests()"), source.indexOf("function applyEvent(")), c);
-  c.renderRequests();
-  const select = nodes.find(n => n.tag === "select");
-  assert.equal(select.multiple, true);
-  select.selectedOptions = [{value: "macOS"}, {value: "Linux"}];
+test("Kimi preserves distinct selections in provider order and offers cancel", () => {
+  const {inputs, buttons, fields, status} = providerQuestions("kimi", [
+    {id: "q0", question: "Platforms?", allowCustomAnswer: false, multiSelect: true,
+      options: [{value: "macOS", label: "Mac"}, {value: "Linux", label: "Linux"}, {label: "Linux"}]}], true);
+  assert.ok(inputs.every(input => input.type === "checkbox"));
+  inputs.reverse().forEach(input => { input.checked = true; });
+  fields.oninput();
   assert.deepEqual(Array.from(buttons[0].form().answers.q0.answers), ["macOS", "Linux"]);
   assert.equal(buttons[1].decision, "cancel");
-  assert.equal(nodes.find(n => n.tag === "h3").textContent, "Kimi has a question");
+  assert.equal(buttons[1].form, undefined);
+  assert.equal(status.textContent, "Kimi · 2 selected");
+});
+
+test("suggestions remain editable, reject blanks and retain drafts across sibling changes", () => {
+  const {area, c, inputs, fields, nodes, buttons, status} = providerQuestions("codex", [
+    {id: "route", question: "Which route?", options: [{label: "River", value: "native"}]},
+    {id: "name", question: "Name?"}]);
+  const suggestion = nodes.find(n => n.textContent === "River");
+  suggestion.onclick();
+  assert.equal(suggestion["aria-pressed"], "true");
+  assert.equal(buttons[0].form().answers.route.answers[0], "River");
+  inputs[1].value = "   ";
+  fields.oninput();
+  assert.equal(buttons[0].disabled, true);
+  assert.equal(status.textContent, "Codex · 1 of 2 answered");
+  inputs[0].value = "  Park  ";
+  inputs[0].oninput();
+  inputs[1].value = "Map";
+  fields.oninput();
+  assert.equal(suggestion["aria-pressed"], "false");
+  assert.equal(buttons[0].disabled, false);
+  assert.equal(buttons[0].form().answers.route.answers[0], "  Park  ");
+  c.state.detail.requests.unshift({key: "another", method: "unsupported"});
+  c.renderRequests();
+  assert.equal(area.children[1].children[0], fields);
+  assert.equal(area.ownerDocument.activeElement, inputs[0]);
+});
+
+test("a pending answer blocks duplicate sends and cancellation until the action settles", async () => {
+  const {inputs, buttons, fields, submissions} = providerQuestions("claude", [{id: "reply", question: "Name?"}], true);
+  const [send, cancel] = buttons;
+  inputs[0].value = "Park";
+  fields.oninput();
+  const pending = send.onclick();
+  send.onclick();
+  cancel.onclick();
+  assert.deepEqual(submissions, ["accept"]);
+  assert.equal(fields.inert, true);
+  await pending;
+  assert.equal(fields.inert, false);
+  assert.equal(send.disabled, false);
+  assert.equal(cancel.disabled, false);
 });
 
 function approvalRenderer() {
