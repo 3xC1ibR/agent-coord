@@ -1838,7 +1838,7 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   line-height: var(--leading-snug);
   white-space: pre-wrap;
 }
-.tool-heading bdi {
+.tool-heading > bdi, .tool-heading .tool-attribution {
   color: color-mix(in srgb, var(--muted) 75%, var(--ink));
   font-size: var(--text-md);
 }
@@ -1895,14 +1895,7 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
 }
 .tool-input button { min-height: var(--hit-target); padding-inline: var(--space-5); }
 .tool-input .quiet { color: var(--ink); border-color: var(--line-strong); }
-.tool-sign-in .tool-heading { display: block; }
-.tool-sign-in .tool-heading h3 { display: inline; }
-.tool-sign-in .tool-heading bdi {
-  display: inline-block;
-  margin-inline-start: var(--space-2);
-  max-width: calc(100% - var(--space-2));
-  vertical-align: baseline;
-}
+.tool-sign-in .tool-heading { row-gap: var(--space-0-5); }
 .tool-sign-in a.primary { gap: var(--space-2); }
 .tool-sign-in a svg {
   flex: none;
@@ -1914,23 +1907,26 @@ body.mobile-chat #requests:has(> .tool-input:only-child) {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.tool-sign-in .quiet { border-color: color-mix(in srgb, var(--muted) 72%, var(--line-strong)); }
 .tool-sign-in .tool-continue {
   border-color: var(--muted);
   font-weight: 600;
 }
-.tool-sign-in .quiet { border-color: transparent; }
 @media (max-height: 28rem) {
   .tool-sign-in .tool-fields { padding-block: var(--space-2); row-gap: var(--space-2); }
-  .tool-sign-in .actions { padding-block: var(--space-2); }
+  .tool-sign-in .actions { padding-bottom: var(--space-2); }
 }
 .tool-input :is(a, input, select, button) {
   outline-offset: var(--space-0-5);
   scroll-margin-block: var(--space-2);
 }
 @container (width < 32rem) {
+  .tool-sign-in .tool-attribution { flex-basis: 100%; }
   .tool-fields { gap: var(--space-2); padding: var(--space-3); }
   .tool-fields label:has(input[type=number]), .tool-fields a.primary { flex: 1 1 100%; }
   .tool-fields input, .tool-fields select { font-size: var(--text-lg); }
   .tool-input .actions { padding: var(--space-3); }
   .tool-input button { flex: 1; padding-inline: var(--space-2); }
 }
+.tool-sign-in .tool-fields { padding-bottom: var(--space-2); }
+.tool-sign-in .actions { border-top: 0; padding-top: 0; }

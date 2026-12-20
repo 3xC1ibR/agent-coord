@@ -488,6 +488,21 @@ test("tool drafts and focus survive sibling changes only within the same definit
   assert.equal(writes.length, 0);
 });
 
+test("sign-in attribution separates the requesting server from the message and destination", () => {
+  const message = "Sign in to view the map.";
+  const {c, request, elements} = toolInput({mode: "url", message, serverName: "map-library", url: "https://identity.example.test/"});
+  assert.equal(elements("h3")[0].textContent, message);
+  const attribution = elements("span").find(item => item.className === "tool-attribution");
+  assert.equal(attribution.textContent, "Requested by ");
+  assert.equal(elements("bdi", attribution)[0].textContent, "map-library");
+  assert.equal(elements("a")[0].textContent, "Sign in at identity.example.test");
+  delete request.params.serverName;
+  c.renderRequests();
+  assert.equal(elements("span").some(item => item.className === "tool-attribution"), false);
+  assert.equal(elements("bdi").length, 0);
+  assert.equal(elements("h3")[0].textContent, message);
+});
+
 test("reused sign-in keys replace destinations and discard invalid links", async () => {
   const {c, request, elements, writes} = toolInput({mode: "url", url: "https://first.example.test/path"});
   const link = elements("a")[0];

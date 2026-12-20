@@ -3838,7 +3838,14 @@ function renderToolInput(request, box, actions) {
   const body = node("div", null, "tool-fields");
   const heading = node("div", null, "tool-heading");
   heading.append(node("h3", params.message || (signIn ? "Sign in" : "Tool input")));
-  if (params.serverName) heading.append(node("bdi", params.serverName));
+  if (params.serverName) {
+    const server = node("bdi", params.serverName);
+    if (signIn) {
+      const attribution = node("span", "Requested by ", "tool-attribution");
+      attribution.append(server);
+      heading.append(attribution);
+    } else heading.append(server);
+  }
   body.append(heading);
   box.append(body);
 
