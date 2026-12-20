@@ -6,7 +6,14 @@
   // Display copy. The view's name and wording are defaults the owner may change: change them here only.
   const copy = {
     viewName: "Queue",
-    summary: "What agents need from you.",
+    response: "Respond to ",
+    draft: "Draft",
+    other: "Other requests",
+    navigation: "↑ ↓ Move between asks · → Respond",
+    custom: "Custom answer or note…",
+    note: "Optional note…",
+    decisionKinds: {choice: "Choice", question: "Question", structured: "Form"},
+    actionHint: label => "Enter: " + label + " · Shift+Enter discusses in thread",
     sections: {open: "Open", snoozed: "Snoozed", resolved: "Resolved"},
     kinds: {decision: "Decision", action: "Action", approval: "Approval", review: "Review", request: "Request"},
     // The control that records each resolution, and how a recorded resolution reads.
@@ -16,9 +23,9 @@
       accepted: "Accepted", changes_requested: "Changes requested", granted: "Granted", dismissed: "Dismissed"},
     groups: {blocking: "Blocking", overdue: "Overdue", unassigned: "No project"},
     empty: {
-      open: "Nothing needs you. Agents file an ask here when they need a decision, an action, an approval, a review or a resource.",
+      open: "No open asks.",
       snoozed: "No snoozed asks.",
-      resolved: "No resolved asks yet. Each ask you resolve is recorded here.",
+      resolved: "No resolved asks yet.",
       filtered: "No resolved asks match these filters.",
     },
     legacyNotice: "Showing decisions only. Kinds, notes, snooze, dismissal and the resolved log appear once the backend update is applied.",
@@ -359,7 +366,7 @@
     }
     /* The Queue names the asking thread. Its conversation Inspector shows the full rationale
        and lets the user select a preset answer before submitting it. */
-    buildRow(ask, {snoozed: snoozedSection = false, grouped = false, thread = true} = {}) {
+    buildRow(ask, {snoozed: snoozedSection = false, grouped = false, thread = true, draft} = {}) {
       const element = this.node("article", "", "ask-row");
       element.dataset.id = String(ask.id);
       element.dataset.kind = ask.kind || "decision";
@@ -375,14 +382,20 @@
       const snoozed = this.node("span", "", "ask-flag");
       // In a conversation the meta line reads in priority order: Blocking leads, separated by dots.
       if (!thread) meta.append(blocking);
-      meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || ask.kind, "ask-kind"));
+      meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || (thread && copy.decisionKinds[ask.kind]) || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
       if (effort) meta.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
       meta.append(age, ...(thread ? [this.threadControl(ask), blocking] : []), stale, due, snoozed);
       // The link is where the user starts, so it sits with the title's meta, not at the far edge.
       const link = this.linkControl(ask);
       if (link) meta.append(link);
-      body.append(head, meta);
+      if (thread) {
+        const source = this.node("div", "", "ask-source");
+        source.append(meta);
+        const project = ask.project_label || ask.project_name;
+        if (project && project !== ask.thread_title) source.append(this.node("span", project, "ask-project"));
+        body.append(head, source);
+      } else body.append(head, meta);
       if (thread) body.append(...heading.detail);
       if (ask.unblocks) {
         const unblocks = this.node("p", "", "ask-unblocks");
@@ -400,11 +413,11 @@
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
       const resolutions = ask.resolutions || ["answered", "dismissed"];
-      const decision = kind === "decision";
+      const decision = kind === "decision" || thread && Object.hasOwn(copy.decisionKinds, kind);
       const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
       // The asks view can open over the conversation that shows the same ask; distinct prefixes keep field IDs unique.
       const structured = ask.fields?.length
-        ? structuredAskForm(this.document, ask.fields, {}, {prefix: (thread ? "ask-" : "thread-ask-") + ask.id}) : null;
+        ? structuredAskForm(this.document, ask.fields, draft?.values ?? {}, {prefix: (thread ? "ask-" : "thread-ask-") + ask.id}) : null;
       if (structured) { form.noValidate = true; (thread ? form : body).append(structured.element); }
       // A structured decision without preset options has no other resolution: Answer commits its
       // fields, so it is the row's primary action even while the optional note is empty.
@@ -412,8 +425,10 @@
       // Every ask takes a reply in the user's own words. The same text is the note when a resolution is chosen.
       const input = this.node("input", "", "ask-note"); input.type = "text"; input.maxLength = 4000;
       input.placeholder = copy.reply.placeholder;
+      if (draft) input.value = draft.text;
       input.setAttribute("aria-label", copy.reply.label + ": " + ask.question);
-      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields || !thread && decision ? " primary" : "")); send.type = "submit";
+      const primaryAnswer = decision && (!thread || !ask.options?.length);
+      const send = this.node("button", copy.reply.send, "ask-send" + (primaryAnswer ? " primary" : "")); send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
       reply.append(input, send);
@@ -432,6 +447,7 @@
       record.sync = () => {
         if (optionControls.size) input.placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
         hint.hidden = !thread || !text();
+        if (thread) record.updateDraft?.();
         if (!thread) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
       };
       input.oninput = record.sync;
@@ -484,6 +500,7 @@
         if (!thread) choices.setAttribute("aria-label", "Answer options");
         for (const option of ask.options || []) {
           const choice = this.button(option, () => {
+            if (thread && structured && !structured.validate()) return;
             if (thread) return this.resolve(ask,
               legacy ? {option} : {resolution: "answered", option, ...note(), ...fieldValues()}, record);
             selectedOption = selectedOption === option ? undefined : option;
@@ -608,9 +625,16 @@
         }, {capture: true});
       }
       if (thread) {
-        entry.append(later);
-        form.append(entry);
-        element.append(replied, form, error);
+        if (entry.children.length) {
+          form.dataset.responses = decision ? "options" : "actions";
+          form.append(entry);
+        }
+        form.append(later);
+        element.append(replied);
+        record.snoozed = snoozedSection;
+        record.readDraft = () => ({text: input.value, values: structured?.values});
+        this.attachResponse(record, ask, form, structured, hint);
+        record.sync();
       } else {
         const footer = this.node("div", "", "ask-inspector-footer");
         footer.append(reply, entry, later, error);
@@ -621,14 +645,19 @@
 
       record.update = current => {
         const now = this.clock();
-        age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
+        const elapsed = formatAge(current.age_seconds);
+        if (thread && age.dataset.elapsed !== elapsed) {
+          age.dataset.elapsed = elapsed;
+          age.replaceChildren(this.node("span", "asked", "sr-only"), this.node("span", elapsed),
+            this.node("span", elapsed === "just now" ? "" : "ago", "sr-only"));
+        } else if (!thread) age.textContent = "asked " + (elapsed === "just now" ? elapsed : elapsed + " ago");
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed"
           ? "Stale · thread closed" : "Stale · thread idle " + formatAge(current.idle_seconds);
-        due.hidden = !current.due_at;
+        due.hidden = !current.due_at && !(thread && current.blocking && current.overdue);
         age.hidden = !Number.isFinite(current.age_seconds);
-        due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : "";
+        due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : current.overdue ? copy.groups.overdue : "";
         due.className = "ask-flag" + (current.overdue ? " ask-flag-attention" : "");
         snoozed.hidden = !this.isSnoozed(current);
         snoozed.textContent = this.isSnoozed(current) ? "Snoozed until " + formatMoment(current.snoozed_until, now) : "";
@@ -649,7 +678,7 @@
       head.append(heading.title,
         this.node("span", copy.resolved[ask.resolution] || ask.resolution, "ask-resolution"));
       const meta = this.node("p", "", "ask-meta");
-      meta.append(this.node("span", copy.kinds[ask.kind] || ask.kind, "ask-kind"),
+      meta.append(this.node("span", copy.kinds[ask.kind] || (thread && copy.decisionKinds[ask.kind]) || ask.kind, "ask-kind"),
         this.node("span", "resolved " + formatMoment(ask.resolved_at, this.clock()), "ask-age"));
       if (thread) meta.append(this.threadControl(ask));
       if (thread && ask.project_label) meta.append(this.node("span", ask.project_label, "ask-project"));
@@ -721,11 +750,45 @@
     setup() {
       const {elements} = this;
       elements.title.textContent = copy.viewName;
-      elements.summary.textContent = copy.summary;
+      elements.summary.hidden = true;
+      elements.close.before?.(elements.sections);
+      elements.list.addEventListener("keydown", event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing
+            || event.target.closest("input, select, textarea, [contenteditable]")) return;
+        const direction = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+        const row = event.target.closest(".ask-row");
+        if (!row || this.section === "resolved") return;
+        if (direction) {
+          event.preventDefault();
+          const target = this.order[this.order.indexOf(row.dataset.id) + direction];
+          if (target) this.focusResponse(target);
+        } else if (event.key === "ArrowRight" && event.target.matches(".ask-disclosure")) {
+          event.preventDefault();
+          this.focusResponse(row.dataset.id);
+          const first = row.querySelector(".ask-fields :is(input, textarea, button, select), .ask-entry button");
+          (first || row.querySelector(".ask-note")).focus();
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          row.querySelector(".ask-response").open = false;
+          row.querySelector(".ask-disclosure").focus();
+        }
+      });
       elements.sections.setAttribute("aria-label", copy.viewName + " sections");
       for (const section of SECTIONS) {
         const tab = this.button("", () => this.select(section), "asks-section");
         tab.setAttribute("role", "tab");
+        tab.onkeydown = event => {
+          if (event.key === "ArrowDown" && this.section !== "resolved" && this.order?.length) {
+            event.preventDefault();
+            this.focusResponse(this.order[0]);
+          } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            const offset = event.key === "ArrowLeft" ? -1 : 1;
+            const next = SECTIONS[(SECTIONS.indexOf(section) + offset + SECTIONS.length) % SECTIONS.length];
+            this.tabs.get(next).tab.focus();
+            this.select(next);
+          }
+        };
         tab.setAttribute("aria-controls", "asks-list");
         const count = this.node("span", "", "asks-section-count");
         tab.append(this.node("span", copy.sections[section]), count);
@@ -748,6 +811,7 @@
     }
     async select(section) {
       this.section = section;
+      this.elements.list.scrollTop = 0;
       this.render();
       if (section === "resolved") await this.refresh();
     }
@@ -870,6 +934,55 @@
       if (this.section === "resolved") return this.renderResolved();
       this.renderOpen();
     }
+    // One native disclosure owns each response. The question, thread and consequence
+    // stay outside it, so switching decisions never removes context or a draft.
+    attachResponse(record, ask, form, structured, hint) {
+      const {element, input, error} = record;
+      const response = this.node("details", "", "ask-response");
+      response.name = "queue-response";
+      const toggle = this.node("summary", "", "ask-disclosure");
+      toggle.setAttribute("aria-label", copy.response + splitQuestion(ask.question).title);
+      toggle.title = copy.navigation;
+      response.append(toggle, form);
+      element.append(response, error);
+      Object.assign(record, {response, toggle});
+      const draft = this.node("span", copy.draft, "ask-draft");
+      draft.hidden = true;
+      element.append(draft);
+      record.updateDraft = () => {
+        const changed = ask.fields?.some(field => structured.values[field.id] !== (field.default ?? null));
+        draft.hidden = !input.value.trim() && !changed;
+      };
+      if (structured) {
+        for (const type of ["click", "input", "change"]) form.addEventListener(type, record.updateDraft);
+      }
+      element.addEventListener("click", event => {
+        if (event.target.closest("a, button, details") || this.document.getSelection()?.toString()) return;
+        toggle.click();
+        toggle.focus({preventScroll: true});
+      });
+      response.addEventListener("toggle", () => {
+        if (!response.open || !response.isConnected) return;
+        if (form.dataset.responses === "options") input.placeholder = copy.custom;
+        if (form.dataset.responses === "actions") {
+          input.placeholder = copy.note;
+          input.setAttribute("aria-label", copy.note + " " + ask.question);
+          hint.textContent = copy.actionHint(form.querySelector(".ask-affirm").textContent);
+        }
+        this.revealResponse(element);
+      });
+    }
+    revealResponse(element) {
+      const list = this.elements.list;
+      element.scrollIntoView({block: element.offsetHeight > list.clientHeight ? "start" : "nearest"});
+    }
+    focusResponse(id) {
+      const record = this.records.get(id);
+      if (!record) return;
+      record.response.open = true;
+      record.toggle.focus({preventScroll: true});
+      this.revealResponse(record.element);
+    }
     renderOpen() {
       const snoozedSection = this.section === "snoozed";
       const visible = this.open.filter(ask => this.isSnoozed(ask) === snoozedSection);
@@ -877,35 +990,68 @@
         ? (visible.length ? [{key: "snoozed", title: "", urgent: false,
             items: visible.slice().sort((a, b) => String(a.snoozed_until).localeCompare(String(b.snoozed_until)))}] : [])
         : openGroups(visible);
-      const live = new Set();
+      // Retain inactive rows across tabs. Moving between Open and Snoozed
+      // changes the available actions, but the same draft goes with the ask.
+      const live = new Set(this.open.map(ask => String(ask.id)));
       for (const group of groups) for (const ask of group.items) {
-        const key = this.section + ":" + ask.id;
-        live.add(key);
-        if (!this.records.has(key)) this.records.set(key, this.buildRow(ask, {snoozed: snoozedSection, grouped: !snoozedSection}));
+        const key = String(ask.id);
+        const previous = this.records.get(key);
+        if (previous?.snoozed !== snoozedSection) {
+          this.records.set(key, this.buildRow(ask, {
+            snoozed: snoozedSection, grouped: !snoozedSection, draft: previous?.readDraft(),
+          }));
+        }
         this.records.get(key).update(ask);
       }
       for (const key of [...this.records.keys()]) if (!live.has(key)) this.records.delete(key);
       // Reuse rows across refreshes so a typed note, focus and selection survive.
       const signature = this.section + "|" + groups.map(group => group.key + ":" + group.items.map(ask => ask.id).join(",")).join("|");
       if (signature === this.signature) return;
+      const sameSection = this.order?.length && this.signature?.startsWith(this.section + "|");
       this.signature = signature;
       const {list} = this.elements;
+      const previous = list.querySelector?.(".ask-response[open]")?.closest(".ask-row").dataset.id;
+      const index = previous ? this.order.indexOf(previous) : -1;
+      this.order = groups.flatMap(group => group.items.map(ask => String(ask.id)));
+      const advance = sameSection && index >= 0 && !this.order.includes(previous);
+      if (!sameSection) list.scrollTop = 0;
       const active = this.document.activeElement;
       const selectionStart = active?.selectionStart, selectionEnd = active?.selectionEnd;
       list.replaceChildren();
       if (!groups.length) {
-        list.append(this.node("p", copy.empty[this.section], "asks-empty"));
+        const empty = this.node("p", copy.empty[this.section], "asks-empty");
+        empty.setAttribute("role", "status");
+        list.append(empty);
+        if (advance) this.tabs.get(this.section).tab.focus();
         return;
       }
+      const projectCount = visible.filter(ask => !ask.blocking && !ask.overdue).length;
+      const hasPriority = !groups[0].key.startsWith("project:");
+      let projects;
       for (const group of groups) {
+        const byProject = group.key.startsWith("project:");
+        if (byProject && !projects) {
+          projects = this.node("section", "", "ask-projects");
+          if (hasPriority) {
+            const heading = this.node("h3", copy.other, "asks-other-title");
+            heading.append(this.node("span", String(projectCount), "ask-group-count"));
+            projects.append(heading);
+          }
+          list.append(projects);
+        }
         const section = this.node("section", "", "ask-group" + (group.urgent ? " ask-group-urgent" : ""));
         if (group.title) {
-          const heading = this.node("h3", group.title, "ask-group-title");
+          const heading = this.node(byProject && hasPriority ? "h4" : "h3",
+            group.title, "ask-group-title" + (byProject ? " sr-only" : ""));
           heading.append(this.node("span", String(group.items.length), "ask-group-count"));
           section.append(heading);
         }
-        for (const ask of group.items) section.append(this.records.get(this.section + ":" + ask.id).element);
-        list.append(section);
+        for (const ask of group.items) section.append(this.records.get(String(ask.id)).element);
+        (byProject ? projects : list).append(section);
+      }
+      if (advance) this.focusResponse(this.order[Math.min(index, this.order.length - 1)]);
+      else if (!sameSection && !this.order.some(id => this.records.get(id).response.open)) {
+        this.records.get(this.order[0]).response.open = true;
       }
       if (active && list.contains?.(active)) {
         active.focus?.();
@@ -915,6 +1061,7 @@
     renderResolved() {
       const {elements} = this;
       this.signature = null;
+      this.order = [];
       const labels = [...new Set(this.resolved.map(ask => ask.project_label || "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
       const selected = elements.project.value;
       const first = elements.project.children[0];
