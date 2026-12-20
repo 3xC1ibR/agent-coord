@@ -3540,6 +3540,27 @@ const WorkingSet = (() => {
     const context = t.prior_response?.notification_context || t.notification_context;
     return Boolean((context?.silent_requested || t.notification_context?.silent_requested) && t.needs_attention && (request === "question" || request === "needs-you"));
   }
+  function familyActivity(descendants) {
+    const working = descendants.filter(running).length;
+    const alerts = descendants.filter((child) => !parked(child) && escalates(child)).map((child) => child.status === "stalled" ? "stalled" : requestOf(child));
+    const condition = ["failed", "approval", "stalled", "question", "needs-you"].find((key) => alerts.includes(key));
+    if (!condition) return { working, total: 0, label: "" };
+    const count = alerts.filter((key) => key === condition).length;
+    const noun = { approval: "approval", question: "question", "needs-you": "decision" }[condition];
+    const label = count + " " + (noun ? noun + (count === 1 ? "" : "s") : condition);
+    return { working, total: alerts.length, condition, label };
+  }
+  function statusMark(t, family, working) {
+    const request = requestOf(t);
+    if (request === "failed" || family.condition === "failed") return "failed";
+    if (family.total || interrupts(request) || t.status === "stalled" || !working && request === "needs-you" && (t.unread || t.unread_result)) return "request";
+    if (working || family.working) return "working";
+    return t.unread_result ? "reply" : "";
+  }
+  function sortPins(pins, inAttention) {
+    const rank = (t) => inAttention(t) || ["approval", "question", "needs-you", "failed"].includes(requestOf(t)) ? 0 : running(t) ? 1 : 2;
+    return pins.sort((a, b) => rank(a) - rank(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
+  }
   function unreadNow(t, request, now) {
     const unread = request === "needs-you" ? t.unread || t.unread_result : !request && t.unread_result;
     return !!unread && now - arrivedAt(t) < DAY;
@@ -3631,8 +3652,7 @@ const WorkingSet = (() => {
     }
     sections.attention.sort(grouping.attentionOrder);
     const origins = new Map(rows.map((row) => [row.thread.thread_id, row.origin]));
-    const pinOrder = (t) => origins.get(t.thread_id) === "attention" || ["approval", "question", "needs-you", "failed"].includes(requestOf(t)) ? 0 : running(t) ? 1 : 2;
-    sections.pinned.sort((a, b) => pinOrder(a) - pinOrder(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
+    sortPins(sections.pinned, (t) => origins.get(t.thread_id) === "attention");
     for (const key of ["working", "quiet", "idle", "empty"])
       sections[key].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
     const agentOrder = (t) => ["approval", "question", "needs-you"].includes(requestOf(t)) ? 2 : running(t) ? 1 : 0;
@@ -3691,11 +3711,10 @@ const WorkingSet = (() => {
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !working && (!!request && (interrupts(request) || unread) || stalled));
-      li.classList.toggle("tl-reply", unread && !request);
-      li.classList.toggle("tl-working", working);
+      const family = familyActivity(descendants);
+      const markState = statusMark(t, family, working);
+      for (const key of ["request", "reply", "working", "failed"]) li.classList.toggle("tl-" + key, markState === key);
       li.classList.toggle("tl-agent", agent);
-      li.classList.toggle("tl-failed", request === "failed");
       li.classList.toggle("tl-detail", detail);
       li.classList.toggle("tl-family-open", isOpen);
       li.classList.toggle("tl-stalled", stalled);
@@ -3728,9 +3747,6 @@ const WorkingSet = (() => {
       head.append(open);
       if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
-        const working2 = descendants.filter(running).length;
-        const alerts = descendants.filter((child) => !parked(child) && escalates(child)).map((child) => child.status === "stalled" ? "stalled" : requestOf(child));
-        const condition = ["approval", "failed", "stalled", "question", "needs-you"].find((key) => alerts.includes(key));
         const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
           if (tree) {
@@ -3745,13 +3761,10 @@ const WorkingSet = (() => {
         toggle.dataset.action = "agents";
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
-        if (working2) toggle.append(" · " + working2 + " working");
-        if (condition) {
-          const count = alerts.filter((key) => key === condition).length;
-          const noun = { approval: "approval", question: "question", "needs-you": "decision" }[condition];
-          const state2 = noun ? noun + (count === 1 ? "" : "s") : condition;
-          toggle.append(" · ", el("span", "tl-warm", count + " " + state2));
-          toggle.append(el("span", "sr-only", " · " + alerts.length + (alerts.length === 1 ? " needs you" : " need you")));
+        if (family.working) toggle.append(" · " + family.working + " working");
+        if (family.total) {
+          toggle.append(" · ", el("span", "tl-warm", family.label));
+          toggle.append(el("span", "sr-only", " · " + family.total + (family.total === 1 ? " needs you" : " need you")));
         }
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
         disclosure = toggle;
@@ -3943,7 +3956,26 @@ const WorkingSet = (() => {
       }
     };
   }
-  return { create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, markable, escalates, parentOf };
+  return {
+    create,
+    derive,
+    levelOf,
+    columnOf,
+    needsReply,
+    groupFor,
+    createList,
+    listSections,
+    placementOf,
+    requestOf,
+    dismissible,
+    markable,
+    escalates,
+    parentOf,
+    familyActivity,
+    statusMark,
+    sortPins,
+    requestLabels: REQUEST_LABELS
+  };
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;
 const threadOrganization = /* @__PURE__ */ (() => {
@@ -5911,7 +5943,30 @@ const threadViews = (() => {
     if (["ArrowLeft", "ArrowRight"].includes(event.key)) return (index + (event.key === "ArrowLeft" ? -1 : 1) + count) % count;
     return null;
   }
-  return { filters, inWorkspace, matches, badges, needsAction, same, shortcut };
+  function sidebarPins(threads, parents, now = Date.now() / 1e3) {
+    const pins = threads.filter((t) => t.pinned && !t.snoozed && t.attention !== "archived");
+    return overview.sortPins(pins, (t) => parents?.has(t.thread_id) ? overview.escalates(t) && t.attention !== "later" : overview.placementOf(t, null, now, void 0, false) === "attention");
+  }
+  function sidebarActivity(thread, children, inventory) {
+    const id = thread.thread_id;
+    let descendants;
+    if (inventory?.nodes.has(id)) {
+      descendants = inventory.openDescendants(id).map((key) => inventory.nodes.get(key));
+    } else {
+      descendants = [...children?.get(id) || []];
+      for (const child of descendants) descendants.push(...children.get(child.thread_id) || []);
+    }
+    const family = overview.familyActivity(descendants);
+    const active = family.working > 0 || grouping.status(thread).key === "running";
+    return {
+      ...family,
+      active,
+      hasChildren: descendants.length > 0,
+      mark: overview.statusMark(thread, family, active),
+      request: overview.requestLabels[overview.requestOf(thread)]
+    };
+  }
+  return { filters, inWorkspace, matches, badges, needsAction, same, shortcut, sidebarActivity, sidebarPins };
 })();
 class SavedViews {
   constructor({ document: document2, api: api2, onSwitch, onRefresh, onError, notify, storage, preferences, scope = "", getLayout = () => "cards" }) {
@@ -5983,6 +6038,12 @@ class SavedViews {
       element.before(marker);
       return { element, marker };
     });
+    this.positionMobileNew = () => {
+      if (!this.mobile.matches) return;
+      const button = this.$("welcome-new");
+      const destination = this.getLayout() === "list" ? tools : host;
+      if (button.parentElement !== destination) destination.insertBefore(button, destination === host ? this.$("view-menu") : null);
+    };
     const sync = () => {
       this.closeMenu();
       for (const { element, marker } of homes) marker.after(element);
@@ -5990,7 +6051,8 @@ class SavedViews {
       tools.classList.toggle("tools-in-header", !this.mobile.matches);
       if (this.mobile.matches) {
         this.doc.querySelector(".workspace-bar").insertBefore(host, this.$("connection"));
-        host.append(this.$("send-work-mobile-open"), this.$("welcome-new"), this.$("view-menu"));
+        host.append(this.$("send-work-mobile-open"), this.$("view-menu"));
+        this.positionMobileNew();
         this.$("mobile-view-actions").append(this.$("add-group"), this.$("reset-view"), this.$("update-view"));
         this.doc.querySelector(".filter-panel").prepend(viewPicker, this.$("groups-menu"), this.$("group-by-domain"));
       } else {
@@ -6574,6 +6636,7 @@ class SavedViews {
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
     this.changed();
+    this.positionMobileNew?.();
     const layout = this.getLayout();
     const badges = this.badgeCounts(threads, layout, Date.now() / 1e3);
     const standalone = layout === "list" && !this.items.some((view) => view.kind === "group");
@@ -18852,7 +18915,7 @@ async function resumeThreadSnooze(thread) {
   await state.rollUp?.responded(ticket);
   await refreshList();
 }
-function threadCard(thread, compact = false, inAttention = false) {
+function threadCard(thread, compact = false, inAttention = false, family) {
   const reason = threadGrouping.reason(thread);
   const acknowledged = threadGrouping.acknowledgedRequest(thread);
   const needsInput = threadGrouping.awaitsUser(thread) && ["blocked", "review"].includes(reason.key);
@@ -18869,10 +18932,10 @@ function threadCard(thread, compact = false, inAttention = false) {
   button.setAttribute("aria-current", state.selected === thread.thread_id ? "true" : "false");
   const title = node("div", null, "session-title");
   if (compact) {
-    const dot = node("span", "", "dot " + status);
-    dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", statusLabel);
-    title.append(dot);
+    const mark = family.mark;
+    const request = family.request || statusLabel;
+    const condition = mark === "failed" ? "Failed" : mark === "request" ? family.label || request : mark === "working" ? "Working" : mark === "reply" ? "Unread result" : statusLabel;
+    if (mark || !thread.pinned) title.append(sidebarMark(mark, condition));
     if (thread.pinned) {
       const pin = node("span", null, "sidebar-pin");
       pin.setAttribute("role", "img");
@@ -18882,6 +18945,8 @@ function threadCard(thread, compact = false, inAttention = false) {
     }
     title.append(node("span", thread.title));
     button.append(title);
+    if ((mark === "request" || mark === "failed") && !family.total)
+      button.append(node("small", condition, "sidebar-condition" + (mark === "failed" ? " sidebar-failure" : "")));
     if (thread.creation_mode === "orchestration" && thread.cwd) {
       const folder = node("small", thread.cwd.split("/").filter(Boolean).pop() || "/", "placement-label");
       folder.title = "Working folder: " + thread.cwd;
@@ -19171,6 +19236,7 @@ function renderList() {
   const signature = [
     state.overviewLayout?.mode || "list",
     state.inventoryRevision || 0,
+    state.agentTreeController?.revision || 0,
     threadsStamp,
     upcoming.map((u) => u.id || u.next_run_at || "").join(","),
     state.selected || "",
@@ -19212,10 +19278,15 @@ function renderList() {
   $("sessions").replaceChildren();
   $("overview").replaceChildren();
   const agentTree = agentThreadTree(threads);
+  const activity = /* @__PURE__ */ new Map();
+  agentTree.activity = (thread) => {
+    if (!activity.has(thread)) activity.set(thread, threadViews.sidebarActivity(thread, agentTree.children, state.agentTreeController?.tree));
+    return activity.get(thread);
+  };
   const priorSidebar = state.sidebarCards || /* @__PURE__ */ new Map();
   state.sidebarCards = /* @__PURE__ */ new Map();
   function sidebarCard(thread, group) {
-    if (!agentTree.children || agentTree.children.has(thread.thread_id) || thread.created_by_thread_id || thread.forked_from || thread.forked_sessions?.length || thread.attention_items?.length)
+    if (!agentTree.children || agentTree.children.has(thread.thread_id) || agentTree.activity(thread).hasChildren || thread.created_by_thread_id || thread.forked_from || thread.forked_sessions?.length || thread.attention_items?.length)
       return agentThreadCard(thread, agentTree, true);
     const key = group + ":" + thread.thread_id;
     const revision = [
@@ -19229,7 +19300,8 @@ function renderList() {
       thread.pinned,
       thread.quiet,
       state.selected === thread.thread_id,
-      state.agentTreeController?.childCount(thread.thread_id) || 0,
+      agentTree.activity(thread).request,
+      agentTree.activity(thread).mark,
       threadGrouping.status(thread).label
     ].join("|");
     const previous = priorSidebar.get(key);
@@ -19242,6 +19314,7 @@ function renderList() {
   const expansion = state.sidebarExpansion ||= /* @__PURE__ */ new Map();
   const selectionChanged = state.sidebarSelection !== state.selected;
   state.sidebarSelection = state.selected;
+  if (selectionChanged) state.sidebarFoldedSelection = /* @__PURE__ */ new Set();
   function addSidebarGroup(key, label, sidebarItems) {
     if (!sidebarItems.length) return;
     const section = node("details", null, "thread-group " + key), heading = groupHeading(label, "summary");
@@ -19249,17 +19322,25 @@ function renderList() {
     const defaultOpen = filtered || groupBy !== "phase" || archived || key === "later";
     section.setAttribute("aria-label", label);
     section.dataset.group = key;
-    heading.append(node("span", String(sidebarItems.length), "sidebar-total"));
+    const total = node("span", null, "sidebar-total");
+    const activities = sidebarItems.map(agentTree.activity);
+    const marks = new Set(activities.map((activity2) => activity2.mark));
+    if (marks.has("failed")) total.append(sidebarMark("failed", "Failed"));
+    else if (marks.has("request")) total.append(sidebarMark("request", "Needs attention"));
+    if (activities.some((activity2) => activity2.active)) total.append(sidebarMark("working", "Working"));
+    total.append(node("span", String(sidebarItems.length)));
+    heading.append(total);
     section.append(heading);
     for (const thread of sidebarItems) section.append(sidebarCard(thread, key));
     const selected = state.selected && section.querySelector?.('[aria-current="true"]');
-    if (selected && selectionChanged) expansion.delete(disclosureKey);
-    section.open = expansion.get(disclosureKey) ?? Boolean(defaultOpen || selected);
+    const reveal = selected && !state.sidebarFoldedSelection?.has(disclosureKey);
+    section.open = Boolean(reveal || (expansion.get(disclosureKey) ?? defaultOpen));
     let opened = section.open;
     section.ontoggle = () => {
       if (!section.isConnected || section.open === opened) return;
       opened = section.open;
       expansion.set(disclosureKey, opened);
+      if (selected) (state.sidebarFoldedSelection ||= /* @__PURE__ */ new Set()).add(disclosureKey);
     };
     $("sessions").append(section);
     if (focusGroup === key && !focused && inSidebar) heading.focus({ preventScroll: true });
@@ -19275,19 +19356,19 @@ function renderList() {
   } else if ($("view").value === "later") {
     addSidebarGroup("later", "Later", groups.later);
   } else {
-    if (groups.priority.length) addSidebarGroup("priority", "Attention", groups.priority);
+    const pins = groupBy === "phase" ? threadViews.sidebarPins(threads, agentTree.parents) : [];
     const organized = groupBy === "phase" ? groups.phases : threadOrganization.groupThreads(groups.phases.flatMap((group) => group.threads), groupBy);
-    if (groupBy === "phase") {
+    if (pins.length) {
       const shortcuts = node("div", null, "sidebar-shortcuts");
       shortcuts.setAttribute("role", "group");
       shortcuts.setAttribute("aria-label", "Pinned threads");
-      for (const group of organized) {
-        for (const thread of group.threads) if (thread.pinned) shortcuts.append(sidebarCard(thread, "shortcut"));
-      }
-      if (shortcuts.children.length) $("sessions").append(shortcuts);
+      for (const thread of pins) shortcuts.append(sidebarCard(thread, "shortcut"));
+      $("sessions").append(shortcuts);
     }
+    addSidebarGroup("priority", "Attention", groups.priority);
+    const pinnedThreads = new Set(pins);
     for (const group of organized) {
-      addSidebarGroup(group.key, group.label, groupBy === "phase" ? group.threads.filter((t) => !t.pinned) : group.threads);
+      addSidebarGroup(group.key, group.label, group.threads.filter((t) => !pinnedThreads.has(t)));
     }
   }
   if (!threads.length && !upcoming.length) {
@@ -19297,6 +19378,7 @@ function renderList() {
   $("welcome").scrollLeft = welcomeScrollLeft;
   $("sessions").scrollTop = sidebarScrollTop;
   $("sessions").scrollLeft = sidebarScrollLeft;
+  if (selectionChanged && state.selected) $("sessions").querySelector?.('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   state.dispatchDock?.flush();
   if (focused && inSidebar) {
     const candidates = [...$("sessions").querySelectorAll("[data-thread]")].filter((el) => el.dataset.thread === focused && el.dataset.action === focusAction);
@@ -19445,6 +19527,13 @@ function supervisorOf(thread) {
   if (Object.hasOwn(thread, "supervisor_thread_id")) return thread.supervisor_thread_id;
   return thread.creation_mode === "orchestration" ? thread.created_by_thread_id : null;
 }
+function sidebarMark(mark, label) {
+  const dot = node("span", "", "sidebar-mark");
+  dot.dataset.mark = mark;
+  dot.setAttribute("role", "img");
+  dot.setAttribute("aria-label", label);
+  return dot;
+}
 function agentThreadTree(threads) {
   const visible = new Map(threads.map((thread) => [thread.thread_id, thread]));
   const parents = /* @__PURE__ */ new Map(), children = /* @__PURE__ */ new Map();
@@ -19468,6 +19557,7 @@ function agentThreadTree(threads) {
   const requiresInput = (thread) => threadViews.needsAction(thread);
   return {
     children,
+    parents,
     requiresInput,
     // Use the badge's attention predicate: unread findings and replies need
     // their own card even when their creator has nothing in Attention.
@@ -19475,7 +19565,7 @@ function agentThreadTree(threads) {
   };
 }
 function agentThreadCard(thread, tree, compact = false, inAttention = false) {
-  const card = threadCard(thread, compact, inAttention);
+  const card = threadCard(thread, compact, inAttention, compact && tree.activity(thread));
   const children = tree.children.get(thread.thread_id) || [];
   const familyCount = compact ? state.agentTreeController?.childCount(thread.thread_id) || 0 : 0;
   const forks = compact && (thread.forked_from || thread.forked_sessions?.length);
@@ -19519,14 +19609,19 @@ function agentThreadChildren(parent, tree, compact) {
   const familyLabel = compact && state.agentTreeController?.familyLabel?.(parent.thread_id) || threadGrouping.familyLabel(outsideScope ? Array(familyCount).fill({}) : scoped);
   const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= /* @__PURE__ */ new Map();
-  const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
+  const key = (compact ? "sidebar:" + state.projectCwd + ":" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
   const shortcut = compact && parent.pinned;
-  details.open = expansion.get(key) ?? (!shortcut || scoped.some((child) => child.thread_id === state.selected));
+  const selected = compact && scoped.some((child) => child.thread_id === state.selected);
+  details.open = selected && !state.sidebarFoldedSelection?.has(key) || (expansion.get(key) ?? !shortcut);
+  let opened = details.open;
   details.ontoggle = () => {
-    if (details.isConnected) expansion.set(key, details.open);
+    if (!details.isConnected || opened === details.open) return;
+    opened = details.open;
+    expansion.set(key, opened);
+    if (selected) (state.sidebarFoldedSelection ||= /* @__PURE__ */ new Set()).add(key);
   };
-  const working = children.filter((thread) => threadGrouping.status(thread).key === "running").length;
-  const needsInput = children.filter((child) => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
+  const family = compact ? tree.activity(parent) : WorkingSet.familyActivity(scoped);
+  const working = family.working;
   const unread = children.filter((thread) => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
   const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
   if (outsideScope) {
@@ -19535,7 +19630,7 @@ function agentThreadChildren(parent, tree, compact) {
     summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
   }
   if (shortcut && !outsideScope) summary.append(node("span", familyLabel));
-  const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
+  const counts = [!shortcut && family.condition === "approval" ? family.total + " needs you" : family.label].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";

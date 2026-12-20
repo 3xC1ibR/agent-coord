@@ -109,7 +109,27 @@ const threadViews = (() => {
     if (["ArrowLeft", "ArrowRight"].includes(event.key)) return (index + (event.key === "ArrowLeft" ? -1 : 1) + count) % count;
     return null;
   }
-  return {filters, inWorkspace, matches, badges, needsAction, same, shortcut};
+  function sidebarPins(threads, parents, now = Date.now() / 1000) {
+    const pins = threads.filter(t => t.pinned && !t.snoozed && t.attention !== "archived");
+    return overview.sortPins(pins, t => parents?.has(t.thread_id)
+      ? overview.escalates(t) && t.attention !== "later"
+      : overview.placementOf(t, null, now, undefined, false) === "attention");
+  }
+  function sidebarActivity(thread, children, inventory) {
+    const id = thread.thread_id;
+    let descendants;
+    if (inventory?.nodes.has(id)) {
+      descendants = inventory.openDescendants(id).map(key => inventory.nodes.get(key));
+    } else {
+      descendants = [...(children?.get(id) || [])];
+      for (const child of descendants) descendants.push(...children.get(child.thread_id) || []);
+    }
+    const family = overview.familyActivity(descendants);
+    const active = family.working > 0 || grouping.status(thread).key === "running";
+    return {...family, active, hasChildren: descendants.length > 0, mark: overview.statusMark(thread, family, active),
+      request: overview.requestLabels[overview.requestOf(thread)]};
+  }
+  return {filters, inWorkspace, matches, badges, needsAction, same, shortcut, sidebarActivity, sidebarPins};
 })();
 
 class SavedViews {
@@ -149,6 +169,13 @@ class SavedViews {
       element.before(marker);
       return {element, marker};
     });
+    // Reuse the same action and keyboard binding when switching layouts or rotating.
+    this.positionMobileNew = () => {
+      if (!this.mobile.matches) return;
+      const button = this.$("welcome-new");
+      const destination = this.getLayout() === "list" ? tools : host;
+      if (button.parentElement !== destination) destination.insertBefore(button, destination === host ? this.$("view-menu") : null);
+    };
     const sync = () => {
       this.closeMenu();
       for (const {element, marker} of homes) marker.after(element);
@@ -156,8 +183,8 @@ class SavedViews {
       tools.classList.toggle("tools-in-header", !this.mobile.matches);
       if (this.mobile.matches) {
         this.doc.querySelector(".workspace-bar").insertBefore(host, this.$("connection"));
-        // Phones keep one header row: project, Send work, New, and options. Group choice lives in Filters.
-        host.append(this.$("send-work-mobile-open"), this.$("welcome-new"), this.$("view-menu"));
+        host.append(this.$("send-work-mobile-open"), this.$("view-menu"));
+        this.positionMobileNew();
         this.$("mobile-view-actions").append(this.$("add-group"), this.$("reset-view"), this.$("update-view"));
         this.doc.querySelector(".filter-panel").prepend(viewPicker, this.$("groups-menu"), this.$("group-by-domain"));
       } else {
@@ -622,6 +649,7 @@ class SavedViews {
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
     this.changed();
+    this.positionMobileNew?.();
     const layout = this.getLayout();
     const badges = this.badgeCounts(threads, layout, Date.now() / 1000);
     const standalone = layout === "list" && !this.items.some(view => view.kind === "group");

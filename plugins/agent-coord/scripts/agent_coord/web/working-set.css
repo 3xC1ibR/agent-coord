@@ -77,11 +77,14 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 /* In dark the selected segment sits just above the track; its ink and weight carry the state. */
 :root[data-theme="dark"] main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) { --tl-segment: color-mix(in srgb, var(--ink) 12%, var(--surface)); --tl-segment-edge: var(--line-strong); }
+.thread-list, .sidebar {
+  --tl-progress: conic-gradient(from -60deg, var(--progress-ink, var(--accent)) 120deg, color-mix(in srgb, var(--progress-ink, var(--accent)) 22%, var(--progress-paper, var(--paper))) 120deg);
+  --tl-ring: radial-gradient(closest-side, transparent calc(100% - var(--space-0-5)), var(--ink) calc(100% - var(--space-0-5) / 2));
+}
+.sidebar { --progress-ink: var(--sb-accent); --progress-paper: var(--sb-bg); }
 .thread-list {
   /* Scalar row metrics live in tokens.css; these derive positions from them per row. */
   --tl-phase: calc(4 * var(--control-xs));
-  --tl-progress: conic-gradient(from -60deg, var(--accent) 120deg, color-mix(in srgb, var(--accent) 22%, var(--paper)) 120deg);
-  --tl-ring: radial-gradient(closest-side, transparent calc(100% - var(--space-0-5)), var(--ink) calc(100% - var(--space-0-5) / 2));
   --tl-pad: var(--tl-edge, 10px); --tl-trail: ; --tl-rail: var(--hover-line);
   --tl-title-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-logo) + 2 * var(--tl-gap));
   --tl-rail-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-gap) + var(--tl-logo) / 2);
@@ -164,10 +167,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   content: "·"; margin-inline: var(--space-1); color: var(--muted); font-weight: 400;
 }
 .thread-list .tl-detail .tl-text { color: color-mix(in srgb, var(--ink) 68%, var(--muted)); }
-/* Reserve 300px for requests after 472px of identity, gutters and metadata,
-   up to 112px of reason and a 12px gap. Touch also reserves 54px for options. */
+/* Split reasons into their own column only when the full desktop grid fits. */
 @supports (grid-template-columns: subgrid) {
-  @container (min-width: 896px) {
+  @container (min-width: 960px) {
     .thread-list [data-section="attention"] .tl-rows {
       display: grid; column-gap: var(--tl-gap);
       grid-template-columns: calc(var(--tl-pad) + var(--tl-mark)) var(--tl-logo)
@@ -208,7 +210,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-pin-phase { display: none; }
 .thread-list .tl-time { grid-column: 5; text-align: right; }
 .thread-list :is(.tl-main, .tl-phase, .tl-time) { align-self: first baseline; }
-@container (min-width: 720px) {
+@container (min-width: 960px) {
   /* Keep the first baseline and column widths stable when the stage gives way to actions. */
   .thread-list .tl-detail:not(.tl-decision) :is(.tl-summary, .tl-text) { -webkit-line-clamp: 1; }
   .thread-list .tl-detail .tl-label { align-self: start; }
@@ -263,6 +265,12 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 @container (max-width: 959px) { .thread-list { --tl-title: 220px; } }
 /* A narrow column (tablet with navigation open, phone) stacks the cells: title and its relationship
    on separate lines, then the full-width preview. */
+@container (720px <= width < 960px) {
+  /* Only Attention needs the stacked preview at tablet widths. */
+  .thread-list .tl-detail .tl-main { grid-column: 3 / 6; grid-template-columns: minmax(0, 1fr); }
+  .thread-list .tl-detail .tl-open { margin-right: calc(var(--tl-phase) + var(--tl-time) + 2 * var(--tl-gap)); }
+  .thread-list .tl-detail .tl-summary { grid-row: 3; grid-column: 1; line-height: var(--tl-line-2); }
+}
 @container (max-width: 719px) {
   .thread-list { --tl-line: 19px; --tl-line-2: 18px; --tl-line-gap: 2px; --tl-row-pad: 8px; }
   .thread-list .tl-row { align-content: start; }
@@ -434,12 +442,18 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview { padding-block: 0; gap: var(--space-0-5); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #mobile-project-activity { display: none; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #send-work-mobile-open { border: 0; background: transparent; color: var(--ink); }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #welcome-new { position: relative; min-height: 34px; margin-inline: var(--space-1) var(--space-0-5); padding: 0 var(--space-3); gap: 5px; border-radius: var(--radius-md); font-size: 15px; }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview #welcome-new::after { content: ""; position: absolute; inset: -6px -4px; } /* drift-ok: extends the 34px button to a 46px target. */
+  .welcome .workspace-tools > #welcome-new {
+    order: 4; grid-column: 4; min-width: var(--hit-target); height: var(--hit-target);
+    flex-direction: row-reverse; gap: var(--space-1); padding: 0 var(--space-2); font-size: var(--text-base);
+  }
+  .workspace-tools > #welcome-new .new-session-label { display: none; }
+  @media (min-width: 360px) {
+    .workspace-tools > #welcome-new .mobile-new-label { display: inline; }
+  }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .mobile-overview .view-menu > summary { min-width: 40px; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .workspace-tools {
     position: sticky; bottom: 0; z-index: var(--layer-sticky); order: 1;
-    grid-template-columns: var(--hit-target) minmax(0, 1fr) var(--hit-target);
+    grid-template-columns: var(--hit-target) minmax(0, 1fr) var(--hit-target) auto;
     height: var(--tl-toolbar); margin: auto 0 0; gap: var(--space-1);
     padding: 0 var(--space-2) var(--tl-safe-area); border: 0;
     background: var(--paper); box-shadow: inset 0 1px var(--line);
@@ -452,13 +466,12 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field > span[aria-hidden] { width: 18px; height: 18px; background: var(--ink); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field input { position: absolute; inset: 0; width: 100%; padding: 0 var(--space-3) 0 var(--space-10); color: transparent; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field input::placeholder { color: transparent; }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) { position: absolute; z-index: 3; inset: var(--space-1) var(--space-2) calc(var(--space-1) + var(--tl-safe-area)); width: auto; justify-content: flex-start; padding-left: var(--space-3); background: var(--tint); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) { position: absolute; grid-column: 1 / 4; z-index: 3; inset: var(--space-1) 0 calc(var(--space-1) + var(--tl-safe-area)); width: auto; justify-content: flex-start; padding-left: var(--space-3); background: var(--tint); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) > span[aria-hidden] { background: var(--muted); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) input { color: var(--ink); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .search-field:focus-within input::placeholder { color: var(--muted); }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch { order: 2; grid-column: 2; align-self: center; min-height: 36px; border-radius: 9px; }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch button { position: relative; min-height: 32px; padding: 0 6px; border-radius: 7px; font-size: var(--text-base); }
-  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch button::before { content: ""; position: absolute; inset: -6px 0; } /* drift-ok: extends each 32px segment to a 44px target. */
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch { order: 2; grid-column: 2; align-self: center; border-radius: var(--radius-lg); }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .placement-switch button { min-height: var(--hit-target); min-width: var(--hit-target); padding: 0 var(--space-1); border-radius: var(--radius-md); font-size: var(--text-base); }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu { order: 3; grid-column: 3; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu summary { justify-content: center; gap: 0; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; color: var(--ink); font-size: 0; }
   main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .welcome .filter-menu summary::before { content: ""; width: 20px; height: 20px; background: currentColor; -webkit-mask: var(--tl-icon-filter) center / contain no-repeat; mask: var(--tl-icon-filter) center / contain no-repeat; }

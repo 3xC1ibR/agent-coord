@@ -436,6 +436,31 @@ const WorkingSet = (() => {
     return Boolean((context?.silent_requested || t.notification_context?.silent_requested) && t.needs_attention &&
       (request === "question" || request === "needs-you"));
   }
+  // The sidebar and Inbox summarize the same open family, even across projects.
+  function familyActivity(descendants) {
+    const working = descendants.filter(running).length;
+    const alerts = descendants.filter(child => !parked(child) && escalates(child))
+      .map(child => child.status === "stalled" ? "stalled" : requestOf(child));
+    const condition = ["failed", "approval", "stalled", "question", "needs-you"].find(key => alerts.includes(key));
+    if (!condition) return {working, total: 0, label: ""};
+    const count = alerts.filter(key => key === condition).length;
+    const noun = {approval: "approval", question: "question", "needs-you": "decision"}[condition];
+    const label = count + " " + (noun ? noun + (count === 1 ? "" : "s") : condition);
+    return {working, total: alerts.length, condition, label};
+  }
+  function statusMark(t, family, working) {
+    const request = requestOf(t);
+    if (request === "failed" || family.condition === "failed") return "failed";
+    if (family.total || interrupts(request) || t.status === "stalled" ||
+        (!working && request === "needs-you" && (t.unread || t.unread_result))) return "request";
+    if (working || family.working) return "working";
+    return t.unread_result ? "reply" : "";
+  }
+  function sortPins(pins, inAttention) {
+    const rank = t => inAttention(t) || ["approval", "question", "needs-you", "failed"].includes(requestOf(t))
+      ? 0 : running(t) ? 1 : 2;
+    return pins.sort((a, b) => rank(a) - rank(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
+  }
   function unreadNow(t, request, now) {
     // Unread replies and agent requests leave Attention once read, or after a day.
     const unread = request === "needs-you" ? t.unread || t.unread_result : !request && t.unread_result;
@@ -531,8 +556,7 @@ const WorkingSet = (() => {
     sections.attention.sort(grouping.attentionOrder);
     // Pinned: what needs you, then what is working, then the rest by recency.
     const origins = new Map(rows.map(row => [row.thread.thread_id, row.origin]));
-    const pinOrder = t => origins.get(t.thread_id) === "attention" || ["approval", "question", "needs-you", "failed"].includes(requestOf(t)) ? 0 : running(t) ? 1 : 2;
-    sections.pinned.sort((a, b) => pinOrder(a) - pinOrder(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
+    sortPins(sections.pinned, t => origins.get(t.thread_id) === "attention");
     for (const key of ["working", "quiet", "idle", "empty"])
       sections[key].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
     // Agents waiting on you lead their orchestrator's list, then the ones still working.
@@ -585,11 +609,10 @@ const WorkingSet = (() => {
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !working && (!!request && (interrupts(request) || unread) || stalled));
-      li.classList.toggle("tl-reply", unread && !request);
-      li.classList.toggle("tl-working", working);
+      const family = familyActivity(descendants);
+      const markState = statusMark(t, family, working);
+      for (const key of ["request", "reply", "working", "failed"]) li.classList.toggle("tl-" + key, markState === key);
       li.classList.toggle("tl-agent", agent);
-      li.classList.toggle("tl-failed", request === "failed");
       li.classList.toggle("tl-detail", detail);
       li.classList.toggle("tl-family-open", isOpen);
       li.classList.toggle("tl-stalled", stalled);
@@ -614,10 +637,6 @@ const WorkingSet = (() => {
       if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
         // Only what escalates needs the user; agents' questions are for their supervisor.
-        const working = descendants.filter(running).length;
-        const alerts = descendants.filter(child => !parked(child) && escalates(child))
-          .map(child => child.status === "stalled" ? "stalled" : requestOf(child));
-        const condition = ["approval", "failed", "stalled", "question", "needs-you"].find(key => alerts.includes(key));
         const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
           if (tree) { onShowAgents(t.thread_id); return; }
@@ -628,14 +647,11 @@ const WorkingSet = (() => {
         toggle.dataset.thread = t.thread_id; toggle.dataset.action = "agents";
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
-        if (working) toggle.append(" · " + working + " working");
-        if (condition) {
-          const count = alerts.filter(key => key === condition).length;
-          const noun = {approval: "approval", question: "question", "needs-you": "decision"}[condition];
-          const state = noun ? noun + (count === 1 ? "" : "s") : condition;
-          toggle.append(" · ", el("span", "tl-warm", count + " " + state));
+        if (family.working) toggle.append(" · " + family.working + " working");
+        if (family.total) {
+          toggle.append(" · ", el("span", "tl-warm", family.label));
           // Announce the total as well, including lower-priority conditions in a mixed family.
-          toggle.append(el("span", "sr-only", " · " + alerts.length + (alerts.length === 1 ? " needs you" : " need you")));
+          toggle.append(el("span", "sr-only", " · " + family.total + (family.total === 1 ? " needs you" : " need you")));
         }
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
         disclosure = toggle;
@@ -793,6 +809,7 @@ const WorkingSet = (() => {
       },
     };
   }
-  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, markable, escalates, parentOf};
+  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf,
+    dismissible, markable, escalates, parentOf, familyActivity, statusMark, sortPins, requestLabels: REQUEST_LABELS};
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;
