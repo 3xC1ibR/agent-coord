@@ -133,6 +133,34 @@ test("suggestions remain editable, reject blanks and retain drafts across siblin
   assert.equal(area.ownerDocument.activeElement, inputs[0]);
 });
 
+test("single suggestions precede the labelled answer and reflect only exact matches", () => {
+  const {area, inputs, buttons, submissions, fields} = providerQuestions("claude", [
+    {id: "route", question: "Which route?", options: [
+      {label: "River", description: "By the water"}, {label: "Garden"}]}]);
+  const [choices, label] = fields.children[0].children[1].children;
+  const [river, garden] = choices.children;
+  const [answer] = inputs;
+  assert.equal(river.children[0].textContent, "By the water");
+  assert.equal(label.children[0].textContent, "Your answer");
+  assert.match(label.children[0].children[0].textContent, /Suggestions are optional/);
+  assert.equal(label.children[1], answer);
+  assert.match(answer["aria-label"], /Which route\?/);
+  assert.equal(buttons[0].disabled, true);
+  river.onclick();
+  assert.equal(area.ownerDocument.activeElement, answer);
+  assert.equal(answer.value, "River");
+  assert.equal(river["aria-pressed"], "true");
+  for (const value of ["River ", "Garden", ""]) {
+    answer.value = value;
+    answer.oninput();
+    fields.oninput();
+    assert.equal(river["aria-pressed"], "false");
+    assert.equal(garden["aria-pressed"], String(value === "Garden"));
+    assert.equal(buttons[0].disabled, !value);
+    assert.deepEqual(submissions, []);
+  }
+});
+
 test("Claude multi-select accepts choices and optional custom text as distinct ordered answers", () => {
   const {inputs, buttons, submissions, fields, nodes} = providerQuestions("claude", [
     {id: "0", question: "Which paths?", multiSelect: true, options: [

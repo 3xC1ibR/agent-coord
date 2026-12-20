@@ -22680,8 +22680,7 @@ function renderProviderQuestions(request, box, actions) {
     input.type = question.isSecret ? "password" : "text";
     input.required = true;
     input.setAttribute("aria-label", question.question);
-    input.placeholder = options.length && !question.isSecret ? "Type an answer or choose below" : "Type your answer";
-    group.append(input);
+    input.placeholder = "Type your answer";
     if (options.length && !question.isSecret) {
       let reflectSuggestion = function() {
         suggestions.forEach((button, i) => button.setAttribute("aria-pressed", String(input.value === options[i].label)));
@@ -22699,10 +22698,17 @@ function renderProviderQuestions(request, box, actions) {
         choices.append(button);
         return button;
       });
-      group.append(choices);
+      const response = node("div", null, "question-suggestions");
+      const label = node("label");
+      const caption = node("span", "Your answer");
+      caption.append(node("span", " · Suggestions are optional"));
+      input.setAttribute("aria-label", "Your answer · " + question.question);
+      label.append(caption, input);
+      response.append(choices, label);
+      group.append(response);
       input.oninput = reflectSuggestion;
       reflectSuggestion();
-    }
+    } else group.append(input);
     return () => input.value.trim() ? [input.value] : [];
   });
   const status = node("span");

@@ -1585,6 +1585,8 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
   margin-inline: max(var(--space-3), calc((100% - var(--chat-reading-width)) / 2));
 }
 #requests .provider-questions {
+  --question-edge: color-mix(in srgb, var(--muted) 82%, var(--surface));
+  --question-muted: color-mix(in srgb, var(--muted) 75%, var(--ink));
   container-type: inline-size;
   background: var(--surface);
   border-color: var(--line-strong);
@@ -1626,7 +1628,44 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
   min-height: var(--hit-target);
   border-radius: var(--radius-md);
 }
-.provider-questions .question-answer + .question-choices { margin-top: var(--space-2); }
+.provider-questions .question-fields:where(:has(.question-suggestions)) {
+  padding-block: var(--space-3);
+  gap: var(--space-3);
+}
+.provider-questions .question-suggestions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+.provider-questions .question-suggestions > label {
+  margin: 0;
+  gap: var(--space-1);
+  font-size: var(--text-md);
+  font-weight: 550;
+}
+.provider-questions .question-suggestions input,
+.provider-questions .question-suggestions label span span { font-weight: 400; }
+.provider-questions .question-suggestions label span span { color: var(--question-muted); }
+.provider-questions .question-suggestions button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  padding-block: var(--space-1);
+  line-height: var(--leading-snug);
+}
+.provider-questions .question-suggestions button span { grid-column: 1 / -1; text-wrap: balance; }
+.provider-questions .question-suggestions button::before {
+  content: "";
+  grid-area: 1 / 2;
+  width: var(--space-1);
+  height: var(--space-2);
+  margin: var(--space-1) var(--space-1) 0 var(--space-2);
+  border: solid var(--accent);
+  border-width: 0 var(--space-0-5) var(--space-0-5) 0;
+  transform: rotate(45deg);
+  visibility: hidden;
+}
+.provider-questions .question-suggestions button[aria-pressed=true]::before { visibility: visible; }
 .provider-questions .question-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--panel-xs)), 1fr));
@@ -1646,7 +1685,7 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
   align-items: center;
   margin: 0;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--question-edge);
   border-radius: var(--radius-md);
   cursor: pointer;
 }
@@ -1658,13 +1697,31 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
   height: var(--space-4);
   padding: 0;
 }
+.provider-questions .question-answer,
+.provider-questions .question-choices button,
+.provider-questions .actions .quiet { border-color: var(--question-edge); }
+.provider-questions .actions .quiet,
+.provider-questions .question-answer::placeholder { color: var(--question-muted); }
 .provider-questions .question-choices label:hover { background: var(--hover-bg); }
+.provider-questions .question-choices button:hover,
+.provider-questions .actions .quiet:hover { border-color: var(--muted); }
+.provider-questions .primary:disabled {
+  opacity: 1;
+  color: var(--question-muted);
+  background: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  border-color: var(--line);
+}
 .provider-questions .question-choices label:has(:checked),
 .provider-questions button[aria-pressed=true]:enabled {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
-.provider-questions .question-choices label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: var(--ring-offset); }
+.provider-questions button:focus-visible,
+.provider-questions .question-answer:focus-visible,
+.provider-questions .question-choices label:has(:focus-visible) {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: var(--ring-offset);
+}
 .provider-questions .question-choices label input:focus-visible { outline: none; }
 .provider-questions .question-choices button { text-align: start; font-weight: 550; }
 .provider-questions .question-choices label span span,
@@ -1672,7 +1729,7 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
   display: block;
   font-size: var(--text-md);
   font-weight: 400;
-  color: var(--muted);
+  color: var(--question-muted);
 }
 .provider-questions .actions {
   margin: 0;
@@ -1683,7 +1740,7 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
 .provider-questions .actions span {
   margin-right: auto;
   font-size: var(--text-md);
-  color: var(--muted);
+  color: var(--question-muted);
   font-variant-numeric: tabular-nums;
 }
 @container (width < 32rem) {
@@ -1698,5 +1755,5 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
   .provider-questions .actions { padding-block: var(--space-2); }
 }
 @media (forced-colors: active) {
-  .provider-questions button[aria-pressed=true]:enabled { outline: 2px solid Highlight; outline-offset: var(--offset-neg-sm); }
+  .provider-questions button[aria-pressed=true]:enabled { border-color: Highlight; }
 }
