@@ -6566,6 +6566,158 @@ body.mobile-chat #requests:has(> .provider-questions:only-child) {
     border-color: Highlight;
   }
 }
+#requests:has(> .tool-input:only-child) {
+  margin-inline: max(var(--chat-reading-inset), calc((100% - var(--chat-reading-width)) / 2));
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  max-height: none;
+}
+body.mobile-chat #requests:has(> .tool-input:only-child) {
+  margin-inline: max(var(--space-3), calc((100% - var(--chat-reading-width)) / 2));
+}
+#requests .tool-input {
+  container-type: inline-size;
+  padding: 0;
+  border-color: var(--line-strong);
+  border-radius: var(--chat-radius);
+  background: var(--surface);
+  margin-bottom: var(--space-3);
+  overflow-wrap: anywhere;
+  line-height: var(--leading-normal);
+}
+#requests .tool-input:only-child {
+  display: flex;
+  flex-direction: column;
+  max-height: 60dvh;
+  overflow: auto;
+}
+.tool-fields {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4);
+  min-height: calc(var(--hit-target) + var(--space-4));
+  overflow: auto;
+}
+.tool-heading {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.tool-heading h3 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: var(--leading-snug);
+  white-space: pre-wrap;
+}
+.tool-heading bdi {
+  color: color-mix(in srgb, var(--muted) 75%, var(--ink));
+  font-size: var(--text-md);
+}
+.tool-fields label {
+  flex: 1 1 13em;
+  margin: 0;
+  min-width: 0;
+  gap: var(--space-1);
+  font-weight: 550;
+  font-size: var(--text-md);
+}
+.tool-fields label:has(input[type=text]) {
+  flex: 2 1 17em;
+}
+.tool-fields label:has(input[type=number]) {
+  flex: 0 1 11em;
+}
+.tool-fields input,
+.tool-fields select {
+  font-weight: 400;
+  font-size: var(--text-base);
+  min-height: var(--hit-target);
+  border-color: color-mix(in srgb, var(--muted) 82%, var(--surface));
+  border-radius: var(--radius-md);
+}
+.tool-fields input[type=number] {
+  font-variant-numeric: tabular-nums;
+}
+.tool-fields label:has(input[type=checkbox]) {
+  -webkit-tap-highlight-color: transparent;
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--hit-target);
+  font-weight: 400;
+  font-size: var(--text-base);
+  cursor: pointer;
+}
+.tool-fields input[type=checkbox] {
+  flex: none;
+  align-self: center;
+  margin: 0;
+  min-height: 0;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  cursor: pointer;
+}
+.tool-fields a.primary {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  min-height: var(--hit-target);
+  text-decoration: none;
+}
+.tool-fields > span {
+  align-self: center;
+}
+.tool-input .actions {
+  flex: none;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding: var(--space-3) var(--space-4);
+}
+.tool-input button {
+  min-height: var(--hit-target);
+  padding-inline: var(--space-5);
+}
+.tool-input .quiet {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.tool-input .tool-continue {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 550;
+}
+.tool-input :is(a, input, select, button) {
+  outline-offset: var(--space-0-5);
+  scroll-margin-block: var(--space-2);
+}
+@container (width < 32rem) {
+  .tool-fields {
+    gap: var(--space-2);
+    padding: var(--space-3);
+  }
+  .tool-fields label:has(input[type=number]),
+  .tool-fields a.primary {
+    flex: 1 1 100%;
+  }
+  .tool-fields input,
+  .tool-fields select {
+    font-size: var(--text-lg);
+  }
+  .tool-input .actions {
+    padding: var(--space-3);
+  }
+  .tool-input button {
+    flex: 1;
+    padding-inline: var(--space-2);
+  }
+}
 .thread-hover {
   position: fixed;
   z-index: var(--layer-drawer);

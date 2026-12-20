@@ -22565,8 +22565,8 @@ function renderRequests() {
   const signature = JSON.stringify(requests.map((r) => [r.key, r.method]));
   const definitions = /* @__PURE__ */ new Map();
   for (const request of requests) {
-    if (request.method === "item/tool/requestUserInput") {
-      definitions.set(request.key, JSON.stringify([state.selected, request.key, request.params]));
+    if (request.method === "item/tool/requestUserInput" || request.method === "mcpServer/elicitation/request") {
+      definitions.set(request, JSON.stringify([state.selected, request.key, request.method, request.params]));
     }
   }
   const drafts = /* @__PURE__ */ new Map();
@@ -22578,45 +22578,20 @@ function renderRequests() {
   area.dataset.signature = signature;
   area.replaceChildren();
   for (const request of requests) {
-    const box = node("section", null, "request"), params = request.params;
+    const definition = definitions.get(request);
+    const draft = drafts.get(definition);
+    if (draft) {
+      area.append(draft);
+      if (draft.contains(focused)) focused.focus();
+      continue;
+    }
+    const box = node("section", null, "request");
     const actions = node("div", null, "actions");
+    if (definition) box.questionDefinition = definition;
     if (request.method === "item/tool/requestUserInput") {
-      const definition = definitions.get(request.key);
-      const draft = drafts.get(definition);
-      if (draft) {
-        area.append(draft);
-        if (draft.contains(focused)) focused.focus();
-        continue;
-      }
-      box.questionDefinition = definition;
       renderProviderQuestions(request, box, actions);
     } else if (request.method === "mcpServer/elicitation/request") {
-      box.append(node("h3", "A tool needs your input"), node("p", params.message || ""));
-      const fields = [];
-      const properties = params.requestedSchema?.properties || {};
-      for (const [key, schema] of Object.entries(properties)) {
-        const label = node("label", schema.title || key);
-        const input = node(schema.enum ? "select" : "input");
-        if (schema.enum) for (const value of schema.enum) input.append(node("option", String(value)));
-        else input.type = schema.type === "boolean" ? "checkbox" : ["number", "integer"].includes(schema.type) ? "number" : "text";
-        label.append(input);
-        box.append(label);
-        fields.push([key, schema, input]);
-      }
-      if (params.mode === "url") {
-        try {
-          const url = new URL(params.url);
-          if (["http:", "https:"].includes(url.protocol)) {
-            const link = node("a", "Open tool sign-in page ↗");
-            link.href = url.href;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            box.append(link);
-          }
-        } catch (_) {
-        }
-      }
-      actions.append(requestButton("Continue", "accept", request, () => ({ content: Object.fromEntries(fields.map(([key, schema, input]) => [key, schema.type === "boolean" ? input.checked : ["number", "integer"].includes(schema.type) ? Number(input.value) : input.value])) })), requestButton("Cancel", "cancel", request));
+      renderToolInput(request, box, actions);
     } else if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(request.method)) {
       renderApproval(request, box, actions, area.childElementCount);
     } else {
@@ -22626,6 +22601,78 @@ function renderRequests() {
     box.append(actions);
     area.append(box);
   }
+}
+function renderToolInput(request, box, actions) {
+  const params = request.params;
+  const signIn = params.mode === "url";
+  box.classList.add("tool-input");
+  const body = node("div", null, "tool-fields");
+  const heading = node("div", null, "tool-heading");
+  heading.append(node("h3", params.message || (signIn ? "Sign in" : "Tool input")));
+  if (params.serverName) heading.append(node("bdi", params.serverName));
+  body.append(heading);
+  box.append(body);
+  const fields = [];
+  if (signIn) {
+    let url;
+    try {
+      url = new URL(params.url);
+    } catch {
+    }
+    if (url && ["http:", "https:"].includes(url.protocol)) {
+      const link = node("a", "Sign in at " + url.host + " ↗", "primary");
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      body.append(link, node("span", "After signing in, return here and choose Continue."));
+    } else {
+      body.append(node("span", "No valid sign-in link was provided."));
+    }
+  } else {
+    for (const [key, schema] of Object.entries(params.requestedSchema?.properties || {})) {
+      const label = node("label");
+      const caption = node("span", schema.title || key);
+      const input = node(schema.enum ? "select" : "input");
+      const numeric = ["number", "integer"].includes(schema.type);
+      if (schema.enum) {
+        for (const value of schema.enum) {
+          const option = node("option", String(value));
+          option.value = String(value);
+          input.append(option);
+        }
+      } else {
+        input.type = schema.type === "boolean" ? "checkbox" : numeric ? "number" : "text";
+        if (schema.type === "number") input.step = "any";
+      }
+      if (input.type === "checkbox") label.append(input, caption);
+      else label.append(caption, input);
+      body.append(label);
+      fields.push([key, () => {
+        if (schema.enum) return schema.enum[input.selectedIndex];
+        if (input.type === "checkbox") return input.checked;
+        return numeric ? Number(input.value) : input.value;
+      }]);
+    }
+  }
+  const accept = requestButton("Continue", "accept", request, () => ({
+    content: Object.fromEntries(fields.map(([key, read]) => [key, read()]))
+  }));
+  if (signIn) accept.className = "tool-continue";
+  const cancel = requestButton("Cancel", "cancel", request);
+  let pending = false;
+  for (const button of [accept, cancel]) {
+    const submit = button.onclick;
+    button.onclick = async () => {
+      if (pending) return;
+      pending = accept.disabled = cancel.disabled = true;
+      try {
+        await submit();
+      } finally {
+        pending = accept.disabled = cancel.disabled = false;
+      }
+    };
+  }
+  actions.append(accept, cancel);
 }
 function renderProviderQuestions(request, box, actions) {
   const { questions = [], allowCancel } = request.params;

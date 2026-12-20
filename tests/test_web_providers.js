@@ -442,3 +442,91 @@ test("approval summarizes pretty JSON without removing whitespace from keys or v
   assert.deepEqual(rows.children.map(child => child.text), ["file  name", fields["file  name"], "width", "1200"]);
   assert.equal(details.children[1].text, raw);
 });
+
+function toolInput(params) {
+  const {area, c} = providerQuestions("codex", []);
+  area.replaceChildren = () => {
+    area.ownerDocument.activeElement = null;
+    area.children = [];
+  };
+  const writes = [], errors = [];
+  Object.assign(c, {URL, sessionPath: id => "sessions/" + id,
+    api: async (path, body) => { writes.push({path, body}); },
+    refreshDetail: async () => {}, refreshList: async () => {}, showError: error => errors.push(error)});
+  vm.runInNewContext(source.slice(source.indexOf("function requestButton("), source.indexOf("function approvalCommand("))
+    + source.match(/async function action\(fn, button\).*/)[0], c);
+  const request = {key: "form/1", method: "mcpServer/elicitation/request", params};
+  c.state.selected = "one";
+  c.state.detail.requests = [request];
+  c.renderRequests();
+  function elements(tag, root = area) {
+    return root.children.flatMap(child => child.tag === tag ? [child] : elements(tag, child));
+  }
+  return {area, c, request, writes, errors, elements};
+}
+
+test("tool drafts and focus survive sibling changes only within the same definition and session", () => {
+  const {area, c, request, elements, writes} = toolInput({message: "Title", requestedSchema: {properties: {title: {type: "string"}}}});
+  const field = elements("input")[0];
+  field.value = "Draft";
+  field.focus();
+  const sibling = {key: "other", method: "unsupported", params: {}};
+  for (const requests of [[sibling, structuredClone(request)], [request]]) {
+    c.state.detail.requests = requests;
+    c.renderRequests();
+    assert.equal(elements("input")[0], field);
+    assert.equal(area.ownerDocument.activeElement, field);
+    assert.equal(field.value, "Draft");
+  }
+  c.state.selected = "two";
+  c.renderRequests();
+  assert.equal(elements("input")[0].value, "");
+  elements("input")[0].value = "Replacement";
+  request.params.message = "Different title";
+  c.renderRequests();
+  assert.equal(elements("input")[0].value, "");
+  assert.equal(writes.length, 0);
+});
+
+test("reused sign-in keys replace destinations and discard invalid links", async () => {
+  const {c, request, elements, writes} = toolInput({mode: "url", url: "https://first.example.test/path"});
+  assert.equal(elements("a")[0].href, request.params.url);
+  request.params.url = "http://second.example.test/";
+  c.renderRequests();
+  assert.equal(elements("a")[0].href, request.params.url);
+  for (const url of ["javascript:void(0)", "invalid", undefined]) {
+    request.params.url = url;
+    c.renderRequests();
+    assert.equal(elements("a").length, 0);
+  }
+  assert.equal(writes.length, 0);
+  await elements("button")[0].onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(writes[0].body)), {decision: "accept", content: {}});
+});
+
+test("tool decisions exclude each other during submission and allow deliberate retry", async () => {
+  const {c, elements, writes, errors} = toolInput({requestedSchema: {properties: {
+    copies: {type: "integer"}, scale: {type: "number"}, enabled: {type: "boolean"}
+  }}});
+  const [copies, scale, enabled] = elements("input");
+  copies.value = "3";
+  scale.value = "1.25";
+  enabled.checked = false;
+  const [accept, cancel] = elements("button");
+  const send = c.api;
+  c.api = async (...args) => { await send(...args); throw new Error("Unavailable"); };
+  const pending = accept.onclick();
+  cancel.onclick();
+  accept.onclick();
+  assert.equal(writes.length, 1);
+  assert.ok(accept.disabled && cancel.disabled);
+  await pending;
+  assert.equal(errors.length, 1);
+  assert.ok(!accept.disabled && !cancel.disabled);
+  c.api = send;
+  await accept.onclick();
+  await cancel.onclick();
+  const response = {decision: "accept", content: {copies: 3, scale: 1.25, enabled: false}};
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [response, response, {decision: "cancel"}]
+    .map(body => ({path: "sessions/one/requests/form%2F1", body})));
+});
