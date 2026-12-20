@@ -1049,11 +1049,10 @@ function renderList() {
     section.setAttribute("aria-label", label);
     section.dataset.group = key;
     const total = node("span", null, "sidebar-total");
-    const activities = sidebarItems.map(agentTree.activity);
-    const marks = new Set(activities.map(activity => activity.mark));
+    const marks = new Set(sidebarItems.map(thread => agentTree.activity(thread).mark));
     if (marks.has("failed")) total.append(sidebarMark("failed", "Failed"));
     else if (marks.has("request")) total.append(sidebarMark("request", "Needs attention"));
-    if (activities.some(activity => activity.active)) total.append(sidebarMark("working", "Working"));
+    else if (marks.has("working")) total.append(sidebarMark("working", "Working"));
     total.append(node("span", String(sidebarItems.length)));
     heading.append(total);
     section.append(heading);

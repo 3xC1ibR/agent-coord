@@ -6006,6 +6006,7 @@ class SavedViews {
   setupLayout() {
     this.mobile = this.doc.defaultView?.matchMedia("(max-width: 720px)");
     if (!this.mobile) return;
+    const tablet = this.doc.defaultView.matchMedia("(min-width: 721px) and (max-width: 1100px)");
     const host = this.$("mobile-overview");
     const hostHome = this.doc.createComment("project view selector");
     host.before(hostHome);
@@ -6038,11 +6039,25 @@ class SavedViews {
       element.before(marker);
       return { element, marker };
     });
-    this.positionMobileNew = () => {
-      if (!this.mobile.matches) return;
-      const button = this.$("welcome-new");
-      const destination = this.getLayout() === "list" ? tools : host;
-      if (button.parentElement !== destination) destination.insertBefore(button, destination === host ? this.$("view-menu") : null);
+    const menu = this.$("view-menu"), menuActions = this.$("mobile-view-actions");
+    const addGroup = this.$("add-group"), tile = this.$("tile-threads");
+    const filterActions = [this.$("reset-view"), this.$("update-view")];
+    menuActions.addEventListener("click", () => {
+      if (this.tabletList) menu.open = false;
+    });
+    this.positionOverviewActions = () => {
+      const list = this.getLayout() === "list";
+      this.tabletList = tablet.matches && list;
+      if (this.mobile.matches) {
+        const button = this.$("welcome-new"), destination = list ? tools : host;
+        if (button.parentElement !== destination) destination.insertBefore(button, destination === host ? menu : null);
+      } else if (this.tabletList && menu.parentElement !== utilities) {
+        utilities.append(menu);
+        menuActions.append(addGroup, tile, ...filterActions);
+      } else if (!this.tabletList && menu.parentElement !== navigation2) {
+        navigation2.append(addGroup, menu, placement, ...filterActions);
+        utilities.insertBefore(tile, this.$("leave-tiles"));
+      }
     };
     const sync = () => {
       this.closeMenu();
@@ -6051,31 +6066,24 @@ class SavedViews {
       tools.classList.toggle("tools-in-header", !this.mobile.matches);
       if (this.mobile.matches) {
         this.doc.querySelector(".workspace-bar").insertBefore(host, this.$("connection"));
-        host.append(this.$("send-work-mobile-open"), this.$("view-menu"));
-        this.positionMobileNew();
-        this.$("mobile-view-actions").append(this.$("add-group"), this.$("reset-view"), this.$("update-view"));
+        host.append(this.$("send-work-mobile-open"), menu);
+        menuActions.append(addGroup, ...filterActions);
         this.doc.querySelector(".filter-panel").prepend(viewPicker, this.$("groups-menu"), this.$("group-by-domain"));
       } else {
         hostHome.after(host);
-        navigation2.append(
-          this.$("saved-view-tabs"),
-          this.$("groups-menu"),
-          this.$("add-group"),
-          this.$("view-menu"),
-          placement,
-          this.$("reset-view"),
-          this.$("update-view")
-        );
-        utilities.append(search, filters, this.$("tile-threads"), this.$("leave-tiles"));
+        navigation2.append(this.$("saved-view-tabs"), this.$("groups-menu"), placement);
+        utilities.append(search, filters, this.$("leave-tiles"));
         this.doc.querySelector(".filter-panel").prepend(this.$("group-by-domain"));
         const header = this.doc.querySelector(".workspace-bar");
         header.insertBefore(actions, this.$("connection"));
-        const menu = header.querySelector(".workspace-switcher-panel");
-        if (menu) menu.append(this.$("start-dispatcher"));
+        const menu2 = header.querySelector(".workspace-switcher-panel");
+        if (menu2) menu2.append(this.$("start-dispatcher"));
       }
+      this.positionOverviewActions();
       this.changed();
     };
     this.mobile.addEventListener("change", sync);
+    tablet.addEventListener("change", sync);
     sync();
   }
   $(id) {
@@ -6576,7 +6584,7 @@ class SavedViews {
     this.$("update-view").hidden = !dirty || !custom;
     this.$("update-view").textContent = pending?.promise ? "Saving…" : pending?.error ? "Retry saving" : "Save filters";
     this.$("update-view").disabled = this.busy || Boolean(pending?.promise);
-    this.$("view-menu").hidden = !custom && !group && !this.mobile?.matches;
+    this.$("view-menu").hidden = !custom && !group && !this.mobile?.matches && !this.tabletList;
     this.$("view-custom-actions").hidden = !custom;
     this.$("group-rename").hidden = !group;
     this.$("group-hide").hidden = !group;
@@ -6635,8 +6643,8 @@ class SavedViews {
     this.threads = threads;
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
+    this.positionOverviewActions?.();
     this.changed();
-    this.positionMobileNew?.();
     const layout = this.getLayout();
     const badges = this.badgeCounts(threads, layout, Date.now() / 1e3);
     const standalone = layout === "list" && !this.items.some((view) => view.kind === "group");
@@ -19323,11 +19331,10 @@ function renderList() {
     section.setAttribute("aria-label", label);
     section.dataset.group = key;
     const total = node("span", null, "sidebar-total");
-    const activities = sidebarItems.map(agentTree.activity);
-    const marks = new Set(activities.map((activity2) => activity2.mark));
+    const marks = new Set(sidebarItems.map((thread) => agentTree.activity(thread).mark));
     if (marks.has("failed")) total.append(sidebarMark("failed", "Failed"));
     else if (marks.has("request")) total.append(sidebarMark("request", "Needs attention"));
-    if (activities.some((activity2) => activity2.active)) total.append(sidebarMark("working", "Working"));
+    else if (marks.has("working")) total.append(sidebarMark("working", "Working"));
     total.append(node("span", String(sidebarItems.length)));
     heading.append(total);
     section.append(heading);
