@@ -6045,7 +6045,9 @@ class SavedViews {
     menuActions.addEventListener("click", () => {
       if (this.tabletList) menu.open = false;
     });
+    let mobileLayout;
     this.positionOverviewActions = () => {
+      if (this.mobile.matches !== mobileLayout) return;
       const list = this.getLayout() === "list";
       this.tabletList = tablet.matches && list;
       if (this.mobile.matches) {
@@ -6079,6 +6081,7 @@ class SavedViews {
         const menu2 = header.querySelector(".workspace-switcher-panel");
         if (menu2) menu2.append(this.$("start-dispatcher"));
       }
+      mobileLayout = this.mobile.matches;
       this.positionOverviewActions();
       this.changed();
     };

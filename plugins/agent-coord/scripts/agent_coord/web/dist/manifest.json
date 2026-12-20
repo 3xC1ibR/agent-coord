@@ -119,7 +119,7 @@
     "transient-notice.js": "4c31b2b03b48ae694957bada7944f5be9c15002da04783a59891993adfa82ee7",
     "turn-work.js": "baed757a10f2356397b0b4c9f337fb6834fd1f72b9fff886381ad7e54fc6137c",
     "view-drops.js": "8131b024b69ada3e376a4777a68914b94136d95b8da34f378190f2f1924b1866",
-    "views.js": "16be65ffa6491ae3f55a64f8f4f95915551ced27c0e982c97a3f832323d96681",
+    "views.js": "022af1f36837c4ee0d052f71cec5e3b5de5ed874b4f6546281325ca77a167084",
     "working-set.js": "bcd02636382057ea212d8766dd95aed9964eab49182022724298e38603e6428b"
   },
   "js_order": [
@@ -186,8 +186,8 @@
       "sha256": "510c04d5e02e59dc3556ff1fc17970ae46251af6a5799c0957b41a0d57fe49e3"
     },
     "dist/app.js": {
-      "bytes": 1264120,
-      "sha256": "05c27e45a552a3b0fafd1e2f63d5125429d5d7ff11c62b1ffef3e9a3f5c768a1"
+      "bytes": 1264240,
+      "sha256": "205abb375e2afc48fff19e8b304d7d3319cb62d4ccff2954e69aaeae967d7835"
     }
   },
   "version": 1

@@ -75,6 +75,23 @@ class PhoneThreadListBrowserTests(unittest.TestCase):
         self.addCleanup(browser.close)
         return f"http://127.0.0.1:{server.server_address[1]}/", browser
 
+    def test_overview_actions_follow_the_toolbar_on_resize(self):
+        origin, browser = self.start_workspace()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        failures = []
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        page.goto(origin)
+        page.locator(".thread-list .tl-row").first.wait_for()
+        for width, selector in [(390, ".workspace-tools #welcome-new"),
+                                (1280, ".view-utilities #tile-threads + #leave-tiles"),
+                                (1024, "#mobile-view-actions #tile-threads"),
+                                (390, ".workspace-tools #welcome-new"),
+                                (1280, ".view-utilities #tile-threads + #leave-tiles")]:
+            page.set_viewport_size({"width": width, "height": 800})
+            page.locator(selector).wait_for(state="attached", timeout=5000)
+            self.assertEqual(page.locator("#tile-threads").count(), 1)
+            self.assertEqual(failures, [], (width, failures))
+
     def test_title_line_opens_the_conversation_without_the_agent_sheet(self):
         origin, browser = self.start_workspace()
         context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)

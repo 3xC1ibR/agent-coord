@@ -175,7 +175,11 @@ class SavedViews {
     const addGroup = this.$("add-group"), tile = this.$("tile-threads");
     const filterActions = [this.$("reset-view"), this.$("update-view")];
     menuActions.addEventListener("click", () => { if (this.tabletList) menu.open = false; });
+    let mobileLayout;
     this.positionOverviewActions = () => {
+      // OverviewLayout can render before this media query listener has moved the
+      // toolbar. Let sync place the controls once their destinations are ready.
+      if (this.mobile.matches !== mobileLayout) return;
       const list = this.getLayout() === "list";
       this.tabletList = tablet.matches && list;
       if (this.mobile.matches) {
@@ -209,6 +213,7 @@ class SavedViews {
         const menu = header.querySelector(".workspace-switcher-panel");
         if (menu) menu.append(this.$("start-dispatcher"));
       }
+      mobileLayout = this.mobile.matches;
       this.positionOverviewActions();
       this.changed();
     };
