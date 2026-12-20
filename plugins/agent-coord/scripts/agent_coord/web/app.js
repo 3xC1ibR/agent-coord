@@ -6671,7 +6671,7 @@ async function boot() {
     onSwitch: async () => { goHome(); await refreshList(); window.agentCoordPanes?.restoreView(); }, onError: showError});
   state.projectCwd = state.folders.selected?.cwd || "";
   state.sidecars = new SidecarsUI({document, api, getThreads: () => state.sessions, openThread: select, onError: showError});
-  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({document, api, onError: showError, changed: renderStatus});
+  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({document, api, reportError: errorAlerts.toast, onError: showError, changed: renderStatus});
   window.addEventListener("pagehide", () => clearInterval(state.sidecars.timer), {once: true});
   let askStorage; try { askStorage = localStorage; } catch { /* Reply marks then last for this page. */ }
   const askThread = id => state.sessions?.find(thread => thread.thread_id === id)

@@ -5,7 +5,12 @@ const {ReviewUI} = require("../plugins/agent-coord/scripts/agent_coord/web/revie
 
 class Element {
   constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; this.value = ""; this.attributes = {}; }
-  append(...children) { this.children.push(...children); }
+  append(...children) {
+    for (const child of children) if (typeof child === "object") child.parentElement = this;
+    this.children.push(...children);
+  }
+  prepend(child) { this.children.unshift(child); }
+  contains(child) { return walk(this).includes(child); }
   before() {}
   replaceChildren(...children) { this.children = children; }
   setAttribute(key, value) { this.attributes[key] = value; }
@@ -22,7 +27,7 @@ const document = () => {
 const run = values => ({id: "r1", state: "active", active: true, phase: "review", owner_id: "owner", critic_id: "critic", created_at: 20,
   standard: "Check constraints", packet: {original_request: "Original request"}, draft: "Provisional answer",
   steps: [{stage: "draft", actor_id: "owner", turn_id: "draft-1", result: {draft: "Provisional answer"}}], ...values});
-const walk = node => [node, ...node.children.flatMap(walk)];
+const walk = node => [node, ...(node.children || []).flatMap(walk)];
 
 test("ordinary conversations retain their original turn order", () => {
   const turns = [{id: "timestamped", startedAt: 10}, {id: "legacy"}];
@@ -84,4 +89,124 @@ test("all supported critic providers appear and unavailable catalogs disable ena
   assert.deepEqual(provider.options.map(o => o.value), ["codex", "claude", "antigravity", "kimi", "muse"]);
   assert.equal(provider.value, "muse");
   assert.equal(nodes.find(n => n.textContent === "Enable review").disabled, true);
+});
+
+function reviewFixture() {
+  const reports = [], pending = [];
+  const ui = new ReviewUI({document: document(), changed() {}, reportError: error => reports.push(error),
+    api: path => new Promise((resolve, reject) => pending.push({path, resolve, reject}))});
+  ui.render({session: {client: "codex", model: "current"}, work_thread: {browser_session: true}}, "owner");
+  const open = () => {
+    const ready = ui.configure(), nodes = walk(ui.dialog);
+    const [provider, model, effort] = nodes.filter(n => n.tagName === "select");
+    const standard = nodes.find(n => n.tagName === "textarea");
+    const save = nodes.find(n => n.type === "submit");
+    const retry = nodes.find(n => n.textContent === "Retry");
+    const submit = () => nodes.find(n => n.tagName === "form").onsubmit({preventDefault() {}});
+    const change = value => { provider.value = value; return provider.onchange(); };
+    return {ready, provider, model, effort, standard, save, retry, submit, change};
+  };
+  return {ui, open, reports, pending};
+}
+const catalog = (...names) => ({data: names.map(model => ({model, supportedReasoningEfforts: [{reasoningEffort: "high"}]}))});
+
+for (const state of ["pending", "empty", "failed"]) {
+  test("review clears dependent choices while catalog is " + state, async () => {
+    const {open, pending, ui} = reviewFixture();
+    const form = open();
+    pending.shift().resolve(catalog("first", "current"));
+    await form.ready;
+    assert.equal(form.model.value, "current");
+    form.effort.value = "high";
+    const loading = form.change("kimi");
+    if (state === "failed") pending.shift().reject(new Error("offline"));
+    if (state === "empty") pending.shift().resolve(catalog());
+    if (state !== "pending") await loading;
+    for (const control of [form.model, form.effort]) {
+      assert.equal(control.value, "");
+      assert.equal(control.disabled, true);
+      assert.ok(control.options.every(item => !item.value));
+    }
+    assert.ok(form.save.disabled);
+    form.submit();
+    assert.equal(ui.settings.size, 0);
+  });
+}
+
+test("catalog failures report once without draft content and retry preserves the standard", async () => {
+  const {open, reports, pending} = reviewFixture();
+  const form = open();
+  form.standard.value = "Synthetic edit";
+  pending.shift().reject(Object.assign(new Error(form.standard.value), {status: 503}));
+  await form.ready;
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].status, 503);
+  assert.doesNotMatch(JSON.stringify(reports), /Synthetic edit/);
+  const recorded = form.retry.onclick();
+  pending.shift().reject({alertRecorded: true});
+  await recorded;
+  assert.equal(reports.length, 1);
+  const empty = form.retry.onclick();
+  pending.shift().resolve(catalog());
+  await empty;
+  assert.equal(reports.length, 2);
+  const retry = form.retry.onclick();
+  pending.shift().resolve(catalog("current"));
+  await retry;
+  assert.equal(form.standard.value, "Synthetic edit");
+  assert.equal(form.save.disabled, false);
+});
+
+test("review blocks whitespace on submission and preserves valid text exactly", async () => {
+  const {open, pending, ui} = reviewFixture();
+  const form = open();
+  pending.shift().resolve(catalog("current"));
+  await form.ready;
+  form.standard.value = "  \n ";
+  form.standard.oninput?.();
+  form.submit();
+  assert.equal(ui.settings.size, 0);
+  assert.ok(form.save.disabled);
+  form.standard.value = "  Check distances.\n";
+  form.standard.oninput();
+  form.submit();
+  assert.equal(ui.settings.get("owner").standard, form.standard.value);
+});
+
+test("only the latest catalog in the open dialog may change choices or report errors", async () => {
+  const {open, pending, reports, ui} = reviewFixture();
+  const first = open();
+  const previous = first.change("kimi");
+  ui.dialog.close();
+  const second = open();
+  const latest = second.change("muse");
+  pending[3].resolve(catalog("ember"));
+  await latest;
+  pending[0].reject(new Error("closed"));
+  pending[1].resolve(catalog("obsolete"));
+  pending[2].reject(new Error("superseded"));
+  await Promise.all([first.ready, previous, second.ready]);
+  assert.equal(first.model.value, "");
+  assert.equal(second.model.value, "ember");
+  assert.deepEqual(reports, []);
+});
+
+test("a missing saved model requires an explicit replacement and a compatible effort", async () => {
+  const {open, pending, ui} = reviewFixture();
+  const saved = {client: "codex", model: "removed", effort: "high", standard: "Saved text"};
+  ui.settings.set("owner", saved);
+  const form = open();
+  pending.shift().resolve(catalog("replacement"));
+  await form.ready;
+  assert.equal(form.model.value, "");
+  assert.ok(form.save.disabled && form.effort.disabled);
+  assert.equal(form.standard.value, saved.standard);
+  form.model.value = "replacement";
+  form.model.onchange();
+  form.effort.value = "unsupported";
+  form.submit();
+  assert.equal(ui.settings.get("owner"), saved);
+  form.effort.value = "high";
+  form.submit();
+  assert.equal(ui.settings.get("owner").model, "replacement");
 });

@@ -13171,8 +13171,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     return node2;
   }
   class ReviewUI2 {
-    constructor({ document: document2, api: api2, onError, changed }) {
-      Object.assign(this, { document: document2, api: api2, onError, changed });
+    constructor({ document: document2, api: api2, onError, reportError, changed }) {
+      Object.assign(this, { document: document2, api: api2, onError, reportError, changed });
       this.settings = /* @__PURE__ */ new Map();
       this.requests = /* @__PURE__ */ new Map();
       this.button = element(document2, "button", "Review", "quiet");
@@ -13233,76 +13233,162 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     async configure() {
       const key = this.key, detail = this.detail, dialog = this.dialog;
       const saved = this.settings.get(key);
-      dialog.replaceChildren(
-        element(this.document, "h2", "Review this request"),
-        element(this.document, "p", "A dedicated critic reviews a text answer or plan before it is delivered. One revision and recheck; at most four turns and ten minutes. This does not prevent tool actions.")
+      const node2 = (tag, text, cls) => element(this.document, tag, text, cls);
+      const form = node2("form"), body = node2("div", "", "review-body");
+      const title = node2("h2", "Review this request");
+      title.tabIndex = -1;
+      title.autofocus = true;
+      const summary = node2("p", "", "review-summary");
+      summary.append(
+        node2("strong", saved ? "On for the next eligible request only." : "Next eligible request only."),
+        " A dedicated critic checks the text answer or plan before delivery."
       );
-      const form = element(this.document, "form");
-      dialog.append(form);
-      const field = (label, tag) => {
-        const wrapper = element(this.document, "label", label), input = element(this.document, tag);
+      const fields = node2("div", "", "review-fields"), critic = node2("div", "", "review-critic");
+      body.append(title, summary, fields);
+      form.append(body);
+      dialog.replaceChildren(form);
+      dialog.onclose = () => {
+        if (!dialog.open) this.document.getElementById("composer-more")?.focus?.();
+      };
+      const field = (group, label, tag) => {
+        const wrapper = node2("label", label), input = node2(tag);
         wrapper.append(input);
-        form.append(wrapper);
+        group.append(wrapper);
         return input;
       };
       const option = (value, text) => {
-        const node2 = element(this.document, "option", text);
-        node2.value = value;
-        return node2;
+        const item = node2("option", text);
+        item.value = value;
+        return item;
       };
-      const client = field("Critic provider", "select");
-      for (const [value, label] of [["codex", "Codex"], ["claude", "Claude Code"], ["antigravity", "Antigravity"], ["kimi", "Kimi Code"], ["muse", "Muse Code"]]) client.append(option(value, label));
-      client.value = saved?.client || detail.session?.client || detail.work_thread.client || "codex";
-      const model = field("Critic model", "select"), effort = field("Reasoning", "select");
-      const instructions = field("Review standard", "textarea");
-      instructions.rows = 5;
+      const instructions = field(fields, "Review standard", "textarea");
       instructions.required = true;
       instructions.maxLength = 4e3;
-      instructions.value = saved?.standard || standard;
-      form.append(element(this.document, "p", "The critic receives your original request, earlier user messages and repository instructions. Findings distinguish checks from inference and unverified claims. Agreement is not proof of correctness."));
-      const error = element(this.document, "p");
+      instructions.value = saved?.standard ?? standard;
+      const validation = node2("p", "", "review-error");
+      validation.id = "review-validation";
+      validation.setAttribute("role", "alert");
+      instructions.setAttribute("aria-describedby", validation.id);
+      instructions.parentElement.append(validation);
+      fields.append(critic);
+      const client = field(critic, "Critic provider", "select");
+      for (const [value, label] of [["codex", "Codex"], ["claude", "Claude Code"], ["antigravity", "Antigravity"], ["kimi", "Kimi Code"], ["muse", "Muse Code"]]) client.append(option(value, label));
+      client.value = saved?.client || detail.session?.client || detail.work_thread.client || "codex";
+      const model = field(critic, "Critic model", "select");
+      const error = node2("p", "", "review-error"), retry = node2("button", "Retry");
+      error.id = "review-catalog-error";
       error.setAttribute("role", "alert");
-      form.append(error);
-      const controls = element(this.document, "div", "", "review-controls");
+      model.setAttribute("aria-describedby", error.id);
+      retry.type = "button";
+      const recovery = node2("div", "", "review-recovery");
+      recovery.append(error, retry);
+      critic.append(recovery);
+      const effort = field(critic, "Reasoning", "select");
+      const notes = node2("dl");
+      for (const [term, description] of [
+        ["Limits", "One revision and recheck within four turns and ten minutes. Tools can still run."],
+        ["Shared with critic", "Your original request, earlier user messages and repository instructions."],
+        ["Findings", "The critic separates checks, inferences and unverified claims. Agreement isn’t proof."]
+      ]) notes.append(node2("dt", term), node2("dd", description));
+      body.append(notes);
+      const controls = node2("div", "", "review-controls");
       form.append(controls);
-      const off = element(this.document, "button", "Turn off"), cancel = element(this.document, "button", "Cancel"), save = element(this.document, "button", "Enable review", "primary");
-      off.type = cancel.type = "button";
+      if (saved) {
+        const off = node2("button", "Turn off", "quiet");
+        off.type = "button";
+        off.onclick = () => {
+          this.sent(key);
+          dialog.close();
+          this.changed();
+        };
+        controls.append(off);
+      }
+      const cancel = node2("button", "Cancel"), save = node2("button", saved ? "Save changes" : "Enable review", "primary");
+      cancel.type = "button";
       save.type = "submit";
-      off.onclick = () => {
-        this.sent(key);
-        dialog.close();
-        this.changed();
-      };
       cancel.onclick = () => dialog.close();
-      controls.append(off, cancel, save);
-      let models = [], flight = 0;
+      controls.append(cancel, save);
+      let models = [], flight = 0, provider;
+      const selected = () => provider === client.value ? models.find((item) => item.model === model.value) : null;
+      const validate = () => {
+        const choice = selected();
+        const valid = instructions.value.trim().length > 0 && instructions.value.length <= instructions.maxLength;
+        validation.textContent = valid ? "" : "Enter a review standard of up to 4,000 characters.";
+        save.disabled = !valid || !choice || effort.value !== "" && !choice.supportedReasoningEfforts?.some((item) => item.reasoningEffort === effort.value);
+      };
       const efforts = () => {
-        effort.replaceChildren(option("", "Model default"));
-        for (const item of models.find((m) => m.model === model.value)?.supportedReasoningEfforts || []) effort.append(option(item.reasoningEffort, item.reasoningEffort));
-        if (saved?.effort && [...effort.options].some((o) => o.value === saved.effort)) effort.value = saved.effort;
+        const choice = selected();
+        effort.disabled = !choice;
+        effort.replaceChildren(option("", choice ? "Model default" : "—"));
+        for (const { reasoningEffort: value } of choice?.supportedReasoningEfforts || []) {
+          effort.append(option(value, value.charAt(0).toUpperCase() + value.slice(1)));
+        }
+        effort.value = saved?.client === provider && saved.effort && [...effort.options].some((o) => o.value === saved.effort) ? saved.effort : "";
+        validate();
+      };
+      const showFailure = (message, reason) => {
+        recovery.hidden = false;
+        error.textContent = message;
+        if (!reason?.alertRecorded) this.reportError?.({
+          message: "Review (" + provider + "): " + message,
+          status: reason?.status,
+          path: "models?client=" + provider
+        });
       };
       const load = async () => {
         const current = ++flight;
-        save.disabled = model.disabled = true;
+        provider = client.value;
+        const active = () => current === flight && dialog.open && dialog.contains(form) && client.value === provider;
+        models = [];
+        model.disabled = true;
+        model.replaceChildren(option("", "Loading…"));
+        model.value = "";
+        efforts();
         error.textContent = "";
+        recovery.hidden = true;
+        let data, failure;
         try {
-          const data = await this.api("models?client=" + encodeURIComponent(client.value));
-          if (current !== flight || !dialog.open) return;
-          models = data.data;
-          model.replaceChildren(...models.map((m) => option(m.model, m.displayName || m.model)));
-          if (!models.length) throw new Error("No models available for this provider.");
-          const preferred = saved?.model || (client.value === detail.session?.client ? detail.session.model : null);
-          if (models.some((m) => m.model === preferred)) model.value = preferred;
-          efforts();
-          save.disabled = model.disabled = false;
+          data = await this.api("models?client=" + encodeURIComponent(provider));
         } catch (reason) {
-          if (current === flight && dialog.open) error.textContent = reason.message;
+          failure = reason;
         }
+        if (!active()) return;
+        models = Array.isArray(data?.data) ? data.data.filter((item) => item?.model) : [];
+        if (!models.length) {
+          model.replaceChildren(option("", "Unavailable"));
+          showFailure(failure ? "Could not load models." : "No models available.", failure);
+          return;
+        }
+        const preferred = saved?.client === provider ? saved.model : provider === detail.session?.client ? detail.session.model : null;
+        const available = models.some((item) => item.model === preferred);
+        const missing = saved?.client === provider && saved.model && !available;
+        model.replaceChildren(...models.map((item) => option(item.model, item.displayName || item.model)));
+        if (missing) {
+          const placeholder = option("", "Choose a model");
+          placeholder.disabled = true;
+          model.prepend(placeholder);
+          showFailure("Saved model unavailable. Choose another model.");
+        }
+        model.value = available ? preferred : missing ? "" : models[0].model;
+        model.disabled = false;
+        efforts();
+      };
+      retry.onclick = () => {
+        client.focus?.();
+        return load();
       };
       client.onchange = load;
-      model.onchange = efforts;
+      model.onchange = () => {
+        if (selected()) {
+          error.textContent = "";
+          recovery.hidden = true;
+        }
+        efforts();
+      };
+      effort.onchange = instructions.oninput = validate;
       form.onsubmit = (event) => {
         event.preventDefault();
+        validate();
         if (save.disabled) return;
         this.settings.set(key, { client: client.value, model: model.value, effort: effort.value || null, standard: instructions.value });
         dialog.close();
@@ -25760,7 +25846,7 @@ async function boot() {
   });
   state.projectCwd = state.folders.selected?.cwd || "";
   state.sidecars = new SidecarsUI({ document, api, getThreads: () => state.sessions, openThread: select, onError: showError });
-  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({ document, api, onError: showError, changed: renderStatus });
+  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({ document, api, reportError: errorAlerts.toast, onError: showError, changed: renderStatus });
   window.addEventListener("pagehide", () => clearInterval(state.sidecars.timer), { once: true });
   let askStorage;
   try {
