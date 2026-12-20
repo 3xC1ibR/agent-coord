@@ -13431,6 +13431,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       failed: "Asks couldn’t be refreshed. Open Queue to try again.",
       noMore: (count) => count + " earlier in the Queue.",
       customAnswer: "Add a note, or answer in your own words",
+      customAnswerLabel: "Custom answer",
       optionNote: "Optional note"
     },
     // Typing an answer and pressing Enter resolves the ask; Shift+Enter or Discuss in thread comments without closing it.
@@ -13862,6 +13863,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
+      const responseLabel = !thread && this.node("label", "", "ask-response-label");
+      if (responseLabel) {
+        input.id = "thread-ask-note-" + ask.id;
+        responseLabel.htmlFor = input.id;
+        reply.append(responseLabel);
+      }
       reply.append(input, send);
       const hint = this.node("p", copy.reply.hint, "ask-hint");
       hint.hidden = true;
@@ -13878,7 +13885,6 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       let selectedOption;
       const optionControls = /* @__PURE__ */ new Map();
       record.sync = () => {
-        if (optionControls.size) input.placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
         hint.hidden = !thread || !text();
         if (thread) record.updateDraft?.();
         if (!thread || decision) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
@@ -13950,6 +13956,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
             );
             selectedOption = selectedOption === option ? void 0 : option;
             for (const [value, control] of optionControls) control.setAttribute("aria-pressed", String(selectedOption === value));
+            record.updateLabel();
             record.sync();
           }, "ask-option");
           if (!thread) {
@@ -14063,15 +14070,21 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
         reply.append(more);
+        const sheetLabel = input.getAttribute("aria-label"), sheetPlaceholder = input.placeholder;
+        record.updateLabel = () => {
+          const label = requiresOutcome || selectedOption != null || commitsFields ? copy.thread.optionNote : optionControls.size ? copy.thread.customAnswerLabel : copy.reply.label;
+          responseLabel.hidden = !this.docked;
+          if (responseLabel.textContent !== label) responseLabel.textContent = label;
+          input.setAttribute("aria-label", this.docked ? label + ": " + ask.question : sheetLabel);
+          const placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
+          input.placeholder = this.docked ? "" : optionControls.size ? placeholder : sheetPlaceholder;
+        };
         if (requiresOutcome) {
-          const placeholder = input.placeholder, label = input.getAttribute("aria-label");
           record.explicitOutcome = false;
           record.layout = (docked) => {
             if (docked === record.explicitOutcome) return;
             record.explicitOutcome = docked;
             send.hidden = docked;
-            input.placeholder = docked ? copy.thread.optionNote : placeholder;
-            input.setAttribute("aria-label", docked ? copy.thread.optionNote + ": " + ask.question : label);
             if (docked) entry.append(more);
             else reply.append(more);
           };
@@ -14993,6 +15006,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       }
       const record = this.records.get(key);
       record.layout?.(this.docked);
+      record.updateLabel?.();
       record.update?.(ask);
       if (this.content.children[0] !== record.element) {
         const focused = this.content.contains(document2.activeElement);

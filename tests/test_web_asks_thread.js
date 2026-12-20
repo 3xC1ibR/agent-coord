@@ -341,3 +341,29 @@ test("a docked approval note requires an explicit outcome and retains sheet beha
   await control(editor, "Decline").onclick();
   assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "declined", note: note.value}}]);
 });
+
+test("choice changes relabel a docked draft without clearing it or changing the sheet", async () => {
+  const {ui, toggle, row, posts} = setup([decision], {resolved: []});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const input = row().byClass("ask-note")[0], label = row().byClass("ask-response-label")[0];
+  const choice = row().byClass("ask-option")[0];
+  input.value = "Start next month";
+  input.oninput();
+  assert.equal(label.textContent, "Custom answer");
+  assert.equal(label.htmlFor, input.id);
+  await choice.onclick();
+  assert.equal(label.textContent, "Optional note");
+  assert.equal(input.value, "Start next month");
+  ui.thread.setSheet(true);
+  assert.equal(label.hidden, true);
+  assert.equal(input.placeholder, "Optional note");
+  await choice.onclick();
+  assert.equal(input.placeholder, "Add a note, or answer in your own words");
+  ui.thread.setSheet(false);
+  assert.equal(label.hidden, false);
+  assert.equal(label.textContent, "Custom answer");
+  assert.equal(input.value, "Start next month");
+  assert.deepEqual(posts(), []);
+});
