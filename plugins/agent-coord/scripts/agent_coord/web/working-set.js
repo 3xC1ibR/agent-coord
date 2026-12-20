@@ -395,21 +395,27 @@ const WorkingSet = (() => {
   // A saved, nonblocking checkpoint may still have a separate unread receipt.
   function markable(t) {
     return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) &&
-      t.attention !== "archived" && t.attention_reason !== "blocked" &&
-      t.status !== "stalled" && t.response_state !== "failed";
+      t.attention !== "archived" && grouping.reason(t).key !== "blocked";
   }
   // A response opens the relevant controls. It never approves or resolves on the user's behalf.
   function responseAction(t) {
     if (t.attention === "archived" || t.native_subagent) return null;
-    switch (requestOf(t)) {
-      case "approval": return "Review";
-      case "question": return t.open_ask.snoozed ? null : "Answer";
-      case "needs-you": return running(t) ? null : "Review";
-      case null:
-        if (running(t) || !(t.unread_result || t.unread || t.needs_attention)) return null;
-        if (["review", "blocked"].includes(grouping.reason(t).key)) return "Review";
-        if (t.response_state === "reply" || t.attention_reason === "reply") return "Reply";
+    const request = requestOf(t);
+    if (request === "approval") return "Answer";
+    if (request === "question") {
+      if (t.open_ask.snoozed) return null;
+      return t.open_ask.kind === "review" ? "Review" : "Answer";
     }
+    if (running(t) || t.status === "stalled" || request === "failed" || request === "reminder") return null;
+    if (!request && !(t.unread_result || t.unread || t.needs_attention || t.unhandled_response)) return null;
+    // Checkpoint input can inherit "review" from the work phase alone. A classified
+    // handoff distinguishes an actual review from a decision in the same phase.
+    const choice = handoff(t);
+    if (request === "needs-you" || t.response_state === "input") return choice === "review" ? "Review" : "Answer";
+    const reason = t.attention_reason || choice;
+    if (reason === "review") return "Review";
+    if (reason === "blocked" || t.response_state === "action") return "Answer";
+    if (reason === "reply" || t.response_state === "reply") return "Reply";
     return null;
   }
   // One rule for the inbox row's Dismiss action and the row menu's Dismiss from Attention.
@@ -608,8 +614,10 @@ const WorkingSet = (() => {
       if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
         // Only what escalates needs the user; agents' questions are for their supervisor.
-        const working = descendants.filter(running).length, waiting = descendants.filter(c => escalates(c) && requestOf(c) !== "failed").length;
-        const failed = descendants.filter(c => requestOf(c) === "failed").length;
+        const working = descendants.filter(running).length;
+        const alerts = descendants.filter(child => !parked(child) && escalates(child))
+          .map(child => child.status === "stalled" ? "stalled" : requestOf(child));
+        const condition = ["approval", "failed", "stalled", "question", "needs-you"].find(key => alerts.includes(key));
         const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
           if (tree) { onShowAgents(t.thread_id); return; }
@@ -621,11 +629,19 @@ const WorkingSet = (() => {
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
         if (working) toggle.append(" · " + working + " working");
-        if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
-        if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
+        if (condition) {
+          const count = alerts.filter(key => key === condition).length;
+          const noun = {approval: "approval", question: "question", "needs-you": "decision"}[condition];
+          const state = noun ? noun + (count === 1 ? "" : "s") : condition;
+          toggle.append(" · ", el("span", "tl-warm", count + " " + state));
+          // Announce the total as well, including lower-priority conditions in a mixed family.
+          toggle.append(el("span", "sr-only", " · " + alerts.length + (alerts.length === 1 ? " needs you" : " need you")));
+        }
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
         disclosure = toggle;
       }
+      const response = onRespond && responseAction(t);
+      li.classList.toggle("tl-decision", response === "Answer" || response === "Review");
       const summary = el("span", "tl-summary");
       // The reason leads the summary, so it is read immediately after the title.
       const source = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
@@ -647,7 +663,10 @@ const WorkingSet = (() => {
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown) summary.append(el("span", "tl-text", shown));
       // Long previews retain the full request in the tooltip.
-      if (summaryLabel || shown) summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
+      if (summaryLabel || shown) {
+        summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
+        open.setAttribute("aria-description", summary.title);
+      }
       main.append(...[head, disclosure, summary].filter(Boolean));
       // The title cell gains a relationship line: a family's disclosure or the app agent's supervisor.
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
@@ -662,11 +681,12 @@ const WorkingSet = (() => {
       li.append(stamp);
       const actions = el("span", "tl-actions");
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
-      const canDismiss = Boolean(onDismiss && dismissible(t));
+      // With a response handler the options menu owns close and dismissal.
+      const menuActions = onMenu && onRespond;
+      const canDismiss = Boolean(!menuActions && onDismiss && dismissible(t));
       const canRead = Boolean(onRead && unread && markable(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
-      const showRead = canRead && !showDismiss;
-      const response = onRespond && responseAction(t);
+      const showRead = canRead && !showDismiss && !stickyReason;
       if (response) {
         const respond = button(response, "tl-action tl-respond", () => onRespond(t), response + " · " + t.title);
         respond.dataset.thread = t.thread_id; respond.dataset.action = "respond"; actions.append(respond);
@@ -677,11 +697,9 @@ const WorkingSet = (() => {
         const read = button("Mark read", "tl-action tl-read", () => onRead(t), "Mark read · " + t.title);
         read.dataset.thread = t.thread_id; read.dataset.action = "read"; actions.append(read);
       }
-      // A plain Close fits beside the response. Keep Stop and close in options on live prompts.
-      const stops = ["running", "needs input"].includes(t.status);
-      if (onClose && t.attention !== "archived" && !(stops && response && onMenu)) {
-        const compact = !stops && (response || showRead || showDismiss);
-        const close = button(stops ? "Stop and close" : compact ? "×" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+      if (onClose && !menuActions && t.attention !== "archived") {
+        const label = ["running", "needs input"].includes(t.status) ? "Stop and close" : "Close";
+        const close = button(label, "tl-action tl-close", () => onClose(t), label + " " + t.title);
         close.dataset.thread = t.thread_id; close.dataset.action = "close"; actions.append(close);
       }
       if (onMenu) {

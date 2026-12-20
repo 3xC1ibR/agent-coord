@@ -30,7 +30,7 @@
     "thread-tabs.css": "31a87dd4bf2286ea6e95381a6f7289784a0dcd9b19db7ed29db810e11dfc96ab",
     "tokens.css": "d61a59d0ee144e1915275899315123350ec8e013c989005fc617f861868fc610",
     "views.css": "153d7402aff0e3296482a9c10cf6217eca482a3661998754c5003dbf0ae4f181",
-    "working-set.css": "b455a58ebcd0f3ba7e4dd01869bc367dccfb6bcc5cf8d7e6b7af3c0b612575c3"
+    "working-set.css": "3ad089ccd2628910a2fd96c5de10c38d718f8e002c44775d5304d9149c6524b6"
   },
   "css_order": [
     "tokens.css",
@@ -114,13 +114,13 @@
     "thread-instructions.js": "a5803cbec2ecf4ec830b72bba28688676e8050c66d4b1fccaf73dcdd7d5e9fa5",
     "thread-mentions.js": "e1a5b9c8505802fe2528096d5e1a9db00df348525dafbc3f9c8c25b98a3bfd85",
     "thread-panes.js": "86c07dddcbaff810b800b7128792980bce4fb670f7a4dad4bbbc2d7ec252ba9b",
-    "thread-tabs.js": "cb78b74da303c10f9c01fc3a098e3cb1e94c44e34eac03f79bce27314e8fef42",
+    "thread-tabs.js": "15fedfb9ffa1a0938f77b0f75a42bf9b4c308d90ee5ab84e1bccba88646ff733",
     "thread-usage.js": "0d0e9968aef2ebe6cf1dd20d10aa06f9bfa9efcc14369f25c092fa7e439d6f09",
     "transient-notice.js": "4c31b2b03b48ae694957bada7944f5be9c15002da04783a59891993adfa82ee7",
     "turn-work.js": "baed757a10f2356397b0b4c9f337fb6834fd1f72b9fff886381ad7e54fc6137c",
     "view-drops.js": "8131b024b69ada3e376a4777a68914b94136d95b8da34f378190f2f1924b1866",
     "views.js": "8e9a31a53344dcac27d8d52b364c6e874d524217736921d7aa3611c20ec56d35",
-    "working-set.js": "b58a3765e9df7210abc251b985cb31632bfd643b588134358aab5b73277272a0"
+    "working-set.js": "258b9aee400fd0e95b28f05b2ac5afa52218fbc5635b9017bbfd1db07550b0c4"
   },
   "js_order": [
     "provider-usage.js",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 373875,
-      "sha256": "ec0b3ce4a4e9bc35820796545e0771964e21059916fb958e5c03da2c6e399cde"
+      "bytes": 377519,
+      "sha256": "67c882b578b6825e2c27a08f73354a7eaa7f8f42752bad242af880e659833766"
     },
     "dist/app.js": {
-      "bytes": 1242265,
-      "sha256": "80f187801417716af74e62069f541bba2016c8cafd40e775d3b7bb925e9af034"
+      "bytes": 1247330,
+      "sha256": "f974d38daf87c0a45401bee205a6d8aebc8fdc10415fbc4b6806c35f0c32229c"
     }
   },
   "version": 1

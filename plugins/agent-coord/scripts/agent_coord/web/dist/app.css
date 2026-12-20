@@ -9469,17 +9469,16 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .thread-list {
   --tl-phase: calc(4 * var(--control-xs));
-  --tl-spin: var(--icon-xs);
   --tl-progress:
     conic-gradient(
       from -60deg,
       var(--accent) 120deg,
-      color-mix(in srgb, var(--accent) 30%, var(--paper)) 120deg);
+      color-mix(in srgb, var(--accent) 22%, var(--paper)) 120deg);
   --tl-ring:
     radial-gradient(
       closest-side,
       transparent calc(100% - var(--space-0-5)),
-      var(--ink) 0);
+      var(--ink) calc(100% - var(--space-0-5) / 2));
   --tl-pad: var(--tl-edge, 10px);
   --tl-trail: ;
   --tl-rail: var(--hover-line);
@@ -9487,12 +9486,15 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   --tl-rail-x: calc(var(--tl-pad) + var(--tl-mark) + var(--tl-gap) + var(--tl-logo) / 2);
   --tl-node-y: 50%;
   --tl-line-1: calc(var(--tl-row-pad) + var(--tl-line) / 2);
-  --tl-unread-label: color-mix(in srgb, var(--responded) 80%, var(--ink));
   container-type: inline-size;
   width: 100%;
   padding: 0 0 var(--space-8);
 }
-:root[data-theme=dark] .thread-list {
+.thread-list,
+.list-tab-sheet {
+  --tl-unread-label: color-mix(in srgb, var(--responded) 80%, var(--ink));
+}
+:root[data-theme=dark] :is(.thread-list, .list-tab-sheet) {
   --tl-unread-label: var(--responded);
 }
 .thread-list[hidden] {
@@ -9690,7 +9692,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   color: inherit;
   fill: currentColor;
 }
-.thread-list .tl-logo .provider-logo path {
+.thread-list .tl-logo .provider-logo path,
+.list-tab-select .provider-logo path {
   fill: currentColor;
 }
 .thread-list .tl-logo :is(.provider-logo-muse, .provider-logo-kimi, .provider-logo-antigravity) {
@@ -9887,7 +9890,15 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   text-align: right;
 }
 .thread-list :is(.tl-main, .tl-phase, .tl-time) {
-  align-self: baseline;
+  align-self: first baseline;
+}
+@container (min-width: 720px) {
+  .thread-list .tl-detail:not(.tl-decision) :is(.tl-summary, .tl-text) {
+    -webkit-line-clamp: 1;
+  }
+  .thread-list .tl-detail .tl-label {
+    align-self: start;
+  }
 }
 .thread-list .tl-agents {
   position: relative;
@@ -9925,17 +9936,14 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   color: var(--warm);
   font-weight: 600;
 }
-.thread-list .tl-danger {
-  color: var(--danger);
-  font-weight: 600;
-}
 .thread-list .tl-actions {
   z-index: 1;
   grid-column: 4;
   grid-row: 1;
-  justify-self: end;
+  justify-self: stretch;
   display: none;
   align-items: center;
+  justify-content: end;
   gap: var(--space-0-5);
   margin: calc((var(--tl-line) - 26px) / 2) -6px;
   padding-left: 0;
@@ -9970,10 +9978,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .thread-list .tl-actions :is(.tl-read, .tl-dismiss) {
   padding-inline: var(--space-1);
 }
-.thread-list .tl-action + .tl-close {
-  width: var(--control-2xs);
-  padding: 0;
-  font-size: var(--text-lg);
+.thread-list .tl-actions :is(.tl-respond, .tl-read) {
+  flex: 1;
 }
 .thread-list .tl-respond {
   color: var(--accent);
@@ -10257,9 +10263,6 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
     margin-left: var(--space-2);
     line-height: var(--tl-line-2);
   }
-  .thread-list .tl-agents {
-    font-size: var(--text-md);
-  }
   .thread-list .tl-time {
     grid-column: 4;
     font-size: var(--text-md);
@@ -10320,6 +10323,67 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   .thread-list .tl-glyph-disclosure {
     transition: none;
   }
+}
+.list-tab-switcher {
+  display: none;
+}
+.list-tab-choices {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.list-tab-row {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+}
+.list-tab-row button {
+  min-height: var(--hit-target);
+  padding: var(--space-2);
+  border: 0;
+  background: none;
+}
+.list-tab-row .list-tab-select {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-3);
+  align-items: center;
+  text-align: left;
+  font-size: var(--text-base);
+  color: var(--ink);
+}
+.list-tab-select .provider-logo {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  fill: currentColor;
+  color: var(--muted);
+}
+.list-tab-title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.list-tab-title small {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.list-tab-title [data-state=attention] {
+  color: var(--warm);
+  font-weight: 600;
+}
+.list-tab-title [data-state=unread] {
+  color: var(--tl-unread-label);
+}
+.list-tab-title [data-state=working] {
+  color: var(--accent);
+}
+.list-tab-row .list-tab-close {
+  min-width: var(--hit-target);
+  color: var(--muted);
+  font-size: var(--text-sm);
 }
 main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > #welcome {
   scroll-padding-top: var(--tl-sticky-clearance);
@@ -10583,6 +10647,64 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
   }
 }
 @media (max-width: 720px) {
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs {
+    overflow: hidden;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs .overview-tab {
+    max-width: none;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs .overview-tab button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--hit-target);
+    min-height: var(--hit-target);
+    padding: 0;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs:has(.list-tab-switcher) .conversation-tab:not(.overview-tab, [data-preview-tab]) {
+    display: none;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs .conversation-tab[data-preview-tab] {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    border-right: 0;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs [data-preview-tab] .conversation-tab-close {
+    display: none;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs [data-preview-tab] .conversation-tab-select {
+    flex: 1;
+    font-size: var(--text-base);
+    color: var(--ink);
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs .conversation-tab-select::before {
+    animation: none;
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs .list-tab-switcher {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--hit-target);
+    height: var(--hit-target);
+    padding: 0 var(--space-1);
+    font-size: var(--text-md);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    outline-offset: var(--offset-neg-xs);
+  }
+  main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) #conversation-tabs .list-tab-switcher::after {
+    content: "";
+    width: var(--icon-xs);
+    height: var(--icon-xs);
+    background: currentColor;
+    mask: var(--tl-icon-chevron) center / contain no-repeat;
+  }
   html:not(.native-titlebar) main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) > .workspace-bar {
     min-height: var(--header-tabs-height);
     padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);

@@ -3509,22 +3509,24 @@ const WorkingSet = (() => {
   }
   const livePrompt = (t) => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
   function markable(t) {
-    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) && t.attention !== "archived" && t.attention_reason !== "blocked" && t.status !== "stalled" && t.response_state !== "failed";
+    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) && t.attention !== "archived" && grouping.reason(t).key !== "blocked";
   }
   function responseAction(t) {
     if (t.attention === "archived" || t.native_subagent) return null;
-    switch (requestOf(t)) {
-      case "approval":
-        return "Review";
-      case "question":
-        return t.open_ask.snoozed ? null : "Answer";
-      case "needs-you":
-        return running(t) ? null : "Review";
-      case null:
-        if (running(t) || !(t.unread_result || t.unread || t.needs_attention)) return null;
-        if (["review", "blocked"].includes(grouping.reason(t).key)) return "Review";
-        if (t.response_state === "reply" || t.attention_reason === "reply") return "Reply";
+    const request = requestOf(t);
+    if (request === "approval") return "Answer";
+    if (request === "question") {
+      if (t.open_ask.snoozed) return null;
+      return t.open_ask.kind === "review" ? "Review" : "Answer";
     }
+    if (running(t) || t.status === "stalled" || request === "failed" || request === "reminder") return null;
+    if (!request && !(t.unread_result || t.unread || t.needs_attention || t.unhandled_response)) return null;
+    const choice = handoff(t);
+    if (request === "needs-you" || t.response_state === "input") return choice === "review" ? "Review" : "Answer";
+    const reason = t.attention_reason || choice;
+    if (reason === "review") return "Review";
+    if (reason === "blocked" || t.response_state === "action") return "Answer";
+    if (reason === "reply" || t.response_state === "reply") return "Reply";
     return null;
   }
   function dismissible(t) {
@@ -3726,8 +3728,9 @@ const WorkingSet = (() => {
       head.append(open);
       if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
-        const working2 = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
-        const failed = descendants.filter((c) => requestOf(c) === "failed").length;
+        const working2 = descendants.filter(running).length;
+        const alerts = descendants.filter((child) => !parked(child) && escalates(child)).map((child) => child.status === "stalled" ? "stalled" : requestOf(child));
+        const condition = ["approval", "failed", "stalled", "question", "needs-you"].find((key) => alerts.includes(key));
         const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
           if (tree) {
@@ -3743,11 +3746,18 @@ const WorkingSet = (() => {
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
         if (working2) toggle.append(" · " + working2 + " working");
-        if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
-        if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
+        if (condition) {
+          const count = alerts.filter((key) => key === condition).length;
+          const noun = { approval: "approval", question: "question", "needs-you": "decision" }[condition];
+          const state2 = noun ? noun + (count === 1 ? "" : "s") : condition;
+          toggle.append(" · ", el("span", "tl-warm", count + " " + state2));
+          toggle.append(el("span", "sr-only", " · " + alerts.length + (alerts.length === 1 ? " needs you" : " need you")));
+        }
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
         disclosure = toggle;
       }
+      const response = onRespond && responseAction(t);
+      li.classList.toggle("tl-decision", response === "Answer" || response === "Review");
       const summary = el("span", "tl-summary");
       const source2 = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
       const activity = active ? grouping.status(t).label : "";
@@ -3762,7 +3772,10 @@ const WorkingSet = (() => {
       const shown2 = repeatsTitle ? "" : text.slice(prefix);
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown2) summary.append(el("span", "tl-text", shown2));
-      if (summaryLabel || shown2) summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
+      if (summaryLabel || shown2) {
+        summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
+        open.setAttribute("aria-description", summary.title);
+      }
       main.append(...[head, disclosure, summary].filter(Boolean));
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
@@ -3775,11 +3788,11 @@ const WorkingSet = (() => {
       li.append(stamp);
       const actions = el("span", "tl-actions");
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
-      const canDismiss = Boolean(onDismiss && dismissible(t));
+      const menuActions = onMenu && onRespond;
+      const canDismiss = Boolean(!menuActions && onDismiss && dismissible(t));
       const canRead = Boolean(onRead && unread && markable(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
-      const showRead = canRead && !showDismiss;
-      const response = onRespond && responseAction(t);
+      const showRead = canRead && !showDismiss && !stickyReason;
       if (response) {
         const respond = button(response, "tl-action tl-respond", () => onRespond(t), response + " · " + t.title);
         respond.dataset.thread = t.thread_id;
@@ -3796,10 +3809,9 @@ const WorkingSet = (() => {
         read.dataset.action = "read";
         actions.append(read);
       }
-      const stops = ["running", "needs input"].includes(t.status);
-      if (onClose && t.attention !== "archived" && !(stops && response && onMenu)) {
-        const compact = !stops && (response || showRead || showDismiss);
-        const close = button(stops ? "Stop and close" : compact ? "×" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+      if (onClose && !menuActions && t.attention !== "archived") {
+        const label2 = ["running", "needs input"].includes(t.status) ? "Stop and close" : "Close";
+        const close = button(label2, "tl-action tl-close", () => onClose(t), label2 + " " + t.title);
         close.dataset.thread = t.thread_id;
         close.dataset.action = "close";
         actions.append(close);
@@ -9427,6 +9439,11 @@ class ThreadTabs {
   }
   reveal(id, focus = false) {
     const button = [...this.container?.querySelectorAll("[role=tab]") || []].find((button2) => button2.dataset.threadTab === (id || ""));
+    if (button && id && this.switcher?.offsetWidth) {
+      const previous = this.container.querySelector("[data-preview-tab]");
+      if (previous) delete previous.dataset.previewTab;
+      button.parentElement.dataset.previewTab = "";
+    }
     if (focus) button?.focus({ preventScroll: true });
     button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -9451,6 +9468,69 @@ class ThreadTabs {
       this.reveal(ids[next], true);
     }
   }
+  showSwitcher() {
+    const element = (tag, className, text = "") => {
+      const node2 = this.document.createElement(tag);
+      node2.className = className;
+      node2.textContent = text;
+      if (tag === "button") node2.type = "button";
+      return node2;
+    };
+    const dialog = element("dialog", "mobile-thread-sheet list-tab-sheet");
+    dialog.setAttribute("aria-label", "Open conversations");
+    const heading = element("div", "mobile-sheet-heading");
+    const done = element("button", "quiet", "Done");
+    done.onclick = () => dialog.close();
+    heading.append(element("h2", "", "Open conversations"), done);
+    const list = element("div", "list-tab-choices");
+    dialog.append(heading, list);
+    const choose = (item, id) => {
+      const row = element("div", "list-tab-row");
+      const select2 = element("button", "quiet list-tab-select");
+      const shown = this.displayed(item);
+      const logo = globalThis.providerLogo?.(shown.client, shown.client);
+      if (logo) select2.append(logo);
+      const title = element("span", "list-tab-title", item.title);
+      if (shown !== item && shown.title) title.append(element("small", "", "Showing " + shown.title));
+      const status = (state2, label) => {
+        const detail = element("small", "", label);
+        detail.dataset.state = state2;
+        title.append(detail);
+      };
+      if (tabViews.needsAction(shown, this.threads)) status("attention", "Action required");
+      else if (shown.response_state === "working") status("working", "Working");
+      else if (shown.unread_result) status("unread", "Unread result");
+      if (shown !== item && tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
+      select2.append(title);
+      select2.onclick = () => {
+        dialog.close();
+        this.activate(id);
+      };
+      const close = element("button", "quiet list-tab-close", "Close");
+      close.setAttribute("aria-label", "Close tab · " + item.title);
+      close.onclick = () => {
+        dialog.close();
+        this.close(id);
+      };
+      row.append(select2, close);
+      list.append(row);
+    };
+    for (const item of this.items) choose(item, item.thread_id);
+    if (this.scratchpadOpen) choose({ title: "Scratchpad" }, "project-scratchpad");
+    const media = this.document.defaultView.matchMedia("(max-width: 720px)");
+    const dismiss = () => dialog.close();
+    media.addEventListener("change", dismiss);
+    dialog.onclick = (event) => {
+      if (event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close();
+    };
+    dialog.onclose = () => {
+      media.removeEventListener("change", dismiss);
+      dialog.remove();
+      if (this.switcher?.offsetWidth) this.switcher.focus({ preventScroll: true });
+    };
+    this.document.body.append(dialog);
+    dialog.showModal();
+  }
   endDrag() {
     this.dragging = null;
     this.onDragEnd?.();
@@ -9469,6 +9549,7 @@ class ThreadTabs {
           item.title,
           item.conversation_id,
           shown.title,
+          shown.client,
           shown.response_state,
           shown.unread_result,
           tabViews.needsAction(shown, this.threads),
@@ -9479,6 +9560,7 @@ class ThreadTabs {
     if (signature === this.signature) return;
     this.signature = signature;
     const focused = this.container.contains(this.document.activeElement) ? this.document.activeElement?.dataset.threadTab : void 0;
+    const switcherFocused = this.switcher && this.document.activeElement === this.switcher;
     const scroll = this.container.scrollLeft;
     this.container.replaceChildren();
     const add = (item, id) => {
@@ -9578,6 +9660,22 @@ class ThreadTabs {
     add({ title: "Overview" }, null);
     if (this.scratchpadOpen) add({ title: "Scratchpad" }, "project-scratchpad");
     for (const item of this.items) add(item, item.thread_id);
+    this.switcher = null;
+    if (this.container.id === "conversation-tabs" && this.selected === null && (this.items.length || this.scratchpadOpen)) {
+      const first = this.items.length ? this.container.querySelector('[aria-controls="conversation"]') : this.container.querySelector('[aria-controls="project-scratchpad-page"]');
+      first.parentElement.dataset.previewTab = "";
+      const count = Math.max(0, this.items.length - 1);
+      const switcher = this.document.createElement("button");
+      switcher.type = "button";
+      switcher.className = "quiet list-tab-switcher";
+      switcher.textContent = count ? "+" + count : "";
+      switcher.setAttribute("aria-label", "Switch conversations · " + this.items.length + " open" + (count ? ", " + count + " more" : ""));
+      switcher.setAttribute("aria-haspopup", "dialog");
+      switcher.onclick = () => this.showSwitcher();
+      this.switcher = switcher;
+      this.container.append(switcher);
+      if (switcherFocused) switcher.focus({ preventScroll: true });
+    }
     this.container.scrollLeft = scroll;
     if (focused !== void 0) this.reveal(focused || null, true);
   }
