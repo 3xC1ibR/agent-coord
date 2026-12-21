@@ -113,13 +113,16 @@ function createThreadActions(doc, win) {
       if (list && item.wide) button.classList.add("list-options-wide");
       if (list && item.interruptStatus) button.classList.add("list-options-stop");
       if (!button.disabled) buttons.push(button);
-      (section || container).append(button);
       if (list && item.disabled && item.title) {
+        const row = make("div", "", "list-options-unavailable");
         const reason = make("div", item.title, "list-options-reason");
         reason.id = "list-options-move-reason";
         button.setAttribute("aria-describedby", reason.id);
-        section.append(reason);
-      }
+        // A tap on a disabled control can otherwise leave keyboard focus on the page.
+        row.onpointerdown = event => event.preventDefault();
+        row.append(button, reason);
+        section.append(row);
+      } else (section || container).append(button);
     }
     let surface = panel, backdrop, dismiss;
     panel.onkeydown = event => {

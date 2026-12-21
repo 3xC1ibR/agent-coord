@@ -2596,9 +2596,25 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   padding: var(--space-1);
 }
 .list-options-section + .list-options-section { border-top: 1px solid var(--line); }
-.list-options-reason {
+/* The native button spans both lines. Its description sizes the second
+   track without becoming part of the command name. */
+.list-options-unavailable {
   grid-column: 1 / -1;
-  padding: 0 var(--space-3) var(--space-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+}
+.list-options-unavailable button:disabled {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-area: 1 / 1 / 3 / 2;
+  padding-block: var(--space-1) 0;
+}
+.list-options-reason {
+  grid-area: 2 / 1;
+  pointer-events: none;
+  padding: var(--space-0-5) var(--space-3) var(--space-1);
+  line-height: var(--leading-tight);
   color: color-mix(in srgb, var(--muted) 75%, var(--ink));
   font-size: var(--text-sm);
   overflow-wrap: anywhere;

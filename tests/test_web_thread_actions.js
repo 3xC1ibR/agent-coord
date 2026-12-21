@@ -303,3 +303,28 @@ test("List interruption status describes the menu without renaming or adding com
     ui.closeMenu();
   }
 });
+
+test("List directory move retains its own description and is skipped in both directions", () => {
+  const {ui, doc, Element} = setup();
+  const title = "Wait for this turn to finish.";
+  ui.showMenu(new Element("button"), "Working", [
+    {label: "Move to project…", section: "organization"},
+    {label: "Move working directory…", section: "organization", disabled: true, title},
+    {label: "Pin", section: "attention"},
+  ], event(), {list: true});
+  const panel = doc.body.children.at(-1), project = doc.activeElement;
+  const row = project.parent.children[1];
+  const [directory, reason] = row.children;
+  let prevented = false;
+  row.onpointerdown({preventDefault() { prevented = true; }});
+  assert.equal(prevented, true, "a disabled tap must not blur the current command");
+  assert.equal(directory.disabled, true);
+  assert.equal(directory.textContent, "Move working directory…");
+  assert.equal(directory.attributes["aria-describedby"], reason.id);
+  assert.equal(reason.textContent, title);
+  assert.equal(project.attributes["aria-describedby"], undefined);
+  panel.onkeydown(event("ArrowDown"));
+  assert.equal(doc.activeElement.textContent, "Pin");
+  panel.onkeydown(event("ArrowUp"));
+  assert.equal(doc.activeElement, project);
+});

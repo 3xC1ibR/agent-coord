@@ -866,7 +866,7 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
   thread = {...thread};
   const revision = state.navigationRevision;
   const selection = state.selected;
-  const moveReason = threadMoveUnavailable(thread);
+  const moveReason = threadMoveUnavailable(thread, {inbox});
   const items = [
     {section: "organization", label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread))},
     {section: "organization", wide: true, label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread))},
@@ -2577,11 +2577,12 @@ function renderQueuedMessages() {
     area.append(resume);
   }
 }
-function threadMoveUnavailable(thread) {
+function threadMoveUnavailable(thread, {inbox = false} = {}) {
   if (!thread?.browser_session) return "Only app conversations can change working directories.";
   if (!["codex", "claude"].includes(thread.client)) return "This provider requires a new conversation in the destination directory.";
   if (thread.attention === "archived") return "Reopen the thread before moving it.";
-  if (thread.turn_active || ["running", "needs input"].includes(thread.status)) return "Wait for this turn to finish before moving the thread.";
+  if (thread.turn_active || ["running", "needs input"].includes(thread.status))
+    return inbox ? "Wait for this turn to finish." : "Wait for this turn to finish before moving the thread.";
   return "";
 }
 function itemText(item) { return TurnWork.itemText(item); }

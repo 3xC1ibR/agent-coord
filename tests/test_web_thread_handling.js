@@ -274,3 +274,23 @@ test("List interruption status follows the close snapshot and stale navigation p
   running.run();
   assert.equal(calls.length, 1);
 });
+
+test("List directory move guidance is local to the unavailable command and respects provider precedence", () => {
+  const item = response({browser_session: true, client: "codex", status: "idle"});
+  const c = cardSetup(item);
+  c.WorkingSet = require("../plugins/agent-coord/scripts/agent_coord/web/working-set.js");
+  const directory = changes => {
+    const items = c.threadMenuItems({...item, ...changes}, {inbox: true});
+    const project = items.find(entry => entry.label === "Move to project…");
+    assert.ok(!project.disabled && !project.title);
+    return items.find(entry => entry.label === "Move working directory…");
+  };
+  assert.equal(directory({}).disabled, false);
+  for (const state of [{status: "running"}, {status: "needs input"}, {turn_active: true}]) {
+    assert.equal(directory(state).disabled, true);
+    assert.equal(directory(state).title, "Wait for this turn to finish.");
+    assert.equal(c.threadMoveUnavailable({...item, ...state}), "Wait for this turn to finish before moving the thread.");
+    assert.equal(directory({...state, client: "other"}).title, "This provider requires a new conversation in the destination directory.");
+    assert.equal(directory({...state, browser_session: false}).title, "Only app conversations can change working directories.");
+  }
+});
