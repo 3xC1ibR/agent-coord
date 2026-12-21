@@ -255,3 +255,36 @@ test("compact List backdrop consumes dismissal through click and returns focus w
   handlers["doc:pointerdown"]({target: doc.body});
   assert.equal(trigger.attributes["aria-expanded"], "false");
 });
+
+test("compact dismissal is a separate button reachable without changing command navigation", () => {
+  const {ui, doc, win, Element, handlers} = setup();
+  win.matchMedia = () => ({matches: true});
+  let cancelled = 0;
+  win.threadHover = {isPinned: () => false, hide: () => cancelled++};
+  const trigger = new Element("button"), title = "Long title ".repeat(18);
+  const items = [{label: "Fork", disabled: true}, {label: "Pin"}, {label: "Close thread"}];
+  ui.showMenu(trigger, title, items, event(), {list: true});
+  const sheet = doc.body.children.at(-1);
+  const dismiss = sheet.children.find(child => child.attributes["aria-label"] === "Dismiss thread options");
+  const menu = sheet.children.find(child => child.attributes.role === "menu");
+  assert.ok(dismiss && menu);
+  assert.equal(dismiss.tagName, "button");
+  assert.equal(sheet.attributes["aria-hidden"], undefined);
+  assert.equal(menu.attributes["aria-label"], "Thread options · " + title);
+  assert.equal(doc.activeElement.textContent, "Pin");
+  menu.onkeydown(event("ArrowUp"));
+  assert.equal(doc.activeElement.textContent, "Close thread");
+  menu.onkeydown({...event("Tab"), shiftKey: true});
+  assert.equal(doc.activeElement, dismiss);
+  handlers["doc:pointerdown"]({target: dismiss});
+  assert.ok(sheet.isConnected);
+  dismiss.onclick(event());
+  assert.equal(doc.activeElement, trigger);
+  assert.equal(sheet.isConnected, false);
+  assert.equal(cancelled, 1);
+  win.threadHover.isPinned = () => true;
+  ui.showMenu(trigger, title, items, event(), {list: true});
+  handlers["doc:keydown"](event("Escape"));
+  assert.equal(cancelled, 1);
+  assert.equal(trigger.attributes["aria-expanded"], "false");
+});

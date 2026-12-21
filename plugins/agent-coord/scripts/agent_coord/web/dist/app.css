@@ -7602,8 +7602,45 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   background: var(--backdrop);
   touch-action: none;
 }
-.thread-action-menu.list-options-sheet {
+:root[data-theme=dark] .list-options-backdrop {
+  background: var(--shadow);
+}
+.list-options-frame {
+  position: fixed;
   width: 100%;
+  z-index: var(--layer-menu);
+}
+.list-options-dismiss {
+  border-radius: 0;
+  position: absolute;
+  top: var(--rule-width);
+  right: max(var(--space-1), env(safe-area-inset-right));
+  z-index: var(--layer-floating);
+  display: grid;
+  place-items: center;
+  width: var(--hit-target);
+  height: var(--hit-target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  outline-offset: var(--offset-neg-xs);
+}
+.list-options-dismiss svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+.list-options-dismiss:focus-visible {
+  color: var(--ink);
+  background: var(--hover-bg);
+}
+.thread-action-menu.list-options-sheet {
+  position: relative;
+  z-index: auto;
+  max-width: none;
+  max-height: inherit;
+  width: 100%;
+  grid-template-rows: minmax(var(--hit-target), auto) minmax(0, 1fr);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
 }
@@ -7616,6 +7653,14 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.list-options-sheet .list-options-title {
+  align-self: center;
+  margin-block: var(--space-1);
+  margin-right: calc(var(--hit-target) + var(--space-2) + env(safe-area-inset-right));
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .list-options-scroll {
   border-top: var(--rule-width) solid var(--line);

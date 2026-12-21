@@ -12780,10 +12780,13 @@ function createThreadActions(doc, win) {
   };
   function closeMenu(focus = false) {
     if (!activeMenu) return;
-    const { trigger, panel, list, dispose } = activeMenu;
+    const { trigger, panel, list, dispose, backdrop } = activeMenu;
     dispose?.();
-    activeMenu.backdrop?.remove();
-    if (list && focus && trigger.isConnected) trigger.focus({ preventScroll: true });
+    backdrop?.remove();
+    if (list && focus && trigger.isConnected) {
+      trigger.focus({ preventScroll: true });
+      if (backdrop && win.threadHover && !win.threadHover.isPinned()) win.threadHover.hide();
+    }
     panel.remove();
     trigger.setAttribute("aria-expanded", "false");
     activeMenu = null;
@@ -12893,6 +12896,7 @@ function createThreadActions(doc, win) {
         section.append(reason);
       }
     }
+    let surface = panel, backdrop, dismiss;
     panel.onkeydown = (event2) => {
       const index = buttons.indexOf(doc.activeElement);
       let next;
@@ -12911,9 +12915,13 @@ function createThreadActions(doc, win) {
           else if (rect.bottom > bottom) container.scrollTop += rect.bottom - bottom;
         } else target?.focus();
       }
-      if (event2.key === "Tab") closeMenu(true);
+      if (event2.key === "Tab") {
+        if (dismiss && event2.shiftKey) {
+          event2.preventDefault();
+          dismiss.focus();
+        } else closeMenu(true);
+      }
     };
-    let backdrop;
     if (list && win.matchMedia("(max-width: 760px)").matches) {
       backdrop = make("div", "", "list-options-backdrop");
       backdrop.setAttribute("aria-hidden", "true");
@@ -12922,12 +12930,28 @@ function createThreadActions(doc, win) {
         closeMenu(true);
       };
       doc.body.append(backdrop);
+      surface = make("div", "", "list-options-frame");
+      dismiss = make("button", "", "list-options-dismiss");
+      dismiss.type = "button";
+      dismiss.setAttribute("aria-label", "Dismiss thread options");
+      dismiss.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg>';
+      dismiss.onclick = backdrop.onclick;
+      dismiss.onkeydown = (event2) => {
+        if (event2.key === "Tab") {
+          if (event2.shiftKey) closeMenu(true);
+          else {
+            event2.preventDefault();
+            buttons[0]?.focus();
+          }
+        }
+      };
       panel.classList.add("list-options-sheet");
+      surface.append(dismiss, panel);
     }
-    doc.body.append(panel);
-    activeMenu = { trigger, panel, list, backdrop };
+    doc.body.append(surface);
+    activeMenu = { trigger, panel: surface, list, backdrop };
     trigger.setAttribute("aria-expanded", "true");
-    if (list) activeMenu.dispose = positionListMenu(panel, trigger, Boolean(backdrop));
+    if (list) activeMenu.dispose = positionListMenu(surface, trigger, Boolean(backdrop));
     else {
       const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
       panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
