@@ -6340,6 +6340,10 @@ body:not(.mobile-chat) .session-actions #desktop-new-window {
 #composer-tools #composer-quiet {
   position: relative;
 }
+#composer-tools:not(#dispatcher-dock *) #composer-quiet {
+  min-height: var(--space-12);
+  padding-bottom: var(--space-2);
+}
 #composer-tools #composer-quiet::after {
   content: "";
   position: absolute;
@@ -6391,7 +6395,13 @@ body:not(.mobile-chat) #composer-more:not(#dispatcher-dock *):has(+ #composer-to
   border-color: var(--muted);
 }
 :root[data-theme=dark] body:not(.mobile-chat) #composer-tools:not(#dispatcher-dock *):popover-open {
-  border-color: color-mix(in srgb, var(--muted) 32%, var(--line));
+  --option-note: color-mix(in srgb, var(--muted) 76%, var(--ink));
+  --hover-bg: color-mix(in srgb, var(--ink) 10%, var(--surface));
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface));
+  border-color: color-mix(in srgb, var(--muted) 38%, var(--line));
+}
+:root[data-theme=dark] #composer-tools:not(#dispatcher-dock *) #composer-quiet::after {
+  border-color: color-mix(in srgb, var(--muted) 25%, var(--line));
 }
 @media (forced-colors: active) {
   body:not(.mobile-chat) #composer-more:not(#dispatcher-dock *):has(+ #composer-tools:popover-open) {
