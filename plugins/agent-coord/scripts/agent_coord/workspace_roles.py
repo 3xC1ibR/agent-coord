@@ -9,7 +9,9 @@ open agents pass to the next holder of its role, or to the user when there is
 none. Agents supervised by the user for a role move to its next holder.
 
 The user appoints any holder; a session can create a role for itself and hand
-its own role to another session. Nothing here wakes, resumes or stops an agent.
+its own role to another session. Asks a holder files belong to its role (see
+asks.py); a new holder receives the resolutions held while the role had none.
+Otherwise nothing here wakes, resumes or stops an agent.
 """
 from __future__ import annotations
 
@@ -163,13 +165,19 @@ def appoint(store, *, role_id, holder, requester_kind, requester_session=None, r
 
 
 def delete_role(store, *, role_id, workspace=None):
-    """User-only: vacate the role first; its user-supervised agents stay with the user."""
+    """User-only: vacate the role and settle its open asks first; its user-supervised agents stay with the user."""
     _prepare(store)
     with store._connection() as db:
         db.execute("BEGIN IMMEDIATE")
         role = _role(db, role_id, workspace)
         if role["holder_session_id"]:
             raise CoordinationError("Vacate the role before deleting it.")
+        from .asks import _role_column
+        if _role_column(db):
+            count = db.execute("SELECT COUNT(*) FROM asks WHERE role_id = ? AND status = 'open'", (role_id,)).fetchone()[0]
+            if count:
+                raise CoordinationError(f"The role has {count} open ask{'s' if count > 1 else ''}. "
+                                        "Resolve or dismiss them in the Queue before deleting it.")
         db.execute("UPDATE agent_supervisors SET role_id = NULL WHERE role_id = ?", (role_id,))
         db.execute("UPDATE supervision_pending_moves SET role_id = NULL WHERE role_id = ?", (role_id,))
         db.execute("DELETE FROM workspace_role_appointments WHERE role_id = ?", (role_id,))
@@ -202,6 +210,9 @@ def _appoint(store, db, *, role_id, holder, requester_kind, requester_session, r
     db.execute("""INSERT INTO workspace_role_appointments (role_id, from_session_id, to_session_id, requester_kind,
         requester_session_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (role_id, previous, holder, requester_kind, requester_session, reason, now))
+    if holder is not None:
+        from .asks import deliver_held
+        deliver_held(store, db, role_id=role_id)
     agents = []
     if previous:
         agents += [(thread_id, previous) for thread_id in supervision.supervised_threads(db, previous)]
@@ -360,13 +371,23 @@ def _advance(store, db, pending):
 
 
 def process(store, workspace=None):
-    """One succession and deferred-move pass; returns how many records changed supervision."""
+    """One succession, deferred-move and held-resolution pass; returns how many records changed."""
+    from .asks import deliver_held, held_resolutions
     _prepare(store)
     _sweep(store, workspace)
     with store.reading(), store._connection() as db:
         retirements = [row[0] for row in db.execute("SELECT session_id FROM supervisor_retirements ORDER BY retired_at")]
         pending = [row[0] for row in db.execute("SELECT thread_id FROM supervision_pending_moves ORDER BY created_at")]
+        # A holder that kept its role, such as one reopened before its succession ran, still receives them.
+        held = held_resolutions(db, workspace)
     changed = 0
+    if held:
+        try:
+            with store.database_operation("asks.deliver_held", priority="background"), store._connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                changed += deliver_held(store, db, ask_ids=held)
+        except Exception:
+            logging.getLogger(__name__).exception("Held ask resolution delivery failed")
     for session_id in retirements:
         try:
             with store._connection() as db:

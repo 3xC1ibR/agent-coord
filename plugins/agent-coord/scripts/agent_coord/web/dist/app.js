@@ -13185,6 +13185,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       converseHereTitle: "Send a comment to this thread without closing this ask, or quote in the composer below.",
       mark: (age) => "You replied " + (age === "just now" ? age : age + " ago"),
       external: "This thread runs outside Ribbon Field, so a reply cannot reach it from here. Choose a resolution to send your text as its note.",
+      vacant: "This ask's role has no holder, so a reply cannot reach anyone. Choose a resolution; the next holder receives it.",
       /* How a reply names its ask to the agent: number, title and that it is still open. */
       reference(ask) {
         const title = splitQuestion(ask.question).title;
@@ -13192,6 +13193,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         return "Re ask #" + ask.id + ' "' + short + '" (still open): ';
       }
     },
+    vacantRole: "No holder: the next holder of this role receives the resolution.",
     entryTitle(count, blocking) {
       if (!count) return this.viewName;
       return count + (count === 1 ? " ask" : " asks") + " waiting for you" + (blocking ? " · " + blocking + " blocking" : "");
@@ -13203,6 +13205,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
   const RESOLVED_REREAD_MILLISECONDS = 6e4;
   const LONG_TEXT_CHARACTERS = 240, LONG_TEXT_LINES = 3;
   const REPLY_TITLE_CHARACTERS = 120;
+  const ownerOf = (ask) => ask.owner_session_id === void 0 ? ask.session_id : ask.owner_session_id;
   const REPLIES_STORAGE_KEY = "agent-coord.ask-replies";
   const THREAD_HISTORY_ROWS = 10;
   function formatAge(seconds) {
@@ -13495,7 +13498,13 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       return { title: this.node("h4", title, "ask-title"), detail: detail ? this.passage(detail, "ask-detail") : [] };
     }
     threadControl(ask) {
-      const thread = this.button(ask.thread_title, () => this.openThread(ask.session_id), "ask-thread");
+      const owner = ownerOf(ask);
+      if (!owner) {
+        const role = this.node("span", ask.thread_title, "ask-thread");
+        role.title = copy.vacantRole;
+        return role;
+      }
+      const thread = this.button(ask.thread_title, () => this.openThread(owner), "ask-thread");
       thread.title = "Open this thread";
       return thread;
     }
@@ -13808,7 +13817,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
-        stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed" ? "Stale · thread closed" : "Stale · thread idle " + formatAge(current.idle_seconds);
+        stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed" ? "Stale · thread closed" : current.stale_reason === "role_vacant" ? "Stale · role has no holder" : "Stale · thread idle " + formatAge(current.idle_seconds);
         due.hidden = !current.due_at;
         age.hidden = !Number.isFinite(current.age_seconds);
         due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : "";
@@ -13910,6 +13919,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         reportError
       });
       this.replyRecords = false;
+      this.ownerReplies = false;
       this.replies = this.loadReplies();
       this.visible = false;
       this.legacy = false;
@@ -13992,14 +14002,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       let items = Array.isArray(asks) ? asks : Array.isArray(asks?.open) ? asks.open : Array.isArray(asks?.data) ? asks.data : null;
       let resolvedItems = Array.isArray(resolved) ? resolved : Array.isArray(asks?.resolved) ? asks.resolved : null;
       if (threadId) {
-        const own = (item) => item.session_id === threadId;
+        const own = (item) => ownerOf(item) === threadId;
         items = items?.filter(own) ?? null;
         resolvedItems = resolvedItems?.filter(own) ?? null;
       }
       if (items) {
         ++this.sequence;
         if (threadId) {
-          this.open = [...this.open.filter((item) => item.session_id !== threadId), ...items];
+          this.open = [...this.open.filter((item) => ownerOf(item) !== threadId), ...items];
         } else {
           this.open = items.slice();
           this.loaded = true;
@@ -14009,7 +14019,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       }
       if (resolvedItems) {
         if (threadId && this.resolvedLoaded) {
-          this.resolved = [...resolvedItems, ...this.resolved.filter((item) => item.session_id !== threadId)];
+          this.resolved = [...resolvedItems, ...this.resolved.filter((item) => ownerOf(item) !== threadId)];
         } else {
           this.resolved = resolvedItems.slice();
           this.resolvedLoaded = true;
@@ -14207,11 +14217,28 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
     /* Send the user's own words to the asking conversation as their message. The ask stays open and shows the reply. */
     async reply(ask, text, record) {
+      const owner = ownerOf(ask);
       const sent = await this.attempt(ask, record, async () => {
-        if (this.threadInfo?.(ask.session_id)?.browser_session === false) throw new Error(copy.reply.external);
+        if (!owner) throw new Error(copy.reply.vacant);
+        if (this.threadInfo?.(owner)?.browser_session === false) throw new Error(copy.reply.external);
         if (record.replyAttempt?.text !== text) record.replyAttempt = { text, id: this.requestId() };
+        if (this.ownerReplies && ask.owner_session_id !== void 0) {
+          try {
+            return await this.api(
+              "asks/" + encodeURIComponent(ask.id) + "/reply",
+              { text, requestId: record.replyAttempt.id, owner_session_id: owner }
+            );
+          } catch (error) {
+            if (error?.code === "ask_owner_changed") {
+              record.replyAttempt = null;
+              this.refresh?.({ background: true }).catch(() => {
+              });
+            }
+            throw error;
+          }
+        }
         await this.api(
-          "sessions/" + encodeURIComponent(ask.session_id) + "/messages",
+          "sessions/" + encodeURIComponent(owner) + "/messages",
           { message: copy.reply.reference(ask) + text, requestId: record.replyAttempt.id }
         );
         return true;
@@ -14224,7 +14251,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.replies.set(ask.id, { text, at: new Date(this.clock()).toISOString() });
       this.saveReplies();
       this.render();
-      this.messageSent?.(ask.session_id);
+      this.messageSent?.(owner);
+      if (sent !== true) {
+        this.open = this.open.map((item) => item.id === ask.id ? { ...item, reply_text: sent.reply_text, replied_at: sent.replied_at } : item);
+        this.render();
+        return;
+      }
       if (!this.replyRecords) return;
       try {
         const saved = await this.api("asks/" + encodeURIComponent(ask.id) + "/reply", { text });
@@ -14235,9 +14267,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
     /* Continue in the asking conversation, with the ask named in the message being written. */
     async converse(ask, text, record) {
-      const reference = copy.reply.reference(ask) + text;
-      if (!this.compose) return this.openThread(ask.session_id);
-      if (await this.compose(ask.session_id, reference)) {
+      const reference = copy.reply.reference(ask) + text, owner = ownerOf(ask);
+      if (!owner) throw new Error(copy.reply.vacant);
+      if (!this.compose) return this.openThread(owner);
+      if (await this.compose(owner, reference)) {
         record.input.value = "";
         record.sync();
       }
@@ -14357,7 +14390,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       if (until != null) this.advanceAfter(ask);
     }
     advanceAfter(ask) {
-      if (this.thread !== ask.session_id || this.selected !== ask.id) return;
+      if (this.thread !== ownerOf(ask) || this.selected !== ask.id) return;
       const item = this.items.find((item2) => item2.id === ask.id);
       if (item?.status !== "resolved" && item && !this.isSnoozed(item)) return;
       const waiting = this.items.find((item2) => item2.status !== "resolved" && !this.isSnoozed(item2));
@@ -14436,7 +14469,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     openAsks() {
       if (!this.thread) return [];
       const rank = (ask) => this.isSnoozed(ask) ? 3 : ask.blocking ? 0 : ask.overdue ? 1 : 2;
-      return this.source.open.filter((ask) => ask.session_id === this.thread).sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
+      return this.source.open.filter((ask) => ownerOf(ask) === this.thread).sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
     setTimeline(timeline, thread, focus) {
       if (this.markerGroup && !timeline.contains(this.markerGroup)) this.markerGroup.replaceChildren();
@@ -14490,7 +14523,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       if (!this.element) return;
       const { source, document: document2 } = this;
       const open = this.openItems = this.openAsks();
-      const logged = this.thread && !this.legacy ? source.resolved.filter((ask2) => ask2.session_id === this.thread) : [];
+      const logged = this.thread && !this.legacy ? source.resolved.filter((ask2) => ownerOf(ask2) === this.thread) : [];
       const ids = new Set(open.map((ask2) => ask2.id));
       const departed = [...this.shown].some((id) => !ids.has(id) && !logged.some((ask2) => ask2.id === id));
       this.shown = ids;
@@ -14586,6 +14619,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       clock,
       kinds,
       replyRecords,
+      ownerReplies,
       reopenEnabled,
       openComposer,
       threadInfo,
@@ -14624,6 +14658,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         ...clock ? { clock } : {}
       });
       this.viewer.replyRecords = replyRecords === true;
+      this.viewer.ownerReplies = ownerReplies === true;
       if (kinds === false) this.viewer.setLegacy(true);
       this.thread = new ThreadAsksView({
         document: document2,
@@ -14692,6 +14727,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const config = await this.api("config");
         this.viewer.setLegacy(!config.askKinds);
         this.viewer.replyRecords = config.askReplies === true;
+        this.viewer.ownerReplies = config.askOwners === true;
         this.viewer.reopenEnabled = config.askReopen === true;
       } catch (error) {
         this.onError?.(error);
@@ -24686,6 +24722,7 @@ async function boot() {
     onError: showError,
     kinds: Boolean(state.config.askKinds),
     replyRecords: state.config.askReplies === true,
+    ownerReplies: state.config.askOwners === true,
     reopenEnabled: state.config.askReopen === true,
     storage: askStorage,
     threadInfo: askThread,

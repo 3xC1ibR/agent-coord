@@ -37,7 +37,7 @@ class SubmissionReceipts:
         effects.append((db_callback, after_commit))
         return True
 
-    def run(self, thread_id, body, callback, *, queued=False, on_complete_db=None):
+    def run(self, thread_id, body, callback, *, queued=False, on_complete_db=None, guard=None):
         key = body.get("requestId")
         if key is None:
             key = str(uuid.uuid4())
@@ -71,6 +71,9 @@ class SubmissionReceipts:
                         "UPDATE browser_submission_receipts SET state='accepted', error=NULL, updated_at=? WHERE thread_id=? AND request_id=?",
                         (now, thread_id, key),
                     )
+            if guard is not None:
+                # A precondition of a new submission, checked with its reservation; raising reserves nothing.
+                guard(db)
         # No database transaction spans the external operation.
         outermost = getattr(self._local, "effects", None) is None
         if outermost:

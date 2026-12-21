@@ -494,6 +494,21 @@ Agents of supervisors closed before this behavior existed are not moved.
 Every move records an audit entry and sends informational notices that wake no
 one. Moves never resume, stop, or deliver queued work.
 
+Asks follow roles. An ask filed by a role's holder belongs to the role; the
+filing session stays on record as its asker (`session_id`). Whoever holds the
+role when the ask is acted on owns it (`owner_session_id`): that conversation
+may withdraw, supersede or wait on it, sees it in `ask --list` and in its
+conversation, is marked as needing you for a blocking one, and receives the
+resolution. Authority and delivery are checked at that moment, in the same
+transaction. A closed holder never receives a resolution. While the role has
+no live holder, the ask waits in the Queue as stale, and a resolution you give
+is recorded and sent once to the next holder you appoint. An ask an ordinary
+agent files stays with its own conversation, even when that agent reports to a
+role's holder. Open asks filed before this behavior existed belong to a role
+when appointment history shows, without gaps, that the asker held the role
+when it filed them; otherwise they stay with their conversation. A role with
+open asks cannot be deleted until you resolve or dismiss them.
+
 A Stop holds a conversation until you send it a message. The overview status
 bar counts your Stops; **Release** lifts the selected ones in one action. A
 released conversation stays paused: its supervising agent receives one notice
@@ -2098,14 +2113,15 @@ agent-coord ask --metrics [--since <time>]
 | `--link` | Where the user acts: an HTTPS URL, an `agentcoord://` link or an absolute file path. |
 | `--due TIME` | A real external deadline: Unix seconds or ISO 8601. A date alone means the end of that local day. |
 | `--project` | Grouping label; defaults to the asking thread's project. |
-| `--request-id` | Idempotency key: the same session and ID return the existing ask. |
+| `--request-id` | Idempotency key: the same session and ID return the existing ask, as does the same ID on an open ask of the role the caller holds. |
 | `--option` | An answer choice for a decision; repeat it. Free text is always allowed. |
-| `--supersedes ID` | Withdraws the caller's earlier open ask atomically. |
+| `--supersedes ID` | Withdraws an open ask the caller owns, atomically. |
 | `--wait [SECONDS]` | Blocking asks only; on timeout the receipt includes `timed_out: true` and the ask stays open. A resolution received while waiting records delivery automatically. |
 
-Creating an ask whose normalized title matches an open ask from the same
-session returns that ask with `"existing": true`, as does a repeated
-`--request-id`. `--show`, `--metrics` and `--list --all-sessions` are read-only
+Creating an ask whose normalized title matches an open ask the caller owns
+returns that ask with `"existing": true`, as does a repeated `--request-id`.
+`--withdraw`, `--supersedes`, `--wait` and `--list` act on the asks the caller
+owns now: its own, and those of the role it holds, whichever holder filed them. `--show`, `--metrics` and `--list --all-sessions` are read-only
 and need no caller session; `--all-sessions` lets an orchestrator see asks
 other agents filed before filing its own. `--since` selects asks created at or
 after a time.

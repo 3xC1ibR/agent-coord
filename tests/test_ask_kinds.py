@@ -651,6 +651,36 @@ class AskBrowserTests(unittest.TestCase):
                 code, error = self.rejected(f"/api/browser/asks/{ask['id']}/reply", {"text": "late"})
                 self.assertEqual((code, "already resolved" in error), (400, True))
 
+    def test_a_reply_to_a_role_ask_reaches_only_its_current_holder(self):
+        from agent_coord import workspace_roles
+        self.assertIs(self.get("/api/browser/config")["askOwners"], True)
+        first, second = self.app_thread(), self.app_thread()
+        role = workspace_roles.create_role(self.store, workspace=str(self.root), name="Lead", requester_kind="user")
+        workspace_roles.appoint(self.store, role_id=role["role_id"], holder=first, requester_kind="user",
+                                workspace=str(self.root))
+        ask = self.run_cli(first, "ask", "--non-blocking", "--context", "Default: CSV.", "Which format?")
+        shown = next(item for item in self.get("/api/browser/asks")["data"] if item["id"] == ask["id"])
+        self.assertEqual((shown["owner_session_id"], shown["role_name"]), (first, "Lead"))
+        workspace_roles.appoint(self.store, role_id=role["role_id"], holder=second, requester_kind="user",
+                                workspace=str(self.root))
+        body = {"text": "JSON, please.", "requestId": "reply-1", "owner_session_id": shown["owner_session_id"]}
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            self.post(f"/api/browser/asks/{ask['id']}/reply", body)
+        self.addCleanup(stale.exception.close)
+        refused = json.load(stale.exception)
+        self.assertEqual((stale.exception.code, refused["code"], refused["owner_session_id"]),
+                         (409, "ask_owner_changed", second))
+        self.assertEqual(self.turns(first), [])
+        delivered = self.post(f"/api/browser/asks/{ask['id']}/reply", {**body, "requestId": "reply-2", "owner_session_id": second})
+        self.assertEqual((delivered["reply_text"], delivered["reply_delivery"]["thread_id"], delivered["session_id"]),
+                         ("JSON, please.", second, first))
+        self.post(f"/api/browser/asks/{ask['id']}/reply", {**body, "requestId": "reply-2", "owner_session_id": second})
+        turns = self.turns(second)
+        self.assertEqual(len(turns), 1)
+        self.assertIn(f'Re ask #{ask["id"]} "Which format?" (still open): JSON, please.',
+                      turns[0]["items"][0]["content"][0]["text"])
+        self.assertEqual(self.turns(first), [])
+
     def test_config_advertises_ask_kinds_and_the_view_needs_no_new_urls(self):
         self.assertIs(self.get("/api/browser/config")["askKinds"], True)
         with urllib.request.urlopen(self.base + "/") as response:

@@ -44,6 +44,7 @@
       converseHereTitle: "Send a comment to this thread without closing this ask, or quote in the composer below.",
       mark: age => "You replied " + (age === "just now" ? age : age + " ago"),
       external: "This thread runs outside Ribbon Field, so a reply cannot reach it from here. Choose a resolution to send your text as its note.",
+      vacant: "This ask's role has no holder, so a reply cannot reach anyone. Choose a resolution; the next holder receives it.",
       /* How a reply names its ask to the agent: number, title and that it is still open. */
       reference(ask) {
         const title = splitQuestion(ask.question).title;
@@ -51,6 +52,7 @@
         return "Re ask #" + ask.id + " \"" + short + "\" (still open): ";
       },
     },
+    vacantRole: "No holder: the next holder of this role receives the resolution.",
     entryTitle(count, blocking) {
       if (!count) return this.viewName;
       return count + (count === 1 ? " ask" : " asks") + " waiting for you" + (blocking ? " · " + blocking + " blocking" : "");
@@ -64,6 +66,9 @@
   const LONG_TEXT_CHARACTERS = 240, LONG_TEXT_LINES = 3;
   // A reply quotes this much of its ask's title.
   const REPLY_TITLE_CHARACTERS = 120;
+  // The conversation that owns an ask now: its asker, or the current holder of the role that filed it (null
+  // while the role has none). Backends before role ownership send no owner, and their asks stay with the asker.
+  const ownerOf = ask => ask.owner_session_id === undefined ? ask.session_id : ask.owner_session_id;
   // Where this browser keeps the user's last reply to each open ask, for a backend that does not record it.
   const REPLIES_STORAGE_KEY = "agent-coord.ask-replies";
   // A conversation's side panel lists this many of its resolutions; the rest are in the view.
@@ -331,7 +336,13 @@
       return {title: this.node("h4", title, "ask-title"), detail: detail ? this.passage(detail, "ask-detail") : []};
     }
     threadControl(ask) {
-      const thread = this.button(ask.thread_title, () => this.openThread(ask.session_id), "ask-thread");
+      const owner = ownerOf(ask);
+      if (!owner) {
+        const role = this.node("span", ask.thread_title, "ask-thread");
+        role.title = copy.vacantRole;
+        return role;
+      }
+      const thread = this.button(ask.thread_title, () => this.openThread(owner), "ask-thread");
       thread.title = "Open this thread";
       return thread;
     }
@@ -625,7 +636,8 @@
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed"
-          ? "Stale · thread closed" : "Stale · thread idle " + formatAge(current.idle_seconds);
+          ? "Stale · thread closed" : current.stale_reason === "role_vacant"
+          ? "Stale · role has no holder" : "Stale · thread idle " + formatAge(current.idle_seconds);
         due.hidden = !current.due_at;
         age.hidden = !Number.isFinite(current.age_seconds);
         due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : "";
@@ -695,6 +707,7 @@
         compose, threadInfo, messageSent, storage, requestId, reopenEnabled, reportError});
       // A backend that records replies says so in its configuration; until then this browser keeps the mark.
       this.replyRecords = false;
+      this.ownerReplies = false;
       this.replies = this.loadReplies();
       // The dialog is closed until the user opens it; data still loads for the count.
       this.visible = false;
@@ -770,14 +783,14 @@
       // A conversation's hydration replaces only that conversation's asks. Backends before 2026-12-01
       // sent every open ask with each open, and merging those repeated other threads' asks in the count.
       if (threadId) {
-        const own = item => item.session_id === threadId;
+        const own = item => ownerOf(item) === threadId;
         items = items?.filter(own) ?? null;
         resolvedItems = resolvedItems?.filter(own) ?? null;
       }
       if (items) {
         ++this.sequence;
         if (threadId) {
-          this.open = [...this.open.filter(item => item.session_id !== threadId), ...items];
+          this.open = [...this.open.filter(item => ownerOf(item) !== threadId), ...items];
         } else {
           this.open = items.slice();
           this.loaded = true;
@@ -787,7 +800,7 @@
       }
       if (resolvedItems) {
         if (threadId && this.resolvedLoaded) {
-          this.resolved = [...resolvedItems, ...this.resolved.filter(item => item.session_id !== threadId)];
+          this.resolved = [...resolvedItems, ...this.resolved.filter(item => ownerOf(item) !== threadId)];
         } else {
           this.resolved = resolvedItems.slice();
           this.resolvedLoaded = true;
@@ -977,11 +990,26 @@
     }
     /* Send the user's own words to the asking conversation as their message. The ask stays open and shows the reply. */
     async reply(ask, text, record) {
+      const owner = ownerOf(ask);
       const sent = await this.attempt(ask, record, async () => {
-        if (this.threadInfo?.(ask.session_id)?.browser_session === false) throw new Error(copy.reply.external);
+        if (!owner) throw new Error(copy.reply.vacant);
+        if (this.threadInfo?.(owner)?.browser_session === false) throw new Error(copy.reply.external);
         // The same text sent again after an unconfirmed attempt must not arrive twice.
         if (record.replyAttempt?.text !== text) record.replyAttempt = {text, id: this.requestId()};
-        await this.api("sessions/" + encodeURIComponent(ask.session_id) + "/messages",
+        if (this.ownerReplies && ask.owner_session_id !== undefined) {
+          // The backend sends the reply only if this conversation still owns the ask when it accepts it.
+          try {
+            return await this.api("asks/" + encodeURIComponent(ask.id) + "/reply",
+              {text, requestId: record.replyAttempt.id, owner_session_id: owner});
+          } catch (error) {
+            if (error?.code === "ask_owner_changed") {
+              record.replyAttempt = null;
+              this.refresh?.({background: true}).catch(() => {});
+            }
+            throw error;
+          }
+        }
+        await this.api("sessions/" + encodeURIComponent(owner) + "/messages",
           {message: copy.reply.reference(ask) + text, requestId: record.replyAttempt.id});
         return true;
       });
@@ -993,7 +1021,14 @@
       this.replies.set(ask.id, {text, at: new Date(this.clock()).toISOString()});
       this.saveReplies();
       this.render();
-      this.messageSent?.(ask.session_id);
+      this.messageSent?.(owner);
+      if (sent !== true) {
+        // The backend recorded the reply with its delivery.
+        this.open = this.open.map(item => item.id === ask.id
+          ? {...item, reply_text: sent.reply_text, replied_at: sent.replied_at} : item);
+        this.render();
+        return;
+      }
       if (!this.replyRecords) return;
       try {
         const saved = await this.api("asks/" + encodeURIComponent(ask.id) + "/reply", {text});
@@ -1004,10 +1039,11 @@
     }
     /* Continue in the asking conversation, with the ask named in the message being written. */
     async converse(ask, text, record) {
-      const reference = copy.reply.reference(ask) + text;
-      if (!this.compose) return this.openThread(ask.session_id);
+      const reference = copy.reply.reference(ask) + text, owner = ownerOf(ask);
+      if (!owner) throw new Error(copy.reply.vacant);
+      if (!this.compose) return this.openThread(owner);
       // The typed text moves to the conversation's draft only when that draft took it.
-      if (await this.compose(ask.session_id, reference)) { record.input.value = ""; record.sync(); }
+      if (await this.compose(owner, reference)) { record.input.value = ""; record.sync(); }
     }
     /* The user's last reply to an open ask: the backend's record where it keeps one, else this browser's. */
     replyOf(ask) {
@@ -1106,7 +1142,7 @@
       if (until != null) this.advanceAfter(ask);
     }
     advanceAfter(ask) {
-      if (this.thread !== ask.session_id || this.selected !== ask.id) return;
+      if (this.thread !== ownerOf(ask) || this.selected !== ask.id) return;
       const item = this.items.find(item => item.id === ask.id);
       if (item?.status !== "resolved" && item && !this.isSnoozed(item)) return;
       const waiting = this.items.find(item => item.status !== "resolved" && !this.isSnoozed(item));
@@ -1187,7 +1223,7 @@
     openAsks() {
       if (!this.thread) return [];
       const rank = ask => this.isSnoozed(ask) ? 3 : ask.blocking ? 0 : ask.overdue ? 1 : 2;
-      return this.source.open.filter(ask => ask.session_id === this.thread)
+      return this.source.open.filter(ask => ownerOf(ask) === this.thread)
         .sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
     setTimeline(timeline, thread, focus) {
@@ -1243,7 +1279,7 @@
       if (!this.element) return;
       const {source, document} = this;
       const open = this.openItems = this.openAsks();
-      const logged = this.thread && !this.legacy ? source.resolved.filter(ask => ask.session_id === this.thread) : [];
+      const logged = this.thread && !this.legacy ? source.resolved.filter(ask => ownerOf(ask) === this.thread) : [];
       const ids = new Set(open.map(ask => ask.id));
       const departed = [...this.shown].some(id => !ids.has(id) && !logged.some(ask => ask.id === id));
       this.shown = ids;
@@ -1331,7 +1367,7 @@
   /* Workspace entry: the sidebar count, the dialog, the refresh cycle while it is open, the count
      on the navigation toggle, and the conversation Inspector. */
   class AsksUI {
-    constructor({document, api, view = globalThis, navigate, onError, copyText, clock, kinds, replyRecords, reopenEnabled,
+    constructor({document, api, view = globalThis, navigate, onError, copyText, clock, kinds, replyRecords, ownerReplies, reopenEnabled,
                  openComposer, threadInfo, messageSent, storage, requestId, mobileMedia, onInspectorLayout, reportError}) {
       Object.assign(this, {document, api, view, navigate, onError, openComposer});
       const $ = id => document.getElementById(id);
@@ -1352,6 +1388,7 @@
         compose: (thread, text) => this.compose(thread, text), threadInfo, messageSent, storage, reopenEnabled, reportError,
         ...(requestId ? {requestId} : {}), ...(clock ? {clock} : {})});
       this.viewer.replyRecords = replyRecords === true;
+      this.viewer.ownerReplies = ownerReplies === true;
       // The workspace already knows whether its backend predates kinds; opening the view asks again.
       if (kinds === false) this.viewer.setLegacy(true);
       this.thread = new ThreadAsksView({document, source: this.viewer, element: $("thread-asks"),
@@ -1405,6 +1442,7 @@
         const config = await this.api("config");
         this.viewer.setLegacy(!config.askKinds);
         this.viewer.replyRecords = config.askReplies === true;
+        this.viewer.ownerReplies = config.askOwners === true;
         this.viewer.reopenEnabled = config.askReopen === true;
       } catch (error) { this.onError?.(error); }
       await this.refresh();

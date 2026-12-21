@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .codex_app_server import BrowserBusyError, BrowserSessions
 from .submission_receipts import SubmissionUncertainError
+from .asks import AskOwnerChangedError
 from .ui_error_alerts import UiErrorAlertLedger, client_report as report_client_alert, list_alerts
 from .image_inputs import MAX_MESSAGE_BODY_BYTES
 from .managed_pty import read_delegation_output
@@ -1067,6 +1068,9 @@ def _handler(
                                           "askReopen": True,
                                           # Records the user's reply to an open ask, for the mark every device shows.
                                           "askReplies": True,
+                                          # Asks carry owner_session_id, and a reply with owner_session_id and
+                                          # requestId reaches only the conversation that owns the ask.
+                                          "askOwners": True,
                                           "remote": self._remote_request(),
                                           "eventCursor": event_cursor,
                                           "frontendAssetVersion": _workspace_document(_WEB_ROOT)[1],
@@ -1914,9 +1918,15 @@ def _handler(
                     except ValueError as exc:
                         raise CoordinationError("Ask ID must be a positive integer.") from exc
                     if len(route) == 5 and route[4] == "reply":
-                        if set(body) != {"text"}:
-                            raise CoordinationError("Record a reply to an ask with text.")
-                        result = store.asks.reply(ask_id, body["text"])
+                        if set(body) == {"text", "requestId", "owner_session_id"}:
+                            # Deliver to the conversation that owns the ask, checked when the message is accepted.
+                            result = store.asks.deliver_reply(ask_id, body["text"], owner_session_id=body["owner_session_id"],
+                                                              request_id=body["requestId"], submit=browser_sessions.submit)
+                        elif set(body) == {"text"}:
+                            result = store.asks.reply(ask_id, body["text"])
+                        else:
+                            raise CoordinationError("Record a reply to an ask with text, or deliver one with text, requestId "
+                                                    "and owner_session_id.")
                     elif len(route) == 5 and route[4] == "reopen":
                         if body:
                             raise CoordinationError("Reopen an ask with an empty object.")
@@ -1935,7 +1945,9 @@ def _handler(
                         if set(body) not in ({"answer"}, {"option"}):
                             raise CoordinationError("Answer an ask with either option or answer text.")
                         result = store.asks.answer(ask_id, answer=body.get("answer"), option=body.get("option"))
-                    browser_sessions._publish("browser/changed", {"threadId": result["session_id"]})
+                    for thread in dict.fromkeys((result["session_id"], result.get("owner_session_id"))):
+                        if thread:
+                            browser_sessions._publish("browser/changed", {"threadId": thread})
                     self._json(HTTPStatus.OK, result)
                     return
                 if route == ["api", "browser", "antigravity", "compaction"]:
@@ -2095,6 +2107,9 @@ def _handler(
                 self._json(HTTPStatus.OK, result)
             except SubmissionUncertainError as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "submission_uncertain"}, error=exc)
+            except AskOwnerChangedError as exc:
+                self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "ask_owner_changed",
+                                                 "owner_session_id": exc.owner_session_id}, error=exc)
             except BrowserBusyError as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc)}, error=exc)
             except FolderUnavailableError as exc:

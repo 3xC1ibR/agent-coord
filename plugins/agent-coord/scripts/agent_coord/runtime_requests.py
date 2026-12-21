@@ -370,8 +370,9 @@ def forward_cli(arguments, argv):
             if remaining is not None and remaining <= 0:
                 return True, {**current, "timed_out": True}
             time.sleep(.5 if remaining is None else min(.5, remaining))
+            # The caller waits as itself; a role's ask may have been filed by an earlier holder.
             current = _finite_operation("asks.wait-poll", {
-                "ask_id": current["id"], "session_id": current["session_id"]}, arguments.db)
+                "ask_id": current["id"], "session_id": arguments.from_session}, arguments.db)
         return True, {**current, "timed_out": False}
     if arguments.command == "session-control" and arguments.action == "poll" and arguments.wait:
         return True, _poll_wait(arguments, argv)
@@ -489,15 +490,7 @@ def _inbox_wait_poll(store, session_id, started_at, after, mark_delivered):
 
 
 def _ask_wait_poll(store, ask_id, session_id):
-    session_id = bind_caller(session_id)
-    current = store.asks.get(ask_id)
-    if current["session_id"] != session_id:
-        raise CoordinationError("Ask does not belong to this caller.")
-    if current["status"] == "open":
-        store.touch(session_id)
-    elif current["status"] == "resolved" and current["answer_message_id"]:
-        store.record_message_retrieval(session_id, current["answer_message_id"])
-    return current
+    return store.asks.poll(ask_id, bind_caller(session_id))
 
 
 def _app_wait_poll(store, request_id):

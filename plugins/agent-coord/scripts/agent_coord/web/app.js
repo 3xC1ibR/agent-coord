@@ -6213,7 +6213,7 @@ async function boot() {
   const askThread = id => state.sessions?.find(thread => thread.thread_id === id)
     || (state.selected === id ? state.detail?.work_thread : state.conversations?.get(id)?.detail?.work_thread);
   state.asks = new AsksUI({document, api, navigate: url => window.agentCoordNavigate(url), onError: showError,
-    kinds: Boolean(state.config.askKinds), replyRecords: state.config.askReplies === true,
+    kinds: Boolean(state.config.askKinds), replyRecords: state.config.askReplies === true, ownerReplies: state.config.askOwners === true,
     reopenEnabled: state.config.askReopen === true, storage: askStorage,
     threadInfo: askThread, mobileMedia: state.mobileChat?.media,
     onInspectorLayout: () => { layoutContext(); state.timelineScroll?.layout(); },

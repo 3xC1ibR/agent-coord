@@ -70,7 +70,9 @@ agent-coord ask --kind request --non-blocking \
   not asked for something another agent already asked.
 - **Keep your asks current.** When the need changes, replace the ask with
   `--supersedes <id>` instead of filing another. When it no longer matters,
-  `ask --withdraw <id>`. Do not withdraw an action because you noticed it was
+  `ask --withdraw <id>`. When you hold a workspace role, the asks earlier
+  holders filed for it are yours: review them with `ask --list` and keep them
+  current the same way. Do not withdraw an action because you noticed it was
   done: the user marks it done. Review yours with `ask --list` and one with
   `ask --show <id>`.
 - **Act on the resolution.** After `done`, verify the result before relying on

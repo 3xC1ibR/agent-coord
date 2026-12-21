@@ -2693,19 +2693,21 @@ class BrowserSessions:
                              and (include_claimed or not request.get("notification_claimed"))]
         # Open blocking asks share the approval alert path: one claim per ask,
         # labelled "Answer needed", scoped to this app's workspace like approvals.
+        # A role's ask alerts for its live holder's thread; while the role has no holder it does not alert.
         asks = [ask for ask in self.store.asks.list(status="open", blocking=True)
-                if include_claimed or not ask["notification_claimed"]]
+                if ask["owner_session_id"] and (include_claimed or not ask["notification_claimed"])]
         # An app agent's question is for its supervisor, not the user.
-        supervised = self.app_agent_supervisors(ask["session_id"] for ask in asks)
+        supervised = self.app_agent_supervisors(ask["owner_session_id"] for ask in asks)
         for ask in asks:
+            owner = ask["owner_session_id"]
             try:
-                thread = self.store.threads.get(ask["session_id"], history=False)
-                if ask["session_id"] in supervised and not (thread.get("notification_context") or {}).get("silent_requested"):
+                thread = self.store.threads.get(owner, history=False)
+                if owner in supervised and not (thread.get("notification_context") or {}).get("silent_requested"):
                     continue
             except CoordinationError:
                 continue
-            if thread["attention"] != "archived" and not thread["snoozed"] and self.allows_thread(ask["session_id"], cwd=thread["cwd"], project_cwd=thread.get("project_cwd")):
-                notifications.append({"request_key": "ask:" + str(ask["id"]), "thread_id": ask["session_id"],
+            if thread["attention"] != "archived" and not thread["snoozed"] and self.allows_thread(owner, cwd=thread["cwd"], project_cwd=thread.get("project_cwd")):
+                notifications.append({"request_key": "ask:" + str(ask["id"]), "thread_id": owner,
                                       "status": "question", "client": thread["client"], "title": thread["title"],
                                       "project_name": thread["project_name"], "repository_name": thread["repository_name"]})
         from .stall_notifications import notifications as stall_notifications
@@ -2722,11 +2724,14 @@ class BrowserSessions:
         if key.startswith("ask:"):
             try:
                 ask = self.store.asks.get(int(key[4:]))
-                thread = self.store.threads.get(ask["session_id"], history=False)
+                owner = ask["owner_session_id"]
+                if owner is None:
+                    return False
+                thread = self.store.threads.get(owner, history=False)
             except (ValueError, CoordinationError):
                 return False
             if (thread["attention"] == "archived" or thread["snoozed"] or
-                    self.app_agent_supervisors([ask["session_id"]]) and not (thread.get("notification_context") or {}).get("silent_requested")):
+                    self.app_agent_supervisors([owner]) and not (thread.get("notification_context") or {}).get("silent_requested")):
                 return False
             return self.store.asks.claim_notification(ask["id"])
         with self.lock:
@@ -4820,8 +4825,13 @@ class BrowserSessions:
                     or not turns or turns[-1].get("id") != turn_id or turns[-1].get("status") != "failed"):
                 raise BrowserBusyError("The failed turn is no longer current or native execution is unconfirmed. Review the conversation before continuing.")
 
-    def submit(self, thread_id: str, body: dict, *, queued=False, transfer=False) -> dict:
-        """User composer entry point. Internal deliveries bypass routing."""
+    def submit(self, thread_id: str, body: dict, *, queued=False, transfer=False, guard=None) -> dict:
+        """User composer entry point. Internal deliveries bypass routing.
+
+        guard(db), when given, runs in the transaction that accepts a new submission.
+        """
+        if guard is not None and (transfer or queued or body.get("review") is not None):
+            raise CoordinationError("A guarded submission is a direct message.")
         if "quiet" in body and not isinstance(body["quiet"], bool):
             raise CoordinationError("Quiet must be true or false.")
         mark_quiet = body.get("quiet") is True
@@ -4871,7 +4881,7 @@ class BrowserSessions:
                     on_complete_db=record_inline_activity,
                 )
             else:
-                result = self._submit(thread_id, body, queued=queued, on_complete_db=record_inline_activity)
+                result = self._submit(thread_id, body, queued=queued, on_complete_db=record_inline_activity, guard=guard)
         if mark_quiet and not quiet_recorded and not result.get("command"):
             self.store.threads.update(thread_id, quiet=True, return_thread=False, origin=origin)
             self._publish("browser/changed", {"threadId": thread_id})
@@ -4889,7 +4899,7 @@ class BrowserSessions:
                              "queued": bool(result.get("queued")), "request_id": result.get("id")})
         return result
 
-    def _submit(self, thread_id: str, body: dict, *, queued=False, on_complete_db=None) -> dict:
+    def _submit(self, thread_id: str, body: dict, *, queued=False, on_complete_db=None, guard=None) -> dict:
         message = body.get("message", "")
         if body.get("continueAfterTurnId") is not None and (
                 queued or body.get("review") is not None or self.dispatch.settings(thread_id)["enabled"]):
@@ -4904,7 +4914,7 @@ class BrowserSessions:
                 raise CoordinationError("Send a reviewed request from an idle conversation; it cannot be queued.")
             return self.reviews.submit(thread_id, body)
         if self.dispatch.settings(thread_id)["enabled"] and not (isinstance(message, str) and message.strip().startswith("/")):
-            return self.dispatch.submit(thread_id, body)
+            return self.dispatch.submit(thread_id, body, guard=guard)
         # The receipt identifies the request as the composer sent it. A retry
         # after the turn ends must find the receipt of a deferred command.
         requested_queued = queued
@@ -4937,7 +4947,8 @@ class BrowserSessions:
             return {**entry, "queuedReason": "turn"} if deferred else entry
 
         result = self.submissions.run(thread_id, body, deliver,
-            queued=requested_queued if deferred or held or awaiting_decision else queued, on_complete_db=on_complete_db)
+            queued=requested_queued if deferred or held or awaiting_decision else queued, on_complete_db=on_complete_db,
+            guard=guard)
         return {**result, "queuedReason": "compaction"} if held and isinstance(result, dict) else result
 
     def _turn_in_progress(self, thread_id):

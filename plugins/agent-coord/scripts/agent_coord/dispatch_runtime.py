@@ -105,7 +105,7 @@ class DispatchRuntime:
     def changed(self, thread_id):
         self.sessions._publish("browser/changed", {"threadId": thread_id})
 
-    def submit(self, thread_id, body):
+    def submit(self, thread_id, body, guard=None):
         message, images = message_images(body)
         if body.get("mentions"):
             thread_mentions(body["message"], body, self.sessions)
@@ -131,6 +131,8 @@ class DispatchRuntime:
                     raise CoordinationError("Dispatcher mode is disabled.")
                 if db.execute("SELECT attention FROM work_threads WHERE thread_id=?", (thread_id,)).fetchone()[0] == "archived":
                     raise CoordinationError("Reopen this dispatcher before sending.")
+                if guard is not None:
+                    guard(db)
                 cursor = db.execute("""INSERT INTO dispatch_requests
                     (dispatcher_id,request_id,body_json,cwd,state,created_at) VALUES (?,?,?,?,'pending',?)""",
                                     (thread_id, key, payload, record["cwd"], time.time()))

@@ -519,14 +519,16 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--due", dest="due_at", metavar="TIME",
                      help="A real external deadline as Unix seconds or ISO 8601; a date alone means the end of that local day.")
     ask.add_argument("--project", help="Grouping label; defaults to the asking thread's project.")
-    ask.add_argument("--request-id", help="Stable ID for retrying this exact ask; the same session and ID return the existing ask.")
-    ask.add_argument("--supersedes", type=int, metavar="ASK_ID", help="Withdraw your earlier open ask when creating this one.")
+    ask.add_argument("--request-id", help="Stable ID for retrying this exact ask; the same session and ID return the existing ask, "
+                          "as does the same ID on an open ask of the role you hold.")
+    ask.add_argument("--supersedes", type=int, metavar="ASK_ID", help="Withdraw an open ask you own when creating this one.")
     ask.add_argument("--wait", type=float, nargs="?", const=0.0, metavar="SECONDS",
                      help="Block a blocking ask until it is resolved; omit SECONDS to wait indefinitely.")
-    ask.add_argument("--withdraw", type=int, metavar="ASK_ID", help="Withdraw your own open ask instead of creating one.")
+    ask.add_argument("--withdraw", type=int, metavar="ASK_ID", help="Withdraw an open ask you own instead of creating one: your own ask, "
+                          "or an ask of the role you hold, whichever holder filed it.")
     ask.add_argument("--reopen", type=int, metavar="ASK_ID", help="Reopen a dismissed ask, as the user.")
     ask.add_argument("--show", type=int, metavar="ASK_ID", help="Show one ask with its derived states. Read-only.")
-    ask.add_argument("--list", action="store_true", dest="list_asks", help="List your open asks instead of creating one.")
+    ask.add_argument("--list", action="store_true", dest="list_asks", help="List the open asks you own instead of creating one, including those of the role you hold.")
     ask.add_argument("--all-sessions", action="store_true",
                      help="With --list: include asks filed by every session, so you can check before filing your own. Read-only.")
     ask.add_argument("--status", choices=("open", "resolved", "withdrawn", "all"),

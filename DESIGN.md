@@ -179,9 +179,11 @@ with a fixed snapshot of the selected period. Clearing history affects the local
 activity ledger, not the conversations.
 An ask is an item an agent addresses to the user: a decision, action, approval,
 review or request. The user resolves an ask in the asks view or in its own
-conversation; resolving it tells the asking thread. The conversation shows a
+conversation; resolving it tells the thread that owns it. The conversation shows a
 second view of the same asks, not another object. An ask belongs to its thread
-but is not a thread state.
+but is not a thread state. An ask filed by a role's holder belongs to the role,
+and so to the conversation that holds the role now; while the role has no holder,
+the ask names the role and waits for the next one.
 Quiet is a saved attribute of a thread, changed from the thread options menu.
 A quiet thread does not notify or enter Attention for ordinary results. It does
 for failures, stalls, approvals, blocking questions and checkpoints that need the
@@ -213,6 +215,7 @@ system typography, and a dark workspace sidebar are the existing signatures.
 
 ## Decision log
 | Date | Decision | Reason |
+| 2026-12-20 | An ask filed by a role's holder belongs to the role: the Queue names and opens the current holder's conversation, and an ask whose role has no holder shows the role name as plain text with "Stale · role has no holder" and refuses replies | The user asked that asks follow roles, so a closed holder's open asks remain answerable and withdrawable by its successor and a resolution never wakes the closed conversation. Ordinary agents' asks keep their thread. |
 | 2026-12-14 | New threads can carry fixed system instructions and a provider primary agent, chosen in a New Session dialog and shown read-only on bound threads | Instructions become part of the provider's native system or developer prompt, so they cannot change mid-thread without misrepresenting earlier turns; a new thread with the same instructions is the edit path. A blind review moved Agent above the text, replaced the read-only textarea with static text and gave the statusbar label the Permissions button treatment |
 | 2026-12-14 | Stoic wakes become system rows; compaction rows show the provider summary once; the thread options menu gains Collapse background activity, saved per thread on the server | Stoic wakes appeared as raw JSON in the user's own message style and compaction rows repeated their token count; the user reads agent threads (Rook, Marshall, Clarke) where wakes, deliveries and silent turns bury their own messages and the agent's replies, and wants the same view on the Mac, browsers, iPad and iPhone. |
 | 2026-12-14 | Settings gains an Antigravity section: a checkbox turns automatic compaction on or off and a labelled text field (thousands separators, tabular figures) sets the token threshold, with Use default; validation and save failures appear in the section's status line in the danger color | The threshold is saved on the Mac and shared by every device; existing Settings controls, no new component. Turning compaction off keeps the chosen threshold for when it returns. |

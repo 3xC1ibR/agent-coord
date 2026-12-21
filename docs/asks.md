@@ -75,7 +75,8 @@ New, all optional except `kind`:
 | `link` | Where the user acts: an HTTPS URL, an `agentcoord://` link or an absolute file path. |
 | `due_at` | A real external deadline, not an agent-invented target. |
 | `project` | Grouping label; defaults to the asking thread's project. |
-| `request_id` | Idempotency key. The same session and key return the existing ask. |
+| `request_id` | Idempotency key. The same session and key return the existing ask, as does the same key on an open ask of the role the caller holds. |
+| `role_id` | The workspace role that owns an ask its holder filed; null for an ordinary ask. |
 | `resolution`, `note`, `resolved_at` | The user's outcome. |
 | `snoozed_until` | Hidden from the open list until this time. |
 
@@ -84,12 +85,24 @@ New, all optional except `kind`:
 `open`, `resolved`, `withdrawn`. Existing `answered` rows migrate to `resolved`
 with resolution `answered`; readers continue to accept the legacy value during
 migration. Duplicate prevention: besides `request_id`, creating an ask whose
-normalized title matches an open ask from the same session returns that ask.
+normalized title matches an open ask the caller owns returns that ask.
+
+### Ownership
+
+An ordinary ask belongs to its asking thread. An ask filed by the holder of a
+workspace role belongs to the role: `session_id` keeps the asker, and
+`owner_session_id` is the role's live holder when the record is read, or null
+while the role has none. The owner withdraws, supersedes and waits on the ask,
+lists it as its own and receives the resolution; each check runs in the
+transaction that acts. Open asks filed before this field existed are
+attributed from continuous appointment history at the schema upgrade, and
+anything ambiguous stays ordinary. A role with open asks cannot be deleted.
 
 ### Derived states (computed, not stored)
 
-- **Stale:** the asking thread is closed or archived, or the asking session
-  has recorded no activity for 72 hours.
+- **Stale:** the owning thread is closed or archived, the owning session has
+  recorded no activity for 72 hours, or the ask's role has no live holder
+  (`stale_reason: role_vacant`).
 - **Overdue:** `due_at` has passed.
 - **Snoozed:** `snoozed_until` is in the future. In stage 1, snoozing affects
   only the asks view; a snoozed blocking ask still marks its thread.
@@ -97,8 +110,11 @@ normalized title matches an open ask from the same session returns that ask.
 ## Delivery
 
 Resolving an ask inserts the existing self-addressed `action_required` message
-in thread `ask:<id>`, so idle app conversations wake through the current inbox
-path. The body states the kind, resolution and note. For `done`, it asks the
+in thread `ask:<id>` for its owner, so idle app conversations wake through the
+current inbox path. A role's ask goes to the role's holder at that moment;
+while the role has no live holder the resolution is recorded with no message
+and sent once when the next holder is appointed. A closed holder never
+receives it. The body states the kind, resolution and note. For `done`, it asks the
 agent to verify the result before relying on it. When the asking thread is
 closed, the view says so before the user resolves the ask.
 
