@@ -18710,8 +18710,9 @@ class ThreadInstructions {
     title.id = "thread-instructions-title";
     content.append(title);
     const agentField = this.node("div", "", "instruction-agent");
-    const fullName = this.node("p", "", "muted");
-    fullName.hidden = true;
+    const detail = this.node("p", "", "muted");
+    detail.id = "instruction-agent-detail";
+    const unassigned = !roles.primary_agents.length && !current.primary_agent ? "No agents found" : "No agent";
     const agentError = this.node("p", "", "instruction-error");
     agentError.id = "instruction-agent-error";
     let retainedAgent = current.primary_agent;
@@ -18721,9 +18722,11 @@ class ThreadInstructions {
     if (roles.supports_primary_agent) {
       const label = this.node("label", "Agent");
       agent = this.node("select");
-      agent.append(new Option("None", ""));
+      const scopeLabel = (item) => item.scope === "personal" ? "Personal" : item.scope === "project" ? "Project" : "";
+      agent.append(new Option(unassigned, ""));
       for (const item of roles.primary_agents) {
-        const option = new Option(item.name + (item.scope === "personal" ? " (personal)" : ""), item.name);
+        const scope = scopeLabel(item);
+        const option = new Option(scope ? item.name + " — " + scope : item.name, item.name);
         if (item.description) option.title = item.description;
         agent.append(option);
       }
@@ -18732,9 +18735,29 @@ class ThreadInstructions {
         agent.append(new Option(missingAgent + " (not found)", missingAgent));
       }
       agent.value = current.primary_agent || "";
-      label.append(agent);
-      agentField.append(label, fullName);
-      if (!roles.primary_agents.length) agentField.append(this.node("span", "No agents found. " + roles.primary_agent_note, "muted"));
+      const picker = this.node("span", "", "instruction-agent-picker");
+      const identity = this.node("span", "", "instruction-agent-identity");
+      identity.setAttribute("aria-hidden", "true");
+      const name = this.node("bdi");
+      const source = this.node("span", "", "muted");
+      identity.append(name, source);
+      picker.append(agent, identity);
+      label.append(picker);
+      agentField.append(label, detail);
+      const showSelection = () => {
+        const item = roles.primary_agents.find((entry) => entry.name === agent.value);
+        const empty = !roles.primary_agents.length && !agent.value;
+        name.textContent = agent.value || unassigned;
+        source.textContent = item ? scopeLabel(item) : agent.value ? "Not found" : "";
+        detail.textContent = empty ? roles.primary_agent_note + " Reopen Thread instructions after adding an agent." : item?.description || "";
+        detail.hidden = !detail.textContent;
+      };
+      showSelection();
+      agent.addEventListener("input", showSelection);
+      agent.addEventListener("change", () => {
+        showSelection();
+        validate();
+      });
     } else if (retainedAgent) {
       agentField.append(this.node("strong", "Agent"), this.node("p", retainedAgent), remove);
       remove.setAttribute("aria-describedby", agentError.id);
@@ -18810,11 +18833,12 @@ class ThreadInstructions {
       showError2(
         agentError,
         agent,
-        unsupported ? provider + " can’t use this agent. Removing it keeps your instructions." : missing ? "Unavailable in this folder. To save, choose " + (roles.primary_agents.length ? "another agent or " : "") + "None to keep just the instructions." : "",
+        unsupported ? provider + " can’t use this agent. Removing it keeps your instructions." : missing ? "Unavailable in this folder. To save, choose " + (roles.primary_agents.length ? "another agent or " : "") + unassigned + " to keep just the instructions." : "",
         unsupported ? "unsupported agent" : "missing agent"
       );
       if (agent) {
         if (missing) agent.setAttribute("aria-describedby", agentError.id);
+        else if (!detail.hidden) agent.setAttribute("aria-describedby", detail.id);
         else agent.removeAttribute("aria-describedby");
       }
       const incompatible = binding.system_instructions && !roles.supports_system_instructions;
@@ -18853,21 +18877,7 @@ class ThreadInstructions {
       validate();
       (text.disabled ? cancel : text).focus();
     };
-    const showName = () => {
-      const name = agent.selectedOptions[0]?.text || "";
-      fullName.textContent = name;
-      fullName.hidden = false;
-      fullName.classList.add("measure-agent");
-      fullName.hidden = fullName.scrollWidth <= agent.clientWidth;
-      fullName.classList.remove("measure-agent");
-    };
     const view = this.doc.defaultView;
-    const observer = agent && view?.ResizeObserver ? new view.ResizeObserver(showName) : null;
-    if (agent) observer?.observe(agent);
-    agent?.addEventListener("change", () => {
-      showName();
-      validate();
-    });
     text.addEventListener("input", () => {
       const wasValid = error.hidden;
       validate();
@@ -18894,7 +18904,6 @@ class ThreadInstructions {
     return new Promise((resolve) => {
       let result = null;
       dialog.addEventListener("close", () => {
-        observer?.disconnect();
         viewport?.removeEventListener("resize", position);
         viewport?.removeEventListener("scroll", position);
         if (!this.element && isCurrent()) trigger?.focus({ preventScroll: true });

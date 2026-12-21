@@ -50,7 +50,7 @@ function editorFixture() {
   const document = {body: {append() {}}, createElement(tag) {
     const element = Object.assign(new EventTarget(), {
       tag, classList: {toggle() {}, add() {}, remove() {}}, style: {setProperty() {}},
-      append() {}, remove() {}, focus() {}, scrollIntoView() {},
+      children: [], append(...children) { this.children.push(...children); }, remove() {}, focus() {}, scrollIntoView() {},
       getAttribute(key) { return this[key]; },
       setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
       showModal() { this.open = true; },
@@ -226,7 +226,42 @@ test("Save describes the draft and only current blockers as either field is corr
   }
 });
 
-test("missing agent recovery offers only available choices and None preserves instructions", async t => {
+test("None is a selectable project agent distinct from the empty value across repeated changes", async t => {
+  globalThis.Option = class {
+    constructor(text, value) { Object.assign(this, {text, value}); }
+  };
+  t.after(() => { delete globalThis.Option; });
+  const {view, draft, edit, find, saved} = editorFixture();
+  draft.session.client = "claude";
+  draft.binding.primary_agent = "missing";
+  view.api = async () => roles({primary_agents: [
+    {name: "None", scope: "project", description: "<review>"},
+    {name: "none", scope: "personal", description: ""},
+  ]});
+  const pending = edit();
+  await new Promise(setImmediate);
+  const agent = find("select");
+  assert.deepEqual(agent.children.map(option => option.value), ["", "None", "none", "missing"]);
+  assert.notEqual(agent.children[0].text, agent.children[1].text);
+  assert.match(agent.children[1].text, /^None.*Project/);
+  assert.match(agent.children[2].text, /^none.*Personal/);
+  assert.match(agent.children[3].text, /missing.*not found/);
+  const detail = find("instruction-agent-detail");
+  for (const value of ["None", "none", "missing", "", "None"]) {
+    agent.value = value;
+    agent.dispatchEvent(new Event("change"));
+    assert.equal(find("Save").disabled, value === "missing");
+    assert.equal(detail.textContent, value === "None" ? "<review>" : "");
+    assert.equal(detail.hidden, value !== "None");
+    assert.equal(find("textarea").value, "Review.");
+    assert.equal(draft.binding.primary_agent, "missing");
+  }
+  find("form").onsubmit(new Event("submit"));
+  assert.deepEqual(await pending, {system_instructions: "Review.", primary_agent: "None"});
+  assert.deepEqual(saved, [await pending]);
+});
+
+test("missing agent recovery offers only available choices and No agent preserves instructions", async t => {
   globalThis.Option = class {};
   t.after(() => { delete globalThis.Option; });
   for (const alternatives of [[], [{name: "reviewer"}]]) {
@@ -237,7 +272,7 @@ test("missing agent recovery offers only available choices and None preserves in
     const pending = edit();
     await new Promise(setImmediate);
     const agent = find("select"), error = find("instruction-agent-error");
-    assert.match(error.textContent, /folder.*to save.*None.*keep.*instructions/i);
+    assert.match(error.textContent, /folder.*to save.*No agent.*keep.*instructions/i);
     assert.equal(error.textContent.includes("another agent"), alternatives.length > 0);
     assert.equal(agent["aria-describedby"], error.id);
     assert.equal(find("Save").disabled, true);
@@ -246,10 +281,9 @@ test("missing agent recovery offers only available choices and None preserves in
     assert.deepEqual(saved, []);
     assert.equal(reports.length, 1);
     assert.doesNotMatch(JSON.stringify(reports), /private-agent|Review\.|work/);
-    agent.selectedOptions = [{text: "None"}];
     agent.value = "";
     agent.dispatchEvent(new Event("change"));
-    assert.equal(agent["aria-describedby"], undefined);
+    assert.equal(agent["aria-describedby"], alternatives.length ? undefined : "instruction-agent-detail");
     assert.equal(find("Save").disabled, false);
     submit();
     assert.deepEqual(await pending, {system_instructions: "Review."});

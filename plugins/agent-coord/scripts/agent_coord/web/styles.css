@@ -1099,9 +1099,49 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
   height: clamp(4lh, calc(var(--instruction-height, 100dvh) * .26), 10lh);
   min-height: var(--hit-target);
 }
-.instruction-agent span { display: block; }
 .instruction-agent button { margin-top: var(--space-2); }
-.instruction-editor p.measure-agent { position: absolute; width: max-content; visibility: hidden; font-size: var(--text-lg); padding-inline: var(--space-6); }
+.instruction-agent span { margin: 0; }
+.instruction-agent .instruction-agent-picker {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: var(--hit-target);
+}
+.instruction-agent select {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  outline-offset: var(--offset-neg-xs);
+}
+.instruction-agent select[aria-invalid] { outline-offset: var(--space-0-5); }
+.instruction-agent select:has(option:only-child) { cursor: default; }
+.instruction-agent select:has(option:only-child) + .instruction-agent-identity::after { display: none; }
+.instruction-agent .instruction-agent-identity {
+  position: relative;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-1);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
+  background: var(--surface);
+  font: 400 var(--text-lg)/var(--leading-normal) var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.instruction-agent-identity bdi { flex: 1; min-width: 0; }
+.instruction-agent-identity .muted { max-width: 40%; }
+.instruction-agent-identity .muted:empty { display: none; }
+.instruction-agent-identity::after {
+  content: "";
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border: solid currentColor;
+  border-width: 0 var(--space-0-5) var(--space-0-5) 0;
+  transform: translateY(-25%) rotate(45deg);
+}
+.instruction-agent p { overflow-wrap: anywhere; }
 .instruction-editor [aria-invalid] { border-color: var(--danger); }
 .instruction-error { color: var(--danger); }
 .instruction-feedback { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--space-2); }
