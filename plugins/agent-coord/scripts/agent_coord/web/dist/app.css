@@ -6370,6 +6370,18 @@ body:not(.mobile-chat) .session-actions #desktop-new-window {
   background: var(--tint);
   color: var(--ink);
 }
+body:not(.mobile-chat) #composer-more:not(#dispatcher-dock *):has(+ #composer-tools:popover-open) {
+  background: color-mix(in srgb, var(--ink) 9%, var(--surface));
+  border-color: var(--muted);
+}
+:root[data-theme=dark] body:not(.mobile-chat) #composer-tools:not(#dispatcher-dock *):popover-open {
+  border-color: color-mix(in srgb, var(--muted) 32%, var(--line));
+}
+@media (forced-colors: active) {
+  body:not(.mobile-chat) #composer-more:not(#dispatcher-dock *):has(+ #composer-tools:popover-open) {
+    border-color: Highlight;
+  }
+}
 .conversation .composer:has(#composer-options > button[aria-pressed=true]) #composer-more {
   color: var(--accent);
 }
