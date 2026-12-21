@@ -3237,14 +3237,20 @@ body.mobile-chat #slash-commands[data-completion=command] {
 #slash-commands[data-completion=model] small {
   order: 2;
 }
+#slash-commands[data-completion=command] {
+  font-size: var(--text-base);
+}
+@container (min-width: 32em) {
+  #slash-commands[data-completion=command] small {
+    flex-basis: calc(100% - 16 * var(--text-base) - var(--space-4));
+    margin-inline-start: auto;
+  }
+}
 @container (min-width: 32rem) {
-  #slash-commands[data-completion] [role=option] {
+  #slash-commands[data-completion]:where(:not([data-completion=command])) [role=option] {
     display: grid;
     grid-template-columns: 22% 1fr;
     column-gap: var(--space-3);
-  }
-  #slash-commands[data-completion=command] [role=option] {
-    grid-template-columns: 16% 24% 1fr;
   }
   #slash-commands[data-completion]:not([data-completion=command]) span:empty {
     display: none;
