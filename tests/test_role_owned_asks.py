@@ -10,11 +10,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/agent-coord/scripts"))
 
 from agent_coord import asks, workspace_roles
+from agent_coord import store as store_module
 from agent_coord.cli import _parser
 from agent_coord.cli import run as cli_run
 from agent_coord.store import CoordinationError, CoordinationStore
@@ -179,6 +181,37 @@ class RoleOwnedAskTests(unittest.TestCase):
         self.assertEqual((shown["owner_session_id"], shown["thread_closed"], shown["stale"]), ("second", False, False))
         self.assertEqual([item["id"] for item in self.store.asks.overview(session_id="second")], [ask["id"]])
         self.assertEqual(self.store.asks.overview(session_id="first"), [])
+
+    def test_a_retired_holder_owns_none_of_its_roles_asks_before_succession_runs(self):
+        role = self.role(holder="first")
+        ask = self.ask("first")
+        self.retire("first")
+        self.assertEqual(workspace_roles.list_roles(self.store, workspace=str(self.root))["data"][0]["holder_session_id"], "first")
+        self.assertEqual(self.store.asks.overview(session_id="first"), [])
+        self.assertEqual(self.store.asks.list(session_id="first"), [])
+        self.assertIsNone(self.store.asks.show(ask["id"])["owner_session_id"])
+        with self.assertRaisesRegex(CoordinationError, "which has no holder"):
+            self.store.asks.withdraw(ask["id"], "first")
+        self.assertEqual(role, self.store.asks.get(ask["id"])["role_id"])
+
+    def test_reading_a_sessions_asks_adds_no_catalog_or_role_statements(self):
+        # Opening a conversation reads its asks; the role condition is part of that one query.
+        self.role(holder="first")
+        ask = self.ask("second")
+        for _ in range(2):
+            self.store.asks.overview(session_id="second")
+        executed = []
+        original = store_module._StoreCursor.execute
+
+        def counted(cursor, sql, parameters=(), /):
+            executed.append(" ".join(sql.split()))
+            return original(cursor, sql, parameters)
+
+        with patch.object(store_module._StoreCursor, "execute", counted):
+            items = self.store.asks.overview(session_id="second")
+        self.assertEqual([item["id"] for item in items], [ask["id"]])
+        self.assertEqual([sql for sql in executed if "sqlite_master" in sql or "pragma" in sql.lower()], [])
+        self.assertEqual(len([sql for sql in executed if "FROM asks" in sql or "workspace_roles" in sql]), 1)
 
     # -- vacancy and reappointment ----------------------------------------
     def test_a_vacant_roles_resolution_is_held_and_reaches_the_next_holder_once(self):

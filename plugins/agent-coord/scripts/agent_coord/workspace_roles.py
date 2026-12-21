@@ -172,8 +172,7 @@ def delete_role(store, *, role_id, workspace=None):
         role = _role(db, role_id, workspace)
         if role["holder_session_id"]:
             raise CoordinationError("Vacate the role before deleting it.")
-        from .asks import _role_column
-        if _role_column(db):
+        if store.asks.role_schema(db):
             count = db.execute("SELECT COUNT(*) FROM asks WHERE role_id = ? AND status = 'open'", (role_id,)).fetchone()[0]
             if count:
                 raise CoordinationError(f"The role has {count} open ask{'s' if count > 1 else ''}. "
@@ -379,7 +378,7 @@ def process(store, workspace=None):
         retirements = [row[0] for row in db.execute("SELECT session_id FROM supervisor_retirements ORDER BY retired_at")]
         pending = [row[0] for row in db.execute("SELECT thread_id FROM supervision_pending_moves ORDER BY created_at")]
         # A holder that kept its role, such as one reopened before its succession ran, still receives them.
-        held = held_resolutions(db, workspace)
+        held = held_resolutions(store, db, workspace)
     changed = 0
     if held:
         try:

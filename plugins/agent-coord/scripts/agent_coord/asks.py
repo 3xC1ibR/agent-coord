@@ -220,7 +220,8 @@ def role_holders(db, role_ids) -> dict[str, dict[str, Any]]:
     A deleted role is absent, so its asks have no owner.
     """
     ids = sorted({role_id for role_id in role_ids if role_id})
-    if not ids or not _role_tables(db):
+    # Only a database with the role tables has asks that name a role.
+    if not ids:
         return {}
     from .supervision import retired
     roles = {}
@@ -244,9 +245,10 @@ def _owner(row, roles) -> str | None:
     return roles.get(role_id, {}).get("holder")
 
 
-def _records(db, rows) -> list[dict[str, Any]]:
+def _records(db, rows, owner: str | None = None) -> list[dict[str, Any]]:
+    """Each ask with its owner now; with owner, only the asks that session owns."""
     roles = role_holders(db, [_role_id(row) for row in rows])
-    return [_record(row, roles) for row in rows]
+    return [_record(row, roles) for row in rows if owner is None or _owner(row, roles) == owner]
 
 
 def _refusal(ask_id, row, roles) -> str:
@@ -282,9 +284,9 @@ def _role_column(db) -> bool:
         "SELECT 1 FROM pragma_table_info('asks') WHERE name = 'role_id'").fetchone() is not None
 
 
-def held_resolutions(db, workspace=None) -> list[int]:
+def held_resolutions(store, db, workspace=None) -> list[int]:
     """Resolved role asks still waiting for a live holder that now has one. Read-only."""
-    if not _role_column(db):
+    if not store.asks.role_schema(db):
         return []
     rows = db.execute("""SELECT a.id, a.role_id, r.workspace FROM asks a JOIN workspace_roles r ON r.role_id = a.role_id
         WHERE a.role_id IS NOT NULL AND a.status = 'resolved' AND a.answer_message_id IS NULL ORDER BY a.id""").fetchall()
@@ -297,7 +299,7 @@ def held_resolutions(db, workspace=None) -> list[int]:
 
 def deliver_held(store, db, *, role_id=None, ask_ids=None) -> int:
     """Inside the caller's write transaction: send held resolutions to their role's live holder, once each."""
-    if not _role_column(db):
+    if not store.asks.role_schema(db):
         return 0
     if role_id is not None:
         rows = db.execute("""SELECT * FROM asks WHERE role_id = ? AND status = 'resolved'
@@ -553,24 +555,38 @@ _OWNER_QUERY = """SELECT s.session_id, t.title AS thread_title, t.attention, s.c
     FROM sessions s LEFT JOIN work_threads t ON t.thread_id = s.session_id"""
 
 
-def _owned_clause(db, session_id: str) -> tuple[str, list[Any]]:
-    """Asks a session owns now: its ordinary asks and every ask of the role it holds."""
-    if not _role_column(db):
+def _owned_clause(session_id: str, roles: bool) -> tuple[str, list[Any]]:
+    """Asks a session may own now: its ordinary asks and every ask of a role it holds.
+
+    One condition of the caller's query, so a session that holds no role reads
+    nothing more. A holder that retired owns none of its role's asks; callers
+    keep only the rows whose _owner is the session.
+    """
+    if not roles:
         return "a.session_id = ?", [session_id]
-    from .supervision import retired
-    role = db.execute("SELECT role_id FROM workspace_roles WHERE holder_session_id = ?", (session_id,)).fetchone()
-    if role is None or retired(db, session_id):
-        return "(a.role_id IS NULL AND a.session_id = ?)", [session_id]
-    return "((a.role_id IS NULL AND a.session_id = ?) OR a.role_id = ?)", [session_id, role["role_id"]]
+    return ("((a.role_id IS NULL AND a.session_id = ?) OR a.role_id IN "
+            "(SELECT role_id FROM workspace_roles WHERE holder_session_id = ?))"), [session_id, session_id]
 
 
 class AskStore:
     def __init__(self, store, *, initialize=True):
         self.store = store
+        self._roles = False
         if not initialize:
             return
         with store._connection() as db:
             initialize_schema(db)
+
+    def role_schema(self, db) -> bool:
+        """Whether asks can belong to roles in this database.
+
+        A schema only grows, so a confirmed answer is kept. Checking once spares
+        each read its catalog statements, and the pooled connection its repair
+        after a pragma.
+        """
+        if not self._roles:
+            self._roles = _role_column(db)
+        return self._roles
 
     # -- reads -----------------------------------------------------------
     def get(self, ask_id: Any) -> dict[str, Any]:
@@ -602,17 +618,22 @@ class AskStore:
             clauses.append("a.created_at >= ?"); params.append(since)
         with self.store.reading(), self.store._connection() as db:
             if session_id is not None:
-                owned, values = _owned_clause(db, session_id)
+                owned, values = _owned_clause(session_id, self.role_schema(db))
                 clauses.append(owned); params += values
             where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
             rows = db.execute("SELECT a.* FROM asks a" + where + " ORDER BY a.blocking DESC, a.created_at, a.id",
                               params).fetchall()
-            return _records(db, rows)
+            return _records(db, rows, session_id)
 
     @staticmethod
-    def _displays(db, rows, now: float) -> list[dict[str, Any]]:
-        """Each ask with the fields and derived states the Queue shows, read from its owner's thread."""
+    def _displays(db, rows, now: float, owner: str | None = None) -> list[dict[str, Any]]:
+        """Each ask with the fields and derived states the Queue shows, read from its owner's thread.
+
+        With owner, only the asks that session owns.
+        """
         roles = role_holders(db, [_role_id(row) for row in rows])
+        if owner is not None:
+            rows = [row for row in rows if _owner(row, roles) == owner]
         others = sorted({owner for row in rows if (owner := _owner(row, roles)) not in (None, row["session_id"])})
         threads = {row["session_id"]: row for row in db.execute(
             _OWNER_QUERY + " WHERE s.session_id IN (" + ",".join("?" * len(others)) + ")", others)} if others else {}
@@ -663,11 +684,11 @@ class AskStore:
         now = self.store.clock()
         with self.store.reading(), self.store._connection() as db:
             if session_id is not None:
-                owned, values = _owned_clause(db, session_id)
+                owned, values = _owned_clause(session_id, self.role_schema(db))
                 clauses.append(owned); params += values
             where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
             rows = db.execute(_DISPLAY_QUERY + where + order, params).fetchall()
-            return self._displays(db, rows, now)
+            return self._displays(db, rows, now, session_id)
 
     def show(self, ask_id: Any) -> dict[str, Any]:
         _positive_id(ask_id, "Ask ID must be a positive integer.")
@@ -823,10 +844,11 @@ class AskStore:
         title = normalized_title(text)
 
         def same_title(db):
-            owned, values = _owned_clause(db, session_id)
-            return [row["id"] for row in db.execute(
-                "SELECT a.id, a.question FROM asks a WHERE a.status = 'open' AND " + owned, values)
+            owned, values = _owned_clause(session_id, self.role_schema(db))
+            rows = [row for row in db.execute(
+                "SELECT a.* FROM asks a WHERE a.status = 'open' AND " + owned, values)
                 if row["id"] != supersedes and normalized_title(row["question"]) == title]
+            return [record["id"] for record in _records(db, rows, session_id)]
         with self.store.reading(), self.store._connection() as db:
             role_seen, matches = filing_role(db, session_id), same_title(db)
         now = self.store.clock()
@@ -945,7 +967,7 @@ class AskStore:
                 outcome = row["resolution"] or row["status"]
                 raise CoordinationError(f"Only dismissed asks can be reopened. Ask {ask_id} is {outcome}.")
             role_id = _role_id(row)
-            if role_id is None and _role_column(db):
+            if role_id is None and self.role_schema(db):
                 role_id = role_at(db, row["session_id"], row["created_at"])
             roles = role_holders(db, [role_id])
             if role_id is not None and role_id not in roles:
