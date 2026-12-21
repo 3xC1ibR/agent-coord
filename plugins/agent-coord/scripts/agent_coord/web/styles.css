@@ -677,6 +677,17 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
   background-repeat: no-repeat;
   background-position: right var(--space-0-5) top var(--completion-position, 0%);
 }
+/* Give the overlay more separation from the editor when height permits. */
+@media (min-height: 36rem) {
+  body:not(.mobile-chat) #slash-commands[data-completion] {
+    margin-bottom: var(--space-3);
+    margin-inline: calc(-1 * var(--chat-rule));
+  }
+}
+body.mobile-chat #slash-commands[data-completion="command"] {
+  max-height: min(60dvh, var(--completion-break, 100dvh),
+    calc(var(--completion-room) - max(var(--space-1), env(safe-area-inset-top))));
+}
 #slash-commands[data-completion] .slash-command {
   min-height: var(--hit-target);
   align-items: center;
@@ -739,6 +750,15 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
   #slash-commands[data-completion="model"] strong:has(+ span:empty) { grid-column: 1 / -1; }
 }
 @media (forced-colors: active) {
+  /* Preserve the position mark when native scrollbars are hidden. */
+  #slash-commands[data-completion] {
+    forced-color-adjust: none;
+    background-color: Canvas;
+    background-image: linear-gradient(CanvasText, CanvasText);
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  #slash-commands[data-completion] > * { forced-color-adjust: auto; }
   #slash-commands[data-completion] .slash-command[aria-selected="true"] { outline-color: Highlight; }
 }
 

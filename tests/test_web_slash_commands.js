@@ -654,6 +654,7 @@ test("conversation completion fits between the workspace and the visual viewport
   const f = setup(), properties = {};
   const viewport = {offsetTop: 0, height: 330};
   f.doc.defaultView = {visualViewport: viewport};
+  f.doc.body = {classList: {contains: () => false}};
   Object.assign(f.menu, {
     style: {setProperty(name, value) { properties[name] = value; }},
     closest: () => ({getBoundingClientRect: () => ({top: 44})}),
@@ -670,4 +671,30 @@ test("conversation completion fits between the workspace and the visual viewport
   }
   f.type("$");
   assert.equal(f.menu.getAttribute("data-completion"), undefined);
+});
+
+test("phone completion exposes a full label or a whole row without moving free scroll", () => {
+  const f = setup(), properties = {};
+  f.type("/");
+  Object.assign(f.menu, {
+    style: {
+      setProperty(name, value) { properties[name] = value; },
+      removeProperty(name) { delete properties[name]; },
+    },
+    clientTop: 1, clientHeight: 132, scrollHeight: 560, scrollTop: 37,
+  });
+  f.complete.options.forEach((row, i) => {
+    row.offsetTop = 4 + i * 50;
+    row.offsetHeight = 50;
+    row.querySelector = tag => ({offsetTop: row.offsetTop + (tag === "small" ? 26 : 6), offsetHeight: 20});
+  });
+  f.complete.fitCommandRows();
+  assert.equal(properties["--completion-break"], "132px");
+  f.menu.clientHeight = 120;
+  f.complete.fitCommandRows();
+  assert.equal(properties["--completion-break"], "106px");
+  f.menu.clientHeight = 560;
+  f.complete.fitCommandRows();
+  assert.equal(properties["--completion-break"], undefined);
+  assert.equal(f.menu.scrollTop, 37);
 });

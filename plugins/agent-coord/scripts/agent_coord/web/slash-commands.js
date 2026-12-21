@@ -202,15 +202,42 @@
       // The conversation clips its contents below the workspace bar. A vh
       // limit alone can leave the first option behind that bar.
       const viewport = menu.ownerDocument.defaultView.visualViewport;
-      const boundary = menu.closest(".conversation").getBoundingClientRect().top;
+      const conversation = menu.closest(".conversation");
+      const mobile = menu.ownerDocument.body.classList.contains("mobile-chat");
+      let boundary = conversation.getBoundingClientRect().top;
       const offset = viewport?.offsetTop || 0;
       const bottom = menu.getBoundingClientRect().bottom + (this.lift || 0);
       const lift = viewport ? Math.max(0, bottom - (offset + viewport.height)) : 0;
+      if (mobile) {
+        const header = conversation.querySelector(".conversation-head");
+        const headerEnd = header?.getBoundingClientRect().bottom;
+        // In a very short viewport, retain room for at least one choice.
+        const first = this.options[0];
+        if (first && bottom - lift - headerEnd >= first.offsetHeight + 2 * first.offsetTop) {
+          boundary = Math.max(boundary, headerEnd);
+        }
+      }
       this.lift = lift;
       menu.style.setProperty("--completion-lift", lift + "px");
       menu.style.setProperty("--completion-room", Math.floor(bottom - lift - Math.max(boundary, offset)) + "px");
+      if (mobile && menu.getAttribute("data-completion") === "command") this.fitCommandRows();
       this.reveal();
       this.updateScrollIndicator();
+    }
+
+    // Size the opening view independently of scroll position. Leave a
+    // complete command name above the edge when its effect cannot fit.
+    fitCommandRows() {
+      const menu = this.menu;
+      menu.style.removeProperty("--completion-break");
+      if (menu.scrollHeight <= menu.clientHeight) return;
+      const edge = menu.clientHeight;
+      const row = this.options.find(option => option.offsetTop + option.offsetHeight > edge);
+      if (!row || row === this.options[0]) return;
+      const effect = row.querySelector("small"), name = row.querySelector("strong");
+      const cut = effect.offsetTop >= name.offsetTop + name.offsetHeight - 1 && effect.offsetTop <= edge ?
+        effect.offsetTop : row.offsetTop;
+      menu.style.setProperty("--completion-break", cut + 2 * menu.clientTop + "px");
     }
 
     // Scroll only the list. Return whether the choice was visible before
