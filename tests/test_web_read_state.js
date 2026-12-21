@@ -1,6 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const grouping=require('../plugins/agent-coord/scripts/agent_coord/web/thread-groups.js');
+const {threadViews}=require('../plugins/agent-coord/scripts/agent_coord/web/views.js');
 const source=fs.readFileSync(require.resolve('../plugins/agent-coord/scripts/agent_coord/web/app.js'),'utf8');
 function render(extra={},compact=false,attention=true){
  class Element{
@@ -17,7 +18,8 @@ function render(extra={},compact=false,attention=true){
   node:(...args)=>new Element(...args),document:{createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>new Element('text',text)},
   associationLabel:()=> 'Workspace',relativeTime:()=> 'now',action:f=>f(),select(){},snoozeLabel:()=> '',isDueSnooze:()=> false};
  vm.createContext(context);vm.runInContext(source.slice(source.indexOf('function threadCard('),source.indexOf('function groupHeading(')),context);
- const card=context.threadCard(thread,compact,attention);
+ vm.runInContext(source.slice(source.indexOf('function sidebarMark('),source.indexOf('function agentThreadTree(')),context);
+ const card=context.threadCard(thread,compact,attention,compact && threadViews.sidebarActivity(thread,new Map()));
  assert.equal(JSON.stringify(thread),before,'rendering does not mutate read/action state');
  const walk=node=>[node,...node.children.flatMap(walk)];
  return {nodes:walk(card),button:walk(card).find(n=>n.dataset.thread==='one')};
@@ -42,6 +44,7 @@ test('running cards present execution while a prior completion remains unread', 
   assert.match(card.button.className, /active-thread/);
   assert.equal(card.button.attrs['aria-description'], undefined);
   assert.ok(card.nodes.every(node => !/response-(unread|read)/.test(node.className)));
+  if (compact) assert.ok(card.nodes.some(node => node.dataset.mark === 'working' && node.attrs['aria-label'] === 'Working'));
  }
 });
 test('checkpoint-only updates, interrupted turns and new threads do not pretend to be read responses',()=>{
