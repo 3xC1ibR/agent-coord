@@ -35,6 +35,7 @@ class Element {
   }
   fire(type, event = {}) { for (const {callback} of this.events[type] || []) callback({target:this, ...event}); }
   setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
   showModal() { this.open = true; }
   close() { this.open = false; this.fire("close"); }
   focus() { this.focused = true; }
@@ -318,4 +319,36 @@ test("return timing is named on mobile and the desktop caret is restored", () =>
   media.change();
   assert.equal(timing.textContent, "▾");
   assert.equal(timing.attributes["aria-label"], "Change return time…");
+});
+
+test("Space requires the same command and uninterrupted focus until release", () => {
+  const {chat, elements, actions} = setup();
+  const dialog = elements["mobile-thread-sheet"], button = new Element("button-close");
+  actions.append(button);
+  elements["mobile-sheet-scroll"].getBoundingClientRect = () => ({top: 0, bottom: 300});
+  button.getBoundingClientRect = () => ({top: 50, bottom: 100});
+  button.textContent = "Close thread";
+  chat.open("actions");
+  function press(change, blocked) {
+    let prevented = false;
+    const event = {target: button, key: " ", preventDefault() { prevented = true; }};
+    dialog.fire("keydown", event);
+    assert.equal(prevented, false);
+    change();
+    dialog.fire("keyup", event);
+    assert.equal(prevented, blocked);
+  }
+  press(() => { button.textContent = "Stop and close"; }, true);
+  press(() => chat.refreshSheet(), false);
+  press(() => {
+    button.textContent = "Close thread";
+    chat.refreshSheet();
+    button.textContent = "Stop and close";
+  }, true);
+  press(() => {
+    dialog.fire("focusout", {target: button});
+    button.focus();
+  }, true);
+  press(() => button.setAttribute("aria-pressed", "true"), true);
+  press(() => {}, false);
 });

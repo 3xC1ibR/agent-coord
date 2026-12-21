@@ -32,6 +32,7 @@ class MobileChat {
     this.dialog.addEventListener("focusin", ({target}) => {
       if (this.scroll.contains(target)) target.scrollIntoView({block: "nearest", behavior: "instant"});
     });
+    this.dialog.addEventListener("focusout", () => { this.spacePress = null; });
     this.dialog.addEventListener("keydown", event => this.guardActivation(event, false));
     this.dialog.addEventListener("keyup", event => this.guardActivation(event, true));
     this.trigger = this.$("mobile-chat-actions");
@@ -55,7 +56,7 @@ class MobileChat {
     this.$("mobile-show-context").onclick = () => this.open("context");
     this.$("mobile-sheet-back").onclick = () => this.open("actions");
     this.dialog.addEventListener("close", () => {
-      this.spaceTarget = null;
+      this.spacePress = null;
       this.trigger.setAttribute("aria-expanded", String(this.dialog.open));
       this.$("composer-more")?.setAttribute("aria-expanded", String(this.dialog.open));
       this.layoutContext();
@@ -178,6 +179,15 @@ class MobileChat {
     this.frame = this.view.requestAnimationFrame(() => { this.frame = null; this.onLayout(); });
   }
 
+  // A refresh can reuse the same focused button for a different command,
+  // for example when Close thread becomes Stop and close.
+  currentSpacePress(target) {
+    const press = this.spacePress;
+    return press?.target === target && !target.disabled && !target.hidden &&
+      press.threadId === this.getThread?.()?.thread_id && press.label === target.textContent &&
+      press.pressed === target.getAttribute("aria-pressed");
+  }
+
   // Native Space activation spans two events. Scrolling can hide the focused
   // command in between, or reveal a command that was hidden at keydown.
   guardActivation(event, release) {
@@ -188,12 +198,16 @@ class MobileChat {
     const visible = rect.height > bounds.height
       ? rect.top <= bounds.top + 1 && rect.bottom >= bounds.bottom - 1
       : rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 && rect.bottom > rect.top;
-    if (key === " " && !release && !event.repeat) this.spaceTarget = visible ? target : null;
-    if (!visible || (key === " " && this.spaceTarget !== target)) {
-      event.preventDefault();
-      if (!release) target.scrollIntoView({block: "center", behavior: "instant"});
+    if (key === " " && !release && !event.repeat) {
+      this.spacePress = visible ? {target, threadId: this.getThread?.()?.thread_id,
+        label: target.textContent, pressed: target.getAttribute("aria-pressed")} : null;
     }
-    if (release && key === " ") this.spaceTarget = null;
+    if (!visible || (key === " " && !this.currentSpacePress(target))) {
+      event.preventDefault();
+      if (key === " ") this.spacePress = null;
+      if (!visible && !release) target.scrollIntoView({block: "center", behavior: "instant"});
+    }
+    if (release && key === " ") this.spacePress = null;
   }
 
   refreshSheet() {
@@ -204,6 +218,7 @@ class MobileChat {
     timing.dataset.mobileTiming = "true";
     timing.textContent = timing.title = label;
     timing.setAttribute("aria-label", label);
+    if (this.spacePress && !this.currentSpacePress(this.spacePress.target)) this.spacePress = null;
     if (!thread) {
       this.$("mobile-sheet-name").textContent = this.$("mobile-sheet-name").title = "";
       this.$("mobile-sheet-state").textContent = "";
