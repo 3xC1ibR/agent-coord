@@ -1660,6 +1660,12 @@ body:not(.mobile-chat) .session-actions #desktop-new-window { display: none; }
   content: ""; flex: none; width: var(--space-2); height: var(--space-2); color: var(--option-note);
   border: solid currentColor; border-width: var(--rule-width) var(--rule-width) 0 0; transform: rotate(45deg);
 }
+#composer #composer-tools:not(#dispatcher-dock *) button[aria-haspopup="dialog"] {
+  overflow-wrap: normal; flex-wrap: wrap; align-content: center; row-gap: 0;
+}
+#composer-tools:not(#dispatcher-dock *) [aria-haspopup="dialog"]:enabled::after { content: none; }
+#composer-tools:not(#dispatcher-dock *) button:disabled[data-unavailable]::after { flex-basis: 100%; }
+.composer-tools-panel .review-enabled { color: var(--accent); font-size: var(--text-sm); }
 #composer-tools #composer-quiet { position: relative; }
 #composer-tools #composer-quiet::after {
   content: ""; position: absolute; inset-inline: var(--space-3); bottom: 0;
@@ -1695,7 +1701,7 @@ body:not(.mobile-chat) #composer-more:not(#dispatcher-dock *):has(+ #composer-to
     border-color: Highlight;
   }
 }
-.conversation .composer:has(#composer-options > button[aria-pressed="true"]) #composer-more { color: var(--accent); }
+.conversation .composer:has(#composer-options > button[aria-pressed="true"], #composer-options .review-enabled) #composer-more { color: var(--accent); }
 .composer-tooltip {
   position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(var(--reading-width), calc(100vw - var(--space-6)));
   padding: var(--space-2) var(--space-3); border: var(--rule-width) solid var(--line); border-radius: var(--radius-md);

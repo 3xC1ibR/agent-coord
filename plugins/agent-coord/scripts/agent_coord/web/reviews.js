@@ -14,17 +14,30 @@
       this.settings = new Map(); this.requests = new Map();
       this.button = element(document, "button", "Review", "quiet"); this.button.type = "button";
       document.getElementById("schedule-prompt").before(this.button);
+      this.button.setAttribute("aria-haspopup", "dialog");
       this.button.onclick = () => this.configure().catch(onError);
       this.dialog = element(document, "dialog", "", "review-dialog"); document.body.append(this.dialog);
       this.dialog.setAttribute("aria-label", "Review this request");
+    }
+    renderLauncher(inOptions = this.button.closest?.("#composer-tools:popover-open:not(#dispatcher-dock *)")) {
+      const enabled = this.settings.has(this.key);
+      if (inOptions) {
+        this.button.removeAttribute("aria-pressed");
+        this.button.textContent = enabled ? "Edit review…" : "Set up review…";
+        if (enabled) this.button.append(element(this.document, "span", "On", "review-enabled"));
+      } else {
+        this.button.textContent = enabled ? "Review on ✓" : "Review";
+        this.button.setAttribute("aria-pressed", String(enabled));
+      }
     }
     render(detail, key) {
       this.detail = detail; this.key = key;
       const active = detail?.reviews?.some(run => run.active);
       this.button.hidden = !detail?.work_thread?.browser_session || detail?.work_thread?.dispatcher;
       this.button.disabled = !!active || !!detail?.running || detail?.work_thread?.attention === "archived";
-      this.button.textContent = this.settings.has(key) ? "Review on ✓" : "Review";
-      this.button.setAttribute("aria-pressed", String(this.settings.has(key)));
+      this.button.dataset.unavailable = !this.button.disabled ? "" : detail.work_thread?.attention === "archived"
+        ? "Archived" : active ? "Review in progress" : "Turn in progress";
+      this.renderLauncher();
       if (active) {
         const get = id => this.document.getElementById(id);
         get("stop").hidden = false; get("queue").hidden = true;

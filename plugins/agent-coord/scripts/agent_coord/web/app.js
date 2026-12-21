@@ -2400,12 +2400,6 @@ function renderStatus() {
   state.resizeComposer?.();
   if (state.paneMode) globalThis.agentCoordPane?.updateStatus();
   state.reviewUI?.render(state.detail, isSessionDraft() ? state.newSessionDraft?.draftId || state.selected : state.selected);
-  const review = state.reviewUI?.button;
-  if (review) {
-    review.setAttribute("aria-haspopup", "dialog");
-    review.dataset.unavailable = !review.disabled ? "" : archived ? "Archived" :
-      state.detail?.reviews?.some(run => run.active) ? "Review in progress" : "Turn in progress";
-  }
   if (state.mobileChat?.dialog?.open) state.mobileChat.refreshSheet();
 }
 function renderDetailRefresh() {
@@ -5359,6 +5353,15 @@ document.addEventListener("click", guardHeaderGesture, true);
 $("composer-more").onclick = event => {
   if (state.mobileChat?.matches && !state.mobileChat.docked) { event.preventDefault(); state.mobileChat.open("actions"); }
 };
+// These buttons also serve the compact sheet and dispatcher dock.
+$("composer-tools").addEventListener("beforetoggle", event => {
+  const inOptions = event.newState === "open" && !state.mobileChat?.docked;
+  state.reviewUI?.renderLauncher(inOptions);
+  const schedule = $("schedule-prompt");
+  const label = inOptions ? "Schedule prompt…" : "Schedule prompt";
+  schedule.querySelector(".mobile-action-label").textContent = label;
+  schedule.setAttribute("aria-label", label);
+});
 function positionComposerTools() {
   const panel = $("composer-tools"), trigger = $("composer-more").getBoundingClientRect();
   if (!panel.matches(":popover-open")) return;

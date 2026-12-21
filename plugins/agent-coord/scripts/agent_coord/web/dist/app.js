@@ -13692,10 +13692,22 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.button = element(document2, "button", "Review", "quiet");
       this.button.type = "button";
       document2.getElementById("schedule-prompt").before(this.button);
+      this.button.setAttribute("aria-haspopup", "dialog");
       this.button.onclick = () => this.configure().catch(onError);
       this.dialog = element(document2, "dialog", "", "review-dialog");
       document2.body.append(this.dialog);
       this.dialog.setAttribute("aria-label", "Review this request");
+    }
+    renderLauncher(inOptions = this.button.closest?.("#composer-tools:popover-open:not(#dispatcher-dock *)")) {
+      const enabled = this.settings.has(this.key);
+      if (inOptions) {
+        this.button.removeAttribute("aria-pressed");
+        this.button.textContent = enabled ? "Edit review…" : "Set up review…";
+        if (enabled) this.button.append(element(this.document, "span", "On", "review-enabled"));
+      } else {
+        this.button.textContent = enabled ? "Review on ✓" : "Review";
+        this.button.setAttribute("aria-pressed", String(enabled));
+      }
     }
     render(detail, key) {
       this.detail = detail;
@@ -13703,8 +13715,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const active = detail?.reviews?.some((run) => run.active);
       this.button.hidden = !detail?.work_thread?.browser_session || detail?.work_thread?.dispatcher;
       this.button.disabled = !!active || !!detail?.running || detail?.work_thread?.attention === "archived";
-      this.button.textContent = this.settings.has(key) ? "Review on ✓" : "Review";
-      this.button.setAttribute("aria-pressed", String(this.settings.has(key)));
+      this.button.dataset.unavailable = !this.button.disabled ? "" : detail.work_thread?.attention === "archived" ? "Archived" : active ? "Review in progress" : "Turn in progress";
+      this.renderLauncher();
       if (active) {
         const get = (id) => this.document.getElementById(id);
         get("stop").hidden = false;
@@ -22016,11 +22028,6 @@ function renderStatus() {
   state.resizeComposer?.();
   if (state.paneMode) globalThis.agentCoordPane?.updateStatus();
   state.reviewUI?.render(state.detail, isSessionDraft() ? state.newSessionDraft?.draftId || state.selected : state.selected);
-  const review = state.reviewUI?.button;
-  if (review) {
-    review.setAttribute("aria-haspopup", "dialog");
-    review.dataset.unavailable = !review.disabled ? "" : archived ? "Archived" : state.detail?.reviews?.some((run) => run.active) ? "Review in progress" : "Turn in progress";
-  }
   if (state.mobileChat?.dialog?.open) state.mobileChat.refreshSheet();
 }
 function renderDetailRefresh() {
@@ -25044,6 +25051,14 @@ $("composer-more").onclick = (event) => {
     state.mobileChat.open("actions");
   }
 };
+$("composer-tools").addEventListener("beforetoggle", (event) => {
+  const inOptions = event.newState === "open" && !state.mobileChat?.docked;
+  state.reviewUI?.renderLauncher(inOptions);
+  const schedule = $("schedule-prompt");
+  const label = inOptions ? "Schedule prompt…" : "Schedule prompt";
+  schedule.querySelector(".mobile-action-label").textContent = label;
+  schedule.setAttribute("aria-label", label);
+});
 function positionComposerTools() {
   const panel = $("composer-tools"), trigger = $("composer-more").getBoundingClientRect();
   if (!panel.matches(":popover-open")) return;
