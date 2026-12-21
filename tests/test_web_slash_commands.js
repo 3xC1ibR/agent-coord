@@ -8,7 +8,7 @@ const web = path.join(__dirname, "../plugins/agent-coord/scripts/agent_coord/web
 
 function setup({loadModels = async () => [], loadSkills = async () => [], onReplace = () => {},
   getModelClients, onSelectModel = () => {}} = {}) {
-  const doc = {addEventListener() {}, createElement: () => new Element()};
+  const doc = {addEventListener() {}, createElement: () => new Element(), createElementNS: () => new Element()};
   class Element {
     constructor() { this.ownerDocument = doc; this.children = []; this.attributes = {}; this.listeners = {}; this.hidden = true; }
     addEventListener(type, listener) { this.listeners[type] = listener; }
@@ -697,4 +697,21 @@ test("phone completion exposes a full label or a whole row without moving free s
   f.complete.fitCommandRows();
   assert.equal(properties["--completion-break"], undefined);
   assert.equal(f.menu.scrollTop, 37);
+});
+
+test("only full access and close have decorative warning marks beside their names", () => {
+  const f = setup();
+  for (const [prefix, expected] of [["/", ["/yolo", "/close"]], ["/c", ["/close"]], ["/permissions ", ["yolo"]]]) {
+    f.type(prefix);
+    const marked = f.complete.options.filter(option => option.children[0].children.length);
+    assert.deepEqual(Array.from(marked, row => row.children[0].textContent), expected);
+    for (const row of marked) {
+      const [name, , description] = row.children;
+      assert.equal(name.children.length, 1);
+      assert.equal(name.children[0].getAttribute("aria-hidden"), "true");
+      assert.equal(name.children[0].getAttribute("focusable"), "false");
+      assert.match(description.textContent, name.textContent === "/close" ?
+        /Stop and close this thread, keeping its history/ : /Full machine access without approval prompts/);
+    }
+  }
 });

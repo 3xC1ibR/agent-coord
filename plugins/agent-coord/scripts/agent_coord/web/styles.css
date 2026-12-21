@@ -714,7 +714,22 @@ body.mobile-chat #slash-commands[data-completion="command"] {
   font-size: var(--text-base);
   font-weight: 600;
 }
-#slash-commands[data-completion] [data-warning] small { color: color-mix(in srgb, var(--danger) 90%, var(--ink)); }
+#slash-commands[data-completion] [data-warning] strong {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+#slash-commands[data-completion] [data-warning] svg {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#slash-commands[data-completion] [data-warning] :is(small, svg) { color: color-mix(in srgb, var(--danger) 90%, var(--ink)); }
 #slash-commands[data-completion="model"] [role="option"] {
   position: relative;
   padding-left: var(--space-8);
@@ -759,6 +774,7 @@ body.mobile-chat #slash-commands[data-completion="command"] {
     box-shadow: none;
   }
   #slash-commands[data-completion] > * { forced-color-adjust: auto; }
+  #slash-commands[data-completion] [data-warning] svg { stroke: CanvasText; }
   #slash-commands[data-completion] .slash-command[aria-selected="true"] { outline-color: Highlight; }
 }
 

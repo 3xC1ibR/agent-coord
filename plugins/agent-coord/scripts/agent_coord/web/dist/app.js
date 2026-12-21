@@ -5525,6 +5525,16 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     { name: "/fast", arguments: "[on|off|status]", description: "Toggle Codex Fast mode for subsequent messages", codexOnly: true },
     { name: "/ultrafast", arguments: "[on|off|status]", description: "Toggle Codex Ultrafast mode for subsequent messages", codexOnly: true }
   ];
+  function warningIcon(doc) {
+    const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("focusable", "false");
+    const path = doc.createElementNS(icon.namespaceURI, "path");
+    path.setAttribute("d", "M10.4 4.5a1.85 1.85 0 0 1 3.2 0l8 14A1.7 1.7 0 0 1 20.1 21H3.9a1.7 1.7 0 0 1-1.5-2.5z M12 9v5 M12 17v.1");
+    icon.append(path);
+    return icon;
+  }
   function modelMatch(command, prefix) {
     if (!prefix) return [0, 0];
     const names = [command.name, command.displayName || ""].map((name) => name.toLowerCase());
@@ -5879,7 +5889,10 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         usage.textContent = command.arguments;
         const description = doc.createElement("small");
         description.textContent = command.description;
-        if (this.inline && (query.kind === "permissions" && command.name === "yolo" || query.kind === "command" && ["/yolo", "/close"].includes(command.name))) option.setAttribute("data-warning", "");
+        if (this.inline && (query.kind === "permissions" && command.name === "yolo" || query.kind === "command" && ["/yolo", "/close"].includes(command.name))) {
+          option.setAttribute("data-warning", "");
+          name.append(warningIcon(doc));
+        }
         if (session) {
           if (session.client && session.client === command.client && session.model && session.model === command.name) {
             option.setAttribute("aria-current", "true");
