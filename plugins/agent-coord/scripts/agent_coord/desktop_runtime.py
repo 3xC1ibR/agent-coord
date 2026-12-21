@@ -1189,6 +1189,15 @@ class Runtime:
             with admission.lock:
                 return {**self.identity(), **target, "status": "preparing" if self.trial else "serving",
                         "paused": admission.paused, "url": self.public_url()}
+        if action == "role-succession":
+            from .role_succession import replace_holder
+            if set(body) != {"action", "instance", "request"}:
+                raise RuntimeError("Unexpected role succession parameters.")
+            sessions = self.server.browser_sessions
+            with sessions.admission.enter() as allowed:
+                if not allowed:
+                    raise RuntimeError("Runtime maintenance is pausing role succession.")
+                return {**self.identity(), "receipt": replace_holder(sessions, body["request"])}
         if action == "client-request":
             from .runtime_requests import execute_request
             from .runtime_metadata import install_operations

@@ -728,6 +728,13 @@ class ScheduledPrompts:
                 thread_id = self.sessions.create(settings)["session"]["thread_id"]
             with self.sessions._thread_lock(thread_id):
                 if target:
+                    from .role_succession import pending_start
+                    with self.store.reading(), self.store._connection() as db:
+                        # A waiting claim may have moved while this worker waited for the lock.
+                        if pending_start(db, thread_id) or not db.execute("""SELECT 1 FROM scheduled_prompts
+                                WHERE id=? AND version=? AND target_thread_id=? AND state='waiting' AND owner=?""",
+                                (item["id"], item["version"], thread_id, self.owner)).fetchone():
+                            return
                     self.sessions._record(thread_id)
                     if self.store.threads.get(thread_id)["attention"] == "archived":
                         raise CoordinationError("The destination thread is closed. Reopen it before sending the message.")

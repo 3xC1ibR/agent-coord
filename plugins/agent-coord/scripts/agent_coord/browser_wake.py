@@ -36,6 +36,8 @@ class BrowserInboxWake:
         self.worker = None
         self.checked_pauses = {}
         with self.store._connection() as db:
+            from . import role_succession
+            role_succession.initialize(db)
             db.execute("""CREATE TABLE IF NOT EXISTS browser_inbox_wake (
                 thread_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0,
                 dispatching INTEGER NOT NULL DEFAULT 0, error TEXT
@@ -604,7 +606,13 @@ class BrowserInboxWake:
                 AND (m.thread_id NOT LIKE 'event:%' OR EXISTS (
                     SELECT 1 FROM work_threads t WHERE t.thread_id = m.recipient_session_id AND t.attention != 'archived'))
                 ORDER BY m.id LIMIT ?""", (thread_id, MAX_MESSAGES)).fetchall()
-            ids = [row[0] for row in rows]
+            from .role_succession import pending_start
+            start = pending_start(db, thread_id)
+            # The first wake is a separate delivery even behind a full inbox.
+            ids = [start] if start else [row[0] for row in rows]
+            if start and db.execute("""SELECT 1 FROM message_wake_attempts WHERE message_id=?
+                    UNION ALL SELECT 1 FROM message_delivery_attempts WHERE message_id=?""", (start, start)).fetchone():
+                return []
             if hasattr(self.sessions, "reviews"):
                 ids = self.sessions.reviews.message_ids(db, thread_id, ids)
             if ids:

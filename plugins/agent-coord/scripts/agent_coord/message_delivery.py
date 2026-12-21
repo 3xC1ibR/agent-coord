@@ -78,7 +78,7 @@ class MessageDelivery:
             size += len(encoded) + 1
         if not ids:
             return None
-        return {"ids": ids, "full": full, "text": DELIVERY_LABEL + "\n" + DELIVERY_GUIDANCE + "\n" + "\n".join(entries)}
+        return {"session_id": session_id, "ids": ids, "full": full, "text": DELIVERY_LABEL + "\n" + DELIVERY_GUIDANCE + "\n" + "\n".join(entries)}
 
     def attempted(self, turn_id, batch, *, channel="prompt", provider_turn_id=None, boundary_id=None):
         if not batch:
@@ -89,9 +89,9 @@ class MessageDelivery:
                 inserted = db.execute("""INSERT INTO message_delivery_attempts
                     (message_id, turn_id, attempted_at, full_body, channel, provider_turn_id, boundary_id)
                     SELECT id, ?, ?, ?, ?, ?, ? FROM messages
-                    WHERE id=? AND delivered_at IS NULL AND suppressed_at IS NULL
+                    WHERE id=? AND recipient_session_id=? AND delivered_at IS NULL AND suppressed_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM message_delivery_attempts WHERE message_id=messages.id)""",
-                    (turn_id, self.store.clock(), int(full), channel, provider_turn_id, boundary_id, ident)).rowcount
+                    (turn_id, self.store.clock(), int(full), channel, provider_turn_id, boundary_id, ident, batch["session_id"])).rowcount
                 if not inserted:
                     raise CoordinationError("Message delivery changed before submission; prepare a new batch.")
 
