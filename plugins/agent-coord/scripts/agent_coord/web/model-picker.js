@@ -71,6 +71,31 @@
       menu.hidden = true; trigger.setAttribute("aria-expanded", "false");
       if (focus) trigger.focus();
     }
+    // Overlay scrollbars leave no gutter when idle. Keep a position mark in
+    // the existing padding, without replacing the browser's scroll controls.
+    let scrollRange = 0, markerTravel = 0;
+    function moveMarker() {
+      if (!scrollRange) return;
+      const progress = Math.min(1, Math.max(0, menu.scrollTop / scrollRange));
+      menu.style.setProperty("--model-scroll-offset", progress * markerTravel + "px");
+    }
+    function sizeMarker() {
+      const height = menu.clientHeight, total = menu.scrollHeight;
+      const gutter = menu.offsetWidth - menu.clientWidth - 2 * menu.clientLeft;
+      scrollRange = gutter > 0 ? 0 : total - height;
+      menu.classList.toggle("model-scrollable", scrollRange > 0);
+      if (!scrollRange) return;
+      const bounds = menu.getBoundingClientRect();
+      const inset = parseFloat(getComputedStyle(menu).getPropertyValue("--space-2"));
+      const track = height - 2 * inset;
+      const size = Math.max(2 * inset, track * height / total);
+      markerTravel = track - size;
+      menu.style.setProperty("--model-scroll-right", bounds.right - menu.clientLeft + "px");
+      menu.style.setProperty("--model-scroll-top", bounds.top + menu.clientTop + "px");
+      menu.style.setProperty("--model-scroll-size", size + "px");
+      moveMarker();
+    }
+    if (isModel) menu.addEventListener("scroll", moveMarker, {passive: true});
     function position(anchor = document.activeElement) {
       const rect = trigger.getBoundingClientRect(), gap = 8, edge = 12;
       const viewport = window.visualViewport;
@@ -97,6 +122,7 @@
       const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
       menu.style.top = (isModel ? Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) : y) + "px";
       if (isModel && anchor === document.activeElement) revealModel();
+      if (isModel) sizeMarker();
     }
     function fitModelGroups(anchor) {
       // Include preceding providers when the active group still fits. Measure

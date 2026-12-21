@@ -548,6 +548,18 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 :root .model-menu .model-option:hover:not(:disabled), :root .model-menu .model-option:focus-visible { background: var(--tint); outline: none; }
 .model-option[aria-selected="true"] { font-weight: 600; }
 #model-menu { padding-top: 0; border-color: var(--hover-line); }
+#model-menu.model-scrollable::after {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  top: calc(var(--model-scroll-top) + var(--space-2));
+  left: calc(var(--model-scroll-right) - var(--space-1) + var(--rule-width));
+  width: var(--space-0-5);
+  height: var(--model-scroll-size);
+  transform: translateY(var(--model-scroll-offset));
+  background: var(--muted);
+  border-radius: var(--radius-pill);
+}
 #model-menu .model-group + .model-group { margin: 0; padding: 0; }
 #model-menu .model-group-heading {
   position: sticky;
@@ -583,6 +595,7 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 }
 @media (forced-colors: active) {
   #model-menu .model-option:focus-visible { outline-color: Highlight; }
+  #model-menu.model-scrollable::after { background: CanvasText; forced-color-adjust: none; }
 }
 .conversation.session-draft { grid-template-columns: minmax(0, 1fr); }
 .session-draft .context-panel, .session-draft .conversation-controls { display: none; }
