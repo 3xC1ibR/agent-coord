@@ -55,6 +55,10 @@
     return svg;
   }
   globalThis.providerLogo = logo;
+  function effortName(value) {
+    const names = {minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max"};
+    return Object.hasOwn(names, value) ? names[value] : value;
+  }
   function createPicker(prefix) {
     const isModel = prefix === "model", label = isModel ? "Model" : "Effort";
     const select = document.getElementById(prefix + "-picker");
@@ -109,18 +113,20 @@
         // On very short viewports keep room for at least a heading and a choice.
         if (boundary + 80 <= bottom) ceiling = Math.max(ceiling, boundary);
       }
-      const above = (isModel ? Math.min(rect.top - gap, bottom) : rect.top - gap) - ceiling;
-      const below = bottom - (isModel ? Math.max(rect.bottom + gap, ceiling) : rect.bottom + gap);
+      const above = Math.min(rect.top - gap, bottom) - ceiling;
+      const below = bottom - Math.max(rect.bottom + gap, ceiling);
       const upwards = above >= Math.min(320, below);
-      menu.style.width = Math.min(isModel && menu.childElementCount > 1 ? 360 : 288, width - edge * 2) + "px";
-      const limit = isModel ? Math.min(600, bottom - ceiling) : 360;
-      menu.style.maxHeight = Math.min(limit, Math.max(80, upwards ? above : below)) + "px";
+      const panelWidth = isModel ? (menu.childElementCount > 1 ? 360 : 288) : (width <= 480 ? width : 288);
+      menu.style.width = Math.min(panelWidth, width - edge * 2) + "px";
+      const limit = Math.min(isModel ? 600 : 360, bottom - ceiling);
+      menu.style.maxHeight = Math.min(limit, Math.max(isModel ? 80 : 50, upwards ? above : below)) + "px";
       if (isModel && anchor?.matches('[role="option"]') && menu.contains(anchor) && menu.scrollHeight > menu.clientHeight) {
         fitModelGroups(anchor);
       }
       menu.style.left = Math.max(left + edge, Math.min(rect.left, left + width - menu.offsetWidth - edge)) + "px";
       const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
-      menu.style.top = (isModel ? Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) : y) + "px";
+      menu.style.top = Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) + "px";
+      if (!isModel && anchor === document.activeElement && menu.contains(anchor)) revealEffort(anchor);
       if (isModel && anchor === document.activeElement) revealModel();
       if (isModel) sizeMarker();
     }
@@ -170,18 +176,27 @@
       menu.classList.toggle("model-heading-static", !sticky);
       menu.scrollTop = scroll;
     }
+    function revealEffort(row) {
+      const end = row.offsetTop + row.offsetHeight;
+      const start = !row.dataset.value && end <= menu.clientHeight ? 0 : row.offsetTop;
+      menu.scrollTop = Math.min(start, Math.max(menu.scrollTop, end - menu.clientHeight));
+    }
     function focusChoice(choice) {
-      if (!isModel) return choice?.focus();
       choice?.focus({preventScroll: true});
-      revealModel();
+      if (isModel) revealModel();
+      else if (choice) revealEffort(choice);
     }
     let signature = "";
-    function sync() {
-      trigger.disabled = select.disabled;
-      if (trigger.disabled) close();
+    function sync(saving = false) {
+      // Native disabling blurs the trigger. Keep its current focus during a
+      // save so completion never needs to reclaim focus from another control.
+      const retainFocus = !isModel && saving && select.disabled && document.activeElement === trigger;
+      trigger.disabled = select.disabled && !retainFocus;
+      if (!isModel) trigger.setAttribute("aria-disabled", String(select.disabled));
+      if (select.disabled) close();
       const selected = select.selectedOptions[0];
       const groups = isModel ? [...select.querySelectorAll("optgroup")].map(group => ({label: group.label,
-        options: [...group.children].map(option => ({value: option.value, label: option.label}))})) : [{options: [...select.options].map(option => ({value: option.value, label: option.textContent}))}];
+        options: [...group.children].map(option => ({value: option.value, label: option.label}))})) : [{options: [...select.options].map(option => ({value: option.value, label: option.textContent, disabled: option.disabled}))}];
       const next = JSON.stringify([groups, select.value]);
       if (next === signature) return;
       signature = next;
@@ -205,6 +220,17 @@
           button.dataset.value = option.value; button.setAttribute("role", "option");
           button.setAttribute("aria-selected", String(option.value === select.value));
           const optionName = el("span", "model-option-name", option.label);
+          if (!isModel) {
+            const configured = !option.value && select.dataset.configuredEffort;
+            if (configured) {
+              optionName.textContent = "Follow configuration";
+              optionName.append(el("span", "model-detail", effortName(configured)));
+            } else if (option.value) optionName.textContent = effortName(option.value);
+            if (option.disabled) {
+              button.setAttribute("aria-disabled", "true");
+              optionName.append(el("span", "model-detail", "Unavailable"));
+            }
+          }
           const separator = isModel ? option.label.indexOf(" · ") : -1;
           if (separator > 0) {
             optionName.textContent = option.label.slice(0, separator);
@@ -213,7 +239,7 @@
           button.append(optionName, el("span", "model-check", option.value === select.value ? "✓" : ""));
           button.lastChild.setAttribute("aria-hidden", "true");
           button.onclick = () => {
-            if (select.disabled) return;
+            if (select.disabled || option.disabled) return;
             select.value = option.value; close(true);
             select.dispatchEvent(new Event("change", {bubbles: true}));
           };
@@ -222,21 +248,19 @@
         menu.append(section);
       }
       if (!menu.hidden) {
-        const choice = focused && (options().find(option => option.dataset.value === focused) || options()[0]);
+        const choice = focused != null && (options().find(option => option.dataset.value === focused) || options()[0]);
         position(choice || undefined);
         if (choice) focusChoice(choice);
       }
     }
     function open(last = false) {
-      if (trigger.disabled) return;
+      if (trigger.disabled || select.disabled) return;
       select.onfocus?.(); sync(); menu.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       const choices = options();
       const choice = last ? choices.at(-1) : choices.find(option => option.getAttribute("aria-selected") === "true") || choices[0];
       position(choice);
-      choice?.focus({preventScroll: true});
-      if (isModel) revealModel();
-      else document.activeElement?.scrollIntoView({block: "nearest"});
+      focusChoice(choice);
     }
     trigger.onclick = () => menu.hidden ? open() : close();
     trigger.onkeydown = event => {
@@ -268,7 +292,7 @@
     }
     window.addEventListener("resize", reposition);
     window.visualViewport?.addEventListener("resize", reposition);
-    if (isModel) window.visualViewport?.addEventListener("scroll", reposition);
+    window.visualViewport?.addEventListener("scroll", reposition);
     return {sync, close};
   }
   globalThis.modelPicker = createPicker("model");

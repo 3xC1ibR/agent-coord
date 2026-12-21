@@ -4985,11 +4985,14 @@ function renderEffortPicker(draft = false) {
   const changed = picker.dataset.signature !== signature;
   if (changed) {
     picker.dataset.signature = signature;
+    picker.dataset.configuredEffort = inheritedEffort || "";
     picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" :
       effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
     if (session?.effort && !efforts.some(item => item.reasoningEffort === session.effort)) {
-      picker.append(new Option(session.effort, session.effort));
+      const saved = new Option(session.effort, session.effort);
+      saved.disabled = true;
+      picker.append(saved);
     }
   }
   picker.value = session?.effort || "";
@@ -4997,7 +5000,7 @@ function renderEffortPicker(draft = false) {
   const trigger = $("effort-trigger");
   trigger.hidden = !efforts.length;
   trigger.title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
-  globalThis.effortPicker?.sync();
+  globalThis.effortPicker?.sync(state.modelSaving?.has(state.selected));
   // The picker caches by options and selection. Switching surfaces can leave
   // both unchanged, so restore the ordinary label even on a picker cache hit.
   if (changed && trigger.firstElementChild) {

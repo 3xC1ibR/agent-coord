@@ -335,6 +335,19 @@ test("reopening model and effort menus discovers newly available Muse models", a
   }
 });
 
+test("an effort missing from the catalog remains identifiable without becoming a choice", async () => {
+  const {c, menu, select} = await existingEffortMenu();
+  c.state.detail.session.effort = "Previous level";
+  c.renderModelPicker();
+  const previous = menu.querySelectorAll().at(-1);
+  assert.equal(previous.dataset.value, "Previous level");
+  assert.equal(previous.getAttribute("aria-disabled"), "true");
+  assert.equal(previous.getAttribute("aria-selected"), "true");
+  select.dispatchEvent = () => assert.fail("Unavailable effort must not save");
+  previous.onclick();
+  assert.equal(menu.hidden, false);
+});
+
 test("catalog refresh retains visible choices and shares overlapping requests", async () => {
   const c = setup(); await c.newSession();
   const previous = c.state.modelCatalogs.get("muse");
@@ -471,6 +484,84 @@ test("effort disables for unknown models, unsupported models, running and closed
     c.api = async () => assert.fail("Disabled effort must not save");
     await c.changeSessionEffort();
   }
+});
+
+async function existingEffortMenu() {
+  const c = await effortSetup();
+  c.state.selected = "existing";
+  c.state.newSessionDraft = null;
+  const trigger = c.$("effort-trigger"), menu = c.$("effort-menu"), select = c.$("effort-picker");
+  const doc = c.document = {body: c.node("body"), getElementById: c.$, addEventListener() {},
+    createElement(tag) {
+      const element = c.node(tag);
+      return Object.assign(element, {
+        setAttribute(key, value) { this[key] = value; },
+        getAttribute(key) { return this[key]; },
+        lastChild: null, append(...items) { this.children.push(...items); this.lastChild = items.at(-1); },
+        focus() { doc.activeElement = this; }, scrollIntoView() {},
+      });
+    }};
+  c.window = {addEventListener() {}, innerWidth: 900, innerHeight: 700};
+  Object.assign(trigger, {setAttribute(key, value) { this[key] = value; },
+    getBoundingClientRect: () => ({left: 100, top: 400, bottom: 444}), focus() { doc.activeElement = trigger; }});
+  Object.defineProperty(trigger, "disabled", {set(value) {
+    if (value && doc.activeElement === trigger) doc.activeElement = doc.body;
+    this.inactive = value;
+  }, get() { return this.inactive; }});
+  Object.assign(menu, {hidden: true, style: {}, offsetWidth: 288, offsetHeight: 250,
+    querySelectorAll() { return this.children.flatMap(group => group.children.slice(1)); },
+    contains(element) { return this.querySelectorAll().includes(element); }});
+  Object.defineProperties(select, {options: {get: () => select.children},
+    selectedOptions: {get: () => select.children.filter(option => option.value === select.value)}});
+  c.Option = function(textContent, value) { return {textContent, value}; };
+  c.$("model-menu").addEventListener = () => {};
+  delete select.dataset.signature;
+  vm.runInContext(fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/model-picker.js"), "utf8"), c);
+  c.modelPicker = null;
+  c.renderModelPicker();
+  select.onfocus = null;
+  trigger.onclick();
+  return {c, doc, trigger, select, menu};
+}
+
+test("an effort missing from the catalog remains identifiable without becoming a choice", async () => {
+  const {c, menu, select} = await existingEffortMenu();
+  c.state.detail.session.effort = "Previous level";
+  c.renderModelPicker();
+  const previous = menu.querySelectorAll().at(-1);
+  assert.equal(previous.dataset.value, "Previous level");
+  assert.equal(previous.getAttribute("aria-disabled"), "true");
+  assert.equal(previous.getAttribute("aria-selected"), "true");
+  select.dispatchEvent = () => assert.fail("Unavailable effort must not save");
+  previous.onclick();
+  assert.equal(menu.hidden, false);
+});
+
+test("catalog refresh retains the configured option even with an empty value", async () => {
+  const {c, doc, menu} = await existingEffortMenu();
+  assert.equal(doc.activeElement.dataset.value, "");
+  c.state.modelCatalogs.get("codex")[0].supportedReasoningEfforts.push({reasoningEffort: "medium"});
+  c.renderModelPicker();
+  assert.equal(menu.contains(doc.activeElement), true);
+  assert.equal(doc.activeElement.dataset.value, "");
+});
+
+test("effort save and reset retain trigger focus unless the user moves to the editor", async () => {
+  const {c, doc, trigger, select, menu} = await existingEffortMenu();
+  const writes = [];
+  c.api = async (_, {effort}) => { writes.push(effort); return {...c.state.detail.session, effort}; };
+  for (const value of ["high", "", "low"]) {
+    c.effortPicker.close(true);
+    select.value = value;
+    const saving = c.changeSessionEffort();
+    assert.equal(select.disabled, true);
+    trigger.onclick();
+    assert.equal(menu.hidden, true);
+    if (value === "low") doc.activeElement = c.$("message");
+    await saving;
+    assert.equal(doc.activeElement === (value === "low" ? c.$("message") : trigger), true);
+  }
+  assert.deepEqual(writes, ["high", null, "low"]);
 });
 
 test("effort saves or resets existing settings, preserves errors and ignores replies after navigation", async () => {

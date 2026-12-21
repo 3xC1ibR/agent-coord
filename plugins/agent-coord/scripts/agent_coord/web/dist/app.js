@@ -10638,6 +10638,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
     return svg;
   }
   globalThis.providerLogo = logo;
+  function effortName(value) {
+    const names = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+    return Object.hasOwn(names, value) ? names[value] : value;
+  }
   function createPicker(prefix) {
     const isModel = prefix === "model", label = isModel ? "Model" : "Effort";
     const select2 = document.getElementById(prefix + "-picker");
@@ -10691,18 +10695,20 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
         const boundary = (header?.getBoundingClientRect().bottom || 0) + gap;
         if (boundary + 80 <= bottom) ceiling = Math.max(ceiling, boundary);
       }
-      const above = (isModel ? Math.min(rect.top - gap, bottom) : rect.top - gap) - ceiling;
-      const below = bottom - (isModel ? Math.max(rect.bottom + gap, ceiling) : rect.bottom + gap);
+      const above = Math.min(rect.top - gap, bottom) - ceiling;
+      const below = bottom - Math.max(rect.bottom + gap, ceiling);
       const upwards = above >= Math.min(320, below);
-      menu.style.width = Math.min(isModel && menu.childElementCount > 1 ? 360 : 288, width - edge * 2) + "px";
-      const limit = isModel ? Math.min(600, bottom - ceiling) : 360;
-      menu.style.maxHeight = Math.min(limit, Math.max(80, upwards ? above : below)) + "px";
+      const panelWidth = isModel ? menu.childElementCount > 1 ? 360 : 288 : width <= 480 ? width : 288;
+      menu.style.width = Math.min(panelWidth, width - edge * 2) + "px";
+      const limit = Math.min(isModel ? 600 : 360, bottom - ceiling);
+      menu.style.maxHeight = Math.min(limit, Math.max(isModel ? 80 : 50, upwards ? above : below)) + "px";
       if (isModel && anchor?.matches('[role="option"]') && menu.contains(anchor) && menu.scrollHeight > menu.clientHeight) {
         fitModelGroups(anchor);
       }
       menu.style.left = Math.max(left + edge, Math.min(rect.left, left + width - menu.offsetWidth - edge)) + "px";
       const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
-      menu.style.top = (isModel ? Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) : y) + "px";
+      menu.style.top = Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) + "px";
+      if (!isModel && anchor === document.activeElement && menu.contains(anchor)) revealEffort(anchor);
       if (isModel && anchor === document.activeElement) revealModel();
       if (isModel) sizeMarker();
     }
@@ -10746,20 +10752,27 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       menu.classList.toggle("model-heading-static", !sticky);
       menu.scrollTop = scroll;
     }
+    function revealEffort(row) {
+      const end = row.offsetTop + row.offsetHeight;
+      const start = !row.dataset.value && end <= menu.clientHeight ? 0 : row.offsetTop;
+      menu.scrollTop = Math.min(start, Math.max(menu.scrollTop, end - menu.clientHeight));
+    }
     function focusChoice(choice) {
-      if (!isModel) return choice?.focus();
       choice?.focus({ preventScroll: true });
-      revealModel();
+      if (isModel) revealModel();
+      else if (choice) revealEffort(choice);
     }
     let signature = "";
-    function sync() {
-      trigger.disabled = select2.disabled;
-      if (trigger.disabled) close();
+    function sync(saving = false) {
+      const retainFocus = !isModel && saving && select2.disabled && document.activeElement === trigger;
+      trigger.disabled = select2.disabled && !retainFocus;
+      if (!isModel) trigger.setAttribute("aria-disabled", String(select2.disabled));
+      if (select2.disabled) close();
       const selected = select2.selectedOptions[0];
       const groups = isModel ? [...select2.querySelectorAll("optgroup")].map((group) => ({
         label: group.label,
         options: [...group.children].map((option) => ({ value: option.value, label: option.label }))
-      })) : [{ options: [...select2.options].map((option) => ({ value: option.value, label: option.textContent })) }];
+      })) : [{ options: [...select2.options].map((option) => ({ value: option.value, label: option.textContent, disabled: option.disabled })) }];
       const next = JSON.stringify([groups, select2.value]);
       if (next === signature) return;
       signature = next;
@@ -10787,6 +10800,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
           button.setAttribute("role", "option");
           button.setAttribute("aria-selected", String(option.value === select2.value));
           const optionName = el("span", "model-option-name", option.label);
+          if (!isModel) {
+            const configured = !option.value && select2.dataset.configuredEffort;
+            if (configured) {
+              optionName.textContent = "Follow configuration";
+              optionName.append(el("span", "model-detail", effortName(configured)));
+            } else if (option.value) optionName.textContent = effortName(option.value);
+            if (option.disabled) {
+              button.setAttribute("aria-disabled", "true");
+              optionName.append(el("span", "model-detail", "Unavailable"));
+            }
+          }
           const separator = isModel ? option.label.indexOf(" · ") : -1;
           if (separator > 0) {
             optionName.textContent = option.label.slice(0, separator);
@@ -10795,7 +10819,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
           button.append(optionName, el("span", "model-check", option.value === select2.value ? "✓" : ""));
           button.lastChild.setAttribute("aria-hidden", "true");
           button.onclick = () => {
-            if (select2.disabled) return;
+            if (select2.disabled || option.disabled) return;
             select2.value = option.value;
             close(true);
             select2.dispatchEvent(new Event("change", { bubbles: true }));
@@ -10805,13 +10829,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
         menu.append(section);
       }
       if (!menu.hidden) {
-        const choice = focused && (options().find((option) => option.dataset.value === focused) || options()[0]);
+        const choice = focused != null && (options().find((option) => option.dataset.value === focused) || options()[0]);
         position(choice || void 0);
         if (choice) focusChoice(choice);
       }
     }
     function open(last = false) {
-      if (trigger.disabled) return;
+      if (trigger.disabled || select2.disabled) return;
       select2.onfocus?.();
       sync();
       menu.hidden = false;
@@ -10819,9 +10843,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const choices = options();
       const choice = last ? choices.at(-1) : choices.find((option) => option.getAttribute("aria-selected") === "true") || choices[0];
       position(choice);
-      choice?.focus({ preventScroll: true });
-      if (isModel) revealModel();
-      else document.activeElement?.scrollIntoView({ block: "nearest" });
+      focusChoice(choice);
     }
     trigger.onclick = () => menu.hidden ? open() : close();
     trigger.onkeydown = (event) => {
@@ -10866,7 +10888,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
     }
     window.addEventListener("resize", reposition);
     window.visualViewport?.addEventListener("resize", reposition);
-    if (isModel) window.visualViewport?.addEventListener("scroll", reposition);
+    window.visualViewport?.addEventListener("scroll", reposition);
     return { sync, close };
   }
   globalThis.modelPicker = createPicker("model");
@@ -24273,10 +24295,13 @@ function renderEffortPicker(draft = false) {
   const changed = picker.dataset.signature !== signature;
   if (changed) {
     picker.dataset.signature = signature;
+    picker.dataset.configuredEffort = inheritedEffort || "";
     picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" : effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
     if (session?.effort && !efforts.some((item) => item.reasoningEffort === session.effort)) {
-      picker.append(new Option(session.effort, session.effort));
+      const saved = new Option(session.effort, session.effort);
+      saved.disabled = true;
+      picker.append(saved);
     }
   }
   picker.value = session?.effort || "";
@@ -24284,7 +24309,7 @@ function renderEffortPicker(draft = false) {
   const trigger = $("effort-trigger");
   trigger.hidden = !efforts.length;
   trigger.title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
-  globalThis.effortPicker?.sync();
+  globalThis.effortPicker?.sync(state.modelSaving?.has(state.selected));
   if (changed && trigger.firstElementChild) {
     const name = trigger.firstElementChild;
     name.classList.toggle("draft-effort-value", !!(draft && effective.effort));
