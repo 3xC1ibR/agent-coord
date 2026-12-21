@@ -43,13 +43,35 @@ WAKE_PROMPTS = frozenset({
 })
 
 
+def _wake_pattern(text):
+    """Match a fixed wake with any whitespace between its words.
+
+    The final period is optional only at the end of a line, so prose that
+    continues the sentence is not a wake.
+    """
+    words = text.rstrip(".").split()
+    return r"\s+".join(map(re.escape, words)) + r"(?:\.|(?=[ \t]*(?:$|[\r\n])))"
+
+
+# Same rule as Stoic's hooks: a fixed wake opens the prompt or one of its
+# lines, and the runtime can append directives or delivered content after it.
+# Trailing text never makes it human; quoted or indented-as-quote text is not a wake.
+MACHINE_WAKE = re.compile(
+    r"(?:^|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029])[ \t]*(?:"
+    + "|".join(_wake_pattern(text) for text in sorted(WAKE_PROMPTS))
+    + ")",
+    re.I,
+)
+
+
 def machine_prompt(prompt, origin=None):
     """True for a runtime-generated prompt: its origin or its own envelope says no person typed it."""
     if origin in MACHINE_ORIGINS:
         return True
     text = (prompt or "").strip()
     return (text.startswith((STOIC_EXECUTION_PREFIX, AUTOMATIC_PROMPT_PREFIX))
-            or text.endswith(SCHEDULED_PROMPT_LABEL) or text in WAKE_PROMPTS)
+            or text.endswith(SCHEDULED_PROMPT_LABEL) or text in WAKE_PROMPTS
+            or bool(MACHINE_WAKE.search(text)))
 
 
 def _now():
@@ -220,6 +242,12 @@ class ConversationSync:
                     state = self._read(directory)
                     if not state.get("enabled") or not state.get("pending"):
                         return
+                    # Turns an earlier version staged from a wake are dropped, never sent.
+                    wakes = [key for key, p in state["pending"].items() if machine_prompt(p.get("prompt"))]
+                    for key in wakes:
+                        state["pending"].pop(key)
+                    if wakes:
+                        self._save(directory, state)
                     if not token or _account(token) != state.get("account"):
                         state["last_error"] = "credential_missing_or_account_changed"
                         self._save(directory, state)

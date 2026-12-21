@@ -123,6 +123,71 @@ class ConversationSyncTests(unittest.TestCase):
         self.assertNotIn("author", typed)
         self.assertEqual(typed["provenance"], {"client": "ribbon_field"})
 
+    WAKES = ("Check and handle your unread agent-coord messages.",
+             "Automatic agent-message delivery. Handle the coordination messages supplied with this turn. "
+             "If their bodies are missing, retrieve them with agent-coord inbox --unread.")
+
+    def test_wake_literals_with_appended_text_are_never_staged(self):
+        variants = []
+        for wake in self.WAKES:
+            variants += [
+                wake + "\n\nUpdated coordination context: {\"title\": \"T\"}",
+                wake + "\nAlso reply to the lead.",
+                wake.replace(" ", "\r\n", 3) + "\r\nBody",
+                "  " + wake.upper() + "\r\n/stoic on",
+                "Context first.\n" + wake + "\n",
+                wake.rstrip(".") + "\nNext line",
+                wake + " Then summarise them.",  # As in Stoic: trailing text never makes a wake human.
+            ]
+        self.stage()
+        for index, prompt in enumerate(variants):
+            self.assertIsNone(self.sync.begin("session", f"w{index}", prompt, allow_consent=False))
+            self.sync.finish("session", completed(f"w{index}"), background=False)
+        self.assertEqual(set(self.state()["pending"]), {"turn"})
+        for index, prompt in enumerate(variants):  # Cold: a wake cannot opt in either.
+            self.assertIsNone(self.sync.begin("cold", f"c{index}", "/stoic on\n" + prompt))
+        self.assertFalse(self.sync._directory("cold").exists())
+        self.sync.flush("session")
+        self.assertEqual(set(self.remote), {("session", "turn")})
+
+    def test_wake_cannot_turn_sync_off(self):
+        self.stage()
+        self.sync.begin("session", "w", self.WAKES[0] + "\n/stoic off")
+        self.assertTrue(self.state()["enabled"])
+
+    def test_human_prose_and_quoted_wakes_still_sync(self):
+        self.stage()
+        human = [
+            "Check and handle your unread agent-coord messages before lunch, please.",
+            'Why does "Check and handle your unread agent-coord messages." keep appearing?',
+            "> Check and handle your unread agent-coord messages.\nWhat triggers that line?",
+            "Can you explain the automatic agent-message delivery wake?",
+        ]
+        for index, prompt in enumerate(human):
+            self.stage(turn=f"h{index}", prompt=prompt)
+        self.sync.flush("session")
+        self.assertEqual(len(self.remote), len(human) + 1)
+        self.sync.begin("session", "off", "/stoic off")
+        self.assertFalse(self.state()["enabled"])
+        self.sync.begin("session", "on", "please use Stoic")
+        self.assertTrue(self.state()["enabled"])
+
+    def test_queued_wake_turns_from_earlier_versions_are_dropped_at_flush(self):
+        self.stage()
+        directory = self.sync._directory("session")
+        state = self.state()
+        for index, wake in enumerate(self.WAKES):
+            state["pending"][f"old{index}"] = {
+                "session_id": "session", "turn_id": f"old{index}", "prompt": wake + "\r\nAppended",
+                "prompt_at": "2026-01-01T00:00:00", "provenance": {"client": "ribbon_field"},
+                "reply": "Reply", "reply_at": "2026-01-01T00:00:01"}
+        self.sync._save(directory, state)
+        with patch("agent_coord.conversation_sync._api", side_effect=OSError("offline")):
+            self.sync.flush("session")  # A failed retry still keeps them out of the queue.
+        self.assertEqual(set(self.state()["pending"]), {"turn"})
+        self.sync.flush("session")
+        self.assertEqual(set(self.remote), {("session", "turn")})
+
     def test_agent_written_thread_prompts_still_declare_agent_authorship(self):
         self.stage()
         self.sync.begin("session", "created", "Review the release notes.", allow_consent=False, origin="thread_create")
