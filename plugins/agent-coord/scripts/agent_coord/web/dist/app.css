@@ -7684,7 +7684,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   flex: none;
   font-size: var(--text-sm);
   font-weight: 400;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 75%, var(--ink));
 }
 .list-options-scroll {
   border-top: var(--rule-width) solid var(--line);

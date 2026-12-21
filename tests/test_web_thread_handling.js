@@ -294,3 +294,40 @@ test("List directory move guidance is local to the unavailable command and respe
     assert.equal(directory({...state, browser_session: false}).title, "Only app conversations can change working directories.");
   }
 });
+
+test("List pairs project and return time in reading order without changing card commands", () => {
+  const c = cardSetup(response()), calls = [];
+  c.WorkingSet = require("../plugins/agent-coord/scripts/agent_coord/web/working-set.js");
+  c.openWorkspaceProjectMove = thread => calls.push(["project", thread.thread_id]);
+  c.openThreadSnooze = thread => calls.push(["return", thread.thread_id]);
+  c.toggleThreadLater = thread => calls.push(["now", thread.thread_id]);
+  c.state.navigationRevision = 1;
+  for (const later of [false, true]) for (const fork of [false, true]) {
+    const item = {thread_id: "target", status: "running", client: fork ? "codex" : "other",
+      can_fork: fork, attention: later ? "later" : "now", project_id: later ? "group" : null};
+    const list = c.threadMenuItems(item, {inbox: true, response: "Answer"});
+    const group = later ? "Change group" : "Add to group";
+    const schedule = later ? "Change return time…" : "Move to Later…";
+    const prefix = [...(later ? ["Move to Now"] : []), ...(fork ? ["Fork"] : []), group];
+    assert.deepEqual(Array.from(list, entry => entry.label), ["Answer", ...prefix, "Move to project…",
+      schedule, "Move working directory…", "Pin", "Make quiet", "Stop and close"]);
+    assert.deepEqual(Array.from(c.threadMenuItems(item), entry => entry.label), [...prefix,
+      "Move to project…", "Move working directory…", "Pin", "Make quiet", schedule]);
+    const find = label => list.find(entry => entry.label === label);
+    assert.equal(Boolean(find(group).wide), !fork);
+    assert.ok(find("Move working directory…").wide);
+    for (const label of ["Move to project…", schedule]) {
+      assert.equal(find(label).section, "organization");
+      assert.ok(!find(label).wide);
+      find(label).run();
+    }
+    if (later) {
+      assert.ok(find("Move to Now").wide);
+      find("Move to Now").run();
+    }
+    c.state.navigationRevision++;
+    find("Move to project…").run();
+    find(schedule).run();
+    assert.deepEqual(calls.splice(0), [["project", "target"], ["return", "target"], ...(later ? [["now", "target"]] : [])]);
+  }
+});

@@ -309,11 +309,12 @@ test("List directory move retains its own description and is skipped in both dir
   const title = "Wait for this turn to finish.";
   ui.showMenu(new Element("button"), "Working", [
     {label: "Move to project…", section: "organization"},
+    {label: "Move to Later…", section: "organization"},
     {label: "Move working directory…", section: "organization", disabled: true, title},
     {label: "Pin", section: "attention"},
   ], event(), {list: true});
   const panel = doc.body.children.at(-1), project = doc.activeElement;
-  const row = project.parent.children[1];
+  const row = project.parent.children[2];
   const [directory, reason] = row.children;
   let prevented = false;
   row.onpointerdown({preventDefault() { prevented = true; }});
@@ -324,7 +325,11 @@ test("List directory move retains its own description and is skipped in both dir
   assert.equal(reason.textContent, title);
   assert.equal(project.attributes["aria-describedby"], undefined);
   panel.onkeydown(event("ArrowDown"));
+  assert.equal(doc.activeElement.textContent, "Move to Later…");
+  panel.onkeydown(event("ArrowDown"));
   assert.equal(doc.activeElement.textContent, "Pin");
+  panel.onkeydown(event("ArrowUp"));
+  assert.equal(doc.activeElement.textContent, "Move to Later…");
   panel.onkeydown(event("ArrowUp"));
   assert.equal(doc.activeElement, project);
 });

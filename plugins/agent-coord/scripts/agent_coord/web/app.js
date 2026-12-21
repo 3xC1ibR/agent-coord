@@ -867,22 +867,26 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
   const revision = state.navigationRevision;
   const selection = state.selected;
   const moveReason = threadMoveUnavailable(thread, {inbox});
+  const offersFork = ["codex", "claude"].includes(thread.client);
+  const schedule = {section: inbox ? "organization" : "attention", wide: !inbox,
+    label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread)};
   const items = [
-    {section: "organization", label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread))},
-    {section: "organization", wide: true, label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread))},
+    {section: "organization", wide: inbox && !offersFork, label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread))},
+    {section: "organization", wide: !inbox, label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread))},
+    ...(inbox ? [schedule] : []),
     {section: "organization", wide: true, title: inbox && moveReason, label: "Move working directory…", disabled: !!moveReason, run: () => openThreadMove(thread)},
     {section: "attention", label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread))},
     {section: "attention", label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread))},
-    {section: "attention", wide: true, label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread)},
   ];
-  if (["codex", "claude"].includes(thread.client)) items.unshift({section: "organization", label: "Fork", disabled: !thread.can_fork || state.forking,
+  if (!inbox) items.push(schedule);
+  if (offersFork) items.unshift({section: "organization", label: "Fork", disabled: !thread.can_fork || state.forking,
     run: () => action(() => forkThread(undefined, thread.thread_id))});
   if (thread.browser_session && thread.attention !== "archived") items.push({section: "agents", label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread))});
   if (thread.browser_session && thread.attention !== "archived") items.push({section: "agents", label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread))});
   if (thread.browser_session && thread.attention !== "archived") items.push({section: "agents", label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread))});
   if (thread.attention !== "archived" && (thread.browser_session || thread.supervised_by_user || thread.supervisor_thread_id || thread.created_by_thread_id))
     items.push({section: "agents", label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread)});
-  if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
+  if (thread.attention === "later") items.unshift({wide: inbox, label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
     // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.
     if (WorkingSet.markable(thread)) items.unshift({label: "Mark as read", secondary: response === "Answer", run: () => action(() => markThreadRead(thread))});
