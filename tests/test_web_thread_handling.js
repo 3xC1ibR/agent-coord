@@ -208,6 +208,9 @@ test("inbox row menus offer Dismiss from Attention and Mark as read only where t
   assert.ok(!labels({...item, can_handle_response: false}, {inbox: true}).includes("Dismiss from Attention"));
   for (const live of [{status: "needs input"}, {open_ask: {id: 3}}])
     assert.ok(!labels({...item, ...live}, {inbox: true}).includes("Dismiss from Attention"), JSON.stringify(live) + " resolves only by answering");
+  for (const blocked of [{status: "needs input"}, {open_ask: {id: 3}}, {status: "stalled"},
+    {response_state: "failed"}, {attention_reason: "blocked"}, {response_classification: {status: "classified", choice: "blocked"}}])
+    assert.ok(!labels({...item, ...blocked}, {inbox: true}).includes("Mark as read"), JSON.stringify(blocked));
   assert.deepEqual(labels({...item, attention: "archived"}, {inbox: true}).filter(l => /Dismiss|Mark as read/.test(l)), []);
   const calls = [];
   c.api = async (path, body) => { calls.push([path, body]); return {...item, can_handle_response: false}; };

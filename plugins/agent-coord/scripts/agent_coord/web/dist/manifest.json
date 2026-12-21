@@ -120,7 +120,7 @@
     "turn-work.js": "baed757a10f2356397b0b4c9f337fb6834fd1f72b9fff886381ad7e54fc6137c",
     "view-drops.js": "8131b024b69ada3e376a4777a68914b94136d95b8da34f378190f2f1924b1866",
     "views.js": "022af1f36837c4ee0d052f71cec5e3b5de5ed874b4f6546281325ca77a167084",
-    "working-set.js": "bcd02636382057ea212d8766dd95aed9964eab49182022724298e38603e6428b"
+    "working-set.js": "a9199db2778eb0f72207e1347477973ec4ca160cef10aa6c132058d3c912baf8"
   },
   "js_order": [
     "provider-usage.js",
@@ -186,8 +186,8 @@
       "sha256": "6a833b0a04402f54b87030d7bc3cd80517823f4807a76efe9b0ebafff97959bc"
     },
     "dist/app.js": {
-      "bytes": 1318463,
-      "sha256": "ea51202c928bec245bdf2a0d77d2bb99f6d0917ee5e0e3de4f244908d9be9886"
+      "bytes": 1318534,
+      "sha256": "2b6e65793d30acaf93c437346ec186fd16db77a78ce5dd76b5cc1a55d873c698"
     }
   },
   "version": 1

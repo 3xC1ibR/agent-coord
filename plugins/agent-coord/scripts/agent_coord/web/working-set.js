@@ -395,7 +395,8 @@ const WorkingSet = (() => {
   // A saved, nonblocking checkpoint may still have a separate unread receipt.
   function markable(t) {
     return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) &&
-      t.attention !== "archived" && grouping.reason(t).key !== "blocked";
+      t.attention !== "archived" && t.status !== "stalled" && t.response_state !== "failed" &&
+      (t.attention_reason || handoff(t)) !== "blocked";
   }
   // A response opens the relevant controls. It never approves or resolves on the user's behalf.
   function responseAction(t) {

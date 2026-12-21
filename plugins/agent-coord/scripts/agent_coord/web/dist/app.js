@@ -3509,7 +3509,7 @@ const WorkingSet = (() => {
   }
   const livePrompt = (t) => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
   function markable(t) {
-    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) && t.attention !== "archived" && grouping.reason(t).key !== "blocked";
+    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) && t.attention !== "archived" && t.status !== "stalled" && t.response_state !== "failed" && (t.attention_reason || handoff(t)) !== "blocked";
   }
   function responseAction(t) {
     if (t.attention === "archived" || t.native_subagent) return null;
