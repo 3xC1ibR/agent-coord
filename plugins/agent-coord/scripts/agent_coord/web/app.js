@@ -890,8 +890,10 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
     if (response) items.unshift({label: response, run: () => action(() => respondFromList(thread))});
     // Phone rows keep one options control; Close lives here instead of beside it.
-    const interrupt = ["running", "needs input"].includes(thread.status) && !thread.native_subagent;
-    items.push({section: "closure", wide: true, interrupt, label: interrupt ? "Stop and close" : "Close thread", run: () => action(() => toggleThreadClosed(thread))});
+    const interruptStatus = thread.native_subagent ? "" :
+      thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
+    items.push({section: "closure", wide: true, interruptStatus, label: interruptStatus ? "Stop and close" : "Close thread",
+      run: () => action(() => toggleThreadClosed(thread))});
   }
   return items.map(({run, ...item}) => ({...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();

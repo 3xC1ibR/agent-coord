@@ -288,3 +288,18 @@ test("compact dismissal is a separate button reachable without changing command 
   assert.equal(cancelled, 1);
   assert.equal(trigger.attributes["aria-expanded"], "false");
 });
+
+test("List interruption status describes the menu without renaming or adding commands", () => {
+  const {ui, doc, Element} = setup();
+  const trigger = new Element("button");
+  for (const interruptStatus of ["Working", "Needs input", ""]) {
+    const label = interruptStatus ? "Stop and close" : "Close thread";
+    ui.showMenu(trigger, "Recipient", [{label, interruptStatus}], event(), {list: true});
+    const menu = doc.body.children.at(-1);
+    assert.equal(menu.attributes["aria-label"], "Thread options · Recipient");
+    assert.equal(menu.attributes["aria-description"], interruptStatus || undefined);
+    assert.equal(doc.activeElement.textContent, label);
+    assert.equal(doc.activeElement.classes.has("list-options-stop"), Boolean(interruptStatus));
+    ui.closeMenu();
+  }
+});

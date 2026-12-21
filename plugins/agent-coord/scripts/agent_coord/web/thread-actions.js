@@ -85,8 +85,14 @@ function createThreadActions(doc, win) {
     let container = panel, section;
     if (list) {
       panel.classList.add("list-options");
-      const heading = make("div", title, "list-options-title");
+      const status = items.find(item => item.interruptStatus)?.interruptStatus;
+      const heading = make("div", status ? "" : title, "list-options-title");
       heading.title = title;
+      if (status) {
+        heading.classList.add("list-options-heading");
+        heading.append(make("span", title, "list-options-name"), make("span", status, "list-options-status"));
+        panel.setAttribute("aria-description", status);
+      }
       heading.setAttribute("aria-hidden", "true");
       container = make("div", "", "list-options-scroll");
       panel.append(heading, container);
@@ -105,7 +111,7 @@ function createThreadActions(doc, win) {
       button.onclick = event => { event.stopPropagation(); closeMenu(true); item.run(); };
       if (list && item.secondary) button.classList.add("list-options-secondary");
       if (list && item.wide) button.classList.add("list-options-wide");
-      if (list && item.interrupt) button.classList.add("list-options-stop");
+      if (list && item.interruptStatus) button.classList.add("list-options-stop");
       if (!button.disabled) buttons.push(button);
       (section || container).append(button);
       if (list && item.disabled && item.title) {

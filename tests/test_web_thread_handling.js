@@ -244,3 +244,33 @@ test("supervisor assignment is offered on every open app conversation", () => {
   assert.deepEqual(labels({...app, browser_session: false}).filter(label => /supervisor/.test(label)), []);
   assert.deepEqual(labels({...app, attention: "archived"}).filter(label => /supervisor/.test(label)), []);
 });
+
+test("List interruption status follows the close snapshot and stale navigation prevents activation", () => {
+  const item = response({status: "running", browser_session: true});
+  const c = cardSetup(item), calls = [];
+  c.WorkingSet = require("../plugins/agent-coord/scripts/agent_coord/web/working-set.js");
+  c.toggleThreadClosed = thread => calls.push([thread.thread_id, thread.status]);
+  c.state.navigationRevision = 1;
+  const close = () => c.threadMenuItems(item, {inbox: true}).at(-1);
+  const running = close();
+  item.status = "needs input";
+  const waiting = close();
+  item.status = "idle";
+  assert.equal(running.interruptStatus, "Working");
+  assert.equal(waiting.interruptStatus, "Needs input");
+  assert.equal(close().interruptStatus, "");
+  item.native_subagent = true;
+  for (const status of ["running", "needs input"]) {
+    item.status = status;
+    assert.equal(close().interruptStatus, "");
+    assert.equal(close().label, "Close thread");
+  }
+  running.run();
+  assert.deepEqual(calls, [["one", "running"]]);
+  c.state.selected = "another";
+  waiting.run();
+  c.state.selected = null;
+  c.state.navigationRevision++;
+  running.run();
+  assert.equal(calls.length, 1);
+});
