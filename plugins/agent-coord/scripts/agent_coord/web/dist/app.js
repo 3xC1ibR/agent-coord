@@ -12954,7 +12954,22 @@ function createThreadActions(doc, win) {
       } else (section || container).append(button);
     }
     let surface = panel, backdrop, dismiss;
+    let spaceTarget = null;
+    function guardHiddenActivation(event2) {
+      if (event2.key !== "Enter" && event2.key !== " ") return;
+      const rect = event2.target.getBoundingClientRect();
+      const top = panel.getBoundingClientRect().top + panel.clientTop;
+      const visible = rect.bottom > top && rect.top < top + panel.clientHeight;
+      if (event2.key === " ") {
+        if (event2.type === "keydown" && !event2.repeat) spaceTarget = visible ? event2.target : null;
+        if (event2.target !== spaceTarget) event2.preventDefault();
+        if (event2.type === "keyup" || !visible) spaceTarget = null;
+      }
+      if (!visible) event2.preventDefault();
+    }
+    if (header) panel.onkeyup = guardHiddenActivation;
     panel.onkeydown = (event2) => {
+      if (header) guardHiddenActivation(event2);
       const index = buttons.indexOf(doc.activeElement);
       let next;
       if (event2.key === "ArrowDown" || header && event2.key === "ArrowRight") next = (index + 1) % buttons.length;

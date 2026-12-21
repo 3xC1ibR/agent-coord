@@ -177,7 +177,25 @@ function createThreadActions(doc, win) {
       } else (section || container).append(button);
     }
     let surface = panel, backdrop, dismiss;
+    // Enter activates on press and Space on release. A wheel or touch scroll
+    // can hide the focused command between those events without moving focus.
+    let spaceTarget = null;
+    function guardHiddenActivation(event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const rect = event.target.getBoundingClientRect();
+      const top = panel.getBoundingClientRect().top + panel.clientTop;
+      const visible = rect.bottom > top && rect.top < top + panel.clientHeight;
+      if (event.key === " ") {
+        // A cancelled keydown alone does not suppress every native Space click.
+        if (event.type === "keydown" && !event.repeat) spaceTarget = visible ? event.target : null;
+        if (event.target !== spaceTarget) event.preventDefault();
+        if (event.type === "keyup" || !visible) spaceTarget = null;
+      }
+      if (!visible) event.preventDefault();
+    }
+    if (header) panel.onkeyup = guardHiddenActivation;
     panel.onkeydown = event => {
+      if (header) guardHiddenActivation(event);
       const index = buttons.indexOf(doc.activeElement);
       let next;
       if (event.key === "ArrowDown" || header && event.key === "ArrowRight") next = (index + 1) % buttons.length;

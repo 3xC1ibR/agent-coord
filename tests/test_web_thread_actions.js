@@ -337,3 +337,38 @@ test("List directory move retains its own description and is skipped in both dir
   panel.onkeydown(event("ArrowUp"));
   assert.equal(doc.activeElement, project);
 });
+
+test("header guards native activation at key press and release without changing focus or scroll", () => {
+  const {ui, doc, Element} = setup();
+  const trigger = new Element("button");
+  ui.showMenu(trigger, "Target", [{label: "Rename"}, {label: "Stop and close"}], event(), {header: true});
+  const panel = doc.body.children.at(-1);
+  panel.getBoundingClientRect = () => ({top: 50});
+  panel.clientTop = 1;
+  panel.clientHeight = 100;
+  panel.onkeydown(event("End"));
+  const close = doc.activeElement;
+  close.getBoundingClientRect = () => ({top: 207 - panel.scrollTop, bottom: 251 - panel.scrollTop});
+  function blocked(phase, key) {
+    let prevented = false;
+    panel[phase]({...event(key), type: phase.slice(2), target: close, preventDefault() { prevented = true; }});
+    return prevented;
+  }
+  for (const key of ["Enter", " "]) {
+    panel.scrollTop = 0;
+    assert.equal(blocked("onkeydown", key), true);
+    assert.equal(panel.scrollTop, 0);
+    assert.equal(doc.activeElement, close);
+    panel.onkeydown(event("End"));
+    assert.equal(panel.scrollTop, 100);
+    if (key === " ") assert.equal(blocked("onkeyup", key), true);
+    assert.equal(blocked("onkeydown", key), false);
+    panel.scrollTop = 200;
+    assert.equal(blocked("onkeyup", key), true);
+    assert.equal(panel.scrollTop, 200);
+    assert.equal(doc.activeElement, close);
+    panel.onkeydown(event("End"));
+    assert.equal(blocked("onkeydown", key), false);
+    assert.equal(blocked("onkeyup", key), false);
+  }
+});
