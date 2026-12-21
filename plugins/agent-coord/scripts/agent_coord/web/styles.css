@@ -566,6 +566,11 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
   min-width: 0;
 }
 #effort-menu .model-detail { font-weight: 400; }
+#effort-menu .model-option[data-value=""] .model-detail {
+  margin-inline-start: auto;
+  text-align: end;
+  color: color-mix(in srgb, var(--muted) 75%, var(--ink));
+}
 #effort-menu .model-check { text-align: center; color: var(--accent); }
 #effort-menu .model-option[data-value=""] { margin-bottom: var(--space-2); position: relative; }
 #effort-menu .model-option[data-value=""]::after {
