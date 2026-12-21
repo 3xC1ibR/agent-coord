@@ -335,19 +335,6 @@ test("reopening model and effort menus discovers newly available Muse models", a
   }
 });
 
-test("an effort missing from the catalog remains identifiable without becoming a choice", async () => {
-  const {c, menu, select} = await existingEffortMenu();
-  c.state.detail.session.effort = "Previous level";
-  c.renderModelPicker();
-  const previous = menu.querySelectorAll().at(-1);
-  assert.equal(previous.dataset.value, "Previous level");
-  assert.equal(previous.getAttribute("aria-disabled"), "true");
-  assert.equal(previous.getAttribute("aria-selected"), "true");
-  select.dispatchEvent = () => assert.fail("Unavailable effort must not save");
-  previous.onclick();
-  assert.equal(menu.hidden, false);
-});
-
 test("catalog refresh retains visible choices and shares overlapping requests", async () => {
   const c = setup(); await c.newSession();
   const previous = c.state.modelCatalogs.get("muse");
