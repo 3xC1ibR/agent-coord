@@ -547,6 +547,43 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .model-check { width: var(--icon-sm); flex-shrink: 0; color: var(--ink); }
 :root .model-menu .model-option:hover:not(:disabled), :root .model-menu .model-option:focus-visible { background: var(--tint); outline: none; }
 .model-option[aria-selected="true"] { font-weight: 600; }
+#model-menu { padding-block: 0; border-color: var(--hover-line); }
+#model-menu .model-group + .model-group { margin: 0; padding: 0; }
+#model-menu .model-group-heading {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-sticky);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+#model-menu.model-heading-static .model-group-heading { position: static; }
+#model-menu .model-option {
+  min-height: var(--hit-target);
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  font-size: var(--text-base);
+  line-height: var(--leading-tight);
+}
+#model-menu .model-check { width: var(--icon-sm); text-align: center; color: var(--accent); }
+#model-menu .model-option-name { flex: 1; }
+#model-menu .model-detail {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: color-mix(in srgb, var(--muted) 70%, var(--ink));
+}
+#model-menu .model-option[aria-selected="true"] { background: var(--tint); }
+#model-menu .model-option:focus-visible {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: calc(-1 * var(--space-0-5));
+}
+@media (forced-colors: active) {
+  #model-menu .model-option:focus-visible { outline-color: Highlight; }
+}
 .conversation.session-draft { grid-template-columns: minmax(0, 1fr); }
 .session-draft .context-panel, .session-draft .conversation-controls { display: none; }
 .slash-commands { position: absolute; bottom: calc(100% + var(--space-1)); left: 0; right: 0; z-index: var(--layer-sticky); max-height: min(var(--menu-max-h), 40vh); overflow-y: auto; padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-md); }

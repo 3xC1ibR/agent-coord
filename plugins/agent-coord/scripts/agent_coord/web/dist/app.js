@@ -10663,10 +10663,42 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
       const above = rect.top - top - edge - gap, below = top + height - rect.bottom - edge - gap;
       const upwards = above >= Math.min(320, below);
-      menu.style.width = Math.min(288, width - edge * 2) + "px";
-      menu.style.maxHeight = Math.max(80, Math.min(360, upwards ? above : below)) + "px";
+      menu.style.width = Math.min(isModel && menu.childElementCount > 1 ? 360 : 288, width - edge * 2) + "px";
+      const limit = isModel ? Math.min(600, height - edge * 2) : 360;
+      menu.style.maxHeight = Math.min(limit, Math.max(80, upwards ? above : below)) + "px";
+      if (isModel && menu.scrollHeight > menu.clientHeight) {
+        const rows = options();
+        const available = menu.clientHeight;
+        const lastGroup = menu.lastElementChild;
+        const end = rows.findLast((row) => row.offsetTop + row.offsetHeight <= available);
+        const group = lastGroup?.querySelector('[aria-selected="true"]') && [...menu.children].find((section) => menu.scrollHeight - section.offsetTop <= available);
+        const fit = group ? menu.scrollHeight - group.offsetTop : end && end.offsetTop + end.offsetHeight;
+        if (fit && fit > available * 0.75) {
+          menu.style.maxHeight = fit + menu.offsetHeight - available + "px";
+          if (group && !menu.contains(document.activeElement)) menu.scrollTop = group.offsetTop;
+        }
+      }
       menu.style.left = Math.max(left + edge, Math.min(rect.left, left + width - menu.offsetWidth - edge)) + "px";
-      menu.style.top = (upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + "px";
+      const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
+      menu.style.top = (isModel ? Math.max(top + edge, Math.min(y, top + height - menu.offsetHeight - edge)) : y) + "px";
+      if (isModel) revealModel();
+    }
+    function revealModel() {
+      const row = document.activeElement;
+      if (!menu.contains(row) || !row.matches('[role="option"]')) return;
+      const bounds = menu.getBoundingClientRect(), item = row.getBoundingClientRect();
+      const heading = row.parentElement.firstElementChild.offsetHeight;
+      const top = bounds.top + menu.clientTop;
+      const bottom = top + menu.clientHeight;
+      const inset = item.height + heading <= menu.clientHeight ? heading : 0;
+      menu.classList.toggle("model-heading-static", !inset);
+      if (item.top < top + inset) menu.scrollTop -= top + inset - item.top;
+      else if (item.bottom > bottom) menu.scrollTop += item.bottom - bottom;
+    }
+    function focusChoice(choice) {
+      if (!isModel) return choice?.focus();
+      choice?.focus({ preventScroll: true });
+      revealModel();
     }
     let signature = "";
     function sync() {
@@ -10675,7 +10707,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const selected = select2.selectedOptions[0];
       const groups = isModel ? [...select2.querySelectorAll("optgroup")].map((group) => ({
         label: group.label,
-        options: [...group.children].map((option) => ({ value: option.value, label: option.textContent }))
+        options: [...group.children].map((option) => ({ value: option.value, label: option.label }))
       })) : [{ options: [...select2.options].map((option) => ({ value: option.value, label: option.textContent })) }];
       const next = JSON.stringify([groups, select2.value]);
       if (next === signature) return;
@@ -10683,7 +10715,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const focused = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
       const client = isModel && selected ? JSON.parse(selected.value)[0] : "codex";
       trigger.replaceChildren(...isModel ? [logo(client) || logo("codex")] : [], el("span", "model-trigger-name", selected?.textContent || label));
-      const name = selected?.textContent;
+      const name = isModel ? selected?.label : selected?.textContent;
       trigger.setAttribute("aria-label", !isModel && selected?.value && name ? name[0].toUpperCase() + name.slice(1) + " effort" : label + ": " + (name || "Choose " + label.toLowerCase()));
       menu.replaceChildren();
       for (const [index, group] of groups.entries()) {
@@ -10703,7 +10735,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
           button.dataset.value = option.value;
           button.setAttribute("role", "option");
           button.setAttribute("aria-selected", String(option.value === select2.value));
-          button.append(el("span", "model-option-name", option.label), el("span", "model-check", option.value === select2.value ? "✓" : ""));
+          const optionName = el("span", "model-option-name", option.label);
+          const separator = isModel ? option.label.indexOf(" · ") : -1;
+          if (separator > 0) {
+            optionName.textContent = option.label.slice(0, separator);
+            optionName.append(el("span", "model-detail", option.label.slice(separator + 3)));
+          }
+          button.append(optionName, el("span", "model-check", option.value === select2.value ? "✓" : ""));
           button.lastChild.setAttribute("aria-hidden", "true");
           button.onclick = () => {
             if (select2.disabled) return;
@@ -10717,7 +10755,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       }
       if (!menu.hidden) {
         position();
-        if (focused) (options().find((option) => option.dataset.value === focused) || options()[0])?.focus();
+        if (focused) focusChoice(options().find((option) => option.dataset.value === focused) || options()[0]);
       }
     }
     function open(last = false) {
@@ -10729,7 +10767,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       trigger.setAttribute("aria-expanded", "true");
       const choices = options();
       (last ? choices.at(-1) : choices.find((option) => option.getAttribute("aria-selected") === "true") || choices[0])?.focus({ preventScroll: true });
-      document.activeElement?.scrollIntoView({ block: "nearest" });
+      if (isModel) revealModel();
+      else document.activeElement?.scrollIntoView({ block: "nearest" });
     }
     trigger.onclick = () => menu.hidden ? open() : close();
     trigger.onkeydown = (event) => {
@@ -10753,7 +10792,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const target = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : event.key === "ArrowDown" ? (index + 1) % choices.length : event.key === "ArrowUp" ? (index - 1 + choices.length) % choices.length : null;
       if (target != null) {
         event.preventDefault();
-        choices[target]?.focus();
+        focusChoice(choices[target]);
       }
     };
     document.addEventListener("pointerdown", (event) => {
@@ -24126,14 +24165,26 @@ function renderModelPicker() {
   const clients = sessionModelClients();
   const catalogs = state.modelCatalogs ||= /* @__PURE__ */ new Map();
   const saved = state.detail.transferReadSource === "saved";
-  const signature = JSON.stringify([clients, session.model, [...catalogs], effective, saved]);
+  const configured = clients.map((provider) => {
+    const inherited = provider === client && (!session.model || session.model === "default");
+    const settings = inherited ? effective : effectiveSessionSettings({ ...session, client: provider, model: null });
+    if (settings.unavailable) return "Model unavailable";
+    if (settings.modelLabel && settings.modelLabel !== "default") return settings.modelLabel;
+    return inherited && !saved ? "Loading model…" : "";
+  });
+  const signature = JSON.stringify([clients, session.model, [...catalogs], configured, saved]);
   if (picker.dataset.signature !== signature) {
     picker.dataset.signature = signature;
     picker.replaceChildren();
-    for (const provider of clients) {
+    for (const [index, provider] of clients.entries()) {
       const group = node("optgroup");
       group.label = provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi Code" : provider === "antigravity" ? "Google Antigravity" : provider === "claude" ? "Claude Code" : "Codex";
-      if (draft || !session.model || session.model === "default") group.append(new Option(provider === client ? effective.modelLabel || (effective.unavailable ? "Model unavailable" : saved ? "Configured model" : "Loading model…") : group.label + " configured model", modelValue(provider, "")));
+      if (draft || !session.model || session.model === "default") {
+        const name = configured[index];
+        const option = new Option(name || "Configured model", modelValue(provider, ""));
+        option.label = name ? "Follow configuration · " + name : "Follow configuration";
+        group.append(option);
+      }
       const models = catalogs.get(provider) || [];
       for (const model of models) group.append(new Option(model.displayName || model.model, modelValue(provider, model.model)));
       if (provider === client && session.model && !models.some((model) => model.model === session.model)) {

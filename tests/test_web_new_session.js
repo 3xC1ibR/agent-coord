@@ -1051,3 +1051,27 @@ test("draft effort presentation survives cached picker transitions and equal exp
   await c.sendSessionDraft("Compare the two options", []);
   assert.equal(c.calls.find(call => call.path === "sessions").body.effort, "high");
 });
+
+test("configured model follows the provider and folder even with an explicit draft model", async () => {
+  const c = setup();
+  await c.newSession();
+  const session = c.state.detail.session;
+  const first = () => c.$("model-picker").children[0].children[0];
+  assert.equal(first().label, "Follow configuration · GPT Test");
+  session.model = "custom";
+  await c.loadSessionDefaults(session);
+  c.renderModelPicker();
+  assert.equal(first().label, "Follow configuration · GPT Test");
+  assert.equal(first().value, c.modelValue("codex", ""));
+  assert.equal(c.$("model-picker").value, c.modelValue("codex", "custom"));
+  assert.equal(c.$("model-picker").children[0].children.at(-1).text, "custom");
+
+  session.cwd = "/different";
+  c.renderModelPicker();
+  assert.equal(first().label, "Follow configuration");
+  const key = c.defaultsKey({...session, model: null});
+  c.state.sessionDefaults.set(key, {model: "custom", modelLabel: "Custom"});
+  c.renderModelPicker();
+  assert.equal(first().label, "Follow configuration · Custom");
+  assert.equal(c.$("model-picker").children[1].children[0].label, "Follow configuration");
+});

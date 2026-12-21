@@ -4935,14 +4935,26 @@ function renderModelPicker() {
   const clients = sessionModelClients();
   const catalogs = state.modelCatalogs ||= new Map();
   const saved = state.detail.transferReadSource === "saved";
-  const signature = JSON.stringify([clients, session.model, [...catalogs], effective, saved]);
+  // Defaults fetched for an explicit model describe that choice alone.
+  const configured = clients.map(provider => {
+    const inherited = provider === client && (!session.model || session.model === "default");
+    const settings = inherited ? effective : effectiveSessionSettings({...session, client: provider, model: null});
+    if (settings.unavailable) return "Model unavailable";
+    if (settings.modelLabel && settings.modelLabel !== "default") return settings.modelLabel;
+    return inherited && !saved ? "Loading model…" : "";
+  });
+  const signature = JSON.stringify([clients, session.model, [...catalogs], configured, saved]);
   if (picker.dataset.signature !== signature) {
     picker.dataset.signature = signature;
     picker.replaceChildren();
-    for (const provider of clients) {
+    for (const [index, provider] of clients.entries()) {
       const group = node("optgroup"); group.label = provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi Code" : provider === "antigravity" ? "Google Antigravity" : provider === "claude" ? "Claude Code" : "Codex";
-      if (draft || !session.model || session.model === "default") group.append(new Option(provider === client ?
-        effective.modelLabel || (effective.unavailable ? "Model unavailable" : saved ? "Configured model" : "Loading model…") : group.label + " configured model", modelValue(provider, "")));
+      if (draft || !session.model || session.model === "default") {
+        const name = configured[index];
+        const option = new Option(name || "Configured model", modelValue(provider, ""));
+        option.label = name ? "Follow configuration · " + name : "Follow configuration";
+        group.append(option);
+      }
       const models = catalogs.get(provider) || [];
       for (const model of models) group.append(new Option(model.displayName || model.model, modelValue(provider, model.model)));
       if (provider === client && session.model && !models.some(model => model.model === session.model)) {
