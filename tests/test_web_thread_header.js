@@ -556,3 +556,56 @@ test("provider retry and sleep gaps are never labelled continuous working time",
   assert.match(c.$("turn-elapsed").textContent, /^Elapsed/);
   assert.match(c.$("turn-elapsed").title, /may include computer sleep/);
 });
+
+test("header menu status follows the current controls even when the thread refreshes during a gesture", () => {
+  const c = setup();
+  const buttons = ["park", "snooze-thread-button", "close-when-done", "close-thread"].map(id => {
+    const button = c.$(id);
+    button.id = id;
+    button.getAttribute = key => key === "aria-pressed" ? button.pressed : null;
+    return button;
+  });
+  c.document = {querySelectorAll: () => buttons};
+  let result;
+  c.state.threadActions = {showMenu(trigger, title, items, event, options) {
+    result = {title, status: options.headerStatus, ...Object.fromEntries(items.map(item => [item.sourceAction, item]))};
+  }};
+  vm.runInContext(source.slice(source.indexOf("function snoozeLabel("), source.indexOf("function openThreadSnooze(")), c);
+  vm.runInContext(source.slice(source.indexOf("function headerMenuItems("), source.indexOf('document.addEventListener("pointerdown", guardHeaderGesture')), c);
+  const work = c.state.detail.work_thread;
+  const open = changes => {
+    Object.assign(work, changes);
+    c.renderStatus();
+    c.$("thread-actions").onclick({});
+    return result;
+  };
+  c.renderStatus();
+  c.state.headerPointerActivation = c.state.headerTarget;
+  const deadline = Math.floor(Date.now() / 1000) + 86400;
+  const later = open({title: "Updated", attention: "later", snoozed: true, snoozed_until: deadline});
+  assert.equal(later.title, "Updated");
+  assert.equal(later.status, "Later");
+  assert.equal(later["snooze-thread-button"].note, c.snoozeLabel(work));
+  for (const invalid of [undefined, null, 100, Infinity, Number.MAX_VALUE]) {
+    assert.equal(open({snoozed_until: invalid})["snooze-thread-button"].note, "");
+  }
+  assert.equal(open({snoozed_until: deadline, snooze_due: true})["snooze-thread-button"].note, "");
+  const parked = open({snoozed: false, snooze_due: false});
+  assert.equal(parked.park.note, "No return time");
+  assert.equal(parked["snooze-thread-button"].label, "Set return time…");
+  const waiting = open({attention: "now", status: "needs input"});
+  assert.equal(waiting.status, "Needs input");
+  assert.equal(waiting["close-thread"].note, "Ends the waiting turn");
+  assert.equal(open({native_subagent: true}).status, "");
+  c.state.detail.running = true;
+  const active = open({native_subagent: false, status: "running"});
+  assert.equal(active.status, "Working");
+  assert.equal(active["close-thread"].note, "Interrupts the current turn");
+  assert.equal(active["close-when-done"].note, "On success only");
+  c.state.detail.close_when_done = {success_only: true, status: "queued"};
+  c.$("close-when-done").pressed = "true";
+  assert.equal(open({})["close-when-done"].note, "Cancel close on success");
+  c.state.navigationRevision = 2;
+  result = null;
+  assert.equal(open({}), null);
+});

@@ -12875,7 +12875,7 @@ function createThreadActions(doc, win) {
     icon.innerHTML = label === "Stop and close" ? '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>' : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
     return icon;
   }
-  function showMenu(trigger, title, items, event, { list = false, header = false } = {}) {
+  function showMenu(trigger, title, items, event, { list = false, header = false, headerStatus = "" } = {}) {
     event.stopPropagation();
     const same = activeMenu?.trigger === trigger;
     closeMenu();
@@ -12888,7 +12888,12 @@ function createThreadActions(doc, win) {
     const scrollable = list || header;
     if (header) {
       panel.classList.add("header-options");
-      const heading = make("div", title, "header-options-title");
+      const heading = make("div", "", "header-options-heading");
+      heading.append(make("span", title, "header-options-title"));
+      if (headerStatus) {
+        heading.append(make("span", headerStatus, "header-options-status"));
+        panel.setAttribute("aria-description", headerStatus);
+      }
       heading.title = title;
       heading.setAttribute("aria-hidden", "true");
       panel.append(heading);
@@ -24840,23 +24845,33 @@ function headerMenuItems(target) {
     ["close-when-done", "close-thread"]
   ];
   const order = groups.flat();
+  const { thread } = target;
   const detail = (button) => {
     if (button.id === "snooze-thread-button") {
-      return { label: target.thread.snoozed ? "Change return time…" : "Set return time…" };
+      if (!thread.snoozed) return { label: "Set return time…" };
+      const deadline = thread.snoozed_until;
+      const scheduled = thread.attention === "later" && !thread.snooze_due && Number.isFinite(deadline) && deadline > Date.now() / 1e3 && Number.isFinite(new Date(deadline * 1e3).getTime());
+      return { label: "Change return time…", note: scheduled ? snoozeLabel(thread) : "" };
     }
-    if (button.id === "park") return { note: target.thread.attention === "later" ? "In Later" : "No return time" };
+    if (button.id === "park" && !thread.snooze_due) return { note: "No return time" };
+    if (button.id === "close-thread" && button.textContent === "Stop and close") {
+      return { note: thread.status === "needs input" ? "Ends the waiting turn" : "Interrupts the current turn" };
+    }
     if (button.id === "close-when-done") {
-      if (button.getAttribute("aria-pressed") === "true") return { note: button.disabled ? "" : "Cancel automatic close" };
+      if (button.getAttribute("aria-pressed") === "true") return { note: button.disabled ? "" : "Cancel close on success" };
       if (!button.disabled) return { note: "On success only" };
       if (!state.detail?.running && button.textContent === "Close when done") return { note: "Requires a running task" };
     }
     if (button.id === "fork-thread" && button.disabled) {
-      if (state.detail?.running) return { note: "Task running" };
-      if (target.thread.attention === "archived") return { note: "Thread closed" };
+      if (thread.attention === "archived") return { note: "Requires an open thread" };
+      if (state.detail?.requests?.length) return { note: "Resolve pending requests" };
+      if (state.detail?.running || ["running", "needs input"].includes(thread.status)) {
+        return { note: "Unavailable during a turn" };
+      }
     }
     if (button.id === "move-thread" && button.disabled && button.title) {
-      if (target.thread.attention === "archived") return { note: "Reopen first" };
-      return { note: state.detail?.running ? "Task running" : button.title };
+      if (thread.attention === "archived") return { note: "Reopen first" };
+      return { note: threadMoveUnavailable(thread, { inbox: true }) || button.title };
     }
     return {};
   };
@@ -24878,14 +24893,23 @@ function headerMenuItems(target) {
     }
   }));
 }
+function headerMenuStatus(thread, items) {
+  const close = items.find((item) => item.sourceAction === "close-thread");
+  if (close?.label === "Reopen") return "Closed";
+  const activity = close?.label === "Stop and close" ? thread.status === "needs input" ? "Needs input" : "Working" : thread.status === "idle" && thread.attention === "now" ? "Idle" : "";
+  const placement = thread.snooze_due ? "Reminder due" : thread.attention === "later" ? "Later" : "";
+  return [activity, placement].filter(Boolean).join(" · ");
+}
 $("thread-actions").onclick = (event) => {
-  const target = state.headerPointerActivation || state.headerTarget;
-  if (headerTargetCurrent(target)) state.threadActions.showMenu(
+  const target = state.headerTarget;
+  if (!headerTargetCurrent(state.headerPointerActivation || target) || !headerTargetCurrent(target)) return;
+  const items = headerMenuItems(target);
+  state.threadActions.showMenu(
     $("thread-actions"),
     target.thread.title || "Thread",
-    headerMenuItems(target),
+    items,
     event,
-    { header: true }
+    { header: true, headerStatus: headerMenuStatus(target.thread, items) }
   );
 };
 document.addEventListener("pointerdown", guardHeaderGesture, true);

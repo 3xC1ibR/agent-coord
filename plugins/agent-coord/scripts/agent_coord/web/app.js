@@ -5282,23 +5282,34 @@ function headerMenuItems(target) {
     ["close-when-done", "close-thread"],
   ];
   const order = groups.flat();
+  const {thread} = target;
   const detail = button => {
     if (button.id === "snooze-thread-button") {
-      return {label: target.thread.snoozed ? "Change return time…" : "Set return time…"};
+      if (!thread.snoozed) return {label: "Set return time…"};
+      const deadline = thread.snoozed_until;
+      const scheduled = thread.attention === "later" && !thread.snooze_due && Number.isFinite(deadline) &&
+        deadline > Date.now() / 1000 && Number.isFinite(new Date(deadline * 1000).getTime());
+      return {label: "Change return time…", note: scheduled ? snoozeLabel(thread) : ""};
     }
-    if (button.id === "park") return {note: target.thread.attention === "later" ? "In Later" : "No return time"};
+    if (button.id === "park" && !thread.snooze_due) return {note: "No return time"};
+    if (button.id === "close-thread" && button.textContent === "Stop and close") {
+      return {note: thread.status === "needs input" ? "Ends the waiting turn" : "Interrupts the current turn"};
+    }
     if (button.id === "close-when-done") {
-      if (button.getAttribute("aria-pressed") === "true") return {note: button.disabled ? "" : "Cancel automatic close"};
+      if (button.getAttribute("aria-pressed") === "true") return {note: button.disabled ? "" : "Cancel close on success"};
       if (!button.disabled) return {note: "On success only"};
       if (!state.detail?.running && button.textContent === "Close when done") return {note: "Requires a running task"};
     }
     if (button.id === "fork-thread" && button.disabled) {
-      if (state.detail?.running) return {note: "Task running"};
-      if (target.thread.attention === "archived") return {note: "Thread closed"};
+      if (thread.attention === "archived") return {note: "Requires an open thread"};
+      if (state.detail?.requests?.length) return {note: "Resolve pending requests"};
+      if (state.detail?.running || ["running", "needs input"].includes(thread.status)) {
+        return {note: "Unavailable during a turn"};
+      }
     }
     if (button.id === "move-thread" && button.disabled && button.title) {
-      if (target.thread.attention === "archived") return {note: "Reopen first"};
-      return {note: state.detail?.running ? "Task running" : button.title};
+      if (thread.attention === "archived") return {note: "Reopen first"};
+      return {note: threadMoveUnavailable(thread, {inbox: true}) || button.title};
     }
     return {};
   };
@@ -5314,10 +5325,23 @@ function headerMenuItems(target) {
         finally { state.headerActivation = null; }
       }}));
 }
+function headerMenuStatus(thread, items) {
+  const close = items.find(item => item.sourceAction === "close-thread");
+  if (close?.label === "Reopen") return "Closed";
+  const activity = close?.label === "Stop and close"
+    ? thread.status === "needs input" ? "Needs input" : "Working"
+    : thread.status === "idle" && thread.attention === "now" ? "Idle" : "";
+  const placement = thread.snooze_due ? "Reminder due" : thread.attention === "later" ? "Later" : "";
+  return [activity, placement].filter(Boolean).join(" · ");
+}
 $("thread-actions").onclick = event => {
-  const target = state.headerPointerActivation || state.headerTarget;
-  if (headerTargetCurrent(target)) state.threadActions.showMenu($("thread-actions"),
-    target.thread.title || "Thread", headerMenuItems(target), event, {header: true});
+  // A same-thread refresh between pointerdown and click may have replaced
+  // the source controls' state. Validate the gesture, then use their latest target.
+  const target = state.headerTarget;
+  if (!headerTargetCurrent(state.headerPointerActivation || target) || !headerTargetCurrent(target)) return;
+  const items = headerMenuItems(target);
+  state.threadActions.showMenu($("thread-actions"), target.thread.title || "Thread", items, event,
+    {header: true, headerStatus: headerMenuStatus(target.thread, items)});
 };
 document.addEventListener("pointerdown", guardHeaderGesture, true);
 document.addEventListener("click", guardHeaderGesture, true);

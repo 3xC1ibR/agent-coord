@@ -105,7 +105,7 @@ function createThreadActions(doc, win) {
     return icon;
   }
 
-  function showMenu(trigger, title, items, event, {list = false, header = false} = {}) {
+  function showMenu(trigger, title, items, event, {list = false, header = false, headerStatus = ""} = {}) {
     event.stopPropagation();
     const same = activeMenu?.trigger === trigger; closeMenu(); if (same) return;
     const panel = make("div", "", "thread-action-menu"); panel.setAttribute("role", "menu");
@@ -115,7 +115,12 @@ function createThreadActions(doc, win) {
     const scrollable = list || header;
     if (header) {
       panel.classList.add("header-options");
-      const heading = make("div", title, "header-options-title");
+      const heading = make("div", "", "header-options-heading");
+      heading.append(make("span", title, "header-options-title"));
+      if (headerStatus) {
+        heading.append(make("span", headerStatus, "header-options-status"));
+        panel.setAttribute("aria-description", headerStatus);
+      }
       heading.title = title;
       heading.setAttribute("aria-hidden", "true");
       panel.append(heading);
