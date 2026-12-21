@@ -588,13 +588,16 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
   font-weight: 400;
   color: color-mix(in srgb, var(--muted) 70%, var(--ink));
 }
-#model-menu .model-option[aria-selected="true"] { background: var(--tint); }
+#model-menu .model-option:hover:not(:disabled),
+#model-menu .model-option[aria-selected="true"] { background: var(--hover-bg); }
+#model-menu .model-option[aria-selected="false"]:focus-visible { background: var(--surface); }
 #model-menu .model-option:focus-visible {
   outline: var(--space-0-5) solid var(--accent);
   outline-offset: calc(-1 * var(--space-0-5));
 }
 @media (forced-colors: active) {
   #model-menu .model-option:focus-visible { outline-color: Highlight; }
+  #model-menu .model-option:hover:not(:focus-visible) { outline: var(--rule-width) dashed ButtonText; outline-offset: calc(-1 * var(--space-0-5)); }
   #model-menu.model-scrollable::after { background: CanvasText; forced-color-adjust: none; }
 }
 .conversation.session-draft { grid-template-columns: minmax(0, 1fr); }
