@@ -7581,6 +7581,89 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
     border-style: dashed;
   }
 }
+.thread-list .tl-row:has(.tl-options[aria-expanded=true]) {
+  background: var(--tint);
+}
+.thread-list .tl-actions:has(.tl-options[aria-expanded=true]) {
+  display: flex;
+}
+.thread-action-menu.list-options {
+  width: calc(2 * var(--panel-sm));
+  min-width: 0;
+  padding: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+@media (max-width: 760px) {
+  .thread-action-menu.list-options {
+    width: var(--dialog-sm);
+  }
+}
+.list-options-title {
+  margin: var(--space-3) var(--space-4);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.list-options-scroll {
+  border-top: var(--rule-width) solid var(--line);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.list-options-section {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: var(--space-1);
+}
+.list-options-section + .list-options-section {
+  border-top: 1px solid var(--line);
+}
+.list-options-reason {
+  grid-column: 1 / -1;
+  padding: 0 var(--space-3) var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.list-options-section button {
+  padding-inline-end: var(--space-1);
+  min-width: 0;
+  min-height: var(--hit-target);
+  font-size: var(--text-base);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+  outline-offset: var(--offset-neg-xs);
+}
+.list-options-section button:only-child,
+.list-options-wide {
+  grid-column: 1 / -1;
+}
+.list-options-section[data-section=response] button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.list-options-section .list-options-stop {
+  color: var(--danger);
+  font-weight: 600;
+}
+.list-options-section button:disabled {
+  color: var(--muted);
+  opacity: 1;
+  background: transparent;
+}
+@media (forced-colors: active) {
+  .list-options-section button:disabled {
+    color: GrayText;
+  }
+  .list-options-section button:focus-visible {
+    outline-color: Highlight;
+  }
+}
 .thread-hover {
   position: fixed;
   z-index: var(--layer-drawer);

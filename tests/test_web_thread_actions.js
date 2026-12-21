@@ -39,7 +39,7 @@ function setup(reduced = false) {
     setTimeout: (run, delay) => { const id = ++nextTimer; timers.set(id, {run, at: now + delay}); return id; },
     clearTimeout: id => timers.delete(id),
     addEventListener: (name, fn) => { handlers[name] = fn; }};
-  return {ui: createThreadActions(doc, win), doc, handlers, timers, advance, animations, tab, Element};
+  return {ui: createThreadActions(doc, win), doc, win, handlers, timers, advance, animations, tab, Element};
 }
 const event = key => ({key, preventDefault() {}, stopPropagation() {}});
 
@@ -161,4 +161,50 @@ test("close animation heads toward Closed and is removed on viewport changes", (
   assert.equal(copy.inert, true); assert.equal(copy.attributes["aria-hidden"], "true");
   assert.match(animations[0].frames[1].transform, /scale\(\.08\)/);
   handlers.resize(); assert.equal(copy.isConnected, false); assert.equal(animations[0].cancelled, true);
+});
+
+test("List menu keeps internal scrolling local and dismisses on outside scroll", () => {
+  const {ui, doc, handlers, Element} = setup();
+  const trigger = new Element("button");
+  const open = () => ui.showMenu(trigger, "Target", [{label: "Pin"}], event(), {list: true});
+  open();
+  handlers.scroll({target: doc.activeElement});
+  assert.equal(trigger.attributes["aria-expanded"], "true");
+  handlers.scroll({target: doc.body});
+  assert.equal(trigger.attributes["aria-expanded"], "false");
+});
+
+test("List menu restores keyboard focus while the trigger is still exposed", () => {
+  const {ui, doc, handlers, Element} = setup();
+  const trigger = new Element("button");
+  trigger.focus = () => {
+    if (trigger.attributes["aria-expanded"] === "true") doc.activeElement = trigger;
+  };
+  ui.showMenu(trigger, "Target", [{label: "Pin"}], event(), {list: true});
+  handlers["doc:keydown"](event("Escape"));
+  assert.ok(doc.activeElement === trigger);
+  assert.equal(trigger.attributes["aria-expanded"], "false");
+});
+
+test("List menu fits the visual viewport and releases its listeners on dismissal", () => {
+  const {ui, doc, handlers, Element, win} = setup();
+  const listeners = new Map();
+  win.visualViewport = {
+    width: 210, height: 130, offsetLeft: 60, offsetTop: 40,
+    addEventListener: (name, handler) => listeners.set(name, handler),
+    removeEventListener: (name, handler) => {
+      assert.equal(listeners.get(name), handler);
+      listeners.delete(name);
+    },
+  };
+  ui.showMenu(new Element("button"), "Target", [{label: "Close"}], event(), {list: true});
+  const panel = doc.body.children.at(-1);
+  assert.equal(panel.style.maxHeight, "114px");
+  assert.equal(panel.style.maxWidth, "194px");
+  assert.equal(panel.style.left, "68px");
+  win.visualViewport.offsetLeft += 20;
+  listeners.get("scroll")();
+  assert.equal(panel.style.left, "88px");
+  handlers["doc:keydown"](event("Escape"));
+  assert.equal(listeners.size, 0);
 });

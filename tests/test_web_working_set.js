@@ -1017,7 +1017,7 @@ test("production integration renders the list beside Focus with the shared threa
     overview: {classList: {toggle() {}}}, welcome: {hidden: false}, view: {value: "active"}};
   let config, options; const calls = [];
   const c = {state: {overviewLayout: {mode: "list"}, projectCwd: "/work", listSignature: "rev",
-      threadActions: {showMenu: (...args) => calls.push(["menu", ...args])}},
+      threadActions: {showMenu: (anchor, title, items, event, options) => calls.push(["menu", anchor, title, items, event, options.list])}},
     document: {}, window: {}, savedViews: {activeId: "all", openGroup: id => calls.push(["group", id])}, $: id => nodes[id],
     WorkingSet: {createList(value) { config = value; return {render(t, host, opts) { options = opts; }}; }},
     threadMenuItems: t => [{label: "Pin " + t.thread_id}], action: f => f(), select: id => calls.push(["open", id]),
@@ -1030,7 +1030,7 @@ test("production integration renders the list beside Focus with the shared threa
   assert.equal(options.selectedGroup, null); assert.equal(options.placement, "active"); assert.equal(options.revision, "rev");
   const t = thread("a", {checkpoint: {id: 8}, turn_completion: {id: 12}});
   config.onOpen("a"); config.onClose(t); config.onMenu(t, "anchor", "event"); await config.onRead(t);
-  assert.deepEqual(calls.slice(0, 3), [["open", "a"], ["close", "a"], ["menu", "anchor", "Thread a", [{label: "Pin a"}], "event"]]);
+  assert.deepEqual(calls.slice(0, 3), [["open", "a"], ["close", "a"], ["menu", "anchor", "Thread a", [{label: "Pin a"}], "event", true]]);
   assert.equal(JSON.stringify(calls[3]), JSON.stringify(["threads/a", {seen: true, auto_handle: true, seen_checkpoint_id: 8, seen_completion_id: 12}]));
 });
 

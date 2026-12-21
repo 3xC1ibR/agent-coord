@@ -866,21 +866,22 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
   thread = {...thread};
   const revision = state.navigationRevision;
   const selection = state.selected;
+  const moveReason = threadMoveUnavailable(thread);
   const items = [
-    {label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread))},
-    {label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread))},
-    {label: "Move working directory…", disabled: !!threadMoveUnavailable(thread), run: () => openThreadMove(thread)},
-    {label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread))},
-    {label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread))},
-    {label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread)},
+    {section: "organization", label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread))},
+    {section: "organization", wide: true, label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread))},
+    {section: "organization", wide: true, title: inbox && moveReason, label: "Move working directory…", disabled: !!moveReason, run: () => openThreadMove(thread)},
+    {section: "attention", label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread))},
+    {section: "attention", label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread))},
+    {section: "attention", wide: true, label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread)},
   ];
-  if (["codex", "claude"].includes(thread.client)) items.unshift({label: "Fork", disabled: !thread.can_fork || state.forking,
+  if (["codex", "claude"].includes(thread.client)) items.unshift({section: "organization", label: "Fork", disabled: !thread.can_fork || state.forking,
     run: () => action(() => forkThread(undefined, thread.thread_id))});
-  if (thread.browser_session && thread.attention !== "archived") items.push({label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread))});
-  if (thread.browser_session && thread.attention !== "archived") items.push({label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread))});
-  if (thread.browser_session && thread.attention !== "archived") items.push({label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread))});
+  if (thread.browser_session && thread.attention !== "archived") items.push({section: "agents", label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread))});
+  if (thread.browser_session && thread.attention !== "archived") items.push({section: "agents", label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread))});
+  if (thread.browser_session && thread.attention !== "archived") items.push({section: "agents", label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread))});
   if (thread.attention !== "archived" && (thread.browser_session || thread.supervised_by_user || thread.supervisor_thread_id || thread.created_by_thread_id))
-    items.push({label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread)});
+    items.push({section: "agents", label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread)});
   if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
     // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.
@@ -889,7 +890,8 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
     if (response) items.unshift({label: response, run: () => action(() => respondFromList(thread))});
     // Phone rows keep one options control; Close lives here instead of beside it.
-    items.push({label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
+    const interrupt = ["running", "needs input"].includes(thread.status) && !thread.native_subagent;
+    items.push({section: "closure", wide: true, interrupt, label: interrupt ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
   return items.map(({run, ...item}) => ({...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -1134,7 +1136,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       onDismiss: thread => action(() => markThreadHandled(thread)),
       onRead: thread => action(() => markThreadRead(thread)),
       onClose: thread => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, {inbox: true, response}), event)});
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, {inbox: true, response}), event, {list: true})});
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,

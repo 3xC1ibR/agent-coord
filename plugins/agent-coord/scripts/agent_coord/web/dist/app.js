@@ -12780,11 +12780,13 @@ function createThreadActions(doc, win) {
   };
   function closeMenu(focus = false) {
     if (!activeMenu) return;
-    const { trigger, panel } = activeMenu;
+    const { trigger, panel, list, dispose } = activeMenu;
+    dispose?.();
+    if (list && focus && trigger.isConnected) trigger.focus({ preventScroll: true });
     panel.remove();
     trigger.setAttribute("aria-expanded", "false");
     activeMenu = null;
-    if (focus && trigger.isConnected) trigger.focus();
+    if (!list && focus && trigger.isConnected) trigger.focus();
   }
   doc.addEventListener("pointerdown", (event) => {
     if (activeMenu && !activeMenu.panel.contains(event.target) && !activeMenu.trigger.contains(event.target)) closeMenu();
@@ -12799,7 +12801,8 @@ function createThreadActions(doc, win) {
     for (const stop of flights) stop();
     flights.clear();
   }
-  win.addEventListener("scroll", () => {
+  win.addEventListener("scroll", (event) => {
+    if (activeMenu?.list && activeMenu.panel.contains(event.target)) return;
     closeMenu();
     cancelMotion();
   }, { capture: true, passive: true });
@@ -12818,7 +12821,30 @@ function createThreadActions(doc, win) {
     trigger.onclick = (event) => showMenu(trigger, title, items, event);
     return trigger;
   }
-  function showMenu(trigger, title, items, event) {
+  function positionListMenu(panel, trigger) {
+    const viewport = win.visualViewport;
+    const place = () => {
+      const { offsetLeft: x, offsetTop: y, width, height } = viewport || { offsetLeft: 0, offsetTop: 0, width: win.innerWidth, height: win.innerHeight };
+      const edge = 8, gap = 4;
+      panel.style.maxWidth = Math.max(0, width - 2 * edge) + "px";
+      panel.style.maxHeight = Math.max(0, height - 2 * edge) + "px";
+      const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
+      const right = x + width - edge, bottom = y + height - edge;
+      const compact = size.width >= width - 2 * edge;
+      const below = rect.bottom + gap, above = rect.top - gap - size.height;
+      const top = compact ? bottom - size.height : below + size.height <= bottom ? below : above >= y + edge ? above : rect.top;
+      panel.style.left = Math.max(x + edge, Math.min(rect.right, right) - size.width) + "px";
+      panel.style.top = Math.max(y + edge, Math.min(top, bottom - size.height)) + "px";
+    };
+    place();
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
+    return () => {
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+    };
+  }
+  function showMenu(trigger, title, items, event, { list = false } = {}) {
     event.stopPropagation();
     const same = activeMenu?.trigger === trigger;
     closeMenu();
@@ -12826,7 +12852,23 @@ function createThreadActions(doc, win) {
     const panel = make("div", "", "thread-action-menu");
     panel.setAttribute("role", "menu");
     panel.setAttribute("aria-label", "Thread options · " + title);
+    const buttons = [];
+    let container = panel, section;
+    if (list) {
+      panel.classList.add("list-options");
+      const heading = make("div", title, "list-options-title");
+      heading.title = title;
+      heading.setAttribute("aria-hidden", "true");
+      container = make("div", "", "list-options-scroll");
+      panel.append(heading, container);
+    }
     for (const item of items) {
+      if (list && (!section || section.dataset.section !== (item.section || "response"))) {
+        section = make("div", "", "list-options-section");
+        section.dataset.section = item.section || "response";
+        section.setAttribute("role", "group");
+        container.append(section);
+      }
       const button = make("button", item.label);
       button.type = "button";
       button.setAttribute("role", "menuitem");
@@ -12837,10 +12879,19 @@ function createThreadActions(doc, win) {
         closeMenu(true);
         item.run();
       };
-      panel.append(button);
+      if (list && item.wide) button.classList.add("list-options-wide");
+      if (list && item.interrupt) button.classList.add("list-options-stop");
+      if (!button.disabled) buttons.push(button);
+      (section || container).append(button);
+      if (list && item.disabled && item.title) {
+        const reason = make("div", item.title, "list-options-reason");
+        reason.id = "list-options-move-reason";
+        button.setAttribute("aria-describedby", reason.id);
+        section.append(reason);
+      }
     }
     panel.onkeydown = (event2) => {
-      const buttons = [...panel.children].filter((button) => !button.disabled), index = buttons.indexOf(doc.activeElement);
+      const index = buttons.indexOf(doc.activeElement);
       let next;
       if (event2.key === "ArrowDown") next = (index + 1) % buttons.length;
       if (event2.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
@@ -12853,12 +12904,15 @@ function createThreadActions(doc, win) {
       if (event2.key === "Tab") closeMenu(true);
     };
     doc.body.append(panel);
-    const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
-    panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
-    panel.style.top = Math.max(8, rect.bottom + size.height + 8 > win.innerHeight ? rect.top - size.height - 4 : rect.bottom + 4) + "px";
-    activeMenu = { trigger, panel };
+    activeMenu = { trigger, panel, list };
     trigger.setAttribute("aria-expanded", "true");
-    [...panel.children].find((button) => !button.disabled)?.focus();
+    if (list) activeMenu.dispose = positionListMenu(panel, trigger);
+    else {
+      const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
+      panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
+      panel.style.top = Math.max(8, rect.bottom + size.height + 8 > win.innerHeight ? rect.top - size.height - 4 : rect.bottom + 4) + "px";
+    }
+    buttons[0]?.focus();
   }
   function notify(key, message, undo) {
     notices.get(key)?.();
@@ -20073,31 +20127,34 @@ function threadMenuItems(thread, { inbox = false, response = null } = {}) {
   thread = { ...thread };
   const revision = state.navigationRevision;
   const selection = state.selected;
+  const moveReason = threadMoveUnavailable(thread);
   const items = [
-    { label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread)) },
-    { label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread)) },
-    { label: "Move working directory…", disabled: !!threadMoveUnavailable(thread), run: () => openThreadMove(thread) },
-    { label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread)) },
-    { label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread)) },
-    { label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread) }
+    { section: "organization", label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread)) },
+    { section: "organization", wide: true, label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread)) },
+    { section: "organization", wide: true, title: inbox && moveReason, label: "Move working directory…", disabled: !!moveReason, run: () => openThreadMove(thread) },
+    { section: "attention", label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread)) },
+    { section: "attention", label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread)) },
+    { section: "attention", wide: true, label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread) }
   ];
   if (["codex", "claude"].includes(thread.client)) items.unshift({
+    section: "organization",
     label: "Fork",
     disabled: !thread.can_fork || state.forking,
     run: () => action(() => forkThread(void 0, thread.thread_id))
   });
-  if (thread.browser_session && thread.attention !== "archived") items.push({ label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread)) });
-  if (thread.browser_session && thread.attention !== "archived") items.push({ label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread)) });
-  if (thread.browser_session && thread.attention !== "archived") items.push({ label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread)) });
+  if (thread.browser_session && thread.attention !== "archived") items.push({ section: "agents", label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread)) });
+  if (thread.browser_session && thread.attention !== "archived") items.push({ section: "agents", label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread)) });
+  if (thread.browser_session && thread.attention !== "archived") items.push({ section: "agents", label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread)) });
   if (thread.attention !== "archived" && (thread.browser_session || thread.supervised_by_user || thread.supervisor_thread_id || thread.created_by_thread_id))
-    items.push({ label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
+    items.push({ section: "agents", label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
   if (thread.attention === "later") items.unshift({ label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
   if (inbox && thread.attention !== "archived") {
     if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
-    items.push({ label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
+    const interrupt = ["running", "needs input"].includes(thread.status) && !thread.native_subagent;
+    items.push({ section: "closure", wide: true, interrupt, label: interrupt ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -20379,7 +20436,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       onDismiss: (thread) => action(() => markThreadHandled(thread)),
       onRead: (thread) => action(() => markThreadRead(thread)),
       onClose: (thread) => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true, response }), event)
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true, response }), event, { list: true })
     });
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {

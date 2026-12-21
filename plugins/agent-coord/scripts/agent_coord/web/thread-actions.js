@@ -13,9 +13,12 @@ function createThreadActions(doc, win) {
   };
   function closeMenu(focus = false) {
     if (!activeMenu) return;
-    const {trigger, panel} = activeMenu;
+    const {trigger, panel, list, dispose} = activeMenu;
+    dispose?.();
+    // Collapsing first hides the List action strip before focus can return.
+    if (list && focus && trigger.isConnected) trigger.focus({preventScroll: true});
     panel.remove(); trigger.setAttribute("aria-expanded", "false"); activeMenu = null;
-    if (focus && trigger.isConnected) trigger.focus();
+    if (!list && focus && trigger.isConnected) trigger.focus();
   }
   doc.addEventListener("pointerdown", event => {
     if (activeMenu && !activeMenu.panel.contains(event.target) && !activeMenu.trigger.contains(event.target)) closeMenu();
@@ -24,7 +27,10 @@ function createThreadActions(doc, win) {
     if (event.key === "Escape" && activeMenu) { event.preventDefault(); closeMenu(true); }
   });
   function cancelMotion() { for (const stop of flights) stop(); flights.clear(); }
-  win.addEventListener("scroll", () => { closeMenu(); cancelMotion(); }, {capture: true, passive: true});
+  win.addEventListener("scroll", event => {
+    if (activeMenu?.list && activeMenu.panel.contains(event.target)) return;
+    closeMenu(); cancelMotion();
+  }, {capture: true, passive: true});
   win.addEventListener("resize", () => { closeMenu(); cancelMotion(); });
 
   function menu(title, items, disabled = false) {
@@ -36,21 +42,72 @@ function createThreadActions(doc, win) {
     trigger.onclick = event => showMenu(trigger, title, items, event);
     return trigger;
   }
-  function showMenu(trigger, title, items, event) {
+  function positionListMenu(panel, trigger) {
+    const viewport = win.visualViewport;
+    const place = () => {
+      const {offsetLeft: x, offsetTop: y, width, height} = viewport ||
+        {offsetLeft: 0, offsetTop: 0, width: win.innerWidth, height: win.innerHeight};
+      const edge = 8, gap = 4;
+      panel.style.maxWidth = Math.max(0, width - 2 * edge) + "px";
+      panel.style.maxHeight = Math.max(0, height - 2 * edge) + "px";
+      const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
+      const right = x + width - edge, bottom = y + height - edge;
+      const compact = size.width >= width - 2 * edge;
+      const below = rect.bottom + gap, above = rect.top - gap - size.height;
+      const top = compact ? bottom - size.height : below + size.height <= bottom ? below :
+        above >= y + edge ? above : rect.top;
+      panel.style.left = Math.max(x + edge, Math.min(rect.right, right) - size.width) + "px";
+      panel.style.top = Math.max(y + edge, Math.min(top, bottom - size.height)) + "px";
+    };
+    place();
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
+    return () => {
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+    };
+  }
+
+  function showMenu(trigger, title, items, event, {list = false} = {}) {
     event.stopPropagation();
     const same = activeMenu?.trigger === trigger; closeMenu(); if (same) return;
     const panel = make("div", "", "thread-action-menu"); panel.setAttribute("role", "menu");
     panel.setAttribute("aria-label", "Thread options · " + title);
+    const buttons = [];
+    let container = panel, section;
+    if (list) {
+      panel.classList.add("list-options");
+      const heading = make("div", title, "list-options-title");
+      heading.title = title;
+      heading.setAttribute("aria-hidden", "true");
+      container = make("div", "", "list-options-scroll");
+      panel.append(heading, container);
+    }
     for (const item of items) {
+      if (list && (!section || section.dataset.section !== (item.section || "response"))) {
+        section = make("div", "", "list-options-section");
+        section.dataset.section = item.section || "response";
+        section.setAttribute("role", "group");
+        container.append(section);
+      }
       const button = make("button", item.label); button.type = "button";
       button.setAttribute("role", "menuitem");
       button.disabled = Boolean(item.disabled);
       if (item.title) button.title = item.title;
       button.onclick = event => { event.stopPropagation(); closeMenu(true); item.run(); };
-      panel.append(button);
+      if (list && item.wide) button.classList.add("list-options-wide");
+      if (list && item.interrupt) button.classList.add("list-options-stop");
+      if (!button.disabled) buttons.push(button);
+      (section || container).append(button);
+      if (list && item.disabled && item.title) {
+        const reason = make("div", item.title, "list-options-reason");
+        reason.id = "list-options-move-reason";
+        button.setAttribute("aria-describedby", reason.id);
+        section.append(reason);
+      }
     }
     panel.onkeydown = event => {
-      const buttons = [...panel.children].filter(button => !button.disabled), index = buttons.indexOf(doc.activeElement);
+      const index = buttons.indexOf(doc.activeElement);
       let next;
       if (event.key === "ArrowDown") next = (index + 1) % buttons.length;
       if (event.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
@@ -60,12 +117,16 @@ function createThreadActions(doc, win) {
       if (event.key === "Tab") closeMenu(true);
     };
     doc.body.append(panel);
-    const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
-    panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
-    panel.style.top = Math.max(8, rect.bottom + size.height + 8 > win.innerHeight
-      ? rect.top - size.height - 4 : rect.bottom + 4) + "px";
-    activeMenu = {trigger, panel}; trigger.setAttribute("aria-expanded", "true");
-    [...panel.children].find(button => !button.disabled)?.focus();
+    activeMenu = {trigger, panel, list};
+    trigger.setAttribute("aria-expanded", "true");
+    if (list) activeMenu.dispose = positionListMenu(panel, trigger);
+    else {
+      const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
+      panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
+      panel.style.top = Math.max(8, rect.bottom + size.height + 8 > win.innerHeight
+        ? rect.top - size.height - 4 : rect.bottom + 4) + "px";
+    }
+    buttons[0]?.focus();
   }
 
   function notify(key, message, undo) {
