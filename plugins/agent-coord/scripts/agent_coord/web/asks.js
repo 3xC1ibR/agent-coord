@@ -534,12 +534,15 @@
         body.append(replied);
         form.append(body);
       }
-      const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
-      const converse = this.button(copy.reply.converse,
-        discuss, "ask-text-control");
-      converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
-      converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
-      controls.push(converse); later.append(converse);
+      // A role without a holder has no conversation to discuss the ask in.
+      if (ownerOf(ask)) {
+        const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
+        const converse = this.button(copy.reply.converse,
+          discuss, "ask-text-control");
+        converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
+        converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
+        controls.push(converse); later.append(converse);
+      }
       if (legacy) {
         // Snooze and dismissal need the updated backend.
       } else if (snoozedSection) {

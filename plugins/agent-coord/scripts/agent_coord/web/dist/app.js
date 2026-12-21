@@ -13704,16 +13704,18 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         body.append(replied);
         form.append(body);
       }
-      const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
-      const converse = this.button(
-        copy.reply.converse,
-        discuss,
-        "ask-text-control"
-      );
-      converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
-      converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
-      controls.push(converse);
-      later.append(converse);
+      if (ownerOf(ask)) {
+        const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
+        const converse = this.button(
+          copy.reply.converse,
+          discuss,
+          "ask-text-control"
+        );
+        converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
+        converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
+        controls.push(converse);
+        later.append(converse);
+      }
       if (legacy) {
       } else if (snoozedSection) {
         const show = this.button("Show now", () => this.snooze(ask, null, record), "ask-text-control");

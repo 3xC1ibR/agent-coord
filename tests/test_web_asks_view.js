@@ -285,6 +285,30 @@ test("Shift+Enter and Discuss in thread send a non-resolving comment and leave t
   assert.deepEqual(posts().at(-1), {path: "asks/1", body: {resolution: "done", note: "Card saved."}});
 });
 
+test("a role's ask without a holder names the role, offers no conversation and keeps its resolutions", async () => {
+  const vacant = {...approval, id: 9, overdue: false, due_at: null, role_id: "role-1", role_name: "Release lead",
+    owner_session_id: null, thread_title: "Release lead", stale: true, stale_reason: "role_vacant"};
+  const {view, row, posts, opened} = setup([vacant]);
+  await view.refresh();
+  // The role is named, without the underline or action of a conversation link.
+  const role = row(9).byClass("ask-thread")[0];
+  assert.deepEqual([role.tagName, role.textContent, role.title],
+    ["span", "Release lead", "No holder: the next holder of this role receives the resolution."]);
+  assert.match(row(9).byClass("ask-meta")[0].text, /Release lead Stale · role has no holder$/);
+  // No conversation can receive a comment, so none is offered; the resolutions remain.
+  assert.deepEqual(row(9).byTag("button").map(button => button.textContent), ["Answer", "Approve", "Decline", "Dismiss"]);
+  const field = row(9).byClass("ask-note")[0], error = row(9).byClass("ask-row-error")[0];
+  field.value = "Ship it.";
+  await field.onkeydown({key: "Enter", shiftKey: true, preventDefault() {}});
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /^This ask's role has no holder, so a reply cannot reach anyone\./);
+  assert.equal(posts().length, 0);
+  assert.equal(field.value, "Ship it.", "the typed text is kept");
+  await row(9).byTag("button").find(button => button.textContent === "Approve").onclick();
+  assert.deepEqual(posts(), [{path: "asks/9", body: {resolution: "approved", note: "Ship it."}}]);
+  assert.deepEqual(opened, []);
+});
+
 test("a reply keeps its text on failure, is not sent twice on a retry, and names a long ask briefly", async () => {
   let fail = true;
   const long = {...request, id: 8, question: "Verify the DataForSEO account ".repeat(8).trim() + "\nThen tell me the plan."};

@@ -37,6 +37,8 @@
 .ask-kind { color: var(--ink); }
 .asks-view .ask-thread { max-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: var(--text-sm); text-align: left; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .asks-view .ask-thread:hover:not(:disabled) { background: transparent; color: var(--accent); }
+/* A role without a holder names the role; it opens nothing, so it is not underlined. */
+.asks-view span.ask-thread, .asks-view span.ask-thread:hover { color: var(--muted); text-decoration: none; }
 .ask-flag-attention { color: var(--warm); }
 .ask-flag-urgent { color: var(--danger); }
 .asks-view .ask-unblocks, .asks-view .ask-context, .asks-view .ask-detail { margin: var(--space-2) 0 0; font-size: var(--text-base); line-height: var(--leading-normal); white-space: pre-wrap; overflow-wrap: anywhere; }

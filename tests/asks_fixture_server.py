@@ -89,6 +89,16 @@ def seed(store, clock, root):
                    options=["Faster search", "Queue for asks"], context="Default: Faster search.")
     clock[0] = now - HOUR
     asks.snooze(snoozed, now + 20 * HOUR)
+    # A role's ask while the role has no holder: no conversation can act on it until the user appoints one.
+    from agent_coord import workspace_roles
+    clock[0] = now - 8 * HOUR
+    role = workspace_roles.create_role(store, workspace=str(root / "Ribbon Field"), name="Release lead",
+                                       requester_kind="user")["role_id"]
+    workspace_roles.appoint(store, role_id=role, holder=threads["release"], requester_kind="user")
+    file("release", 7 * HOUR, "Approve the release checklist", kind="approval",
+         context="Default: hold the release until the checklist is approved.", project="Ribbon Field")
+    clock[0] = now - 6 * HOUR
+    workspace_roles.appoint(store, role_id=role, holder=None, requester_kind="user")
     for thread, age, title, fields, resolved_after, resolution, extra in (
             ("apify", 4 * DAY, "Create the Apify account for HoldCo product 2",
              dict(kind="action", blocking=True, unblocks="Publishing any actor.", effort_minutes=15,

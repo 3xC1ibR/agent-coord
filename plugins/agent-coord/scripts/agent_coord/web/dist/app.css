@@ -11799,6 +11799,11 @@ body.html-preview-page {
   background: transparent;
   color: var(--accent);
 }
+.asks-view span.ask-thread,
+.asks-view span.ask-thread:hover {
+  color: var(--muted);
+  text-decoration: none;
+}
 .ask-flag-attention {
   color: var(--warm);
 }
