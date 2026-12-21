@@ -2,11 +2,11 @@
 (() => {
   const commands = [
     {name: "/cd", arguments: "[directory]", description: "Show or change the working directory"},
-    {name: "/model", arguments: "[model-id] [effort]", description: "List models or choose one for the next message"},
+    {name: "/model", arguments: "[model-id] [effort]", description: "List or select a model for the next message"},
     {name: "/effort", arguments: "[level]", description: "Show or change reasoning effort"},
     {name: "/permissions", arguments: "[default|yolo]", description: "Show or change session permissions"},
-    {name: "/yolo", arguments: "", description: "Enable full machine access without approval prompts"},
-    {name: "/fork", arguments: "", description: "Fork this Codex or Claude conversation into a new thread"},
+    {name: "/yolo", arguments: "", description: "Full machine access without approval prompts"},
+    {name: "/fork", arguments: "", description: "Copy this conversation to a new thread"},
     {name: "/compact", arguments: "[instructions]", description: "Summarize earlier conversation context"},
     {name: "/close", arguments: "", description: "Stop and close this thread, keeping its history"},
     {name: "/help", arguments: "", description: "Show available commands and usage"},
@@ -35,6 +35,20 @@
       onSelectModel = () => {}, getCommands = () => commands, onComplete = () => {}, canComplete, onReplace = () => {}, onChange}) {
       Object.assign(this, {input, menu, getThread, getSession, loadModels, loadSkills, getModelClients,
         onSelectModel, getCommands, onComplete, canComplete, onReplace, onChange});
+      this.conversation = menu.id === "slash-commands";
+      if (this.conversation) {
+        const view = input.ownerDocument.defaultView;
+        const fit = () => this.fitMenu();
+        view?.addEventListener("resize", fit);
+        view?.visualViewport?.addEventListener("resize", fit);
+        view?.visualViewport?.addEventListener("scroll", fit);
+        if (view?.ResizeObserver) {
+          const observer = new view.ResizeObserver(fit);
+          observer.observe(menu);
+          observer.observe(menu.parentElement);
+        }
+        menu.addEventListener("scroll", () => this.updateScrollIndicator());
+      }
       this.catalogs = catalogs;
       this.skillCatalogs = new Map();
       this.skillLoading = new Set();
@@ -173,6 +187,50 @@
         query?.kind === "effort" && this.loading.has(this.getSession()?.client || "codex");
     }
 
+    updateScrollIndicator() {
+      const menu = this.menu;
+      if (!this.inline || menu.hidden || !menu.style) return;
+      const extent = menu.scrollHeight;
+      const size = menu.clientHeight;
+      menu.style.setProperty("--completion-thumb", extent > size ? 100 * size / extent + "%" : "0%");
+      menu.style.setProperty("--completion-position", extent > size ? 100 * menu.scrollTop / (extent - size) + "%" : "0%");
+    }
+
+    fitMenu() {
+      const menu = this.menu;
+      if (!this.inline || menu.hidden || !menu.style) return;
+      // The conversation clips its contents below the workspace bar. A vh
+      // limit alone can leave the first option behind that bar.
+      const viewport = menu.ownerDocument.defaultView.visualViewport;
+      const boundary = menu.closest(".conversation").getBoundingClientRect().top;
+      const offset = viewport?.offsetTop || 0;
+      const bottom = menu.getBoundingClientRect().bottom + (this.lift || 0);
+      const lift = viewport ? Math.max(0, bottom - (offset + viewport.height)) : 0;
+      this.lift = lift;
+      menu.style.setProperty("--completion-lift", lift + "px");
+      menu.style.setProperty("--completion-room", Math.floor(bottom - lift - Math.max(boundary, offset)) + "px");
+      this.reveal();
+      this.updateScrollIndicator();
+    }
+
+    // Scroll only the list. Return whether the choice was visible before
+    // scrolling, so an unseen choice takes a second deliberate key press.
+    reveal() {
+      const row = this.options[this.index], menu = this.menu;
+      if (!row) return false;
+      if (!menu.clientHeight) return false;
+      const top = menu.getBoundingClientRect().top + menu.clientTop;
+      const rect = row.getBoundingClientRect();
+      const start = rect.top - top, end = rect.bottom - top - menu.clientHeight;
+      if (rect.height > menu.clientHeight) {
+        if (start <= 1 && end >= -1) return true;
+        menu.scrollTop += start;
+      } else if (start < -1) menu.scrollTop += Math.floor(start);
+      else if (end > 1) menu.scrollTop += Math.ceil(end);
+      else return true;
+      return false;
+    }
+
     close() {
       this.menu.hidden = true;
       if (this.input.getAttribute("aria-controls") === this.menu.id) {
@@ -181,10 +239,19 @@
       }
     }
 
+    draftKey() {
+      return JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+    }
+
     render(force = false) {
       const query = this.query();
-      const key = JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+      const key = this.draftKey();
       if (!query || this.dismissed === key) { this.close(); return; }
+      this.inline = this.conversation && query.kind !== "skill";
+      if (this.conversation) {
+        if (this.inline) this.menu.setAttribute("data-completion", query.kind);
+        else this.menu.removeAttribute("data-completion");
+      }
       const suggestions = this.suggestions(query);
       const matches = query.kind === "model" ? suggestions.map(command => ({command, rank: modelMatch(command, query.prefix)}))
         .filter(item => Number.isFinite(item.rank[0]))
@@ -203,11 +270,17 @@
         this.input.setAttribute("aria-expanded", "true");
         this.input.removeAttribute("aria-activedescendant");
         this.signature = null;
+        this.fitMenu();
         return;
       }
-      const signature = JSON.stringify(matches);
+      const session = this.inline && query.kind === "model" ? this.getSession() : null;
+      const signature = JSON.stringify([matches, session?.client, session?.model]);
       if (!force && !this.menu.hidden && key === this.key && signature === this.signature) return;
-      if (key !== this.key || signature !== this.signature) this.index = 0;
+      if (key !== this.key || signature !== this.signature) {
+        const previous = session && key === this.key && this.matches[this.index];
+        this.index = previous ? Math.max(0, matches.findIndex(item =>
+          item.client === previous.client && item.name === previous.name)) : 0;
+      }
       this.signature = signature;
       this.key = key;
       this.matches = matches;
@@ -236,12 +309,27 @@
         const name = doc.createElement("strong"); name.textContent = command.name;
         const usage = doc.createElement("span"); usage.textContent = command.arguments;
         const description = doc.createElement("small"); description.textContent = command.description;
+        if (this.inline && (query.kind === "permissions" && command.name === "yolo" ||
+            query.kind === "command" && ["/yolo", "/close"].includes(command.name))) option.setAttribute("data-warning", "");
+        if (session) {
+          if (session.client && session.client === command.client && session.model && session.model === command.name) {
+            option.setAttribute("aria-current", "true");
+          }
+          usage.textContent = [command.group, command.displayName !== command.name && command.displayName].filter(Boolean).join(" · ");
+        }
         option.append(name, usage, description);
-        option.addEventListener("click", () => this.choose(index, true));
+        option.addEventListener("click", () => {
+          if (this.inline) {
+            this.render();
+            if (option !== this.options[index]) return;
+          }
+          this.choose(index, true);
+        });
         (command.group ? group : this.menu).append(option);
         this.options.push(option);
       }
       this.input.setAttribute("aria-activedescendant", this.menu.id + "-" + this.index);
+      this.fitMenu();
     }
 
     choose(index, apply = false) {
@@ -254,7 +342,7 @@
       this.input.setRangeText(completion, query.start, query.end, "end");
       const next = this.query();
       this.dismissed = next && next.kind !== query.kind ? null :
-        JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+        this.draftKey();
       this.close();
       if (query.kind === "model") this.onSelectModel({client: command.client, model: command.name});
       this.onChange();
@@ -265,9 +353,15 @@
 
     keydown(event) {
       if (event.isComposing || event.keyCode === 229 || this.composing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+      const accept = event.key === "Enter" || event.key === "Tab";
+      if (accept && event.repeat && this.completionKey === event.key) {
+        event.preventDefault();
+        return true;
+      }
+      if (accept && !event.repeat) this.completionKey = null;
       this.render();
       if (event.key === "Escape" && this.query()) {
-        this.dismissed = JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+        this.dismissed = this.draftKey();
         this.close();
         event.preventDefault();
         return true;
@@ -275,13 +369,26 @@
       if (this.menu.hidden) return false;
       if (!["ArrowDown", "ArrowUp", "Enter", "Tab"].includes(event.key)) return false;
       event.preventDefault();
+      if (accept && this.inline) {
+        this.completionKey = event.key;
+        if (event.repeat || !this.reveal()) return true;
+      }
       // A cold catalog must not let Enter submit the unfinished token as a prompt.
       if (!this.matches.length) return true;
-      if (event.key === "Enter" || event.key === "Tab") this.choose(this.index, event.key === "Enter");
+      if (accept) this.choose(this.index, event.key === "Enter");
       else {
+        const previous = this.index;
         this.index = (this.index + (event.key === "ArrowDown" ? 1 : -1) + this.matches.length) % this.matches.length;
-        this.render(true);
-        this.options[this.index].scrollIntoView({block: "nearest"});
+        if (this.inline) {
+          this.options[previous].setAttribute("aria-selected", "false");
+          const active = this.options[this.index];
+          active.setAttribute("aria-selected", "true");
+          this.input.setAttribute("aria-activedescendant", active.id);
+          this.reveal();
+        } else {
+          this.render(true);
+          this.options[this.index].scrollIntoView({block: "nearest"});
+        }
       }
       return true;
     }

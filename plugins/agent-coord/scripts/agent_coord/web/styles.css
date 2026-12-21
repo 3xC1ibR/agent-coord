@@ -657,6 +657,91 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .slash-command strong { color: var(--ink); font-family: var(--font-mono); font-size: var(--text-sm); font-weight: 600; line-height: var(--leading-normal); }
 .slash-command span { color: var(--muted); font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-normal); overflow-wrap: anywhere; }
 .slash-command small { flex-basis: 100%; color: var(--muted); font-size: var(--text-xs); line-height: var(--leading-normal); }
+/* Conversation commands share the draft's left edge. Skill and Send Work
+   suggestions retain their own layout. */
+#slash-commands[data-completion] {
+  --completion-secondary: color-mix(in srgb, var(--muted) 68%, var(--ink));
+  --completion-edge: calc(var(--space-1) + var(--rule-width));
+  container-type: inline-size;
+  margin-bottom: var(--space-1);
+  max-height: min(55dvh, calc(9 * var(--hit-target) + 2 * var(--completion-edge)),
+    calc(var(--completion-room) - max(var(--space-1), env(safe-area-inset-top))));
+  transform: translateY(calc(-1 * var(--completion-lift)));
+  padding-inline: max(var(--space-1), env(safe-area-inset-left)) max(var(--space-2), env(safe-area-inset-right));
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  border-color: var(--line-strong);
+  border-radius: var(--radius-lg);
+  background-image: linear-gradient(var(--muted), var(--muted));
+  background-size: var(--space-1) var(--completion-thumb, 0%);
+  background-repeat: no-repeat;
+  background-position: right var(--space-0-5) top var(--completion-position, 0%);
+}
+#slash-commands[data-completion] .slash-command {
+  min-height: var(--hit-target);
+  align-items: center;
+  align-content: center;
+  gap: 0 var(--space-2);
+  padding: calc(var(--space-1) + var(--space-0-5)) calc(var(--space-3) - var(--rule-width));
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+#slash-commands[data-completion] .slash-command[aria-selected="true"] {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: calc(-1 * var(--space-0-5));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+#slash-commands[data-completion] :is(strong, span, small) {
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: var(--leading-snug);
+  color: var(--completion-secondary);
+}
+#slash-commands[data-completion] strong,
+#slash-commands[data-completion="model"] span {
+  color: var(--ink);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+#slash-commands[data-completion] [data-warning] small { color: color-mix(in srgb, var(--danger) 90%, var(--ink)); }
+#slash-commands[data-completion="model"] [role="option"] {
+  position: relative;
+  padding-left: var(--space-8);
+}
+#slash-commands[data-completion="model"] [aria-current]::before {
+  content: "✓" / "";
+  position: absolute;
+  left: var(--space-2);
+  color: var(--ink);
+  font-weight: 600;
+}
+#slash-commands[data-completion="model"] strong:has(+ span:not(:empty)) {
+  order: 1;
+  color: var(--completion-secondary);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+#slash-commands[data-completion="model"] small { order: 2; }
+@container (min-width: 32rem) {
+  #slash-commands[data-completion] [role="option"] {
+    display: grid;
+    grid-template-columns: 22% 1fr;
+    column-gap: var(--space-3);
+  }
+  #slash-commands[data-completion="command"] [role="option"] { grid-template-columns: 16% 24% 1fr; }
+  #slash-commands[data-completion]:not([data-completion="command"]) span:empty { display: none; }
+  #slash-commands[data-completion="model"] [role="option"] { grid-template-columns: 1fr minmax(0, 42%); }
+  #slash-commands[data-completion="model"] strong:has(+ span:not(:empty)) {
+    grid-area: 1 / 2 / 3;
+    text-align: right;
+  }
+  #slash-commands[data-completion="model"] small { grid-column: 1; }
+  #slash-commands[data-completion="model"] strong:has(+ span:empty) { grid-column: 1 / -1; }
+}
+@media (forced-colors: active) {
+  #slash-commands[data-completion] .slash-command[aria-selected="true"] { outline-color: Highlight; }
+}
+
 .queued-messages { max-height: var(--list-max-h); overflow-y: auto; margin-bottom: var(--space-3); padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
 .queued-message { display: grid; grid-template-columns: 1fr auto; align-items: start; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); }
 .queued-message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
