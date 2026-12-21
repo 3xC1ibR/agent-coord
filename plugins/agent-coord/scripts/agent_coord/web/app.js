@@ -2400,6 +2400,12 @@ function renderStatus() {
   state.resizeComposer?.();
   if (state.paneMode) globalThis.agentCoordPane?.updateStatus();
   state.reviewUI?.render(state.detail, isSessionDraft() ? state.newSessionDraft?.draftId || state.selected : state.selected);
+  const review = state.reviewUI?.button;
+  if (review) {
+    review.setAttribute("aria-haspopup", "dialog");
+    review.dataset.unavailable = !review.disabled ? "" : archived ? "Archived" :
+      state.detail?.reviews?.some(run => run.active) ? "Review in progress" : "Turn in progress";
+  }
   if (state.mobileChat?.dialog?.open) state.mobileChat.refreshSheet();
 }
 function renderDetailRefresh() {
@@ -4881,6 +4887,10 @@ function guardHeaderGesture(event) {
 function composerDraftId(id = state.selected) {
   return id === "new-session" ? state.newSessionDraft?.draftId || id : id;
 }
+function composerScheduleRecipient() {
+  // A failed first send may leave a created thread behind the draft editor.
+  return state.selected === "new-session" ? state.newSessionDraft?.createdId || null : state.selected;
+}
 function sessionBusy(id = state.selected) {
   const key = id === "new-session" && state.newSessionDraft ? state.newSessionDraft : id;
   return !!state.busy || !!state.modelSaving?.has(key) || !!state.transferLocks?.has(id) || !!state.sending?.has(key);
@@ -5349,15 +5359,39 @@ document.addEventListener("click", guardHeaderGesture, true);
 $("composer-more").onclick = event => {
   if (state.mobileChat?.matches && !state.mobileChat.docked) { event.preventDefault(); state.mobileChat.open("actions"); }
 };
+function positionComposerTools() {
+  const panel = $("composer-tools"), trigger = $("composer-more").getBoundingClientRect();
+  if (!panel.matches(":popover-open")) return;
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+  const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
+  const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--chat-menu-gap"));
+  panel.style.maxWidth = Math.max(0, width - 2 * gap) + "px";
+  panel.style.maxHeight = Math.max(0, height - 2 * gap) + "px";
+  // Grow towards the end of the line, leaving the beginning of the draft visible.
+  const x = Math.min(trigger.left - gap, left + width - panel.offsetWidth - gap);
+  const bottom = Math.min(trigger.top, top + height);
+  panel.style.left = Math.max(left + gap, x) + "px";
+  panel.style.top = Math.max(top + gap, bottom - panel.offsetHeight - gap) + "px";
+}
 $("composer-tools").addEventListener("toggle", event => {
   const open = event.newState === "open";
   $("composer-more").setAttribute("aria-expanded", String(open));
-  if (open) {
-    const panel = $("composer-tools"), rect = $("composer-more").getBoundingClientRect();
-    const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
-    panel.style.left = Math.max(gap, Math.min(rect.right - panel.offsetWidth, innerWidth - panel.offsetWidth - gap)) + "px";
-    panel.style.top = Math.max(gap, rect.top - panel.offsetHeight - gap) + "px";
-  }
+  if (!open) return;
+  const panel = event.currentTarget;
+  const observer = new ResizeObserver(positionComposerTools);
+  observer.observe(panel);
+  observer.observe($("composer"));
+  window.addEventListener("resize", positionComposerTools);
+  window.visualViewport?.addEventListener("resize", positionComposerTools);
+  window.visualViewport?.addEventListener("scroll", positionComposerTools);
+  panel.addEventListener("beforetoggle", () => {
+    observer.disconnect();
+    window.removeEventListener("resize", positionComposerTools);
+    window.visualViewport?.removeEventListener("resize", positionComposerTools);
+    window.visualViewport?.removeEventListener("scroll", positionComposerTools);
+  }, {once: true});
+  positionComposerTools();
 });
 $("composer-tools").addEventListener("click", event => {
   const button = event.target.closest("button");
@@ -5814,6 +5848,7 @@ document.addEventListener("keydown", event => {
     event.preventDefault();
     (state.paneMode ? window.parent : window).agentCoordFindThreads(); return;
   }
+  if (event.key === "Escape" && document.querySelector("#composer-tools:popover-open")) return;
   if (event.key === "Escape" && document.body.classList.contains("chat-expanded")) {
     event.preventDefault(); setChatExpanded(false); $("expand-chat").focus(); return;
   }
@@ -6651,12 +6686,15 @@ async function boot() {
       for (const key of ["repository_id", "project_id"]) {
         if (thread && key in thread) settings[key] = thread[key];
       }
-      return {settings, source: state.selected, message: state.selected ? $("message").value : "",
+      return {settings, source: composerScheduleRecipient(), composerId: composerDraftId(), message: state.selected ? $("message").value : "",
         images: state.attachments?.items(composerDraftId()) || [], mentions: state.mentions?.snapshot() || []};
     },
     onSaved: draft => {
-      if (draft.source && state.selected === draft.source && $("message").value === draft.message) {
-        $("message").value = ""; state.drafts.delete(draft.source); renderStatus();
+      if (draft.composerId && draft.composerId === composerDraftId() && draft.source === composerScheduleRecipient() &&
+          $("message").value === draft.message) {
+        $("message").value = "";
+        persistentConversationCache.saveDraft(state.selected, "");
+        renderStatus();
       }
     }});
   state.mentions = new ThreadMentions({input: $("message"), menu: $("thread-mentions"), references: $("thread-references"),
