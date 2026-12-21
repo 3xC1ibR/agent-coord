@@ -12899,7 +12899,14 @@ function createThreadActions(doc, win) {
       if (event2.key === "End") next = buttons.length - 1;
       if (next !== void 0) {
         event2.preventDefault();
-        buttons[next]?.focus();
+        const target = buttons[next];
+        if (list && target && next === index) {
+          const rect = target.getBoundingClientRect();
+          const top = container.getBoundingClientRect().top + container.clientTop;
+          const bottom = top + container.clientHeight;
+          if (rect.top < top) container.scrollTop += rect.top - top;
+          else if (rect.bottom > bottom) container.scrollTop += rect.bottom - bottom;
+        } else target?.focus();
       }
       if (event2.key === "Tab") closeMenu(true);
     };

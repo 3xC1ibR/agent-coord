@@ -113,7 +113,18 @@ function createThreadActions(doc, win) {
       if (event.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
       if (event.key === "Home") next = 0;
       if (event.key === "End") next = buttons.length - 1;
-      if (next !== undefined) { event.preventDefault(); buttons[next]?.focus(); }
+      if (next !== undefined) {
+        event.preventDefault();
+        const target = buttons[next];
+        if (list && target && next === index) {
+          // Focusing an already focused command does not reveal it after a wheel or touch scroll.
+          const rect = target.getBoundingClientRect();
+          const top = container.getBoundingClientRect().top + container.clientTop;
+          const bottom = top + container.clientHeight;
+          if (rect.top < top) container.scrollTop += rect.top - top;
+          else if (rect.bottom > bottom) container.scrollTop += rect.bottom - bottom;
+        } else target?.focus();
+      }
       if (event.key === "Tab") closeMenu(true);
     };
     doc.body.append(panel);
