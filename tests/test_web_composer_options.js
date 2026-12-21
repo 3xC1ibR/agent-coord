@@ -67,17 +67,31 @@ test("Open options follow a smaller, offset visual viewport and stop tracking on
     removeEventListener: name => listeners.delete(name)};
   const panel = {offsetWidth: 220, offsetHeight: 186, style: {}, matches: () => true,
     addEventListener: (name, fn) => listeners.set(name, fn)};
-  const trigger = {getBoundingClientRect: () => ({top: 640, left: 810}), setAttribute() {}};
+  const trigger = {getBoundingClientRect: () => ({top: 640, left: 810, right: 854}), setAttribute() {}};
+  const composer = {getBoundingClientRect: () => ({left: 400, right: 940})};
+  const editor = {value: "Draft", getBoundingClientRect: () => ({left: 416, top: 608})};
+  let textWidth = 150;
+  const canvas = {getContext: () => ({measureText: () => ({width: textWidth})})};
   const start = source.indexOf("function positionComposerTools(");
   const end = source.indexOf('$("composer-tools").addEventListener("click"', start);
   vm.runInNewContext(source.slice(start, end), {
-    $: id => id === "composer-tools" ? panel : trigger, document: {},
+    $: id => ({"composer-tools": panel, "composer-more": trigger, composer, message: editor})[id],
+    document: {createElement: () => canvas},
     getComputedStyle: () => ({getPropertyValue: () => "8px"}),
     window: {visualViewport: viewport, addEventListener() {}, removeEventListener() {}},
     ResizeObserver: class { observe() {} disconnect() {} },
   });
   listeners.get("toggle")({newState: "open", currentTarget: panel});
   assert.equal(panel.style.top, "446px");
+  assert.equal(panel.style.left, "634px", "align the right edge to More");
+  textWidth = 260;
+  listeners.get("resize")();
+  assert.equal(panel.style.left, "684px", "clear the text while staying inside the composer");
+  assert.equal(panel.style.top, "446px");
+  textWidth = 480;
+  listeners.get("resize")();
+  assert.equal(panel.style.left, "634px");
+  assert.equal(panel.style.top, "414px", "clear the editor when a horizontal shift cannot fit");
   Object.assign(viewport, {width: 320, height: 240, offsetTop: 20, offsetLeft: 60});
   listeners.get("resize")();
   assert.equal(panel.style.left, "152px");

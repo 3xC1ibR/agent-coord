@@ -25053,9 +25053,23 @@ function positionComposerTools() {
   const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--chat-menu-gap"));
   panel.style.maxWidth = Math.max(0, width - 2 * gap) + "px";
   panel.style.maxHeight = Math.max(0, height - 2 * gap) + "px";
-  const x = Math.min(trigger.left - gap, left + width - panel.offsetWidth - gap);
-  const bottom = Math.min(trigger.top, top + height);
-  panel.style.left = Math.max(left + gap, x) + "px";
+  const composer = $("composer").getBoundingClientRect();
+  const editor = $("message"), draft = editor.getBoundingClientRect();
+  const panelWidth = panel.offsetWidth;
+  const right = Math.min(composer.right, left + width - gap);
+  let x = Math.max(composer.left, Math.min(trigger.right, right) - panelWidth);
+  let bottom = Math.min(trigger.top, top + height);
+  if (editor.value && draft.top < bottom - gap) {
+    const context = document.createElement("canvas").getContext("2d");
+    let textEnd = Infinity;
+    if (context && !editor.value.includes("\n")) {
+      context.font = getComputedStyle(editor).font;
+      textEnd = draft.left + context.measureText(editor.value).width + gap;
+    }
+    if (textEnd + panelWidth <= right) x = Math.max(x, textEnd);
+    else bottom = draft.top;
+  }
+  panel.style.left = Math.max(left + gap, Math.min(x, left + width - panelWidth - gap)) + "px";
   panel.style.top = Math.max(top + gap, bottom - panel.offsetHeight - gap) + "px";
 }
 $("composer-tools").addEventListener("toggle", (event) => {
