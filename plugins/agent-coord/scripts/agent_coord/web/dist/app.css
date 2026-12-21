@@ -7595,10 +7595,17 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
 }
-@media (max-width: 760px) {
-  .thread-action-menu.list-options {
-    width: var(--dialog-sm);
-  }
+.list-options-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-menu);
+  background: var(--backdrop);
+  touch-action: none;
+}
+.thread-action-menu.list-options-sheet {
+  width: 100%;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
 }
 .list-options-title {
   margin: var(--space-3) var(--space-4);
@@ -7643,7 +7650,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
 .list-options-wide {
   grid-column: 1 / -1;
 }
-.list-options-section[data-section=response] button {
+.list-options-section[data-section=response] button:not(.list-options-secondary) {
   color: var(--accent);
   font-weight: 600;
 }

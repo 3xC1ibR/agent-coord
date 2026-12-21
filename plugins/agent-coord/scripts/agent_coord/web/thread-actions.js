@@ -15,12 +15,15 @@ function createThreadActions(doc, win) {
     if (!activeMenu) return;
     const {trigger, panel, list, dispose} = activeMenu;
     dispose?.();
+    activeMenu.backdrop?.remove();
     // Collapsing first hides the List action strip before focus can return.
     if (list && focus && trigger.isConnected) trigger.focus({preventScroll: true});
     panel.remove(); trigger.setAttribute("aria-expanded", "false"); activeMenu = null;
     if (!list && focus && trigger.isConnected) trigger.focus();
   }
   doc.addEventListener("pointerdown", event => {
+    // Keep the backdrop under the pointer until click so a tap cannot reach the List.
+    if (activeMenu?.backdrop === event.target) return;
     if (activeMenu && !activeMenu.panel.contains(event.target) && !activeMenu.trigger.contains(event.target)) closeMenu();
   });
   doc.addEventListener("keydown", event => {
@@ -42,17 +45,18 @@ function createThreadActions(doc, win) {
     trigger.onclick = event => showMenu(trigger, title, items, event);
     return trigger;
   }
-  function positionListMenu(panel, trigger) {
+  function positionListMenu(panel, trigger, sheet) {
     const viewport = win.visualViewport;
     const place = () => {
       const {offsetLeft: x, offsetTop: y, width, height} = viewport ||
         {offsetLeft: 0, offsetTop: 0, width: win.innerWidth, height: win.innerHeight};
-      const edge = 8, gap = 4;
+      const edge = sheet ? 0 : 8, gap = 4;
       panel.style.maxWidth = Math.max(0, width - 2 * edge) + "px";
-      panel.style.maxHeight = Math.max(0, height - 2 * edge) + "px";
+      // Leave a full touch target above the sheet for dismissal.
+      panel.style.maxHeight = sheet ? `calc(${height}px - var(--hit-target))` : Math.max(0, height - 2 * edge) + "px";
       const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
       const right = x + width - edge, bottom = y + height - edge;
-      const compact = size.width >= width - 2 * edge;
+      const compact = sheet || size.width >= width - 2 * edge;
       const below = rect.bottom + gap, above = rect.top - gap - size.height;
       const top = compact ? bottom - size.height : below + size.height <= bottom ? below :
         above >= y + edge ? above : rect.top;
@@ -95,6 +99,7 @@ function createThreadActions(doc, win) {
       button.disabled = Boolean(item.disabled);
       if (item.title) button.title = item.title;
       button.onclick = event => { event.stopPropagation(); closeMenu(true); item.run(); };
+      if (list && item.secondary) button.classList.add("list-options-secondary");
       if (list && item.wide) button.classList.add("list-options-wide");
       if (list && item.interrupt) button.classList.add("list-options-stop");
       if (!button.disabled) buttons.push(button);
@@ -127,10 +132,18 @@ function createThreadActions(doc, win) {
       }
       if (event.key === "Tab") closeMenu(true);
     };
+    let backdrop;
+    if (list && win.matchMedia("(max-width: 760px)").matches) {
+      backdrop = make("div", "", "list-options-backdrop");
+      backdrop.setAttribute("aria-hidden", "true");
+      backdrop.onclick = event => { event.stopPropagation(); closeMenu(true); };
+      doc.body.append(backdrop);
+      panel.classList.add("list-options-sheet");
+    }
     doc.body.append(panel);
-    activeMenu = {trigger, panel, list};
+    activeMenu = {trigger, panel, list, backdrop};
     trigger.setAttribute("aria-expanded", "true");
-    if (list) activeMenu.dispose = positionListMenu(panel, trigger);
+    if (list) activeMenu.dispose = positionListMenu(panel, trigger, Boolean(backdrop));
     else {
       const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
       panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";

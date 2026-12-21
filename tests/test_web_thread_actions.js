@@ -234,3 +234,24 @@ test("repeating Home or End reveals the focused List command after manual scroll
   handlers["doc:keydown"](event("Escape"));
   assert.equal(doc.activeElement, trigger);
 });
+
+test("compact List backdrop consumes dismissal through click and returns focus without a command", () => {
+  const {ui, doc, win, Element, handlers} = setup();
+  win.matchMedia = query => ({matches: query === "(max-width: 760px)"});
+  const trigger = new Element("button");
+  const items = [{label: "Close thread", run: () => assert.fail("unexpected activation")}];
+  ui.showMenu(trigger, "Target", items, event(), {list: true});
+  const backdrop = doc.body.children.find(item => item.className === "list-options-backdrop");
+  assert.ok(backdrop);
+  assert.equal(backdrop.tagName, "div");
+  handlers["doc:pointerdown"]({target: backdrop});
+  assert.equal(backdrop.isConnected, true);
+  backdrop.onclick(event());
+  assert.equal(backdrop.isConnected, false);
+  assert.equal(doc.activeElement, trigger);
+  assert.equal(trigger.attributes["aria-expanded"], "false");
+  ui.showMenu(trigger, "Card", items, event());
+  assert.ok(!doc.body.children.some(item => item.className === "list-options-backdrop"));
+  handlers["doc:pointerdown"]({target: doc.body});
+  assert.equal(trigger.attributes["aria-expanded"], "false");
+});

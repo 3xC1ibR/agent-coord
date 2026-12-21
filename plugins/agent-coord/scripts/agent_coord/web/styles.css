@@ -2510,8 +2510,17 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
 }
-@media (max-width: 760px) {
-  .thread-action-menu.list-options { width: var(--dialog-sm); }
+.list-options-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-menu);
+  background: var(--backdrop);
+  touch-action: none;
+}
+.thread-action-menu.list-options-sheet {
+  width: 100%;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
 }
 .list-options-title {
   margin: var(--space-3) var(--space-4);
@@ -2547,7 +2556,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   outline-offset: var(--offset-neg-xs);
 }
 .list-options-section button:only-child, .list-options-wide { grid-column: 1 / -1; }
-.list-options-section[data-section="response"] button { color: var(--accent); font-weight: 600; }
+.list-options-section[data-section="response"] button:not(.list-options-secondary) { color: var(--accent); font-weight: 600; }
 .list-options-section .list-options-stop { color: var(--danger); font-weight: 600; }
 .list-options-section button:disabled { color: var(--muted); opacity: 1; background: transparent; }
 @media (forced-colors: active) {

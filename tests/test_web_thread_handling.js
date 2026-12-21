@@ -201,6 +201,16 @@ test("inbox row menus offer Dismiss from Attention and Mark as read only where t
   c.WorkingSet = WorkingSet;
   vm.runInContext(source.slice(source.indexOf("async function markThreadRead("), source.indexOf("async function toggleThreadLater(")), c);
   const labels = (thread, options) => Array.from(c.threadMenuItems(thread, options), entry => entry.label);
+  const readAction = response => c.threadMenuItems({...item, can_handle_response: false}, {inbox: true, response})
+    .find(entry => entry.label === "Mark as read");
+  assert.equal(readAction("Answer").secondary, true);
+  assert.equal(readAction(null).secondary, false);
+  assert.equal(labels(item, {inbox: true}).at(-1), "Close thread");
+  assert.ok(!labels(item).includes("Close thread"));
+  for (const status of ["running", "needs input"]) {
+    assert.equal(labels({...item, status}, {inbox: true}).at(-1), "Stop and close");
+    assert.equal(labels({...item, status, native_subagent: true}, {inbox: true}).at(-1), "Close thread");
+  }
   assert.deepEqual(labels(item, {inbox: true}).slice(0, 2), ["Dismiss from Attention", "Mark as read"]);
   assert.ok(!labels(item).includes("Dismiss from Attention"), "cards keep their own Dismiss button");
   assert.ok(!labels(item).includes("Mark as read"));

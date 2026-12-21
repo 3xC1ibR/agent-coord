@@ -12782,6 +12782,7 @@ function createThreadActions(doc, win) {
     if (!activeMenu) return;
     const { trigger, panel, list, dispose } = activeMenu;
     dispose?.();
+    activeMenu.backdrop?.remove();
     if (list && focus && trigger.isConnected) trigger.focus({ preventScroll: true });
     panel.remove();
     trigger.setAttribute("aria-expanded", "false");
@@ -12789,6 +12790,7 @@ function createThreadActions(doc, win) {
     if (!list && focus && trigger.isConnected) trigger.focus();
   }
   doc.addEventListener("pointerdown", (event) => {
+    if (activeMenu?.backdrop === event.target) return;
     if (activeMenu && !activeMenu.panel.contains(event.target) && !activeMenu.trigger.contains(event.target)) closeMenu();
   });
   doc.addEventListener("keydown", (event) => {
@@ -12821,16 +12823,16 @@ function createThreadActions(doc, win) {
     trigger.onclick = (event) => showMenu(trigger, title, items, event);
     return trigger;
   }
-  function positionListMenu(panel, trigger) {
+  function positionListMenu(panel, trigger, sheet) {
     const viewport = win.visualViewport;
     const place = () => {
       const { offsetLeft: x, offsetTop: y, width, height } = viewport || { offsetLeft: 0, offsetTop: 0, width: win.innerWidth, height: win.innerHeight };
-      const edge = 8, gap = 4;
+      const edge = sheet ? 0 : 8, gap = 4;
       panel.style.maxWidth = Math.max(0, width - 2 * edge) + "px";
-      panel.style.maxHeight = Math.max(0, height - 2 * edge) + "px";
+      panel.style.maxHeight = sheet ? `calc(${height}px - var(--hit-target))` : Math.max(0, height - 2 * edge) + "px";
       const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
       const right = x + width - edge, bottom = y + height - edge;
-      const compact = size.width >= width - 2 * edge;
+      const compact = sheet || size.width >= width - 2 * edge;
       const below = rect.bottom + gap, above = rect.top - gap - size.height;
       const top = compact ? bottom - size.height : below + size.height <= bottom ? below : above >= y + edge ? above : rect.top;
       panel.style.left = Math.max(x + edge, Math.min(rect.right, right) - size.width) + "px";
@@ -12879,6 +12881,7 @@ function createThreadActions(doc, win) {
         closeMenu(true);
         item.run();
       };
+      if (list && item.secondary) button.classList.add("list-options-secondary");
       if (list && item.wide) button.classList.add("list-options-wide");
       if (list && item.interrupt) button.classList.add("list-options-stop");
       if (!button.disabled) buttons.push(button);
@@ -12910,10 +12913,21 @@ function createThreadActions(doc, win) {
       }
       if (event2.key === "Tab") closeMenu(true);
     };
+    let backdrop;
+    if (list && win.matchMedia("(max-width: 760px)").matches) {
+      backdrop = make("div", "", "list-options-backdrop");
+      backdrop.setAttribute("aria-hidden", "true");
+      backdrop.onclick = (event2) => {
+        event2.stopPropagation();
+        closeMenu(true);
+      };
+      doc.body.append(backdrop);
+      panel.classList.add("list-options-sheet");
+    }
     doc.body.append(panel);
-    activeMenu = { trigger, panel, list };
+    activeMenu = { trigger, panel, list, backdrop };
     trigger.setAttribute("aria-expanded", "true");
-    if (list) activeMenu.dispose = positionListMenu(panel, trigger);
+    if (list) activeMenu.dispose = positionListMenu(panel, trigger, Boolean(backdrop));
     else {
       const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
       panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
@@ -20156,12 +20170,12 @@ function threadMenuItems(thread, { inbox = false, response = null } = {}) {
     items.push({ section: "agents", label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
   if (thread.attention === "later") items.unshift({ label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
   if (inbox && thread.attention !== "archived") {
-    if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
+    if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", secondary: response === "Answer", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
     const interrupt = ["running", "needs input"].includes(thread.status) && !thread.native_subagent;
-    items.push({ section: "closure", wide: true, interrupt, label: interrupt ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
+    items.push({ section: "closure", wide: true, interrupt, label: interrupt ? "Stop and close" : "Close thread", run: () => action(() => toggleThreadClosed(thread)) });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
