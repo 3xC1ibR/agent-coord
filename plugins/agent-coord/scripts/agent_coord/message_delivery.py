@@ -49,6 +49,7 @@ class MessageDelivery:
                 WHERE m.recipient_session_id = ? AND m.delivered_at IS NULL
                 AND m.suppressed_at IS NULL AND m.classification IN ('action_required', 'deferred')
                 AND NOT EXISTS (SELECT 1 FROM message_delivery_attempts a WHERE a.message_id = m.id)
+                AND NOT EXISTS (SELECT 1 FROM message_wake_attempts w WHERE w.message_id=m.id AND w.outcome='failed')
                 """ + restriction + " ORDER BY m.id LIMIT ?", (*args, MAX_MESSAGES)).fetchall()
 
     def prepare(self, session_id, turn_id, *, message_ids=None):

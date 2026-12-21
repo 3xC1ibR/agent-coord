@@ -192,10 +192,17 @@ class SessionControl:
         else:
             existing_bound.update(bound)
 
+    @staticmethod
+    def _check_controller(db, sender, thread):
+        from .role_succession import unavailable
+        if unavailable(db, sender) or unavailable(db, thread):
+            raise CoordinationError("Interactive control unavailable during or after role succession.")
+
     def authorize(self, sender, thread):
         self.store.get_session(sender)
         self.store.get_session(thread)
         with self.store.reading(), self.store._connection() as db:
+            self._check_controller(db, sender, thread)
             # The current supervisor: the creator unless supervision was transferred.
             created = supervision.authorizes(db, sender, thread)
             binding = db.execute(
@@ -221,6 +228,7 @@ class SessionControl:
         self.store.get_session(thread)
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            self._check_controller(db, sender, thread)
             existing = db.execute(
                 "SELECT sender_id FROM interactive_bindings WHERE thread_id=?",
                 (thread,),
@@ -240,6 +248,8 @@ class SessionControl:
     def bind(self, sender, thread):
         self.authorize(sender, thread)
         with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_controller(db, sender, thread)
             db.execute(
                 """INSERT INTO interactive_bindings(thread_id,sender_id,touched_at) VALUES (?,?,?)
                 ON CONFLICT(thread_id) DO UPDATE SET sender_id=excluded.sender_id,

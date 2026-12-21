@@ -276,11 +276,13 @@ class EventSubscriptions:
         turn_key = item["turn_id"]
         started = True
         if message_id is not None:
-            message = db.execute("""SELECT COALESCE(recipient_turn_id, wake_turn_id) AS turn_id
-                FROM messages WHERE id=? AND recipient_session_id=?""", (message_id, thread_id)).fetchone()
-            turn_key = message["turn_id"] if message else None
+            # A transferred assignment can have started on a previous holder.
+            # Its initial turn is evidence of delivery, never a turn on the successor.
+            message = db.execute("""SELECT recipient_session_id, COALESCE(recipient_turn_id, wake_turn_id) AS turn_id
+                FROM messages WHERE id=?""", (message_id,)).fetchone()
+            turn_key = message["turn_id"] if message and message["recipient_session_id"] == thread_id else None
             # Until delivery, only archive, closure or the idle allowance can resolve the assignment.
-            started = bool(turn_key)
+            started = bool(message and message["turn_id"])
 
         checkpoint_columns = "id, phase, summary, next_action, next_actor, turn_id, refreshed_at"
         if started:

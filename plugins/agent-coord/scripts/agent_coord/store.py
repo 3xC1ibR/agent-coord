@@ -3332,6 +3332,9 @@ class CoordinationStore:
         guard_message(connection, sender, recipient)
         if classification in {"action_required", "deferred"}:
             from .supervision import effective_supervisor, retired_supervisor
+            from .role_succession import unavailable
+            if unavailable(connection, recipient):
+                raise CoordinationError("Conversation unavailable during or after role succession. Look up the current holder.")
             if retired_supervisor(connection, sender, recipient):
                 supervisor = effective_supervisor(connection, recipient)
                 raise CoordinationError(
@@ -3515,6 +3518,9 @@ class CoordinationStore:
                 raise CoordinationError(f"Message {message_id} does not request a reply. Use send with an explicit reply choice for new work.")
             now = self.clock()
             recipient_id = report_recipient(connection, sender_session_id, original["sender_session_id"])
+            if recipient_id == original["sender_session_id"]:
+                from .role_succession import reply_destination
+                recipient_id = reply_destination(connection, message_id, recipient_id)
             recipient = connection.execute("SELECT name, bead_id FROM sessions WHERE session_id = ?", (recipient_id,)).fetchone()
             if recipient is None:
                 raise CoordinationError(f"Session {recipient_id} is not registered.")

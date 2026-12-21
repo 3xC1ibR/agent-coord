@@ -25,11 +25,55 @@ def initialize(db):
         request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, role_id TEXT NOT NULL,
         predecessor TEXT NOT NULL, successor TEXT UNIQUE, created_at REAL NOT NULL,
         start_message_id INTEGER, receipt TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS role_reply_destinations (
+        message_id INTEGER PRIMARY KEY REFERENCES messages(id), recipient TEXT NOT NULL)""")
+
+
+def unavailable(db, thread):
+    """Prevent fresh work or grants during preparation and after retirement."""
+    if not supervision._exists(db, "role_successions"):
+        return False
+    if db.execute("SELECT 1 FROM role_successions WHERE successor=? AND receipt IS NULL", (thread,)).fetchone():
+        return True
+    return bool(db.execute("SELECT 1 FROM role_successions WHERE predecessor=? AND receipt IS NOT NULL",
+                           (thread,)).fetchone()) and not workspace_roles.held_role(db, thread)
+
+
+def reply_destination(db, message_id, recipient):
+    if supervision._exists(db, "role_reply_destinations"):
+        row = db.execute("SELECT recipient FROM role_reply_destinations WHERE message_id=?", (message_id,)).fetchone()
+        if row:
+            return row[0]
+    return recipient
+
+
+def recover_interrupted_starts(sessions):
+    """At exclusive boot retain ambiguous reservations for explicit inbox recovery."""
+    with sessions.store._connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("""SELECT r.successor, m.id, m.delivered_at, a.outcome
+            FROM role_successions r JOIN messages m ON m.id=r.start_message_id
+            JOIN browser_inbox_wake w ON w.thread_id=r.successor
+            JOIN message_wake_attempts a ON a.message_id=m.id AND a.session_id=r.successor
+            WHERE w.dispatching=1 AND (a.outcome='claimed' OR (a.outcome='sent' AND NOT EXISTS
+                (SELECT 1 FROM message_wake_attempts later WHERE later.session_id=w.thread_id
+                 AND later.outcome='claimed')))""").fetchall()
+        for thread, message_id, delivered, outcome in rows:
+            if outcome == "claimed":
+                reason = "Runtime stopped during the initial role inbox dispatch."
+                if delivered is None:
+                    sessions.inbox_wake._save_pause(db, thread, reason, "uncertain", message_id)
+                db.execute("""UPDATE message_wake_attempts SET outcome=?, detail=? WHERE message_id=?""",
+                           ("failed" if delivered is None else "sent", reason, message_id))
+            db.execute("UPDATE browser_inbox_wake SET dispatching=0 WHERE thread_id=?", (thread,))
 
 
 def pending_start(db, thread_id):
     row = db.execute("""SELECT m.id FROM role_successions r JOIN messages m ON m.id=r.start_message_id
-        WHERE r.successor=? AND m.delivered_at IS NULL AND m.suppressed_at IS NULL""", (thread_id,)).fetchone()
+        LEFT JOIN message_wake_attempts a ON a.message_id=m.id
+        LEFT JOIN browser_inbox_wake w ON w.thread_id=r.successor
+        WHERE r.successor=? AND m.delivered_at IS NULL AND m.suppressed_at IS NULL
+        AND (a.outcome IS NULL OR a.outcome='claimed' OR w.paused=1)""", (thread_id,)).fetchone()
     return row[0] if row else None
 
 
@@ -186,8 +230,52 @@ def _new_exchange(db, previous, now):
     return replacement
 
 
-def _duties(store, db, source, target, role_id, now):
-    moved = {"jobs": []}
+def _assignment_waits(events, db, source, target, now):
+    # Exact turns, including the retained turn captured by --session, stay
+    # with their original completion. Only unfinished assignment waits move.
+    waits = db.execute("""SELECT i.*,s.created_at,s.deadline FROM event_subscription_items i
+        JOIN event_subscriptions s ON s.id=i.subscription_id
+        WHERE i.session_id=? AND i.kind='assignment' AND i.state='pending' AND s.state='pending'""",
+        (source,)).fetchall()
+    moved = []
+    for item in waits:
+        result = events._assignment_outcome(db, item, item["created_at"], item["deadline"], now)
+        if result is not None:
+            db.execute("""UPDATE event_subscription_items SET state='matched',outcome_json=?
+                WHERE subscription_id=? AND id=?""", (json.dumps(result), item["subscription_id"], item["id"]))
+        else:
+            db.execute("""UPDATE event_subscription_items SET session_id=?,turn_id=NULL
+                WHERE subscription_id=? AND id=?""", (target, item["subscription_id"], item["id"]))
+            moved.append(item["subscription_id"])
+    return moved
+
+
+def _controllers(db, source, target, now):
+    if not supervision._exists(db, "interactive_bindings"):
+        return []
+    if db.execute("SELECT 1 FROM interactive_bindings WHERE thread_id=? OR sender_id=?", (target, target)).fetchone():
+        raise CoordinationError("The replacement has an interactive control binding.")
+    threads = [row[0] for row in db.execute("SELECT thread_id FROM interactive_bindings WHERE sender_id=?", (source,))
+               if not supervision.retired_supervisor(db, source, row[0])]
+    db.executemany("UPDATE interactive_bindings SET sender_id=?,touched_at=? WHERE thread_id=? AND sender_id=?",
+                   [(target, now, thread, source) for thread in threads])
+    return threads
+
+
+def _duties(sessions, db, source, target, role_id, now):
+    store = sessions.store
+    moved = {"jobs": [], "interactive_controls": _controllers(db, source, target, now),
+             "assignment_waits": _assignment_waits(sessions.event_subscriptions, db, source, target, now)}
+    # Route only replies to unanswered requests. Preserve attribution and the
+    # exchange's actual participants, even across multiple role replacements.
+    moved["reply_destinations"] = [row[0] for row in db.execute("""INSERT INTO role_reply_destinations
+        SELECT m.id,:new FROM messages m JOIN message_threads t USING(thread_id)
+        LEFT JOIN role_reply_destinations d ON d.message_id=m.id
+        WHERE (m.sender_session_id=:old OR d.recipient=:old) AND m.reply_required=1
+        AND t.closed_at IS NULL AND m.suppressed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.in_reply_to=m.id)
+        ON CONFLICT(message_id) DO UPDATE SET recipient=excluded.recipient RETURNING message_id""",
+        {"old": source, "new": target})]
     moved["schedules"] = [row[0] for row in db.execute("""UPDATE scheduled_prompts SET
         creator_session_id=CASE WHEN creator_session_id=:old THEN :new ELSE creator_session_id END,
         target_thread_id=CASE WHEN target_thread_id=:old THEN :new ELSE target_thread_id END,
@@ -235,7 +323,7 @@ def _create(sessions, request, fingerprint, role, profile):
     settings = {k: v for k, v in profile.items() if k not in {"instruction_revision", "yolo"}}
     if settings["workspace_project_id"] is None:
         del settings["workspace_project_id"]
-    settings["name"] = sessions._record(source)["name"]
+    settings["name"] = _preparation_name(fingerprint)
     binding = instruction_bindings.load(store, source)
     if (binding.revision if binding else None) != profile["instruction_revision"]:
         raise CoordinationError("The original instruction binding is unavailable.")
@@ -256,6 +344,10 @@ def _create(sessions, request, fingerprint, role, profile):
 
     created = sessions.create(settings, on_validated=reserve, on_created=remember)
     return created["session"]["thread_id"]
+
+
+def _preparation_name(fingerprint):
+    return "Pending role appointment " + fingerprint[:16]
 
 
 def _commit(sessions, request, role, profile, target):
@@ -284,8 +376,19 @@ def _commit(sessions, request, role, profile, target):
                     or db.execute("SELECT 1 FROM workspace_role_appointments WHERE to_session_id=?", (target,)).fetchone()):
                 raise CoordinationError("The replacement is no longer a fresh conversation.")
             now = store.clock()
-            moved = _duties(store, db, source, target, role["role_id"], now)
-            db.execute("UPDATE work_threads SET collapse_background_activity=1 WHERE thread_id=?", (target,))
+            fingerprint = db.execute("SELECT fingerprint FROM role_successions WHERE request_id=?",
+                                     (request["request_id"],)).fetchone()[0]
+            pending = _preparation_name(fingerprint)
+            if db.execute("""UPDATE browser_sessions SET name=(SELECT name FROM browser_sessions WHERE thread_id=?)
+                    WHERE thread_id=? AND name=?""", (source, target, pending)).rowcount != 1:
+                raise CoordinationError("Prepared conversation name changed.")
+            db.execute("UPDATE sessions SET name=(SELECT name FROM sessions WHERE session_id=?) WHERE session_id=?",
+                       (source, target))
+            if db.execute("""UPDATE work_threads SET collapse_background_activity=1,
+                    title=(SELECT title FROM work_threads WHERE thread_id=?)
+                    WHERE thread_id=? AND title=?""", (source, target, pending)).rowcount != 1:
+                raise CoordinationError("Prepared conversation title changed.")
+            moved = _duties(sessions, db, source, target, role["role_id"], now)
             start, _ = store._insert_message(db, sender_session_id=target, recipient_session_id=target,
                 body=request["start"], classification="action_required", reply_required=False,
                 thread_id="event:succession:" + request["request_id"], now=now)
@@ -338,15 +441,21 @@ def replace_holder(sessions, request):
         return receipt
     if not sessions.allows_workspace(profile["cwd"]):
         raise CoordinationError("The role holder is outside this runtime workspace.")
-    _authorize(f"Replace {role['name']} ({source}) with a fresh {profile['client']} conversation "
-               f"using {profile['permission_mode']} permissions and transfer all duties. Start with {request['start']}")
-    with sessions._thread_lock(source):
-        sessions._await_persistence(source)
-        receipt, current_role, current_profile, target = inspect()
-        if receipt:
-            return receipt
-        if (current_role, current_profile) != (role, profile):
-            raise CoordinationError("The appointment or settings changed during authorization.")
-        if not target:
-            target = _create(sessions, request, fingerprint, role, profile)
-        return _commit(sessions, request, role, profile, target)
+    _authorize("Replace one Ribbon Field role holder and transfer its schedules, messages, supervision "
+               "and interactive controls. Approve only if you initiated this local command. "
+               f"Appointment {request['appointment']}, request digest {fingerprint[:16]}.")
+    # Never hold runtime admission while waiting for the operator. Recheck
+    # the appointment after admission in case an update or another move won.
+    with sessions.admission.enter() as allowed:
+        if not allowed:
+            raise CoordinationError("Runtime maintenance is pausing role succession.")
+        with sessions._thread_lock(source):
+            sessions._await_persistence(source)
+            receipt, current_role, current_profile, target = inspect()
+            if receipt:
+                return receipt
+            if (current_role, current_profile) != (role, profile):
+                raise CoordinationError("The appointment or settings changed during authorization.")
+            if not target:
+                target = _create(sessions, request, fingerprint, role, profile)
+            return _commit(sessions, request, role, profile, target)

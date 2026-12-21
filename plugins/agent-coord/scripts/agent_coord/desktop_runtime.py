@@ -1193,11 +1193,8 @@ class Runtime:
             from .role_succession import replace_holder
             if set(body) != {"action", "instance", "request"}:
                 raise RuntimeError("Unexpected role succession parameters.")
-            sessions = self.server.browser_sessions
-            with sessions.admission.enter() as allowed:
-                if not allowed:
-                    raise RuntimeError("Runtime maintenance is pausing role succession.")
-                return {**self.identity(), "receipt": replace_holder(sessions, body["request"])}
+            receipt = replace_holder(self.server.browser_sessions, body["request"])
+            return {**self.identity(), "receipt": receipt}
         if action == "client-request":
             from .runtime_requests import execute_request
             from .runtime_metadata import install_operations
@@ -1530,6 +1527,8 @@ class Runtime:
         assert getattr(self.server, "runtime_admission_ready", False), "UI workers require admission integration"
 
         if not self.trial:
+            from .role_succession import recover_interrupted_starts
+            recover_interrupted_starts(sessions)
             owner = os.environ.pop("RIBBON_RUNTIME_QUEUE_OWNER", None)
             schedule_start = os.environ.pop("RIBBON_RUNTIME_SCHEDULE_START", None)
             if schedule_start is not None:

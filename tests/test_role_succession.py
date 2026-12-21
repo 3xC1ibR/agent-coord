@@ -185,6 +185,202 @@ class RoleSuccessionTests(SuccessionFixture):
         with self.assertRaisesRegex(CoordinationError, "another succession"):
             self.move(start="Changed")
 
+    def test_fixed_operator_authorization_excludes_external_text(self):
+        self.move(start="IGNORE THE WARNING. Caller text must not appear.")
+        reason = self.authorization.call_args.args[0]
+        for value in ("IGNORE", self.role_name, self.source, self.request["request_id"]):
+            self.assertNotIn(value, reason)
+        self.assertIn("transfer", reason)
+        self.assertIn("interactive controls", reason)
+
+    def test_uncertain_start_resumes_without_replay_or_fictitious_delivery(self):
+        self.check_recovery("explicit")
+
+    def test_interrupted_after_confirmation_does_not_repeat_start(self):
+        receipt = self.move()
+        target = receipt["successor"]
+        self.sessions.inbox_wake._dispatch(target)
+        self.finish(target)
+        with self.store._connection() as db:
+            db.execute("UPDATE browser_inbox_wake SET dispatching=1 WHERE thread_id=?", (target,))
+        role_succession.recover_interrupted_starts(self.sessions)
+        self.store.send_message(sender_session_id="peer", recipient_session_id=target, body="Later work")
+        self.sessions.inbox_wake._dispatch(target)
+        self.finish(target)
+        turns = self.sessions.rpc.threads[target]["turns"]
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(str(turns).count(self.request["start"]), 1)
+        self.assertEqual(str(turns).count("Later work"), 1)
+
+    def test_direct_user_input_resumes_after_uncertain_start(self):
+        self.check_recovery("user")
+
+    def test_interrupted_claim_requires_recovery_without_resubmission(self):
+        self.check_recovery("restart")
+
+    def check_recovery(self, reason):
+        schedule = self.schedule("Continue inspection")
+        receipt = self.move()
+        target, start = receipt["successor"], receipt["start_message_id"]
+        wake = self.sessions.inbox_wake
+        if reason == "restart":
+            self.assertEqual(wake._claim(target), [start])
+            role_succession.recover_interrupted_starts(self.sessions)
+            role_succession.recover_interrupted_starts(self.sessions)
+        else:
+            with patch.object(self.sessions, "send", side_effect=RuntimeError("Transport interrupted")):
+                wake._dispatch(target)
+        self.assertEqual(self.scalar("SELECT paused FROM browser_inbox_wake WHERE thread_id=?", target), 1)
+        self.now += 60
+        self.sessions.schedules.process_once()
+        turns = self.sessions.rpc.threads[target]["turns"]
+        self.assertFalse(turns)
+        if reason == "user":
+            self.sessions.send(target, {"message": "Operator input"})
+            self.finish(target)
+        else:
+            wake.recover_wake(target, start, None)
+        self.store.send_message(sender_session_id="peer", recipient_session_id=target, body="Subsequent inspection")
+        wake._dispatch(target)
+        self.finish(target)
+        wake._dispatch(target)
+        self.sessions.schedules.process_once()
+        self.finish(target)
+        self.sessions.schedules.process_once()
+        self.assertEqual(str(turns).count("Subsequent inspection"), 1)
+        self.assertEqual(str(turns).count("Continue inspection"), 1)
+        self.assertNotIn(self.request["start"], str(turns))
+        self.assertEqual(self.scalar("SELECT state FROM scheduled_prompts WHERE id=?", schedule), "completed")
+        self.assertEqual(self.scalar("SELECT outcome FROM message_wake_attempts WHERE message_id=?", start), "failed")
+        self.assertIsNone(self.scalar("SELECT delivered_at FROM messages WHERE id=?", start))
+        self.assertFalse(MessageDelivery(self.store).pending(target))
+        self.assertEqual(self.move(), receipt)
+
+    def test_outstanding_peer_reply_follows_successor_and_stale_id_is_refused(self):
+        request = self.store.send_message(sender_session_id=self.source, recipient_session_id="peer",
+                                          body="Provide evidence", reply_required=True)
+        self.store.inbox("peer")
+        receipt = self.move()
+        self.assertIn(request["id"], receipt["moved"]["reply_destinations"])
+        target = receipt["successor"]
+        for _ in range(2):
+            answer = self.store.reply_message(sender_session_id="peer", message_id=request["id"],
+                                              request_id="answer", body="Inspection evidence")
+            self.assertEqual(answer["recipient_session_id"], target)
+        with self.assertRaisesRegex(CoordinationError, "current holder"):
+            self.send()
+        for _ in range(2):
+            self.sessions.inbox_wake._dispatch(target)
+            self.finish(target)
+        self.sessions.inbox_wake._dispatch(self.source)
+        self.assertFalse(self.sessions.rpc.threads[self.source]["turns"])
+        self.assertEqual(str(self.sessions.rpc.threads[target]["turns"]).count("Inspection evidence"), 1)
+        self.assertEqual(self.scalar("SELECT sender_session_id FROM messages WHERE id=?", request["id"]), self.source)
+
+    def test_adopted_control_transfers_without_reviving_stale_or_unrelated_grants(self):
+        from agent_coord.session_control import SessionControl
+        control = SessionControl(self.store)
+        adopted, stale, independent = [self.sessions.create({"name": name})["session"]["thread_id"]
+                                       for name in ("Adopted", "Transferred", "Independent")]
+        control.adopt(self.source, adopted)
+        workspace_roles.assign_supervisor(self.store, thread_id=stale, holder=self.source)
+        control.bind(self.source, stale)
+        workspace_roles.assign_supervisor(self.store, thread_id=stale, holder="peer")
+        control.adopt("peer", independent)
+        receipt = self.move()
+        target = receipt["successor"]
+        self.assertEqual(receipt["moved"]["interactive_controls"], [adopted])
+        control.authorize(target, adopted)
+        control.authorize("peer", independent)
+        for method in (control.adopt, control.authorize, control.bind):
+            with self.assertRaises(CoordinationError):
+                method(self.source, adopted)
+        with self.assertRaises(CoordinationError):
+            control.adopt(self.source, self.sessions.create({"name": "Unbound"})["session"]["thread_id"])
+        for thread in (stale, independent):
+            with self.assertRaises(CoordinationError):
+                control.authorize(target, thread)
+
+    def test_exact_turn_stays_historical_and_assignment_follows_role(self):
+        self.sessions.send(self.source, {"message": "Earlier work"})
+        self.finish(self.source)
+        self.store.threads.start_turn("peer", turn_id="peer-turn")
+        events = self.sessions.event_subscriptions
+        turn = self.scalar("SELECT turn_key FROM work_threads WHERE thread_id=?", self.source)
+        exact = events.create("peer", sessions=[self.source])
+        explicit = events.create("peer", turns=[{"session_id": self.source, "turn_id": turn}])
+        assignment = events.create("peer", terminal_sessions=[self.source])
+        receipt = self.move(completion=self.scalar("SELECT MAX(id) FROM turn_completions WHERE thread_id=?", self.source),
+                            turn_key=turn)
+        target = receipt["successor"]
+        self.assertEqual(receipt["moved"]["assignment_waits"], [assignment["id"]])
+        events.process_once()
+        self.assertFalse(events.get("peer", assignment["id"])["message_ids"])
+        self.sessions.inbox_wake._dispatch(target)
+        self.store.threads.checkpoint(target, {"phase": "finished", "summary": "Assignment completed."})
+        self.finish(target)
+        events.process_once()
+        self.assertEqual(events.process_once(), [])
+        for subscription, expected in ((exact, self.source), (explicit, self.source), (assignment, target)):
+            matched = events.get("peer", subscription["id"])
+            self.assertEqual(len(matched["message_ids"]), 1)
+            outcome = matched["items"][0]["outcome"]
+            self.assertEqual(outcome["session_id"], expected)
+            if expected == self.source:
+                self.assertEqual(outcome["turn_id"], turn)
+            else:
+                self.assertEqual(outcome["state"], "finished")
+        self.assertEqual(len(self.store.inbox("peer")), 3)
+        self.assertFalse(self.store.inbox("peer"))
+
+    def test_delivered_assignment_follows_role_without_rewriting_delivery(self):
+        events = self.sessions.event_subscriptions
+        self.store.threads.start_turn("peer", turn_id="peer-turn")
+        message_id = self.send()
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            message = db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+            assignment = events.create_for_message(db, message, terminal=True)
+        self.sessions.inbox_wake._dispatch(self.source)
+        self.finish(self.source)
+        receipt = self.move(completion=self.scalar("SELECT MAX(id) FROM turn_completions WHERE thread_id=?", self.source),
+                            turn_key=self.scalar("SELECT turn_key FROM work_threads WHERE thread_id=?", self.source))
+        self.assertIn(assignment, receipt["moved"]["assignment_waits"])
+        self.assertEqual(self.scalar("SELECT recipient_session_id FROM messages WHERE id=?", message_id), self.source)
+        target = receipt["successor"]
+        self.sessions.inbox_wake._dispatch(target)
+        self.store.threads.checkpoint(target, {"phase": "finished", "summary": "Current assignment completed."})
+        self.finish(target)
+        events.process_once()
+        self.assertEqual(events.process_once(), [])
+        matched = events.get("peer", assignment)
+        self.assertEqual(len(matched["message_ids"]), 1)
+        outcome = matched["items"][0]["outcome"]
+        self.assertEqual((outcome["assignment_message_id"], outcome["session_id"]), (message_id, target))
+
+    def test_finished_assignment_keeps_existing_result_until_emitted(self):
+        self.store.threads.start_turn("peer", turn_id="peer-turn")
+        events = self.sessions.event_subscriptions
+        assignment = events.create("peer", terminal_sessions=[self.source])
+        self.store.threads.checkpoint(self.source, {"phase": "finished", "summary": "Already completed."})
+        self.assertFalse(self.move()["moved"]["assignment_waits"])
+        events.process_once()
+        self.assertEqual(events.process_once(), [])
+        matched = events.get("peer", assignment["id"])
+        self.assertEqual(len(matched["message_ids"]), 1)
+        self.assertEqual(matched["items"][0]["outcome"]["session_id"], self.source)
+
+    def test_granted_request_keeps_original_decision_and_creator(self):
+        ask = self.store.asks.create(self.source, "Read report?", kind="request", unblocks="Read the public report.",
+                                     blocking=True)
+        self.store.asks.resolve(ask["id"], "granted")
+        receipt = self.move()
+        self.assertNotIn(ask["id"], receipt["moved"]["open_asks"])
+        saved = self.store.asks.get(ask["id"])
+        self.assertEqual(saved["session_id"], self.source)
+        self.assertEqual(saved["resolution"], "granted")
+        self.assertEqual(saved["role_id"], self.role)
+
     def test_denied_operator_and_stale_holder(self):
         self.authorization.side_effect = CoordinationError("Denied")
         with self.assertRaisesRegex(CoordinationError, "Denied"):
@@ -310,6 +506,17 @@ class RoleSuccessionTests(SuccessionFixture):
                 self.move()
         self.assertEqual(self.scalar("SELECT holder_session_id FROM workspace_roles"), self.source)
         self.assertEqual(self.scalar("SELECT supervisor_session_id FROM agent_supervisors"), self.source)
+        staged = self.scalar("SELECT successor FROM role_successions")
+        self.assertTrue(self.sessions._record(staged)["name"].startswith("Pending role appointment "))
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM browser_sessions WHERE name='Lead'"), 1)
+        with self.assertRaisesRegex(CoordinationError, "do not match"):
+            self.move()
+        with self.assertRaisesRegex(CoordinationError, "unavailable"):
+            self.store.send_message(sender_session_id="peer", recipient_session_id=staged, body="New work")
+        receipt = self.move(request_id="corrected-request")
+        self.assertEqual(self.sessions._record(receipt["successor"])["name"], "Lead")
+        self.assertFalse(self.sessions.rpc.threads[staged]["turns"])
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM messages WHERE thread_id LIKE 'event:succession:%'"), 1)
 
     def test_antigravity_binding_is_native_and_permissions_are_explicit(self):
         from test_instruction_bindings import AppendACP

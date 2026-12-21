@@ -538,7 +538,8 @@ class BrowserInboxWake:
             JOIN sessions s ON s.session_id = b.thread_id
             LEFT JOIN browser_inbox_wake w ON w.thread_id = b.thread_id
             WHERE b.thread_id = ?""", (thread_id,)).fetchone()
-        if not row or row["paused"] or (row["dispatching"] and not submitting):
+        from .role_succession import unavailable
+        if not row or row["paused"] or (row["dispatching"] and not submitting) or unavailable(db, thread_id):
             return False
         if row["turn_active"] and not (reconciling and self._orphaned_turn(db, thread_id)):
             return False
