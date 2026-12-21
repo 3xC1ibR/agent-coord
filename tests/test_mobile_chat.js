@@ -41,16 +41,22 @@ class Element {
 }
 
 function setup(mobile = true, pane = false) {
-  const ids = ["mobile-thread-sheet", "mobile-chat-actions", "context-panel", "mobile-chat-back", "mobile-show-context",
+  const ids = ["status", "mobile-sheet-name", "mobile-sheet-state",
+    "later-split", "rename-thread", "mobile-sheet-scroll", "snooze-thread-button", "park", "mobile-thread-sheet", "mobile-chat-actions", "context-panel", "mobile-chat-back", "mobile-show-context",
     "mobile-sheet-back", "mobile-sheet-actions", "mobile-sheet-context", "mobile-sheet-info", "mobile-sheet-title",
     "thread-context", "conversation", "mobile-chat-status", "composer-more", "composer-options", "send-work-mobile-chat", "thread-origin", "mobile-sheet-composer", "message", "jump-to-latest", "error", "timeline", "composer"];
   const elements = Object.fromEntries(ids.map(id => [id,new Element(id)]));
   const body = new Element("body"), header = new Element("header"), actions = new Element("actions"), info = new Element("info");
+  actions.append(elements["rename-thread"]);
+  actions.append(elements["later-split"]);
+  elements["mobile-sheet-scroll"].querySelectorAll = () => [];
   body.append(header); header.append(actions); body.append(elements["context-panel"]); body.append(info);
   header.append(elements["mobile-chat-actions"]); body.append(elements.composer); elements.composer.append(elements["jump-to-latest"]);
   body.append(elements.error); body.append(elements.conversation); elements.conversation.append(elements.timeline);
   elements["context-panel"].append(elements["thread-context"]);
-  for (const id of ["mobile-sheet-actions","mobile-sheet-context","mobile-show-context","mobile-sheet-info"]) elements["mobile-thread-sheet"].append(elements[id]);
+  elements["mobile-thread-sheet"].append(elements["mobile-sheet-scroll"]);
+  elements["mobile-thread-sheet"].append(elements["mobile-sheet-context"]);
+  for (const id of ["mobile-sheet-actions","mobile-show-context","mobile-sheet-info"]) elements["mobile-sheet-scroll"].append(elements[id]);
   for (const id of ["composer-options", "send-work-mobile-chat", "thread-origin"]) body.append(elements[id]);
   const doc = {body, getElementById: id => elements[id], createComment: () => new Element("marker"),
     querySelector: selector => selector === ".session-actions" ? actions : info};
@@ -265,4 +271,51 @@ test("mobile notices stay available in the overview and restore their original d
   s.media.matches = false; s.media.change();
   assert.equal(notice.parentElement, s.body);
   assert.equal(notice.onclick(), "dismiss");
+});
+
+test("sheet navigation reveals focus and requires visible activation at both ends of Space", () => {
+  const {chat, elements, actions} = setup();
+  const dialog = elements["mobile-thread-sheet"], region = elements["mobile-sheet-scroll"];
+  const close = new Element("button-close");
+  actions.append(close);
+  region.getBoundingClientRect = () => ({top: 50, bottom: 300});
+  let top = 320;
+  close.getBoundingClientRect = () => ({top, bottom: top + 44});
+  close.scrollIntoView = () => { top = 200; };
+  chat.open("actions");
+  dialog.fire("focusin", {target: close});
+  assert.equal(top, 200);
+  function prevented(type, key) {
+    let blocked = false;
+    dialog.fire(type, {key, target: close, preventDefault() { blocked = true; }});
+    return blocked;
+  }
+  assert.equal(prevented("keydown", " "), false);
+  top = 320;
+  assert.ok(prevented("keyup", " "));
+  top = 320;
+  assert.ok(prevented("keydown", " "));
+  top = 200;
+  assert.ok(prevented("keyup", " "));
+  assert.equal(prevented("keydown", " "), false);
+  assert.equal(prevented("keyup", " "), false);
+  top = 320;
+  assert.ok(prevented("keydown", "Enter"));
+});
+
+test("return timing is named on mobile and the desktop caret is restored", () => {
+  const {chat, elements, media} = setup();
+  const timing = elements["snooze-thread-button"];
+  timing.dataset.menuLabel = "Move to Later…";
+  chat.open("actions");
+  assert.equal(timing.textContent, "Set return time…");
+  assert.equal(timing.attributes["aria-label"], timing.textContent);
+  elements.park.hidden = true;
+  timing.dataset.menuLabel = "Change return time…";
+  chat.refreshSheet();
+  assert.equal(timing.textContent, "Change return time…");
+  media.matches = false;
+  media.change();
+  assert.equal(timing.textContent, "▾");
+  assert.equal(timing.attributes["aria-label"], "Change return time…");
 });

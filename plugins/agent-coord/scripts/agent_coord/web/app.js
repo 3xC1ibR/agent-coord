@@ -2400,6 +2400,7 @@ function renderStatus() {
   state.resizeComposer?.();
   if (state.paneMode) globalThis.agentCoordPane?.updateStatus();
   state.reviewUI?.render(state.detail, isSessionDraft() ? state.newSessionDraft?.draftId || state.selected : state.selected);
+  if (state.mobileChat?.dialog?.open) state.mobileChat.refreshSheet();
 }
 function renderDetailRefresh() {
   const work = state.detail?.work_thread || state.sessions.find(row => row.thread_id === state.selected);
@@ -5804,7 +5805,7 @@ if (typeof SendWorkPalette !== "undefined") {
     openThread: id => select(id).catch(showError)});
   SendWorkPalette.bindShortcut(document, () => state.paneMode ? window.parent.agentCoordSendWork : window.agentCoordSendWork);
 }
-state.mobileChat = new MobileChat({onBack: goHome, onLayout: () => state.timelineScroll?.layout(), onContextLayout: layoutContext});
+state.mobileChat = new MobileChat({getThread: () => state.detail?.work_thread, onBack: goHome, onLayout: () => state.timelineScroll?.layout(), onContextLayout: layoutContext});
 window.agentCoordFindThreads = () => { goHome({restoreDispatcher: false}); $("search").focus(); $("search").select(); };
 document.addEventListener("keydown", event => {
   if (event.defaultPrevented || document.querySelector("dialog[open]")) return;

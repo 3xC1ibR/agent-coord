@@ -266,13 +266,27 @@
     </div>
   </dialog>
   <dialog id="project-scratchpad-dialog" class="project-scratchpad-dialog" aria-labelledby="project-scratchpad-title" aria-describedby="scratchpad-project-name"></dialog>
-  <dialog id="mobile-thread-sheet" class="mobile-thread-sheet" aria-labelledby="mobile-sheet-title">
-    <div class="mobile-sheet-heading"><button id="mobile-sheet-back" class="quiet" type="button" aria-label="Back to thread actions" hidden>←</button><h2 id="mobile-sheet-title">Thread actions</h2><button class="icon-button" type="button" data-close="mobile-thread-sheet" aria-label="Close thread actions">×</button></div>
-    <div id="mobile-sheet-actions"></div>
-    <div id="mobile-sheet-composer"></div>
-    <button id="mobile-show-context" class="quiet" type="button">Scratchpad, context and links</button>
+  <dialog id="mobile-thread-sheet" class="mobile-thread-sheet" aria-labelledby="mobile-sheet-title mobile-sheet-name" aria-describedby="mobile-sheet-state">
+    <div class="mobile-sheet-heading">
+      <button id="mobile-sheet-back" class="quiet" type="button" aria-label="Back to thread actions" hidden>←</button>
+      <div>
+        <span id="mobile-sheet-title" class="sr-only">Thread actions</span>
+        <h2 id="mobile-sheet-name" dir="auto"></h2>
+        <span id="mobile-sheet-state"></span>
+      </div>
+      <button class="icon-button" type="button" data-close="mobile-thread-sheet" aria-label="Close thread actions">×</button>
+    </div>
+    <div id="mobile-sheet-scroll">
+      <div id="mobile-sheet-actions" role="group" aria-label="Conversation"></div>
+      <div class="mobile-sheet-secondary">
+        <div id="mobile-sheet-composer" role="group" aria-labelledby="mobile-sheet-message">
+          <h3 id="mobile-sheet-message">Message</h3>
+        </div>
+        <button id="mobile-show-context" class="quiet" type="button">Scratchpad, context and links</button>
+        <div id="mobile-sheet-info"></div>
+      </div>
+    </div>
     <div id="mobile-sheet-context" hidden></div>
-    <div id="mobile-sheet-info"></div>
   </dialog>
   <div id="composer-tooltip" class="composer-tooltip" role="tooltip" popover="manual"></div>
   <div id="error" class="error" role="alert" hidden><span></span><button aria-label="Dismiss error">×</button></div>

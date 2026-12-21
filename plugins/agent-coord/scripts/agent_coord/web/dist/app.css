@@ -4408,11 +4408,11 @@ body.mobile-chat .composer-footer button {
 body.mobile-chat .mobile-thread-sheet {
   position: fixed;
   inset: auto 0 max(0px, calc(100dvh - var(--mobile-viewport-height, 100dvh) - var(--mobile-viewport-top, 0px)));
-  margin: 0;
+  margin: 0 auto;
   width: 100%;
-  max-width: none;
-  max-height: calc(var(--mobile-viewport-height, 100dvh) - var(--space-6));
-  padding: var(--space-4) var(--space-4) max(var(--space-4), env(safe-area-inset-bottom));
+  max-width: var(--dialog-xl);
+  max-height: calc(var(--mobile-viewport-height, 100dvh) - var(--space-3));
+  padding: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   overflow: hidden;
 }
@@ -4424,108 +4424,156 @@ body.mobile-chat .mobile-thread-sheet[open] {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  margin-bottom: var(--space-3);
   flex-shrink: 0;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
 }
-#mobile-sheet-context,
-#mobile-sheet-actions {
-  min-height: 0;
-  overflow-y: auto;
-}
-.mobile-thread-sheet #mobile-show-context,
-#mobile-sheet-info {
-  flex-shrink: 0;
+.mobile-sheet-heading > div {
+  flex: 1;
+  min-width: 0;
 }
 .mobile-sheet-heading h2 {
-  flex: 1;
-  font-family: var(--font-sans);
-  font-size: var(--text-lg);
-  font-weight: 600;
-  line-height: var(--leading-snug);
+  font: 600 var(--text-lg)/var(--leading-snug) var(--font-sans);
   letter-spacing: 0;
   margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#mobile-sheet-state {
+  font-size: var(--text-md);
+  color: var(--muted);
 }
 .mobile-sheet-heading button {
   min-width: var(--hit-target);
   min-height: var(--hit-target);
 }
-body.mobile-chat #mobile-sheet-composer,
-body.mobile-chat .mobile-thread-sheet .composer-options {
-  display: flex;
-  flex-direction: column;
+#mobile-sheet-context,
+#mobile-sheet-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3) var(--space-4) max(var(--space-3), env(safe-area-inset-bottom));
+}
+#mobile-sheet-scroll,
+#mobile-sheet-actions .session-actions,
+#mobile-sheet-composer {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#mobile-sheet-scroll {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+#mobile-sheet-actions .session-actions {
   align-items: stretch;
-  gap: var(--mobile-chat-control-padding);
 }
-body.mobile-chat #mobile-sheet-composer {
-  border-top: 1px solid var(--line);
-  margin-top: var(--mobile-chat-inset);
-  padding-top: var(--mobile-chat-inset);
+#mobile-sheet-actions .later-split,
+#mobile-sheet-composer .composer-options {
+  display: contents;
 }
-body.mobile-chat #mobile-sheet-composer button {
-  display: flex;
-  align-items: center;
-  gap: var(--mobile-chat-inset);
-  width: 100%;
-  min-height: var(--chat-control-size);
-  padding: var(--mobile-chat-inset);
-  text-align: left;
-  font: inherit;
-  border-color: transparent;
+#mobile-sheet-actions :is(.status, #snooze-status, #collapse-background, #handle-response, #attach-sidecar, #close-when-done[hidden] + #close-thread),
+#mobile-sheet-composer h3,
+#mobile-sheet-composer:has(#queue:not([hidden])) #send-work-mobile-chat {
+  grid-column: 1 / -1;
 }
-body.mobile-chat .mobile-thread-sheet #send-work-mobile-chat {
-  justify-content: flex-start;
+#mobile-sheet-actions .repeated-status,
+#mobile-sheet-actions :is(.status, #snooze-status):empty {
+  display: none;
 }
-body.mobile-chat .mobile-thread-sheet .session-actions button {
-  border-color: transparent;
+#mobile-sheet-actions #snooze-status {
+  font-size: var(--text-md);
+  align-self: center;
+  padding-inline: var(--space-2);
 }
-body.mobile-chat .mobile-thread-sheet .mobile-action-label {
+#mobile-sheet-actions .session-actions :is(#resume-snooze, #park, #snooze-thread-button) {
+  color: var(--accent);
+}
+#mobile-sheet-scroll #edit-permissions::after {
+  display: block;
+}
+#mobile-sheet-actions .session-actions :is(#close-when-done, #close-thread) {
+  margin-top: var(--space-2);
+}
+#mobile-sheet-actions .mobile-action-label,
+#mobile-sheet-composer .mobile-action-label {
   display: inline;
 }
-body.mobile-chat .mobile-thread-sheet .session-actions {
+#mobile-sheet-scroll :is(.session-actions, #mobile-sheet-composer) button,
+#mobile-sheet-scroll #mobile-show-context {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-1);
-}
-.mobile-thread-sheet .session-actions .later-split {
+  align-items: flex-start;
+  justify-content: center;
   width: 100%;
-}
-.mobile-thread-sheet .session-actions .later-split > button:first-child {
-  flex: 1;
-  justify-content: flex-start;
-  min-height: var(--space-12);
-  padding: var(--space-3);
-  font-size: var(--text-base);
-}
-.mobile-thread-sheet .session-actions .later-split > :not(:first-child) {
-  width: auto;
   min-width: var(--hit-target);
   min-height: var(--space-12);
-  justify-content: center;
-  text-align: center;
-}
-.mobile-thread-sheet .session-actions button,
-.mobile-thread-sheet #mobile-show-context {
-  min-height: var(--space-12);
-  width: 100%;
-  text-align: left;
-  padding: var(--space-3);
-  font-size: var(--text-base);
-}
-.mobile-thread-sheet .status,
-.mobile-thread-sheet #snooze-status {
-  margin: 0;
+  height: auto;
+  gap: 0;
   padding: var(--space-2) var(--space-3);
-  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+  font: 500 var(--text-base)/var(--leading-snug) var(--font-sans);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
 }
-.mobile-thread-sheet #mobile-show-context {
-  margin-top: var(--space-2);
+#mobile-sheet-scroll button svg {
+  display: none;
+}
+#mobile-sheet-scroll button[data-sheet-note]::after {
+  content: attr(data-sheet-note);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: color-mix(in srgb, var(--muted) 85%, var(--ink));
+}
+#mobile-sheet-scroll .session-actions.interruptible #close-thread {
+  color: var(--danger);
+}
+#mobile-sheet-scroll :is(.session-actions, #mobile-sheet-composer) button[aria-pressed=true] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+#mobile-sheet-scroll :is(.session-actions, #mobile-sheet-composer, .session-statusbar) button:disabled {
+  opacity: 1;
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed;
+}
+#mobile-sheet-scroll :is(.session-actions, #mobile-sheet-composer, .mobile-sheet-secondary) button:is(:hover, :active):enabled {
+  background: var(--hover-bg);
+  border-color: var(--hover-line);
+}
+#mobile-thread-sheet :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+#mobile-sheet-composer h3 {
+  font: 600 var(--text-lg)/var(--leading-snug) var(--font-sans);
+  margin: 0;
+}
+#mobile-sheet-scroll #mobile-show-context {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-4);
+  color: var(--accent);
+}
+#mobile-show-context::after {
+  content: "›";
+  font-size: var(--text-xl);
 }
 body.mobile-chat .mobile-thread-sheet .context-panel {
   max-height: none;
   border: 0;
   background: transparent;
   overflow: visible;
+}
+body.mobile-chat .mobile-thread-sheet .context-panel:not([hidden], .agents-mode) {
+  display: block;
 }
 .mobile-thread-sheet .thread-context {
   padding: var(--space-2) 0;
@@ -4536,15 +4584,58 @@ body.mobile-chat .mobile-thread-sheet .context-panel {
 }
 body.mobile-chat .mobile-thread-sheet .session-statusbar {
   display: flex;
-  padding: var(--space-3) 0 0;
-  margin-top: var(--space-4);
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) 0 0;
+  margin-top: var(--space-3);
   background: transparent;
+  font: var(--text-md)/var(--leading-normal) var(--font-sans);
 }
-.mobile-thread-sheet .session-settings {
-  gap: var(--space-2);
+#mobile-sheet-info .status-location {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
 }
-.mobile-thread-sheet .session-settings > button {
+#mobile-sheet-info .status-cwd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#mobile-sheet-info :is(button, summary) {
   min-height: var(--hit-target);
+  min-width: var(--hit-target);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: var(--space-2);
+  font: inherit;
+}
+#mobile-sheet-info summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+#mobile-sheet-info summary::before {
+  content: "▸";
+}
+#mobile-sheet-info details[open] summary::before {
+  content: "▾";
+}
+@media (min-width: 720px) {
+  #mobile-sheet-scroll {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+    gap: var(--space-6);
+  }
+  #mobile-sheet-composer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mobile-sheet-secondary {
+    border-left: 1px solid var(--line);
+    padding-left: var(--space-5);
+  }
+}
+@media (forced-colors: active) {
+  #mobile-thread-sheet :is(button, summary, a):focus-visible {
+    outline-color: Highlight;
+  }
 }
 .turn-work {
   border: 0;
@@ -6170,7 +6261,7 @@ body.mobile-chat .mobile-thread-sheet .thread-view-action {
   align-items: center;
   gap: var(--space-3);
 }
-body.mobile-chat .mobile-thread-sheet #expand-chat {
+#mobile-sheet-scroll .session-actions #expand-chat {
   display: none;
 }
 body.mobile-chat .conversation .composer-model {

@@ -3,8 +3,9 @@
 // Move the existing controls into a native dialog so their state and handlers
 // remain shared with desktop. Only the transcript scrolls in the mobile frame.
 class MobileChat {
-  constructor({document: doc = document, view = window, onBack, onLayout, onContextLayout}) {
+  constructor({document: doc = document, view = window, getThread, onBack, onLayout, onContextLayout}) {
     this.doc = doc;
+    this.getThread = getThread;
     this.view = view;
     this.onLayout = onLayout;
     this.onContextLayout = onContextLayout;
@@ -27,6 +28,12 @@ class MobileChat {
       this.tabObserver.observe(this.$("conversation-tabs"));
     }
     this.dialog = this.$("mobile-thread-sheet");
+    this.scroll = this.$("mobile-sheet-scroll");
+    this.dialog.addEventListener("focusin", ({target}) => {
+      if (this.scroll.contains(target)) target.scrollIntoView({block: "nearest", behavior: "instant"});
+    });
+    this.dialog.addEventListener("keydown", event => this.guardActivation(event, false));
+    this.dialog.addEventListener("keyup", event => this.guardActivation(event, true));
     this.trigger = this.$("mobile-chat-actions");
     this.notice = this.$("error");
     this.panel = this.$("context-panel");
@@ -35,7 +42,7 @@ class MobileChat {
     this.composerOptions = this.$("composer-options");
     this.sendWork = this.$("send-work-mobile-chat");
     this.origin = this.$("thread-origin");
-    this.homes = [this.actions, this.panel, this.info, this.composerOptions, this.sendWork, this.origin, this.notice].map(element => {
+    this.homes = [this.actions, this.panel, this.info, this.composerOptions, this.sendWork, this.origin, this.notice, this.$("later-split")].map(element => {
       const marker = doc.createComment("mobile chat control position");
       element.before(marker);
       return {element, marker};
@@ -48,6 +55,7 @@ class MobileChat {
     this.$("mobile-show-context").onclick = () => this.open("context");
     this.$("mobile-sheet-back").onclick = () => this.open("actions");
     this.dialog.addEventListener("close", () => {
+      this.spaceTarget = null;
       this.trigger.setAttribute("aria-expanded", String(this.dialog.open));
       this.$("composer-more")?.setAttribute("aria-expanded", String(this.dialog.open));
       this.layoutContext();
@@ -88,6 +96,8 @@ class MobileChat {
     const stop = this.$("stop");
     if (stop) this.$(this.matches ? "composer-more" : "send").before(stop);
     if (this.matches) {
+      // Keep Move to Now and its return-time choice adjacent in reading order.
+      this.$("rename-thread").before(this.$("later-split"));
       this.$("mobile-sheet-actions").append(this.actions);
       this.$("mobile-sheet-context").append(this.panel);
       this.$("mobile-sheet-info").append(this.info);
@@ -95,6 +105,16 @@ class MobileChat {
       this.$("mobile-sheet-composer").append(this.sendWork);
       this.layoutContext();
     } else {
+      const timing = this.$("snooze-thread-button");
+      if (timing.dataset.mobileTiming) {
+        timing.textContent = "▾";
+        timing.title = timing.dataset.menuLabel;
+        timing.setAttribute("aria-label", timing.title);
+        delete timing.dataset.mobileTiming;
+        this.actions.classList.toggle("interruptible", false);
+        this.$("status").classList.toggle("repeated-status", false);
+        for (const button of this.scroll.querySelectorAll("[data-sheet-note]")) delete button.dataset.sheetNote;
+      }
       for (const {element, marker} of this.homes) marker.after(element);
       this.onContextLayout();
     }
@@ -158,11 +178,78 @@ class MobileChat {
     this.frame = this.view.requestAnimationFrame(() => { this.frame = null; this.onLayout(); });
   }
 
+  // Native Space activation spans two events. Scrolling can hide the focused
+  // command in between, or reveal a command that was hidden at keydown.
+  guardActivation(event, release) {
+    const {target, key} = event;
+    if (!this.scroll.contains(target) || (key !== " " && key !== "Enter")) return;
+    const bounds = this.scroll.getBoundingClientRect(), rect = target.getBoundingClientRect();
+    // An enlarged label can exceed the scroll region in a short window.
+    const visible = rect.height > bounds.height
+      ? rect.top <= bounds.top + 1 && rect.bottom >= bounds.bottom - 1
+      : rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 && rect.bottom > rect.top;
+    if (key === " " && !release && !event.repeat) this.spaceTarget = visible ? target : null;
+    if (!visible || (key === " " && this.spaceTarget !== target)) {
+      event.preventDefault();
+      if (!release) target.scrollIntoView({block: "center", behavior: "instant"});
+    }
+    if (release && key === " ") this.spaceTarget = null;
+  }
+
+  refreshSheet() {
+    const timing = this.$("snooze-thread-button");
+    const thread = this.getThread?.();
+    const scheduled = thread?.snoozed ?? this.$("park").hidden;
+    const label = scheduled ? "Change return time…" : "Set return time…";
+    timing.dataset.mobileTiming = "true";
+    timing.textContent = timing.title = label;
+    timing.setAttribute("aria-label", label);
+    if (!thread) {
+      this.$("mobile-sheet-name").textContent = this.$("mobile-sheet-name").title = "";
+      this.$("mobile-sheet-state").textContent = "";
+      return;
+    }
+
+    const closed = thread.attention === "archived";
+    const later = thread.attention === "later";
+    const interrupt = this.$("close-thread").textContent === "Stop and close";
+    const waiting = thread.status === "needs input" || this.statusKey === "input";
+    const activity = closed ? "Closed" : waiting ? "Needs input" : interrupt ? "Working" : thread.status === "idle" ? "Idle" : this.statusLabel;
+    const placement = thread.snooze_due ? "Reminder due" : later ? (scheduled ? "Later" : "Later · No return time") : "";
+    const title = this.$("mobile-sheet-name");
+    title.textContent = title.title = thread.title || "Thread";
+    this.actions.classList.toggle("interruptible", interrupt);
+    const automatic = this.$("close-when-done");
+    const armed = automatic.getAttribute("aria-pressed") === "true";
+    const closure = armed && !automatic.hidden ? "Closes on success" : "";
+    const status = this.$("status");
+    status.classList.toggle("repeated-status", status.textContent.toLowerCase() === activity?.toLowerCase());
+    this.$("mobile-sheet-state").textContent = this.mode === "context" ? "Thread context" :
+      [activity, placement, closure].filter(Boolean).join(" · ");
+    const restriction = closed ? "Reopen first" : waiting ? "Resolve pending input" : interrupt ? "Wait for this turn" : "Unavailable";
+    const note = (button, text) => {
+      if (text) button.dataset.sheetNote = text;
+      else delete button.dataset.sheetNote;
+    };
+    note(this.$("park"), later ? "" : "No return time");
+    note(automatic, armed ? (automatic.disabled ? "On success" : "Cancel close on success") :
+      !automatic.disabled ? "On success only" : !interrupt && automatic.textContent === "Close when done" ? "Requires a running task" : "");
+    note(this.$("close-thread"), interrupt ? (waiting ? "Ends the waiting turn" : "Interrupts this turn") : "");
+    note(this.$("queue"), "After this turn");
+    for (const button of this.scroll.querySelectorAll("#fork-thread, #move-thread, #edit-permissions, #composer-options button")) {
+      if (button.id === "queue") continue;
+      const reason = button.id === "move-thread" && !interrupt && !closed ? button.title || restriction : restriction;
+      note(button, button.disabled ? reason : button.id === "composer-quiet" ? "Next message only" : "");
+    }
+  }
+
   open(mode) {
     if (!this.matches) return;
     this.mode = mode;
     const context = mode === "context";
     this.$("mobile-sheet-title").textContent = context ? "Thread context" : "Thread actions";
+    this.scroll.hidden = context;
+    this.refreshSheet();
     this.$("mobile-sheet-actions").hidden = context;
     this.$("mobile-show-context").hidden = context;
     this.$("mobile-sheet-info").hidden = context;
@@ -172,11 +259,16 @@ class MobileChat {
     // Prepare context before showModal chooses its initial focus target.
     this.panel.hidden = !context;
     if (context) this.$("thread-context").open = true;
-    if (!this.dialog.open) this.dialog.showModal();
+    const returning = this.dialog.open && !context;
+    if (!this.dialog.open) {
+      this.scroll.scrollTop = 0;
+      this.dialog.showModal();
+    }
     this.trigger.setAttribute("aria-expanded", "true");
     this.$("composer-more")?.setAttribute("aria-expanded", "true");
     this.layoutContext();
     if (context) this.$("mobile-sheet-back").focus({preventScroll: true});
+    else if (returning) this.$("mobile-show-context").focus();
   }
 
   close() { if (this.dialog.open) this.dialog.close(); }
