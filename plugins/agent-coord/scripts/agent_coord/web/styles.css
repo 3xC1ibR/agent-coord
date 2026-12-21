@@ -547,7 +547,7 @@ pre { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .model-check { width: var(--icon-sm); flex-shrink: 0; color: var(--ink); }
 :root .model-menu .model-option:hover:not(:disabled), :root .model-menu .model-option:focus-visible { background: var(--tint); outline: none; }
 .model-option[aria-selected="true"] { font-weight: 600; }
-#model-menu { padding-block: 0; border-color: var(--hover-line); }
+#model-menu { padding-top: 0; border-color: var(--hover-line); }
 #model-menu .model-group + .model-group { margin: 0; padding: 0; }
 #model-menu .model-group-heading {
   position: sticky;

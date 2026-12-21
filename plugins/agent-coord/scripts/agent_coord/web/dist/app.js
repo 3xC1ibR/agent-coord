@@ -10656,44 +10656,71 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       trigger.setAttribute("aria-expanded", "false");
       if (focus) trigger.focus();
     }
-    function position() {
+    function position(anchor = document.activeElement) {
       const rect = trigger.getBoundingClientRect(), gap = 8, edge = 12;
       const viewport = window.visualViewport;
       const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
       const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-      const above = rect.top - top - edge - gap, below = top + height - rect.bottom - edge - gap;
+      const bottom = top + height - edge;
+      let ceiling = top + edge;
+      if (isModel) {
+        const header = trigger.closest(".conversation")?.querySelector(".conversation-head");
+        const boundary = (header?.getBoundingClientRect().bottom || 0) + gap;
+        if (boundary + 80 <= bottom) ceiling = Math.max(ceiling, boundary);
+      }
+      const above = (isModel ? Math.min(rect.top - gap, bottom) : rect.top - gap) - ceiling;
+      const below = bottom - (isModel ? Math.max(rect.bottom + gap, ceiling) : rect.bottom + gap);
       const upwards = above >= Math.min(320, below);
       menu.style.width = Math.min(isModel && menu.childElementCount > 1 ? 360 : 288, width - edge * 2) + "px";
-      const limit = isModel ? Math.min(600, height - edge * 2) : 360;
+      const limit = isModel ? Math.min(600, bottom - ceiling) : 360;
       menu.style.maxHeight = Math.min(limit, Math.max(80, upwards ? above : below)) + "px";
-      if (isModel && menu.scrollHeight > menu.clientHeight) {
-        const rows = options();
-        const available = menu.clientHeight;
-        const lastGroup = menu.lastElementChild;
-        const end = rows.findLast((row) => row.offsetTop + row.offsetHeight <= available);
-        const group = lastGroup?.querySelector('[aria-selected="true"]') && [...menu.children].find((section) => menu.scrollHeight - section.offsetTop <= available);
-        const fit = group ? menu.scrollHeight - group.offsetTop : end && end.offsetTop + end.offsetHeight;
-        if (fit && fit > available * 0.75) {
-          menu.style.maxHeight = fit + menu.offsetHeight - available + "px";
-          if (group && !menu.contains(document.activeElement)) menu.scrollTop = group.offsetTop;
-        }
+      if (isModel && anchor?.matches('[role="option"]') && menu.contains(anchor) && menu.scrollHeight > menu.clientHeight) {
+        fitModelGroups(anchor);
       }
       menu.style.left = Math.max(left + edge, Math.min(rect.left, left + width - menu.offsetWidth - edge)) + "px";
       const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
-      menu.style.top = (isModel ? Math.max(top + edge, Math.min(y, top + height - menu.offsetHeight - edge)) : y) + "px";
-      if (isModel) revealModel();
+      menu.style.top = (isModel ? Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) : y) + "px";
+      if (isModel && anchor === document.activeElement) revealModel();
+    }
+    function fitModelGroups(anchor) {
+      const available = menu.clientHeight, group = anchor.parentElement;
+      const end = group.nextElementSibling ? group.offsetTop + group.offsetHeight : menu.scrollHeight;
+      let first = group;
+      while (first.previousElementSibling && end - first.previousElementSibling.offsetTop <= available) {
+        first = first.previousElementSibling;
+      }
+      let start = first.offsetTop;
+      const rows = options();
+      let fit;
+      if (menu.scrollHeight - start <= available) {
+        const row = rows.find((item) => menu.scrollHeight - item.offsetTop + item.parentElement.firstElementChild.offsetHeight <= available);
+        if (row) start = row.offsetTop - row.parentElement.firstElementChild.offsetHeight;
+        fit = menu.scrollHeight - start;
+      } else {
+        const last = rows.findLast((row) => row.offsetTop + row.offsetHeight - start <= available);
+        fit = last && last.offsetTop + last.offsetHeight - start;
+      }
+      if (fit > available * 0.75) menu.style.maxHeight = fit + menu.offsetHeight - available + "px";
+      if (anchor !== document.activeElement) menu.scrollTop = start;
     }
     function revealModel() {
       const row = document.activeElement;
       if (!menu.contains(row) || !row.matches('[role="option"]')) return;
-      const bounds = menu.getBoundingClientRect(), item = row.getBoundingClientRect();
-      const heading = row.parentElement.firstElementChild.offsetHeight;
-      const top = bounds.top + menu.clientTop;
-      const bottom = top + menu.clientHeight;
-      const inset = item.height + heading <= menu.clientHeight ? heading : 0;
-      menu.classList.toggle("model-heading-static", !inset);
-      if (item.top < top + inset) menu.scrollTop -= top + inset - item.top;
-      else if (item.bottom > bottom) menu.scrollTop += item.bottom - bottom;
+      const group = row.parentElement, heading = group.firstElementChild;
+      const previous = row.previousElementSibling === heading ? group.previousElementSibling?.lastElementChild : row.previousElementSibling;
+      const next = row.nextElementSibling || group.nextElementSibling?.querySelector('[role="option"]');
+      const height = menu.clientHeight, inset = heading.offsetHeight;
+      const sticky = row.offsetHeight + inset <= height;
+      let start = row.offsetTop - (sticky ? inset : 0);
+      let end = row.offsetTop + row.offsetHeight;
+      const before = previous && previous.offsetTop - previous.parentElement.firstElementChild.offsetHeight;
+      const after = next && next.offsetTop + next.offsetHeight;
+      if (!next && menu.scrollHeight - start <= height) end = menu.scrollHeight;
+      if (next && after - start <= height) end = after;
+      if (previous && end - before <= height) start = before;
+      const scroll = Math.max(end - height, Math.min(start, menu.scrollTop));
+      menu.classList.toggle("model-heading-static", !sticky);
+      menu.scrollTop = scroll;
     }
     function focusChoice(choice) {
       if (!isModel) return choice?.focus();
@@ -10754,8 +10781,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
         menu.append(section);
       }
       if (!menu.hidden) {
-        position();
-        if (focused) focusChoice(options().find((option) => option.dataset.value === focused) || options()[0]);
+        const choice = focused && (options().find((option) => option.dataset.value === focused) || options()[0]);
+        position(choice || void 0);
+        if (choice) focusChoice(choice);
       }
     }
     function open(last = false) {
@@ -10763,10 +10791,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       select2.onfocus?.();
       sync();
       menu.hidden = false;
-      position();
       trigger.setAttribute("aria-expanded", "true");
       const choices = options();
-      (last ? choices.at(-1) : choices.find((option) => option.getAttribute("aria-selected") === "true") || choices[0])?.focus({ preventScroll: true });
+      const choice = last ? choices.at(-1) : choices.find((option) => option.getAttribute("aria-selected") === "true") || choices[0];
+      position(choice);
+      choice?.focus({ preventScroll: true });
       if (isModel) revealModel();
       else document.activeElement?.scrollIntoView({ block: "nearest" });
     }
@@ -10801,12 +10830,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
     document.addEventListener("focusin", (event) => {
       if (!menu.hidden && !menu.contains(event.target) && !trigger.contains(event.target)) close();
     });
-    window.addEventListener("resize", () => {
-      if (!menu.hidden) position();
-    });
-    window.visualViewport?.addEventListener("resize", () => {
-      if (!menu.hidden) position();
-    });
+    let pendingPosition = false;
+    function reposition() {
+      if (menu.hidden || pendingPosition) return;
+      if (!isModel) return position();
+      pendingPosition = true;
+      requestAnimationFrame(() => {
+        pendingPosition = false;
+        if (!menu.hidden) position();
+      });
+    }
+    window.addEventListener("resize", reposition);
+    window.visualViewport?.addEventListener("resize", reposition);
+    if (isModel) window.visualViewport?.addEventListener("scroll", reposition);
     return { sync, close };
   }
   globalThis.modelPicker = createPicker("model");

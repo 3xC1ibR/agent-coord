@@ -2941,7 +2941,7 @@ pre {
   font-weight: 600;
 }
 #model-menu {
-  padding-block: 0;
+  padding-top: 0;
   border-color: var(--hover-line);
 }
 #model-menu .model-group + .model-group {
