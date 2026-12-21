@@ -35,7 +35,7 @@ function createThreadActions(doc, win) {
   });
   function cancelMotion() { for (const stop of flights) stop(); flights.clear(); }
   win.addEventListener("scroll", event => {
-    if (activeMenu?.list && activeMenu.panel.contains(event.target)) return;
+    if (activeMenu?.scrollable && activeMenu.panel.contains(event.target)) return;
     closeMenu(); cancelMotion();
   }, {capture: true, passive: true});
   win.addEventListener("resize", () => { closeMenu(); cancelMotion(); });
@@ -49,7 +49,7 @@ function createThreadActions(doc, win) {
     trigger.onclick = event => showMenu(trigger, title, items, event);
     return trigger;
   }
-  function positionListMenu(panel, trigger, sheet) {
+  function positionScrollableMenu(panel, trigger, sheet) {
     const viewport = win.visualViewport;
     const place = () => {
       const {offsetLeft: x, offsetTop: y, width, height} = viewport ||
@@ -76,13 +76,50 @@ function createThreadActions(doc, win) {
     };
   }
 
-  function showMenu(trigger, title, items, event, {list = false} = {}) {
+  function headerActionIcon({sourceAction, label}) {
+    const paths = {
+      "desktop-new-window": "M10 5H4v15h15v-6M13 4h7v7m0-7L10 14",
+      "expand-chat": label === "Expand chat" ? "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" : "M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5",
+      "rename-thread": "M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4",
+      "fork-thread": "M6 7v10m0-3c0-6 12 0 12-7M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M16 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+      park: label === "Move to Now" ? "M20 18v-4a5 5 0 0 0-5-5H4m6-6L4 9l6 6" : "M3 6h12M3 12h8M3 18h12m0-11 5 5-5 5",
+      "snooze-thread-button": "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l4 2",
+      "quiet-thread": "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
+      "collapse-background": "M2 12h5l3-8 4 16 3-8h5",
+      "organize-thread": "M3 4h7v6H3zM14 4h7v6h-7zM3 14h7v6H3zM14 14h7v6h-7z",
+      "assign-workspace-project": "M3 5h18v14H3zM3 10h18M9 10v9",
+      "move-thread": "M3 5h7l2 3h9v11H3z",
+      "attach-sidecar": "M7 13l8-8a4 4 0 0 1 6 6L11 21a6 6 0 0 1-8-8l10-10M7 13a2 2 0 0 0 3 3l8-8",
+      "thread-schedules": "M4 5h16v15H4zM4 10h16M8 3v4m8-4v4",
+      "thread-sidecars-toggle": "M2 12Q12-3 22 12 12 27 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+      "close-when-done": "M5 3h14M5 21h14M7 3v4l10 10v4M17 3v4L7 17v4",
+      "close-thread": label === "Reopen" ? "M4 10a8 8 0 1 1 1 7M4 4v6h6" : "M6 6l12 12M6 18 18 6",
+    };
+    const path = paths[sourceAction];
+    if (!path) return null;
+    const icon = make("span");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = label === "Stop and close"
+      ? '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>'
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+    return icon;
+  }
+
+  function showMenu(trigger, title, items, event, {list = false, header = false} = {}) {
     event.stopPropagation();
     const same = activeMenu?.trigger === trigger; closeMenu(); if (same) return;
     const panel = make("div", "", "thread-action-menu"); panel.setAttribute("role", "menu");
     panel.setAttribute("aria-label", "Thread options · " + title);
     const buttons = [];
     let container = panel, section;
+    const scrollable = list || header;
+    if (header) {
+      panel.classList.add("header-options");
+      const heading = make("div", title, "header-options-title");
+      heading.title = title;
+      heading.setAttribute("aria-hidden", "true");
+      panel.append(heading);
+    }
     if (list) {
       panel.classList.add("list-options");
       const status = items.find(item => item.interruptStatus)?.interruptStatus;
@@ -98,15 +135,30 @@ function createThreadActions(doc, win) {
       panel.append(heading, container);
     }
     for (const item of items) {
-      if (list && (!section || section.dataset.section !== (item.section || "response"))) {
-        section = make("div", "", "list-options-section");
+      if (scrollable && (!section || section.dataset.section !== (item.section || "response"))) {
+        section = make("div", "", header ? "header-options-section" : "list-options-section");
         section.dataset.section = item.section || "response";
         section.setAttribute("role", "group");
         container.append(section);
       }
-      const button = make("button", item.label); button.type = "button";
+      const button = make("button", header ? "" : item.label); button.type = "button";
       button.setAttribute("role", "menuitem");
       button.disabled = Boolean(item.disabled);
+      if (header) {
+        button.dataset.sourceAction = item.sourceAction;
+        const label = make("span", item.label);
+        if (item.note) {
+          const note = make("small", item.note);
+          note.id = item.sourceAction + "-menu-note";
+          button.setAttribute("aria-label", item.label);
+          button.setAttribute("aria-describedby", note.id);
+          label.append(note);
+        }
+        const icon = headerActionIcon(item);
+        if (icon) button.append(icon);
+        button.append(label);
+        if (item.label === "Stop and close") button.classList.add("header-options-stop");
+      }
       if (item.title) button.title = item.title;
       button.onclick = event => { event.stopPropagation(); closeMenu(true); item.run(); };
       if (list && item.secondary) button.classList.add("list-options-secondary");
@@ -128,14 +180,14 @@ function createThreadActions(doc, win) {
     panel.onkeydown = event => {
       const index = buttons.indexOf(doc.activeElement);
       let next;
-      if (event.key === "ArrowDown") next = (index + 1) % buttons.length;
-      if (event.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
+      if (event.key === "ArrowDown" || header && event.key === "ArrowRight") next = (index + 1) % buttons.length;
+      if (event.key === "ArrowUp" || header && event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
       if (event.key === "Home") next = 0;
       if (event.key === "End") next = buttons.length - 1;
       if (next !== undefined) {
         event.preventDefault();
         const target = buttons[next];
-        if (list && target && next === index) {
+        if (scrollable && target && next === index) {
           // Focusing an already focused command does not reveal it after a wheel or touch scroll.
           const rect = target.getBoundingClientRect();
           const top = container.getBoundingClientRect().top + container.clientTop;
@@ -171,9 +223,9 @@ function createThreadActions(doc, win) {
       surface.append(dismiss, panel);
     }
     doc.body.append(surface);
-    activeMenu = {trigger, panel: surface, list, backdrop};
+    activeMenu = {trigger, panel: surface, list, scrollable, backdrop};
     trigger.setAttribute("aria-expanded", "true");
-    if (list) activeMenu.dispose = positionListMenu(surface, trigger, Boolean(backdrop));
+    if (scrollable) activeMenu.dispose = positionScrollableMenu(surface, trigger, Boolean(backdrop));
     else {
       const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
       panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";

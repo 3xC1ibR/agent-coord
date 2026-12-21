@@ -5272,8 +5272,41 @@ $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contai
 // Desktop lists the header's thread actions in one menu so they remain
 // available in compact and expanded layouts; the mobile sheet shows them inline.
 function headerMenuItems(target) {
+  // Pair related commands in reading order. Visibility and availability still
+  // belong to the original controls, including optional native actions.
+  const groups = [
+    ["desktop-new-window", "expand-chat", "rename-thread", "fork-thread"],
+    ["park", "snooze-thread-button", "quiet-thread", "collapse-background"],
+    ["organize-thread", "assign-workspace-project", "move-thread", "attach-sidecar"],
+    ["thread-schedules", "thread-sidecars-toggle"],
+    ["close-when-done", "close-thread"],
+  ];
+  const order = groups.flat();
+  const detail = button => {
+    if (button.id === "snooze-thread-button") {
+      return {label: target.thread.snoozed ? "Change return time…" : "Set return time…"};
+    }
+    if (button.id === "park") return {note: target.thread.attention === "later" ? "In Later" : "No return time"};
+    if (button.id === "close-when-done") {
+      if (button.getAttribute("aria-pressed") === "true") return {note: button.disabled ? "" : "Cancel automatic close"};
+      if (!button.disabled) return {note: "On success only"};
+      if (!state.detail?.running && button.textContent === "Close when done") return {note: "Requires a running task"};
+    }
+    if (button.id === "fork-thread" && button.disabled) {
+      if (state.detail?.running) return {note: "Task running"};
+      if (target.thread.attention === "archived") return {note: "Thread closed"};
+    }
+    if (button.id === "move-thread" && button.disabled && button.title) {
+      if (target.thread.attention === "archived") return {note: "Reopen first"};
+      return {note: state.detail?.running ? "Task running" : button.title};
+    }
+    return {};
+  };
   return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter(button => !button.hidden)
-    .map(button => ({label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent,
+    .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+    .map(button => ({sourceAction: button.id, section: String(groups.findIndex(group => group.includes(button.id))),
+      label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent,
+      ...detail(button),
       title: button.title, disabled: button.disabled, run: () => {
         if (!headerTargetCurrent(target)) return;
         state.headerActivation = target;
@@ -5284,7 +5317,7 @@ function headerMenuItems(target) {
 $("thread-actions").onclick = event => {
   const target = state.headerPointerActivation || state.headerTarget;
   if (headerTargetCurrent(target)) state.threadActions.showMenu($("thread-actions"),
-    target.thread.title || "Thread", headerMenuItems(target), event);
+    target.thread.title || "Thread", headerMenuItems(target), event, {header: true});
 };
 document.addEventListener("pointerdown", guardHeaderGesture, true);
 document.addEventListener("click", guardHeaderGesture, true);

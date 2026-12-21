@@ -209,31 +209,35 @@ test("List menu fits the visual viewport and releases its listeners on dismissal
   assert.equal(listeners.size, 0);
 });
 
-test("repeating Home or End reveals the focused List command after manual scrolling", () => {
-  const {ui, doc, Element, handlers} = setup();
-  const trigger = new Element("button");
-  ui.showMenu(trigger, "Target", [{label: "Fork"}, {label: "Stop and close"}], event(), {list: true});
-  const panel = doc.body.children.at(-1), viewport = panel.children[1];
-  viewport.getBoundingClientRect = () => ({top: 50});
-  viewport.clientTop = 1;
-  viewport.clientHeight = 100;
-  for (const [key, offset, manual, expected] of [["Home", 0, 100, 0], ["End", 156, 0, 100]]) {
-    if (key === "End") panel.onkeydown(event(key));
-    const target = doc.activeElement;
-    target.getBoundingClientRect = () => {
-      const top = 51 + offset - viewport.scrollTop;
-      return {top, bottom: top + 44};
-    };
-    viewport.scrollTop = manual;
-    handlers.scroll({target: viewport});
-    assert.equal(viewport.scrollTop, manual);
-    panel.onkeydown(event(key));
-    assert.equal(viewport.scrollTop, expected);
-    assert.equal(doc.activeElement, target);
-  }
-  handlers["doc:keydown"](event("Escape"));
-  assert.equal(doc.activeElement, trigger);
-});
+for (const variant of ["list", "header"]) {
+  test(`repeating Home or End reveals the focused ${variant} command after manual scrolling`, () => {
+    const {ui, doc, Element, handlers} = setup();
+    const trigger = new Element("button");
+    ui.showMenu(trigger, "Target", [{label: "Fork"}, {label: "Stop and close"}], event(), {[variant]: true});
+    const panel = doc.body.children.at(-1), viewport = variant === "list" ? panel.children[1] : panel;
+    assert.equal(panel.style.maxHeight, "484px");
+    viewport.getBoundingClientRect = () => ({top: 50});
+    viewport.clientTop = 1;
+    viewport.clientHeight = 100;
+    for (const [key, offset, manual, expected] of [["Home", 0, 100, 0], ["End", 156, 0, 100]]) {
+      if (key === "End") panel.onkeydown(event(key));
+      const target = doc.activeElement;
+      target.getBoundingClientRect = () => {
+        const top = 51 + offset - viewport.scrollTop;
+        return {top, bottom: top + 44};
+      };
+      viewport.scrollTop = manual;
+      handlers.scroll({target: viewport});
+      assert.equal(trigger.attributes["aria-expanded"], "true");
+      assert.equal(viewport.scrollTop, manual);
+      panel.onkeydown(event(key));
+      assert.equal(viewport.scrollTop, expected);
+      assert.equal(doc.activeElement, target);
+    }
+    handlers["doc:keydown"](event("Escape"));
+    assert.equal(doc.activeElement, trigger);
+  });
+}
 
 test("compact List backdrop consumes dismissal through click and returns focus without a command", () => {
   const {ui, doc, win, Element, handlers} = setup();
