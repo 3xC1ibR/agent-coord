@@ -56,6 +56,7 @@ class MobileChat {
     this.$("mobile-show-context").onclick = () => this.open("context");
     this.$("mobile-sheet-back").onclick = () => this.open("actions");
     this.dialog.addEventListener("close", () => {
+      if (!this.dialog.open) this.restoreClosureLabel();
       this.spacePress = null;
       this.trigger.setAttribute("aria-expanded", String(this.dialog.open));
       this.$("composer-more")?.setAttribute("aria-expanded", String(this.dialog.open));
@@ -106,6 +107,7 @@ class MobileChat {
       this.$("mobile-sheet-composer").append(this.sendWork);
       this.layoutContext();
     } else {
+      this.restoreClosureLabel();
       const timing = this.$("snooze-thread-button");
       if (timing.dataset.mobileTiming) {
         timing.textContent = "▾";
@@ -210,6 +212,14 @@ class MobileChat {
     if (release && key === " ") this.spacePress = null;
   }
 
+  restoreClosureLabel() {
+    if (!this.closureLabel) return;
+    const button = this.$("close-when-done");
+    // A status update may already have replaced the mobile caption.
+    if (button.textContent === "Cancel automatic close") button.textContent = this.closureLabel;
+    this.closureLabel = null;
+  }
+
   refreshSheet() {
     const timing = this.$("snooze-thread-button");
     const thread = this.getThread?.();
@@ -218,6 +228,14 @@ class MobileChat {
     timing.dataset.mobileTiming = "true";
     timing.textContent = timing.title = label;
     timing.setAttribute("aria-label", label);
+    const automatic = this.$("close-when-done");
+    const armed = automatic.getAttribute("aria-pressed") === "true";
+    if (armed && !automatic.disabled) {
+      if (automatic.textContent !== "Cancel automatic close") {
+        this.closureLabel = automatic.textContent;
+        automatic.textContent = "Cancel automatic close";
+      }
+    } else this.restoreClosureLabel();
     if (this.spacePress && !this.currentSpacePress(this.spacePress.target)) this.spacePress = null;
     if (!thread) {
       this.$("mobile-sheet-name").textContent = this.$("mobile-sheet-name").title = "";
@@ -234,8 +252,6 @@ class MobileChat {
     const title = this.$("mobile-sheet-name");
     title.textContent = title.title = thread.title || "Thread";
     this.actions.classList.toggle("interruptible", interrupt);
-    const automatic = this.$("close-when-done");
-    const armed = automatic.getAttribute("aria-pressed") === "true";
     const closure = armed && !automatic.hidden ? "Closes on success" : "";
     const status = this.$("status");
     status.classList.toggle("repeated-status", status.textContent.toLowerCase() === activity?.toLowerCase());
@@ -247,7 +263,7 @@ class MobileChat {
       else delete button.dataset.sheetNote;
     };
     note(this.$("park"), later ? "" : "No return time");
-    note(automatic, armed ? (automatic.disabled ? "On success" : "Cancel close on success") :
+    note(automatic, armed ? (automatic.disabled ? "On success" : "Keeps this turn running") :
       !automatic.disabled ? "On success only" : !interrupt && automatic.textContent === "Close when done" ? "Requires a running task" : "");
     note(this.$("close-thread"), interrupt ? (waiting ? "Ends the waiting turn" : "Interrupts this turn") : "");
     note(this.$("queue"), "After this turn");

@@ -42,7 +42,7 @@ class Element {
 }
 
 function setup(mobile = true, pane = false) {
-  const ids = ["status", "mobile-sheet-name", "mobile-sheet-state",
+  const ids = ["close-when-done", "status", "mobile-sheet-name", "mobile-sheet-state",
     "later-split", "rename-thread", "mobile-sheet-scroll", "snooze-thread-button", "park", "mobile-thread-sheet", "mobile-chat-actions", "context-panel", "mobile-chat-back", "mobile-show-context",
     "mobile-sheet-back", "mobile-sheet-actions", "mobile-sheet-context", "mobile-sheet-info", "mobile-sheet-title",
     "thread-context", "conversation", "mobile-chat-status", "composer-more", "composer-options", "send-work-mobile-chat", "thread-origin", "mobile-sheet-composer", "message", "jump-to-latest", "error", "timeline", "composer"];
@@ -351,4 +351,27 @@ test("Space requires the same command and uninterrupted focus until release", ()
   }, true);
   press(() => button.setAttribute("aria-pressed", "true"), true);
   press(() => {}, false);
+});
+
+test("armed closure names cancellation and restores the current desktop action", () => {
+  const {chat, elements, media} = setup();
+  const button = elements["close-when-done"];
+  button.textContent = "Close when done ✓";
+  button.setAttribute("aria-pressed", "true");
+  chat.open("actions");
+  assert.equal(button.textContent, "Cancel automatic close");
+  chat.close();
+  assert.equal(button.textContent, "Close when done ✓");
+  chat.open("actions");
+  chat.refreshSheet();
+  media.matches = false;
+  media.change();
+  assert.equal(button.textContent, "Close when done ✓");
+  media.matches = true;
+  media.change();
+  chat.open("actions");
+  button.disabled = true;
+  button.textContent = "Closing…";
+  chat.refreshSheet();
+  assert.equal(button.textContent, "Closing…");
 });

@@ -22,7 +22,7 @@
     "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
-    "styles.css": "8cf7652b06d469ccbd8eff9c3b1803fe48ac78597451dad477adee9af838663f",
+    "styles.css": "010368f18a93311ef8deefc94cbbc4cc584cb07bff7184f7f476eba1a9cc240d",
     "theme.css": "22ed5b90db70714d6434d1f752d6bb1fa7978e76a430f0de9fdda4293e7acc7d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
     "thread-mentions.css": "cbd7a5919a2b604cec9e634420431f42cc778fb9ae7f4b811969731d05da4c6b",
@@ -87,7 +87,7 @@
     "image-attachments.js": "8ff9f31d76219a31e948b7699642116e716820a5aae68932ec66a0b72213bd8f",
     "jev.js": "28a5354e6f1b8dd3e140d67dd48f01e73c272d63674c608645f850b94de6069b",
     "markdown.js": "5a1fe605222df9a0cd0252a2a0aabef72f8eb084d7ef2c5c64f7d5c7e14115e9",
-    "mobile-chat.js": "d2127ab27cb6fd18b7849160b9b1365241beda79b5fe2cadd56011427aae94f8",
+    "mobile-chat.js": "5991c270c80ce3e9e907865c42e95c42b5a1951bcb9ce79cfcd5322fe2d11422",
     "model-picker.js": "55ff5a75bc67c7c5149a3d0b7b89b260398c2f7f357220183537749e644e5869",
     "navigation.js": "79c66136b31d87fb89a061573fba4b70d8c5701ce140d10f18bf63427cb0bfdd",
     "notifications.js": "006822e7aa429ec3f35e5c8247bd1b3590fe4746e8350b9aa1a714a3dca38e29",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 494400,
-      "sha256": "261c4e6fc70b6a80f42f5529e6a82f0d00cc4407cb89da30be6ee6eeac8a62f0"
+      "bytes": 495916,
+      "sha256": "831c87c57b7c9a963e2367c466ecfd39a3fab8b89682a780f461b9e7622de742"
     },
     "dist/app.js": {
-      "bytes": 1337855,
-      "sha256": "a22a25447b60d3ceeac2c21b026656e721d7ca85678b15e6c204b98e6742307f"
+      "bytes": 1338445,
+      "sha256": "49ff5332920381d4f26a5cceaf0efa02f2707615090db3a5079d174c6137a24d"
     }
   },
   "version": 1
