@@ -167,6 +167,101 @@ test("Shift+Enter sends a non-resolving reply and Discuss puts a reference in th
   assert.equal(draft.focused, true);
 });
 
+test("open Inspector options track edits and clearing without replacing the actions", async () => {
+  const {ui, toggle, row, control, posts} = setup([approval]);
+  ui.thread.document.defaultView = {addEventListener() {}, requestAnimationFrame() {}};
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const field = row().byClass("ask-note")[0], options = row().byClass("ask-later")[0];
+  options.querySelector = () => null;
+  options.dispatch("beforetoggle", {newState: "open"});
+  const reply = control(options, "Quote in thread"), dismiss = control(options, "Dismiss");
+  assert.match(reply.title, /without sending/);
+  for (const value of ["C", "Check", "", "Paste", "   ", "  Check first.  "]) {
+    field.value = value;
+    field.oninput();
+    const hasNote = Boolean(value.trim());
+    for (const [button, name] of [[reply, hasNote ? "Send comment" : "Quote in thread"],
+      [dismiss, "Dismiss"]]) {
+      assert.equal(control(options, name), button);
+      assert.equal(button.getAttribute("aria-label"), name);
+      assert.equal(button.getAttribute("aria-description"), button.title);
+      assert.equal(button.hidden, false);
+    }
+    assert.match(reply.title, hasNote ? /keep the ask open/ : /without sending/);
+    assert.match(dismiss.title, /Close the ask and notify/);
+    assert.equal(dismiss.title.includes("your note"), hasNote);
+  }
+  assert.deepEqual(posts(), []);
+  await dismiss.onclick();
+  assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "dismissed", note: "Check first."}}]);
+});
+
+for (const sheet of [false, true]) {
+  test(`Snooze describes unsent ${sheet ? "sheet" : "dock"} text through edits and a failed write`, async () => {
+    const {ui, toggle, row, control, posts} = setup([decision], {
+      sheet, respond: () => { throw new Error("Snooze unavailable"); },
+    });
+    await ui.refresh();
+    await ui.showThread("thread-1");
+    toggle.onclick();
+    const [field] = row().byClass("ask-note");
+    const [back] = row().byClass("ask-snooze-toggle");
+    const [group] = row().byClass("ask-snooze-choices");
+    const check = expected => {
+      for (const element of [back, group]) assert.equal(element.getAttribute("aria-description"), expected);
+    };
+    await back.onclick();
+    check(null);
+    for (const value of ["T", "Typed answer", "", "  ", " Pasted answer "]) {
+      field.value = value;
+      field.oninput();
+      check(value.trim() ? "Answer stays unsent" : null);
+    }
+    await back.onclick();
+    check(null);
+    assert.equal(back.getAttribute("aria-label"), "Snooze: " + decision.question);
+    await control(row(), "Annual").onclick();
+    await back.onclick();
+    check("Note stays unsent");
+    assert.equal(back.getAttribute("aria-label"), "Snooze, back to more options");
+    assert.deepEqual(posts(), []);
+    await control(row(), "In 1 hour").onclick();
+    assert.equal(posts().length, 1);
+    assert.deepEqual(Object.keys(posts()[0].body), ["until"]);
+    assert.equal(row().byClass("ask-note")[0].value, " Pasted answer ");
+    assert.equal(control(row(), "Annual").getAttribute("aria-pressed"), "true");
+    assert.match(row().text, /Snooze unavailable/);
+  });
+}
+
+test("Inspector Snooze previews local destinations again after Back and midnight without writing", async () => {
+  const {ui, toggle, state, row, posts} = setup([request]);
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const [picker] = row().byClass("ask-snooze-toggle");
+  const [choices] = row().byClass("ask-snooze-choices");
+  for (const now of [new Date(2026, 2, 7, 23, 59), new Date(2026, 2, 8, 0, 0), new Date(2026, 10, 1, 0, 30)]) {
+    state.now = now.getTime();
+    await picker.onclick();
+    assert.equal(choices.hidden, false);
+    const expected = [1, 3].map(hours => new Date(now.getFullYear(), now.getMonth(), now.getDate(),
+      now.getHours() + hours, now.getMinutes()));
+    for (const days of [1, 7]) expected.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 9));
+    assert.deepEqual(choices.byClass("ask-snooze-time").map(node => node.text), expected.map(date => {
+      const day = date.toDateString() === now.toDateString() ? "" :
+        date.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"}) + " ";
+      return day + date.toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
+    }));
+    await picker.onclick();
+    assert.equal(choices.hidden, true);
+    assert.equal(picker.textContent, "Snooze…");
+  }
+  assert.deepEqual(posts(), []);
+});
+
 test("Snooze changes the attention count and Show now restores it", async () => {
   const {ui, $, toggle, row, control, posts} = setup([request], {resolved: [],
     respond: (path, body) => ({id: 2, snoozed_until: body.until == null ? null : "2026-11-23T15:00:00+00:00"})});
@@ -174,7 +269,7 @@ test("Snooze changes the attention count and Show now restores it", async () => 
   await ui.showThread("thread-1");
   toggle.onclick();
   await control(row(), "Snooze…").onclick();
-  await control(row(), "Tomorrow at 9 AM").onclick();
+  await control(row(), "Tomorrow").onclick();
   assert.equal(posts()[0].path, "asks/2/snooze");
   assert.equal($("asks-count").hidden, true);
   assert.equal($("thread-asks-count").hidden, true);
@@ -183,6 +278,59 @@ test("Snooze changes the attention count and Show now restores it", async () => 
   await control(row(), "Show now").onclick();
   assert.deepEqual(posts()[1].body, {until: null});
   assert.equal($("thread-asks-count").textContent, "1");
+});
+
+for (const sheet of [false, true]) {
+  test(`Snooze and Show now retain only the live ${sheet ? "sheet" : "dock"} response`, async () => {
+    const fields = [{id: "count", label: "Count", type: "number"}];
+    const {ui, toggle, row, control, select, posts} = setup([{...decision, fields}, request], {
+      sheet, resolved: [], respond: (path, body) => ({id: 1, snoozed_until: body.until == null ? null : snoozed.snoozed_until}),
+    });
+    await ui.refresh();
+    await ui.showThread("thread-1");
+    toggle.onclick();
+    const note = () => row().byClass("ask-note")[0];
+    const count = () => row().byClass("ask-fields")[0].byTag("input")[0];
+    const annual = () => row().byClass("ask-option")[1];
+    note().value = " First year ";
+    note().oninput();
+    count().value = "0";
+    count().oninput();
+    await annual().onclick();
+    await control(row(), "Snooze…").onclick();
+    await control(row(), "Tomorrow").onclick();
+    assert.equal(ui.thread.selected, request.id);
+    assert.equal(note().value, "");
+    await select(decision.id);
+    assert.equal(note().value, " First year ");
+    assert.equal(annual().getAttribute("aria-pressed"), "true");
+    assert.equal(count().value, "0");
+    note().value = "Second year";
+    note().oninput();
+    await control(row(), "Show now").onclick();
+    assert.equal(note().value, "Second year");
+    assert.equal(annual().getAttribute("aria-pressed"), "true");
+    assert.equal(count().value, "0");
+    assert.equal(posts().length, 2);
+    await submit(row());
+    assert.deepEqual(posts()[2].body, {resolution: "answered", option: "Annual", note: "Second year", values: {count: 0}});
+  });
+}
+
+test("leaving the conversation discards the Inspector draft", async () => {
+  const {ui, toggle, row} = setup([decision, elsewhere]);
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  row().byClass("ask-note")[0].value = "First conversation";
+  await row().byClass("ask-option")[0].onclick();
+  await ui.showThread("thread-2");
+  toggle.onclick();
+  assert.equal(row().byClass("ask-note")[0].value, "");
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  assert.equal(row().byClass("ask-note")[0].value, "");
+  assert.equal(row().byClass("ask-option")[0].getAttribute("aria-pressed"), "false");
 });
 
 test("Dismiss shows an outcome with Undo, and Reopen restores the same ask to attention", async () => {
@@ -202,10 +350,12 @@ test("Dismiss shows an outcome with Undo, and Reopen restores the same ask to at
   await ui.showThread("thread-1");
   toggle.onclick();
   await queue.children[1].onclick();
+  row().byClass("ask-note")[0].value = "Deferred";
   await control(row(), "Dismiss").onclick();
   assert.match(row().text, /Dismissed/);
   await control(row(), "Undo dismissal").onclick();
-  assert.deepEqual(posts(), [{path: "asks/2", body: {resolution: "dismissed"}}, {path: "asks/2/reopen", body: {}}]);
+  assert.deepEqual(posts(), [{path: "asks/2", body: {resolution: "dismissed", note: "Deferred"}}, {path: "asks/2/reopen", body: {}}]);
+  assert.equal(row().byClass("ask-note")[0].value, "");
   assert.ok(control(row(), "Snooze…"));
 });
 
@@ -234,7 +384,7 @@ test("a phone steps through the same queue and resizing keeps the answer and sel
   toggle.onclick();
   assert.equal(dialog.modal, true);
   assert.equal($("thread-asks-previous").disabled, true);
-  assert.equal($("thread-asks-position").textContent, "1 of 5 · 2 open");
+  assert.equal($("thread-asks-position").text, "1 of 5 · 2 open");
   $("thread-asks-next").onclick();
   assert.equal(row().dataset.id, "2");
   const original = row();
@@ -320,4 +470,220 @@ test("a structured decision has one visible Answer and validates all fields befo
   fillStructuredDecision(editor, "thread-ask-21");
   await submit(editor);
   assert.deepEqual(posts(), [{path: "asks/21", body: {resolution: "answered", values: schema.values}}]);
+});
+
+test("approval notes require an explicit outcome across dock and sheet transitions", async () => {
+  const {ui, toggle, row, posts, control} = setup([approval], {resolved: []});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const editor = row(), note = editor.byClass("ask-note")[0];
+  note.value = "Only after review";
+  note.oninput();
+  assert.equal(editor.byClass("ask-send")[0].hidden, true);
+  await submit(editor);
+  assert.deepEqual(posts(), []);
+  assert.equal(control(editor, "Approve").focused, true);
+  ui.thread.setSheet(true);
+  assert.equal(editor.byClass("ask-send")[0].hidden, true);
+  await submit(editor);
+  assert.deepEqual(posts(), []);
+  assert.equal(note.value, "Only after review");
+  ui.thread.setSheet(false);
+  assert.equal(row(), editor);
+  await control(editor, "Decline").onclick();
+  assert.deepEqual(posts(), [{path: "asks/3", body: {resolution: "declined", note: note.value}}]);
+});
+
+test("choice changes relabel a draft in both Inspector layouts", async () => {
+  const {ui, toggle, row, posts} = setup([decision], {resolved: []});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const input = row().byClass("ask-note")[0], label = row().byClass("ask-response-label")[0];
+  const choice = row().byClass("ask-option")[0];
+  input.value = "Start next month";
+  input.oninput();
+  assert.equal(label.textContent, "Custom answer");
+  assert.equal(label.htmlFor, input.id);
+  await choice.onclick();
+  assert.equal(label.textContent, "Optional note");
+  assert.equal(input.value, "Start next month");
+  ui.thread.setSheet(true);
+  assert.equal(label.hidden, false);
+  assert.equal(label.textContent, "Optional note for this choice");
+  assert.equal(input.getAttribute("aria-label"), label.textContent + ": " + decision.question);
+  await choice.onclick();
+  assert.equal(label.textContent, "Or write your own answer");
+  assert.equal(input.getAttribute("aria-label"), label.textContent + ": " + decision.question);
+  ui.thread.setSheet(false);
+  assert.equal(label.hidden, false);
+  assert.equal(label.textContent, "Custom answer");
+  assert.equal(input.value, "Start next month");
+  assert.deepEqual(posts(), []);
+});
+
+test("a sheet note cannot authorize an approval or grant a request", async () => {
+  for (const ask of [approval, request]) {
+    const {ui, toggle, row, posts, control} = setup([ask], {sheet: true, resolved: []});
+    await ui.refresh();
+    await ui.showThread("thread-1");
+    toggle.onclick();
+    const editor = row(), note = editor.byClass("ask-note")[0];
+    note.value = "Wait for review";
+    note.oninput();
+    await submit(editor);
+    assert.deepEqual(posts(), []);
+    assert.equal(editor.byClass("ask-send")[0].hidden, true);
+    assert.equal(editor.byClass("ask-response-label")[0].textContent, "Optional note");
+    await control(editor, "Decline").onclick();
+    assert.deepEqual(posts(), [{path: "asks/" + ask.id, body: {resolution: "declined", note: note.value}}]);
+  }
+});
+
+test("the sheet list jumps to a request and releases the list on resize", async () => {
+  const {ui, $, dialog, toggle, row, select, posts} = setup([request, decision], {sheet: true});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const button = $("thread-asks-position").children[0];
+  await button.onclick();
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  await select(12);
+  assert.equal(row().dataset.id, "12");
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  await button.onclick();
+  ui.thread.setSheet(false);
+  assert.equal(dialog.dataset.listOpen, undefined);
+  assert.deepEqual(posts(), []);
+});
+
+test("sheet required labels follow resize without replacing field help, values or errors", async () => {
+  const fields = [{id: "count", label: "Count", type: "number", required: true, help_text: "Whole units"},
+    {id: "include", label: "Include", type: "boolean"}];
+  const {ui, toggle, row, posts} = setup([{...decision, fields, options: []}], {sheet: true, resolved: []});
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  toggle.onclick();
+  const form = row().byClass("ask-fields")[0], input = form.byTag("input")[0];
+  const labels = () => form.byTag("label").map(label => label.textContent);
+  assert.deepEqual(labels(), ["Count (required)", "Include"]);
+  assert.equal(input.getAttribute("aria-label"), "Count");
+  await submit(row());
+  ui.thread.setSheet(false);
+  assert.deepEqual(labels(), ["Count *", "Include"]);
+  assert.equal(form.byClass("ask-field-error")[0].hidden, false);
+  input.value = "0";
+  input.oninput();
+  ui.thread.setSheet(true);
+  assert.deepEqual(labels(), ["Count (required)", "Include"]);
+  assert.equal(row().byClass("ask-fields")[0], form);
+  assert.equal(form.byClass("ask-field-help")[0].textContent, "Whole units");
+  assert.equal(input.value, "0");
+  assert.deepEqual(posts(), []);
+});
+
+// Extend only the timeline fixture with moving insertions and sibling navigation.
+async function markerTimeline(asks, dates = []) {
+  const {ui} = setup(asks);
+  await ui.refresh();
+  await ui.showThread("thread-1");
+  const thread = ui.thread, counts = {moves: 0, scans: 0, reads: 0};
+  class TimelineElement extends Element {
+    get nextElementSibling() { return this.parent.children[this.parent.children.indexOf(this) + 1] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1); }
+    remove() {
+      if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
+      this.parent = null;
+    }
+    insertBefore(child, reference) {
+      counts.moves++;
+      child.remove();
+      child.parent = this;
+      this.children.splice(reference ? this.children.indexOf(reference) : this.children.length, 0, child);
+    }
+    append(...children) { for (const child of children) this.insertBefore(child, null); }
+  }
+  thread.document.createElement = tag => new TimelineElement(tag);
+  const timeline = new TimelineElement("div");
+  const createMessage = date => {
+    const message = new TimelineElement("article"), footer = new TimelineElement("div");
+    message.className = "message";
+    footer.className = "message-footer";
+    footer.parentElement = message;
+    message.date = date;
+    message.time = {parentElement: footer, get dateTime() { counts.reads++; return message.date; }};
+    return message;
+  };
+  const messages = dates.map(createMessage);
+  timeline.append(...messages);
+  timeline.querySelectorAll = selector => {
+    counts.scans++;
+    return selector === ":scope > .message > .message-footer > time[datetime]" ? messages.map(m => m.time) : [];
+  };
+  thread.setTimeline(timeline, "thread-1");
+  return {thread, timeline, messages, counts, createMessage};
+}
+
+test("markers use direct message footers and parsed offsets, after equal times", async () => {
+  const {timeline, thread, messages} = await markerTimeline([
+    {...request, created_at: "2026-11-22T05:01:00-05:00"},
+    {...decision, created_at: "2026-11-22T10:00:00Z"}, elsewhere,
+  ], ["2026-11-22T10:00:00Z", "invalid", "2026-11-22T10:02:00Z"]);
+  assert.equal(timeline.children[1], thread.markers.get(1));
+  assert.equal(timeline.children[2], thread.markers.get(2));
+  assert.equal(timeline.children[3], messages[1]);
+  assert.equal(thread.markers.size, 2);
+});
+
+test("refresh inserts earlier requests before retained fallback buttons and reorders corrected times", async () => {
+  const {thread, counts} = await markerTimeline([{...request, created_at: resolvedAt(1)}]);
+  const original = thread.markers.get(2);
+  thread.source.open.push({...decision, created_at: resolvedAt(2)});
+  thread.render();
+  const order = () => thread.markerGroup.children.map(button => button === original ? 2 : 1);
+  assert.deepEqual(order(), [1, 2]);
+  thread.source.open[0].created_at = resolvedAt(3);
+  thread.render();
+  assert.deepEqual(order(), [2, 1]);
+  const moves = counts.moves;
+  thread.render();
+  assert.equal(counts.moves, moves);
+  assert.equal(thread.markers.get(2), original);
+});
+
+test("history and corrected timestamps rehome the same buttons, with unknown times last", async () => {
+  const {thread, timeline, messages, createMessage} = await markerTimeline([
+    {...approval, created_at: "invalid"}, {...request, created_at: resolvedAt(2)},
+    {...decision, created_at: resolvedAt(2), overdue: true}, {...snoozed, blocking: true},
+  ], [resolvedAt(1), resolvedAt(0)]);
+  const buttons = [1, 2, 3, 4].map(id => thread.markers.get(id));
+  assert.deepEqual(thread.markerGroup.children, buttons);
+  assert.match(buttons[0].text, /Blocking · Overdue/);
+  assert.match(buttons[3].text, /Snoozed/);
+  assert.doesNotMatch(buttons[3].getAttribute("aria-label"), /Blocking/);
+  const earlier = createMessage(resolvedAt(3));
+  timeline.insertBefore(earlier, messages[0]);
+  messages.unshift(earlier);
+  thread.renderMarkers();
+  assert.deepEqual(timeline.children.slice(1, 3), buttons.slice(0, 2));
+  assert.deepEqual(thread.markerGroup.children, buttons.slice(2));
+  earlier.date = "invalid";
+  thread.renderMarkers();
+  assert.deepEqual(thread.markerGroup.children, buttons);
+  thread.openItems = [];
+  thread.renderMarkers();
+  assert.equal(thread.markers.size, 0);
+  assert.deepEqual(timeline.children, messages);
+});
+
+test("a large timeline refresh reads each footer once and moves no stable markers", async () => {
+  const dates = Array.from({length: 2000}, (_, index) => new Date(NOW + index * 1000).toISOString());
+  const asks = Array.from({length: 200}, (_, index) => ({...request, id: index + 100, created_at: dates[index * 10]}));
+  const {thread, counts} = await markerTimeline(asks, dates);
+  assert.equal(thread.markers.size, asks.length);
+  Object.assign(counts, {moves: 0, scans: 0, reads: 0});
+  thread.renderMarkers();
+  assert.deepEqual(counts, {moves: 0, scans: 1, reads: dates.length});
 });

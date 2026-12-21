@@ -13,6 +13,19 @@ class MobileChat {
     // conversation still provides its own back button when pane chrome is hidden.
     const pane = view.frameElement?.classList.contains("conversation-pane-frame");
     this.media = view.matchMedia(`(max-width: ${pane ? 800 : 720}px), (max-width: 1100px) and (hover: none) and (pointer: coarse)`);
+    this.tabs = !pane && this.$("conversation-tabs")?.parentElement;
+    if (this.tabs) {
+      this.tabsHome = doc.createComment("workspace tabs");
+      this.tabs.before(this.tabsHome);
+      // The context panel and thread actions can narrow the strip without
+      // resizing the window. Keep the active identity visible in that case.
+      this.tabObserver = new view.ResizeObserver(() => {
+        if (this.tabs.parentElement === this.tabsHome.parentElement) return;
+        const current = this.tabs.querySelector(".conversation-tab[data-selected=true]");
+        current?.scrollIntoView({block: "nearest", inline: "nearest"});
+      });
+      this.tabObserver.observe(this.$("conversation-tabs"));
+    }
     this.dialog = this.$("mobile-thread-sheet");
     this.trigger = this.$("mobile-chat-actions");
     this.notice = this.$("error");
@@ -53,7 +66,10 @@ class MobileChat {
     }, {capture: true});
     this.media.addEventListener("change", () => this.sync());
     if (view.MutationObserver) {
-      this.noticeObserver = new view.MutationObserver(() => this.layoutNotice());
+      this.noticeObserver = new view.MutationObserver(() => {
+        this.layoutNotice();
+        this.layoutTabs();
+      });
       this.noticeObserver.observe(this.$("conversation"), {attributes: true, attributeFilter: ["hidden"]});
     }
     view.visualViewport?.addEventListener("resize", () => this.viewport());
@@ -68,6 +84,9 @@ class MobileChat {
     this.$("composer-tools")?.hidePopover?.();
     this.$("composer-tooltip")?.hidePopover?.();
     this.doc.body.classList.toggle("mobile-chat", this.matches);
+    // Keep tab order consistent with the touch layout, with More between Stop and Send.
+    const stop = this.$("stop");
+    if (stop) this.$(this.matches ? "composer-more" : "send").before(stop);
     if (this.matches) {
       this.$("mobile-sheet-actions").append(this.actions);
       this.$("mobile-sheet-context").append(this.panel);
@@ -101,8 +120,20 @@ class MobileChat {
     if (this.prompts) this.$("message").placeholder = this.matches ? this.prompts.mobile : this.prompts.desktop;
   }
 
+  // The desktop conversation shares one header with its open tabs. The
+  // overview and dispatcher need their tabs back outside the conversation.
+  layoutTabs() {
+    if (!this.tabs) return;
+    const inHeader = !this.matches && !this.docked && !this.$("conversation").hidden;
+    const target = inHeader ? this.doc.querySelector(".conversation-head") : this.tabsHome.parentElement;
+    if (this.tabs.parentElement === target) return;
+    if (inHeader) target.prepend(this.tabs);
+    else this.tabsHome.after(this.tabs);
+  }
+
   layoutComposer(docked = this.docked) {
     this.docked = docked;
+    this.layoutTabs();
     const marker = this.homes.find(home => home.element === this.composerOptions).marker;
     const target = this.matches && !docked ? this.$("mobile-sheet-composer") : marker.parentElement;
     // Status refreshes must not detach a focused control in the open sheet.

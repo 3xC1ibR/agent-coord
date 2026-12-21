@@ -109,7 +109,27 @@ const threadViews = (() => {
     if (["ArrowLeft", "ArrowRight"].includes(event.key)) return (index + (event.key === "ArrowLeft" ? -1 : 1) + count) % count;
     return null;
   }
-  return {filters, inWorkspace, matches, badges, needsAction, same, shortcut};
+  function sidebarPins(threads, parents, now = Date.now() / 1000) {
+    const pins = threads.filter(t => t.pinned && !t.snoozed && t.attention !== "archived");
+    return overview.sortPins(pins, t => parents?.has(t.thread_id)
+      ? overview.escalates(t) && t.attention !== "later"
+      : overview.placementOf(t, null, now, undefined, false) === "attention");
+  }
+  function sidebarActivity(thread, children, inventory) {
+    const id = thread.thread_id;
+    let descendants;
+    if (inventory?.nodes.has(id)) {
+      descendants = inventory.openDescendants(id).map(key => inventory.nodes.get(key));
+    } else {
+      descendants = [...(children?.get(id) || [])];
+      for (const child of descendants) descendants.push(...children.get(child.thread_id) || []);
+    }
+    const family = overview.familyActivity(descendants);
+    const active = family.working > 0 || grouping.status(thread).key === "running";
+    return {...family, active, hasChildren: descendants.length > 0, mark: overview.statusMark(thread, family, active),
+      request: overview.requestLabels[overview.requestOf(thread)]};
+  }
+  return {filters, inWorkspace, matches, badges, needsAction, same, shortcut, sidebarActivity, sidebarPins};
 })();
 
 class SavedViews {
@@ -133,6 +153,7 @@ class SavedViews {
   setupLayout() {
     this.mobile = this.doc.defaultView?.matchMedia("(max-width: 720px)");
     if (!this.mobile) return;
+    const tablet = this.doc.defaultView.matchMedia("(min-width: 721px) and (max-width: 1100px)");
     const host = this.$("mobile-overview");
     const hostHome = this.doc.createComment("project view selector"); host.before(hostHome);
     const bar = this.doc.querySelector(".views-bar"), tools = this.doc.querySelector(".workspace-tools");
@@ -149,6 +170,29 @@ class SavedViews {
       element.before(marker);
       return {element, marker};
     });
+    // Reuse the same action and keyboard binding when switching layouts or rotating.
+    const menu = this.$("view-menu"), menuActions = this.$("mobile-view-actions");
+    const addGroup = this.$("add-group"), tile = this.$("tile-threads");
+    const filterActions = [this.$("reset-view"), this.$("update-view")];
+    menuActions.addEventListener("click", () => { if (this.tabletList) menu.open = false; });
+    let mobileLayout;
+    this.positionOverviewActions = () => {
+      // OverviewLayout can render before this media query listener has moved the
+      // toolbar. Let sync place the controls once their destinations are ready.
+      if (this.mobile.matches !== mobileLayout) return;
+      const list = this.getLayout() === "list";
+      this.tabletList = tablet.matches && list;
+      if (this.mobile.matches) {
+        const button = this.$("welcome-new"), destination = list ? tools : host;
+        if (button.parentElement !== destination) destination.insertBefore(button, destination === host ? menu : null);
+      } else if (this.tabletList && menu.parentElement !== utilities) {
+        utilities.append(menu);
+        menuActions.append(addGroup, tile, ...filterActions);
+      } else if (!this.tabletList && menu.parentElement !== navigation) {
+        navigation.append(addGroup, menu, placement, ...filterActions);
+        utilities.insertBefore(tile, this.$("leave-tiles"));
+      }
+    };
     const sync = () => {
       this.closeMenu();
       for (const {element, marker} of homes) marker.after(element);
@@ -156,24 +200,25 @@ class SavedViews {
       tools.classList.toggle("tools-in-header", !this.mobile.matches);
       if (this.mobile.matches) {
         this.doc.querySelector(".workspace-bar").insertBefore(host, this.$("connection"));
-        // Phones keep one header row: project, Send work, New, and options. Group choice lives in Filters.
-        host.append(this.$("send-work-mobile-open"), this.$("welcome-new"), this.$("view-menu"));
-        this.$("mobile-view-actions").append(this.$("add-group"), this.$("reset-view"), this.$("update-view"));
+        host.append(this.$("send-work-mobile-open"), menu);
+        menuActions.append(addGroup, ...filterActions);
         this.doc.querySelector(".filter-panel").prepend(viewPicker, this.$("groups-menu"), this.$("group-by-domain"));
       } else {
         hostHome.after(host);
-        navigation.append(this.$("saved-view-tabs"), this.$("groups-menu"), this.$("add-group"), this.$("view-menu"), placement,
-          this.$("reset-view"), this.$("update-view"));
-        utilities.append(search, filters, this.$("tile-threads"), this.$("leave-tiles"));
+        navigation.append(this.$("saved-view-tabs"), this.$("groups-menu"), placement);
+        utilities.append(search, filters, this.$("leave-tiles"));
         this.doc.querySelector(".filter-panel").prepend(this.$("group-by-domain"));
         const header = this.doc.querySelector(".workspace-bar");
         header.insertBefore(actions, this.$("connection"));
         const menu = header.querySelector(".workspace-switcher-panel");
         if (menu) menu.append(this.$("start-dispatcher"));
       }
+      mobileLayout = this.mobile.matches;
+      this.positionOverviewActions();
       this.changed();
     };
     this.mobile.addEventListener("change", sync);
+    tablet.addEventListener("change", sync);
     sync();
   }
   $(id) { return this.doc.getElementById(id); }
@@ -570,7 +615,7 @@ class SavedViews {
     this.$("update-view").hidden = !dirty || !custom;
     this.$("update-view").textContent = pending?.promise ? "Saving…" : pending?.error ? "Retry saving" : "Save filters";
     this.$("update-view").disabled = this.busy || Boolean(pending?.promise);
-    this.$("view-menu").hidden = !custom && !group && !this.mobile?.matches;
+    this.$("view-menu").hidden = !custom && !group && !this.mobile?.matches && !this.tabletList;
     this.$("view-custom-actions").hidden = !custom;
     this.$("group-rename").hidden = !group;
     this.$("group-hide").hidden = !group;
@@ -621,9 +666,12 @@ class SavedViews {
     // Inventory polling must not replace the native drag source mid-gesture.
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
+    this.positionOverviewActions?.();
     this.changed();
-    const badges = this.badgeCounts(threads, this.getLayout(), Date.now() / 1000);
-    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()]]);
+    const layout = this.getLayout();
+    const badges = this.badgeCounts(threads, layout, Date.now() / 1000);
+    const standalone = layout === "list" && !this.items.some(view => view.kind === "group");
+    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()], standalone]);
     if (signature === this.signature) return;
     this.signature = signature;
     const tabs = this.$("saved-view-tabs"), hadFocus = tabs.contains(this.doc.activeElement);
@@ -651,10 +699,11 @@ class SavedViews {
       tab.type = "button"; tab.className = "saved-view-tab"; tab.dataset.viewId = view.id;
       tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(selected));
       tab.setAttribute("aria-controls", "welcome"); tab.tabIndex = selected || (!this.local(this.current()) && index === 0) ? 0 : -1;
-      tab.title = view.name;
-      tab.setAttribute("aria-label", view.name + (counts.attention ? " · " + counts.attention + " need attention" : "") +
+      const name = standalone && view.id === "all" ? "All threads" : view.name;
+      tab.title = name;
+      tab.setAttribute("aria-label", name + (counts.attention ? " · " + counts.attention + " need attention" : "") +
         (counts.active ? " · Working" : counts.completed ? " · New responses" : ""));
-      const label = this.doc.createElement("span"); label.className = "view-tab-name"; label.textContent = view.name;
+      const label = this.doc.createElement("span"); label.className = "view-tab-name"; label.textContent = name;
       tab.append(label);
       if (counts.attention) {
         const badge = this.doc.createElement("span"); badge.className = "view-attention";

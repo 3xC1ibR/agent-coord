@@ -6,7 +6,15 @@
   // Display copy. The view's name and wording are defaults the owner may change: change them here only.
   const copy = {
     viewName: "Queue",
-    summary: "What agents need from you.",
+    response: "Respond to ",
+    draft: "Draft",
+    other: "Other requests",
+    navigation: "↑ ↓ Move between asks · → Respond",
+    custom: "Custom answer or note…",
+    optionHint: "Enter sends your answer. Pick a choice to attach this as a note. Shift+Enter discusses in thread.",
+    note: "Optional note…",
+    decisionKinds: {choice: "Choice", question: "Question", structured: "Form"},
+    actionHint: label => "Enter: " + label + " · Shift+Enter discusses in thread",
     sections: {open: "Open", snoozed: "Snoozed", resolved: "Resolved"},
     kinds: {decision: "Decision", action: "Action", approval: "Approval", review: "Review", request: "Request"},
     // The control that records each resolution, and how a recorded resolution reads.
@@ -16,9 +24,9 @@
       accepted: "Accepted", changes_requested: "Changes requested", granted: "Granted", dismissed: "Dismissed"},
     groups: {blocking: "Blocking", overdue: "Overdue", unassigned: "No project"},
     empty: {
-      open: "Nothing needs you. Agents file an ask here when they need a decision, an action, an approval, a review or a resource.",
+      open: "No open asks.",
       snoozed: "No snoozed asks.",
-      resolved: "No resolved asks yet. Each ask you resolve is recorded here.",
+      resolved: "No resolved asks yet.",
       filtered: "No resolved asks match these filters.",
     },
     legacyNotice: "Showing decisions only. Kinds, notes, snooze, dismissal and the resolved log appear once the backend update is applied.",
@@ -28,7 +36,9 @@
       empty: "There are no asks in this conversation.",
       failed: "Asks couldn’t be refreshed. Open Queue to try again.",
       noMore: count => count + " earlier in the Queue.",
-      customAnswer: "Add a note, or answer in your own words",
+      customAnswerLabel: "Custom answer",
+      alternative: "Or write your own answer",
+      choiceNote: "Optional note for this choice",
       optionNote: "Optional note",
     },
     // Typing an answer and pressing Enter resolves the ask; Shift+Enter or Discuss in thread comments without closing it.
@@ -59,7 +69,7 @@
     },
   };
   const SECTIONS = ["open", "snoozed", "resolved"];
-  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "Next week"]];
+  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "In 7 days at 9 AM"]];
   const REFRESH_MILLISECONDS = 5000;
   // The resolved log changes rarely, so a conversation rereads it at most this often.
   const RESOLVED_REREAD_MILLISECONDS = 60000;
@@ -184,11 +194,13 @@
       if (className) item.className = className;
       return item;
     };
-    const element = node("div", null, "ask-fields"), controls = [], checks = [];
+    const element = node("div", null, "ask-fields"), controls = [], checks = [], requiredLabels = [];
     for (const [index, field] of fields.entries()) {
       const key = field.id, kind = field.type === "bool" ? "boolean" : field.type;
       if (!Object.hasOwn(values, key)) Object.defineProperty(values, key, {value: field.default ?? null, writable: true, enumerable: true, configurable: true});
-      const section = node("div", null, "ask-field"), label = node("label", (field.label || field.name || key) + (field.required ? " *" : ""));
+      const name = field.label || field.name || key;
+      const section = node("div", null, "ask-field"), label = node("label", name + (field.required ? " *" : ""));
+      if (field.required) requiredLabels.push({label, name});
       const id = `${prefix}-field-${index}`, error = node("p", null, "ask-field-error");
       error.id = id + "-error"; error.hidden = true; error.setAttribute("role", "alert");
       section.dataset.fieldId = key;
@@ -280,7 +292,7 @@
         return message ? interactive[0] : null;
       });
     }
-    return {element, controls, values, validate() {
+    return {element, controls, values, requiredLabels, validate() {
       const failed = checks.map(check => check()).filter(Boolean);
       failed[0]?.focus(); return !failed.length;
     }};
@@ -297,6 +309,14 @@
     }
     return list;
   }
+
+  // Older Queue responses may omit the server's list of allowed outcomes.
+  const queueResolutions = {
+    action: ["done", "not_done", "dismissed"],
+    approval: ["approved", "declined", "dismissed"],
+    review: ["accepted", "changes_requested", "dismissed"],
+    request: ["granted", "declined", "dismissed"],
+  };
 
   class AskRows {
     isSnoozed(ask) {
@@ -370,7 +390,7 @@
     }
     /* The Queue names the asking thread. Its conversation Inspector shows the full rationale
        and lets the user select a preset answer before submitting it. */
-    buildRow(ask, {snoozed: snoozedSection = false, grouped = false, thread = true} = {}) {
+    buildRow(ask, {snoozed: snoozedSection = false, grouped = false, thread = true, draft} = {}) {
       const element = this.node("article", "", "ask-row");
       element.dataset.id = String(ask.id);
       element.dataset.kind = ask.kind || "decision";
@@ -386,14 +406,26 @@
       const snoozed = this.node("span", "", "ask-flag");
       // In a conversation the meta line reads in priority order: Blocking leads, separated by dots.
       if (!thread) meta.append(blocking);
-      meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || ask.kind, "ask-kind"));
+      const status = thread ? this.node("span", "", "ask-status") : meta;
+      status.append(this.node("span", copy.kinds[ask.kind || "decision"] || (thread && copy.decisionKinds[ask.kind]) || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
-      if (effort) meta.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
-      meta.append(age, ...(thread ? [this.threadControl(ask), blocking] : []), stale, due, snoozed);
+      if (effort) status.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
+      if (thread) {
+        const origin = this.node("span", "", "ask-origin");
+        const project = ask.project_label || ask.project_name;
+        if (project && project !== ask.thread_title) origin.append(this.node("span", project, "ask-project"));
+        origin.append(this.threadControl(ask));
+        meta.append(origin, status);
+      }
+      status.append(age, ...(thread ? [blocking] : []), stale, due, snoozed);
       // The link is where the user starts, so it sits with the title's meta, not at the far edge.
       const link = this.linkControl(ask);
       if (link) meta.append(link);
-      body.append(head, meta);
+      if (thread) {
+        const source = this.node("div", "", "ask-source");
+        source.append(meta);
+        body.append(head, source);
+      } else body.append(head, meta);
       if (thread) body.append(...heading.detail);
       if (ask.unblocks) {
         const unblocks = this.node("p", "", "ask-unblocks");
@@ -410,12 +442,14 @@
 
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
-      const resolutions = ask.resolutions || ["answered", "dismissed"];
-      const decision = kind === "decision";
+      const resolutions = ask.resolutions ?? (thread && queueResolutions[kind] || ["answered", "dismissed"]);
+      const decision = kind === "decision" || thread && Object.hasOwn(copy.decisionKinds, kind);
+      const canResolve = decision ? kind !== "decision" || resolutions.includes("answered")
+        : resolutions.some(value => value !== "dismissed");
       const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
       // The asks view can open over the conversation that shows the same ask; distinct prefixes keep field IDs unique.
       const structured = ask.fields?.length
-        ? structuredAskForm(this.document, ask.fields, {}, {prefix: (thread ? "ask-" : "thread-ask-") + ask.id}) : null;
+        ? structuredAskForm(this.document, ask.fields, draft?.values ?? {}, {prefix: (thread ? "ask-" : "thread-ask-") + ask.id}) : null;
       if (structured) { form.noValidate = true; (thread ? form : body).append(structured.element); }
       // A structured decision without preset options has no other resolution: Answer commits its
       // fields, so it is the row's primary action even while the optional note is empty.
@@ -423,10 +457,17 @@
       // Every ask takes a reply in the user's own words. The same text is the note when a resolution is chosen.
       const input = this.node("input", "", "ask-note"); input.type = "text"; input.maxLength = 4000;
       input.placeholder = copy.reply.placeholder;
+      if (draft) input.value = draft.text;
       input.setAttribute("aria-label", copy.reply.label + ": " + ask.question);
-      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields || !thread && decision ? " primary" : "")); send.type = "submit";
+      const send = this.node("button", copy.reply.send, "ask-send" + (decision ? " primary" : "")); send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
+      const responseLabel = !thread && this.node("label", "", "ask-response-label");
+      if (responseLabel) {
+        input.id = "thread-ask-note-" + ask.id;
+        responseLabel.htmlFor = input.id;
+        reply.append(responseLabel);
+      }
       reply.append(input, send);
       const hint = this.node("p", copy.reply.hint, "ask-hint"); hint.hidden = true;
       // What the user last replied, while the ask stays open.
@@ -438,12 +479,12 @@
       const record = {element, controls, error, input};
       const text = () => input.value.trim();
       const note = () => text() ? {note: text()} : {};
-      let selectedOption;
+      let selectedOption = !thread && decision && ask.options?.includes(draft?.option) ? draft.option : undefined;
       const optionControls = new Map();
       record.sync = () => {
-        if (optionControls.size) input.placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
         hint.hidden = !thread || !text();
-        if (!thread) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
+        record.updateDraft?.();
+        if (!thread || decision) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
       };
       input.oninput = record.sync;
       const fieldValues = () => structured ? {values: {...structured.values}} : {};
@@ -452,6 +493,10 @@
         return this.resolve(ask, {resolution, ...note(), ...(resolution === "dismissed" ? {} : fieldValues())}, record);
       };
       const submitAnswer = () => {
+        if (thread && (!canResolve || (decision && !text() && !commitsFields))) {
+          input.focus?.();
+          return;
+        }
         if (selectedOption != null) {
           if (structured && !structured.validate()) return;
           return this.resolve(ask, legacy ? {option: selectedOption}
@@ -472,9 +517,15 @@
           ? {resolution: "answered", answer: text()}
           : {resolution: primaryResolution, note: text()}, record);
       };
-      // Enter and the primary Answer button resolve the ask directly.
+      const requiresOutcome = !thread && !decision && (structured || !resolutions.includes("answered"));
+      // Enter and the primary Answer button resolve decisions directly.
       form.onsubmit = event => {
         event?.preventDefault?.();
+        // A note in either Inspector presentation must not authorize an outcome.
+        if (requiresOutcome) {
+          entry.children[0]?.focus();
+          return;
+        }
         return submitAnswer();
       };
       // Shift+Enter sends a non-resolving comment to the asking thread.
@@ -493,16 +544,18 @@
       if (decision) {
         if (!thread) choices.setAttribute("role", "group");
         if (!thread) choices.setAttribute("aria-label", "Answer options");
-        for (const option of ask.options || []) {
+        for (const option of thread && !canResolve ? [] : ask.options || []) {
           const choice = this.button(option, () => {
+            if (thread && structured && !structured.validate()) return;
             if (thread) return this.resolve(ask,
               legacy ? {option} : {resolution: "answered", option, ...note(), ...fieldValues()}, record);
             selectedOption = selectedOption === option ? undefined : option;
             for (const [value, control] of optionControls) control.setAttribute("aria-pressed", String(selectedOption === value));
+            record.updateLabel();
             record.sync();
           }, "ask-option");
           if (!thread) {
-            choice.setAttribute("aria-pressed", "false");
+            choice.setAttribute("aria-pressed", String(selectedOption === option));
             // The backend stores option strings. Preserve the exact selection even when displaying
             // an explicit recommendation marker separately from its label.
             const marked = option.match(/^Recommended:\s*(.+)$/i) || option.match(/^(.+?)\s*\(recommended\)$/i);
@@ -518,6 +571,7 @@
         const [affirm, ...others] = resolutions.filter(resolution => resolution !== "dismissed");
         if (affirm) {
           const primary = this.button(copy.resolve[affirm] || affirm, resolveWith(affirm), "ask-affirm");
+          if (thread) hint.textContent = copy.actionHint(primary.textContent);
           controls.push(primary); entry.append(primary);
         }
         for (const resolution of others) {
@@ -535,9 +589,10 @@
         form.append(body);
       }
       // A role without a holder has no conversation to discuss the ask in.
+      let converse;
       if (ownerOf(ask)) {
         const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
-        const converse = this.button(copy.reply.converse,
+        converse = this.button(copy.reply.converse,
           discuss, "ask-text-control");
         converse.setAttribute("aria-label", thread ? copy.reply.converse : copy.reply.converseHere);
         converse.title = thread ? copy.reply.converseTitle : copy.reply.converseHereTitle;
@@ -552,25 +607,87 @@
         const choices = this.node("div", "", "ask-snooze-choices"); choices.hidden = true;
         choices.setAttribute("role", "group"); choices.setAttribute("aria-label", "Snooze until");
         choices.id = "ask-snooze-choices-" + ask.id;
-        const snooze = this.button("Snooze…", () => {
-          const open = choices.hidden;
+        const destinations = new Map();
+        const view = this.document.defaultView;
+        let refresh;
+        const updateTimes = () => {
+          const now = this.clock();
+          const today = new Date(now).toDateString();
+          let dateChanged = false;
+          for (const [value, {day, time}] of destinations) {
+            const date = new Date(snoozeUntil(value, now) * 1000);
+            time.textContent = date.toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
+            const label = date.toDateString() === today ? "" :
+              date.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"});
+            if (day.textContent !== label) {
+              day.textContent = label;
+              dateChanged = true;
+            }
+          }
+          if (this.sheet || refresh == null || dateChanged) record.positionOptions?.();
+          // Only an open picker needs a clock. Align updates to local minute changes.
+          if (later.matches?.(":popover-open")) refresh = view.setTimeout(updateTimes, 60000 - now % 60000);
+        };
+        // Touch browsers can defer :active until release. Leave activation to the native click.
+        let pressed;
+        const clearPress = () => {
+          if (pressed) delete pressed.dataset.pressed;
+          pressed = null;
+        };
+        later.addEventListener("pointerdown", event => {
+          if (choices.hidden || event.pointerType !== "touch" || !event.isPrimary) return;
+          const button = event.target.closest("button");
+          if (!button || button.disabled) return;
+          pressed = button;
+          pressed.dataset.pressed = "";
+        });
+        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+          later.addEventListener(type, event => { if (event.isPrimary) clearPress(); });
+        }
+        const updateSnoozeDraft = () => {
+          const isNote = requiresOutcome || selectedOption != null || commitsFields;
+          const description = !choices.hidden && text() ? (isNote ? "Note stays unsent" : "Answer stays unsent") : null;
+          if (snooze.getAttribute("aria-description") === description) return;
+          for (const element of [snooze, choices]) {
+            if (description) element.setAttribute("aria-description", description);
+            else element.removeAttribute("aria-description");
+          }
+        };
+        const setPicker = open => {
+          clearPress();
+          if (refresh != null) { view.clearTimeout(refresh); refresh = null; }
           for (const child of later.children) child.hidden = open && child !== snooze && child !== choices;
           choices.hidden = !open;
+          if (!open) delete later.dataset.shortRows;
+          snooze.textContent = open ? "Snooze" : "Snooze…";
+          snooze.setAttribute("aria-label", open ? "Snooze, back to more options" : "Snooze: " + ask.question);
           snooze.setAttribute("aria-expanded", String(open));
-          record.positionOptions?.();
+          updateSnoozeDraft();
+          if (open) updateTimes();
+        };
+        const snooze = this.button("Snooze…", () => {
+          setPicker(choices.hidden);
+          if (choices.hidden) record.positionOptions?.();
         }, "ask-text-control ask-snooze-toggle");
-        snooze.setAttribute("aria-label", "Snooze: " + ask.question);
-        snooze.setAttribute("aria-expanded", "false");
         snooze.setAttribute("aria-controls", choices.id);
         for (const [value, label] of SNOOZE_CHOICES) {
-          const choice = this.button(label, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          const duration = value === "week" ? "In 7 days" : value === "tomorrow" ? "Tomorrow" : label;
+          const choice = this.button(duration, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          const destination = this.node("span", "", "ask-snooze-time");
+          const day = this.node("span"), time = this.node("span");
+          destinations.set(value, {day, time});
+          destination.append(day, time);
+          choice.append(destination);
           controls.push(choice); choices.append(choice);
         }
+        record.updateSnoozeDraft = updateSnoozeDraft;
+        setPicker(false);
+        later.addEventListener("beforetoggle", () => setPicker(false));
         controls.push(snooze); later.append(snooze, choices);
       } else {
         const select = this.node("select", "", "ask-snooze");
         select.setAttribute("aria-label", "Snooze: " + ask.question);
-        const placeholder = this.node("option", "Snooze…"); placeholder.value = "";
+        const placeholder = this.node("option", "Snooze"); placeholder.value = "";
         select.append(placeholder, ...SNOOZE_CHOICES.map(([value, label]) => {
           const option = this.node("option", label); option.value = value; return option;
         }));
@@ -579,11 +696,21 @@
           select.value = "";
           if (until != null) return this.snooze(ask, until, record);
         };
-        controls.push(select); later.append(select);
+        const picker = this.node("span", "", "ask-snooze-picker");
+        picker.append(select);
+        const description = this.node("span", "", "ask-snooze-description");
+        description.id = "queue-snooze-help-" + ask.id;
+        select.setAttribute("aria-describedby", description.id);
+        record.updateSnoozeDraft = () => {
+          description.textContent = text() ? "Snooze won’t send your draft." : "";
+        };
+        controls.push(select); later.append(picker, description);
       }
-      if (!legacy) {
-        const dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
+      let dismiss;
+      if (!legacy && (!thread || resolutions.includes("dismissed"))) {
+        dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
         dismiss.title = "Close this ask without acting on it. The agent is told.";
+        dismiss.className += " ask-dismiss";
         controls.push(dismiss); later.append(dismiss);
       }
       if (!thread) {
@@ -597,34 +724,116 @@
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        reply.append(more);
-        record.positionOptions = () => {
-          if (!later.matches?.(":popover-open")) return;
-          const view = this.document.defaultView, rect = more.getBoundingClientRect();
-          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
-          later.style.left = Math.max(gap, Math.min(rect.right - later.offsetWidth, view.innerWidth - later.offsetWidth - gap)) + "px";
-          later.style.top = Math.max(gap, rect.top - later.offsetHeight - gap) + "px";
-        };
-        later.addEventListener("toggle", event => {
-          const open = event.newState === "open";
-          more.setAttribute("aria-expanded", String(open));
-          if (open) record.positionOptions();
-          else {
-            const choices = later.querySelector(".ask-snooze-choices");
-            if (choices) {
-              for (const child of later.children) child.hidden = child === choices;
-              later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
+        if (requiresOutcome) {
+          send.hidden = true;
+          entry.append(more);
+        } else reply.append(more);
+        input.placeholder = "";
+        record.updateLabel = () => {
+          // Reuse the same form, validation messages and input focus on a layout change.
+          if (structured && record.sheet !== this.sheet) {
+            record.sheet = this.sheet;
+            for (const {label, name} of structured.requiredLabels) {
+              label.textContent = name + (this.sheet ? " (required)" : " *");
             }
           }
+          let label = copy.reply.label;
+          if (this.sheet && optionControls.size) {
+            label = selectedOption == null ? copy.thread.alternative : copy.thread.choiceNote;
+          } else if (requiresOutcome || selectedOption != null || commitsFields) {
+            label = copy.thread.optionNote;
+          } else if (optionControls.size) label = copy.thread.customAnswerLabel;
+          if (responseLabel.textContent !== label) responseLabel.textContent = label;
+          input.setAttribute("aria-label", label + ": " + ask.question);
+        };
+        // Shift+Tab can return to the note with the popover still open.
+        // Match the trimmed text used by both actions without replacing focused controls.
+        const describe = (button, label, description) => {
+          if (!button || (button.textContent === label && button.title === description)) return;
+          button.textContent = label;
+          button.setAttribute("aria-label", label);
+          button.setAttribute("aria-description", description);
+          button.title = description;
+        };
+        record.updateDraft = () => {
+          record.updateSnoozeDraft?.();
+          if (more.getAttribute("aria-expanded") !== "true") return;
+          const hasNote = Boolean(text());
+          if (hasNote) describe(converse, "Send comment", "Send this message to the thread now and keep the ask open.");
+          else if (this.source.compose) describe(converse, "Quote in thread", "Quote the ask in the composer without sending anything.");
+          else describe(converse, copy.reply.converse, "Open the thread without sending anything.");
+          if (dismiss) describe(dismiss, copy.resolve.dismissed, hasNote
+            ? "Close the ask and notify the agent with your note."
+            : "Close the ask and notify the agent.");
+        };
+        const view = this.document.defaultView;
+        const closeOptions = () => later.hidePopover();
+        record.positionOptions = () => {
+          if (!later.matches?.(":popover-open")) return;
+          const picking = later.querySelector(".ask-snooze-choices:not([hidden])");
+          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
+          // The dock ends above the session status strip, including when the strip wraps.
+          const dock = picking && !this.sheet ? later.closest("#thread-asks").getBoundingClientRect() : null;
+          const bottom = dock ? Math.min(view.innerHeight, dock.bottom) : view.innerHeight;
+          if (dock) later.style.setProperty("--ask-picker-limit", (bottom - 2 * gap) + "px");
+          let height = later.offsetHeight;
+          if (picking && this.sheet) later.parentElement.style.setProperty("--ask-picker-height", height + "px");
+          const rect = more.getBoundingClientRect();
+          if (dock && rect.bottom + height + 2 * gap > bottom) {
+            later.dataset.shortRows = "";
+            height = later.offsetHeight;
+          }
+          const width = later.offsetWidth;
+          const placement = view.getComputedStyle(later).getPropertyValue("--ask-options-placement").trim();
+          let left = rect.right - width, top = rect.top - height - gap;
+          if (placement === "above-label") {
+            top = responseLabel.getBoundingClientRect().top - height - gap;
+          } else if (placement === "beside") {
+            left = rect.right + gap;
+            top = rect.bottom - height;
+          } else if (placement === "below" && rect.bottom + gap + height <= bottom - gap) {
+            top = rect.bottom + gap;
+          } else if (dock) {
+            // A short dock has space alongside the Inspector.
+            left = dock.left - width - gap;
+            top = rect.bottom - height;
+          }
+          later.style.left = Math.max(gap, Math.min(left, view.innerWidth - width - gap)) + "px";
+          later.style.top = Math.max(gap, Math.min(top, bottom - height - gap)) + "px";
+        };
+        // Native toggle events can coalesce across a quick Escape and reopen.
+        later.addEventListener("beforetoggle", event => {
+          const open = event.newState === "open";
+          more.setAttribute("aria-expanded", String(open));
+          if (!open) {
+            view.removeEventListener("resize", closeOptions);
+            return;
+          }
+          record.updateDraft();
+          view.addEventListener("resize", closeOptions, {once: true});
+          view.requestAnimationFrame(record.positionOptions);
         });
         later.addEventListener("click", event => {
           if (event.target.closest("button") && !event.target.closest(".ask-snooze-toggle") && !event.target.disabled) later.hidePopover();
         }, {capture: true});
       }
       if (thread) {
-        entry.append(later);
-        form.append(entry);
-        element.append(replied, form, error);
+        if (entry.children.length) {
+          form.dataset.responses = decision ? "options" : "actions";
+          form.append(entry);
+        }
+        if (!canResolve) {
+          form.dataset.responses = "actions";
+          hint.textContent = copy.reply.converseTitle;
+        }
+        if (form.dataset.responses === "options" && !legacy) hint.textContent = copy.optionHint;
+        hint.id = "queue-answer-help-" + ask.id;
+        input.setAttribute("aria-describedby", hint.id);
+        input.title = hint.textContent;
+        form.append(later);
+        element.append(replied);
+        this.attachResponse(record, ask, form, structured, hint);
+        record.sync();
       } else {
         const footer = this.node("div", "", "ask-inspector-footer");
         footer.append(reply, entry, later, error);
@@ -633,17 +842,29 @@
         record.sync();
       }
 
+      record.snoozed = snoozedSection;
+      record.readDraft = () => ({text: input.value, values: structured?.values, option: selectedOption});
       record.update = current => {
         const now = this.clock();
-        age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
+        const elapsed = formatAge(current.age_seconds);
+        const ageText = elapsed === "just now" ? elapsed : elapsed + " ago";
+        if (thread && age.dataset.elapsed !== elapsed) {
+          age.dataset.elapsed = elapsed;
+          age.replaceChildren(this.node("span", "asked", "sr-only"), this.node("span", ageText));
+        } else if (!thread) age.textContent = "asked " + ageText;
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed"
           ? "Stale · thread closed" : current.stale_reason === "role_vacant"
           ? "Stale · role has no holder" : "Stale · thread idle " + formatAge(current.idle_seconds);
-        due.hidden = !current.due_at;
+        // In the Queue the Overdue section already supplies the status for non-blocking rows.
+        const deadline = current.due_at && formatDay(current.due_at, now);
+        const showOverdue = current.overdue && (!grouped || current.blocking);
+        due.hidden = thread ? !deadline && !showOverdue : !current.due_at;
         age.hidden = !Number.isFinite(current.age_seconds);
-        due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : "";
+        const overduePrefix = !thread && this.sheet ? "Overdue since " : "Overdue · due ";
+        due.textContent = deadline ? (showOverdue ? overduePrefix : "Due ") + deadline
+          : showOverdue ? copy.groups.overdue : "";
         due.className = "ask-flag" + (current.overdue ? " ask-flag-attention" : "");
         snoozed.hidden = !this.isSnoozed(current);
         snoozed.textContent = this.isSnoozed(current) ? "Snoozed until " + formatMoment(current.snoozed_until, now) : "";
@@ -664,7 +885,7 @@
       head.append(heading.title,
         this.node("span", copy.resolved[ask.resolution] || ask.resolution, "ask-resolution"));
       const meta = this.node("p", "", "ask-meta");
-      meta.append(this.node("span", copy.kinds[ask.kind] || ask.kind, "ask-kind"),
+      meta.append(this.node("span", copy.kinds[ask.kind] || (thread && copy.decisionKinds[ask.kind]) || ask.kind, "ask-kind"),
         this.node("span", "resolved " + formatMoment(ask.resolved_at, this.clock()), "ask-age"));
       if (thread) meta.append(this.threadControl(ask));
       if (thread && ask.project_label) meta.append(this.node("span", ask.project_label, "ask-project"));
@@ -737,17 +958,52 @@
     setup() {
       const {elements} = this;
       elements.title.textContent = copy.viewName;
-      elements.summary.textContent = copy.summary;
+      elements.summary.hidden = true;
+      elements.close.before?.(elements.sections);
+      elements.list.addEventListener("keydown", event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing
+            || event.target.closest("input, select, textarea, [contenteditable]")) return;
+        const direction = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+        const row = event.target.closest(".ask-row");
+        if (!row || this.section === "resolved") return;
+        if (direction) {
+          event.preventDefault();
+          const target = this.order[this.order.indexOf(row.dataset.id) + direction];
+          if (target) this.focusResponse(target);
+        } else if (event.key === "ArrowRight" && event.target.matches(".ask-disclosure")) {
+          event.preventDefault();
+          this.focusResponse(row.dataset.id);
+          const first = row.querySelector(".ask-fields :is(input, textarea, button, select), .ask-entry button");
+          (first || row.querySelector(".ask-note")).focus();
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          row.querySelector(".ask-response").open = false;
+          row.querySelector(".ask-disclosure").focus();
+        }
+      });
       elements.sections.setAttribute("aria-label", copy.viewName + " sections");
       for (const section of SECTIONS) {
         const tab = this.button("", () => this.select(section), "asks-section");
         tab.setAttribute("role", "tab");
+        tab.onkeydown = event => {
+          if (event.key === "ArrowDown" && this.section !== "resolved" && this.order?.length) {
+            event.preventDefault();
+            this.focusResponse(this.order[0]);
+          } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            const offset = event.key === "ArrowLeft" ? -1 : 1;
+            const next = SECTIONS[(SECTIONS.indexOf(section) + offset + SECTIONS.length) % SECTIONS.length];
+            this.tabs.get(next).tab.focus();
+            this.select(next);
+          }
+        };
         tab.setAttribute("aria-controls", "asks-list");
         const count = this.node("span", "", "asks-section-count");
         tab.append(this.node("span", copy.sections[section]), count);
         this.tabs.set(section, {tab, count});
         elements.sections.append(tab);
       }
+      elements.close.setAttribute("aria-label", "Close " + copy.viewName);
       elements.close.onclick = () => this.close();
       elements.notice.textContent = copy.legacyNotice;
       for (const [kind, label] of Object.entries(copy.kinds)) {
@@ -764,6 +1020,7 @@
     }
     async select(section) {
       this.section = section;
+      this.elements.list.scrollTop = 0;
       this.render();
       if (section === "resolved") await this.refresh();
     }
@@ -886,6 +1143,55 @@
       if (this.section === "resolved") return this.renderResolved();
       this.renderOpen();
     }
+    // One native disclosure owns each response. The question, thread and consequence
+    // stay outside it, so switching decisions never removes context or a draft.
+    attachResponse(record, ask, form, structured, hint) {
+      const {element, input, error} = record;
+      const response = this.node("details", "", "ask-response");
+      response.name = "queue-response";
+      const toggle = this.node("summary", "", "ask-disclosure");
+      toggle.setAttribute("aria-label", copy.response + splitQuestion(ask.question).title);
+      toggle.title = copy.navigation;
+      response.append(toggle, form);
+      element.append(response, error);
+      Object.assign(record, {response, toggle});
+      const draft = this.node("span", copy.draft, "ask-draft");
+      draft.hidden = true;
+      element.append(draft);
+      record.updateDraft = () => {
+        const changed = ask.fields?.some(field => structured.values[field.id] !== (field.default ?? null));
+        draft.hidden = !input.value.trim() && !changed;
+        record.updateSnoozeDraft?.();
+      };
+      if (structured) {
+        for (const type of ["click", "input", "change"]) form.addEventListener(type, record.updateDraft);
+      }
+      element.addEventListener("click", event => {
+        if (event.target.closest("a, button, details") || this.document.getSelection()?.toString()) return;
+        toggle.click();
+        toggle.focus({preventScroll: true});
+      });
+      response.addEventListener("toggle", () => {
+        if (!response.open || !response.isConnected) return;
+        if (form.dataset.responses === "options" && !this.legacy) input.placeholder = copy.custom;
+        if (form.dataset.responses === "actions") {
+          input.placeholder = copy.note;
+          input.setAttribute("aria-label", copy.note + " " + ask.question);
+        }
+        this.revealResponse(element);
+      });
+    }
+    revealResponse(element) {
+      const list = this.elements.list;
+      element.scrollIntoView({block: element.offsetHeight > list.clientHeight ? "start" : "nearest"});
+    }
+    focusResponse(id) {
+      const record = this.records.get(id);
+      if (!record) return;
+      record.response.open = true;
+      record.toggle.focus({preventScroll: true});
+      this.revealResponse(record.element);
+    }
     renderOpen() {
       const snoozedSection = this.section === "snoozed";
       const visible = this.open.filter(ask => this.isSnoozed(ask) === snoozedSection);
@@ -893,35 +1199,75 @@
         ? (visible.length ? [{key: "snoozed", title: "", urgent: false,
             items: visible.slice().sort((a, b) => String(a.snoozed_until).localeCompare(String(b.snoozed_until)))}] : [])
         : openGroups(visible);
-      const live = new Set();
+      // Retain inactive rows across tabs. Moving between Open and Snoozed
+      // changes the available actions, but the same draft goes with the ask.
+      const live = new Set(this.open.map(ask => String(ask.id)));
       for (const group of groups) for (const ask of group.items) {
-        const key = this.section + ":" + ask.id;
-        live.add(key);
-        if (!this.records.has(key)) this.records.set(key, this.buildRow(ask, {snoozed: snoozedSection, grouped: !snoozedSection}));
+        const key = String(ask.id);
+        const previous = this.records.get(key);
+        // A handoff changes the destination captured by the row’s conversation controls.
+        const responseKey = JSON.stringify([ask.kind, ask.resolutions, ownerOf(ask)]);
+        if (previous?.snoozed !== snoozedSection || previous.responseKey !== responseKey) {
+          const record = this.buildRow(ask, {
+            snoozed: snoozedSection, grouped: !snoozedSection, draft: previous?.readDraft(),
+          });
+          record.responseKey = responseKey;
+          if (previous?.response.open) record.response.open = true;
+          this.records.set(key, record);
+        }
         this.records.get(key).update(ask);
       }
       for (const key of [...this.records.keys()]) if (!live.has(key)) this.records.delete(key);
       // Reuse rows across refreshes so a typed note, focus and selection survive.
-      const signature = this.section + "|" + groups.map(group => group.key + ":" + group.items.map(ask => ask.id).join(",")).join("|");
+      const signature = this.section + "|" + JSON.stringify(groups.map(group => [
+        group.key, group.title, group.items.map(ask => [ask.id, this.records.get(String(ask.id)).responseKey]),
+      ]));
       if (signature === this.signature) return;
+      const sameSection = this.order?.length && this.signature?.startsWith(this.section + "|");
       this.signature = signature;
       const {list} = this.elements;
+      const previous = list.querySelector?.(".ask-response[open]")?.closest(".ask-row").dataset.id;
+      const index = previous ? this.order.indexOf(previous) : -1;
+      this.order = groups.flatMap(group => group.items.map(ask => String(ask.id)));
+      const advance = sameSection && index >= 0 && !this.order.includes(previous);
+      if (!sameSection) list.scrollTop = 0;
       const active = this.document.activeElement;
       const selectionStart = active?.selectionStart, selectionEnd = active?.selectionEnd;
       list.replaceChildren();
       if (!groups.length) {
-        list.append(this.node("p", copy.empty[this.section], "asks-empty"));
+        const empty = this.node("p", copy.empty[this.section], "asks-empty");
+        empty.setAttribute("role", "status");
+        list.append(empty);
+        if (advance) this.tabs.get(this.section).tab.focus();
         return;
       }
+      const projectCount = visible.filter(ask => !ask.blocking && !ask.overdue).length;
+      const hasPriority = !groups[0].key.startsWith("project:");
+      let projects;
       for (const group of groups) {
+        const byProject = group.key.startsWith("project:");
+        if (byProject && !projects) {
+          projects = this.node("section", "", "ask-projects");
+          if (hasPriority) {
+            const heading = this.node("h3", copy.other, "asks-other-title");
+            heading.append(this.node("span", String(projectCount), "ask-group-count"));
+            projects.append(heading);
+          }
+          list.append(projects);
+        }
         const section = this.node("section", "", "ask-group" + (group.urgent ? " ask-group-urgent" : ""));
         if (group.title) {
-          const heading = this.node("h3", group.title, "ask-group-title");
+          const heading = this.node(byProject && hasPriority ? "h4" : "h3",
+            group.title, "ask-group-title" + (byProject ? " sr-only" : ""));
           heading.append(this.node("span", String(group.items.length), "ask-group-count"));
           section.append(heading);
         }
-        for (const ask of group.items) section.append(this.records.get(this.section + ":" + ask.id).element);
-        list.append(section);
+        for (const ask of group.items) section.append(this.records.get(String(ask.id)).element);
+        (byProject ? projects : list).append(section);
+      }
+      if (advance) this.focusResponse(this.order[Math.min(index, this.order.length - 1)]);
+      else if (!sameSection && !this.order.some(id => this.records.get(id).response.open)) {
+        this.records.get(this.order[0]).response.open = true;
       }
       if (active && list.contains?.(active)) {
         active.focus?.();
@@ -931,6 +1277,7 @@
     renderResolved() {
       const {elements} = this;
       this.signature = null;
+      this.order = [];
       const labels = [...new Set(this.resolved.map(ask => ask.project_label || "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
       const selected = elements.project.value;
       const first = elements.project.children[0];
@@ -1090,6 +1437,9 @@
       this.badge = $("thread-asks-count");
       this.position = $("thread-asks-position");
       this.queue = $("thread-asks-queue");
+      this.listToggle = this.button("", () => this.showList(!this.listOpen), "ask-list-toggle");
+      this.listToggle.setAttribute("aria-controls", "thread-asks-queue");
+      this.listToggle.setAttribute("aria-expanded", "false");
       this.content = $("thread-asks-content");
       this.previous = $("thread-asks-previous");
       this.next = $("thread-asks-next");
@@ -1106,6 +1456,12 @@
       // WebKit can cancel the modal on Escape while its options popover is still open.
       element.addEventListener("keydown", event => {
         if (event.key !== "Escape") return;
+        if (this.listOpen) {
+          event.preventDefault();
+          this.showList(false);
+          this.listToggle.focus();
+          return;
+        }
         const options = element.querySelector("[popover]:popover-open");
         if (!options) return;
         event.preventDefault();
@@ -1166,11 +1522,20 @@
       const due = source.clock() - (source.resolvedReadAt ?? -Infinity) >= RESOLVED_REREAD_MILLISECONDS;
       return thread && this.element && due ? source.readResolved() : Promise.resolve();
     }
+    showList(open) {
+      this.listOpen = open;
+      this.listToggle.setAttribute("aria-expanded", String(open));
+      if (open) {
+        this.element.dataset.listOpen = "";
+        this.queueEntries.find(entry => Number(entry.dataset.ask) === this.selected)?.focus();
+      } else delete this.element.dataset.listOpen;
+    }
     setSheet(sheet) {
       if (this.sheet === sheet) return;
       const {element, document} = this, active = document.activeElement;
       const open = element.open;
       if (open) element.close();
+      this.showList(false);
       this.sheet = sheet;
       if (sheet) element.dataset.sheet = "";
       else delete element.dataset.sheet;
@@ -1180,6 +1545,8 @@
         this.render();
         const focus = element.contains(active) && active.getClientRects().length ? active : this.closeButton;
         focus.focus({preventScroll: true});
+        if (this.docked) this.revealSelection();
+        if (focus !== this.closeButton) focus.scrollIntoView?.({block: "nearest"});
         this.onLayout?.();
       }
     }
@@ -1200,6 +1567,7 @@
     close({restoreFocus = true} = {}) {
       if (!this.element?.open) return;
       const wasInside = this.element.contains(this.document.activeElement);
+      this.showList(false);
       this.element.close();
       this.toggle.setAttribute("aria-expanded", "false");
       this.render();
@@ -1211,8 +1579,14 @@
       this.origin = null;
     }
     select(id, focus) {
+      if (this.listOpen) {
+        this.showList(false);
+        focus ??= this.listToggle;
+      }
+      const unchanged = id === this.selected;
       this.selected = id;
       this.render();
+      if (unchanged && this.docked) this.revealSelection();
       focus?.focus({preventScroll: true});
     }
     step(offset) {
@@ -1230,7 +1604,6 @@
         .sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
     setTimeline(timeline, thread, focus) {
-      if (this.markerGroup && !timeline.contains(this.markerGroup)) this.markerGroup.replaceChildren();
       this.timeline = timeline;
       this.timelineThread = thread;
       this.renderMarkers();
@@ -1239,44 +1612,80 @@
     renderMarkers() {
       if (this.timelineThread !== this.thread || !this.timeline) return;
       const asks = this.openItems || [];
-      // Marker text and state can change independently of the transcript (e.g. on an SSE refresh).
-      const ordered = asks.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id);
-      const live = new Set(ordered.map(ask => ask.id));
-      const fallback = [];
+      const live = new Set(asks.map(ask => ask.id));
       for (const [id, marker] of this.markers) {
         if (!live.has(id)) { marker.remove(); this.markers.delete(id); }
       }
-      let messages;
-      for (const ask of ordered) {
-        let marker = this.markers.get(ask.id);
-        if (!marker) {
-          marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
-          marker.setAttribute("aria-controls", "thread-asks");
-          this.markers.set(ask.id, marker);
-        }
-        const blocking = ask.blocking && !this.isSnoozed(ask);
-        const title = splitQuestion(ask.question).title;
-        if (marker.textContent !== title) marker.textContent = title;
-        marker.setAttribute("aria-label", (blocking ? "Blocking ask: " : "Ask: ") + title);
-        marker.setAttribute("aria-expanded", String(this.element.open && this.selected === ask.id));
-        marker.classList.toggle("ask-marker-blocking", blocking);
-        if (this.timeline.contains(marker)) continue;
-        messages ??= [...this.timeline.querySelectorAll(".message > time[datetime]")]
-          .map(time => ({at: Date.parse(time.dateTime), message: time.parentElement}));
+      if (!asks.length) {
+        this.markerGroup?.remove();
+        return;
+      }
+
+      // Only recorded message footers bracket a request. Ignore times inside tools and Markdown.
+      const messages = [...this.timeline.querySelectorAll(":scope > .message > .message-footer > time[datetime]")]
+        .map(time => ({at: Date.parse(time.dateTime), message: time.parentElement.parentElement}))
+        .filter(entry => Number.isFinite(entry.at))
+        .sort((a, b) => a.at - b.at);
+      const ordered = asks.map(ask => {
         const at = Date.parse(ask.created_at);
-        const later = messages.findIndex(entry => entry.at > at);
-        // Use the surrounding recorded messages to place it chronologically. Older, windowed
-        // or untimed transcripts leave the marker beside the latest conversation activity.
-        const preceding = later > 0 ? messages[later - 1].message : null;
-        if (preceding) preceding.after(marker);
-        else fallback.unshift(marker);
+        return {ask, at: Number.isFinite(at) ? at : Infinity};
+      }).sort((a, b) => a.at - b.at || a.ask.id - b.ask.id);
+
+      const focus = this.document.activeElement;
+      const fallback = [];
+      let later = 0, previous;
+      for (const {ask, at} of ordered) {
+        const marker = this.updateMarker(ask);
+        // Advance once across the transcript, including every message tied with this request.
+        while (later < messages.length && messages[later].at <= at) previous = messages[later++].message;
+        if (!previous || later === messages.length) {
+          fallback.push(marker);
+          continue;
+        }
+        if (previous.nextElementSibling !== marker) this.timeline.insertBefore(marker, previous.nextElementSibling);
+        previous = marker;
       }
       if (fallback.length) {
         this.markerGroup ??= this.node("div", "", "ask-timeline-unplaced");
-        this.markerGroup.append(...fallback);
-        if (!this.timeline.contains(this.markerGroup)) this.timeline.append(this.markerGroup);
+        let next = this.markerGroup.firstElementChild;
+        for (const marker of fallback) {
+          if (marker !== next) this.markerGroup.insertBefore(marker, next);
+          next = marker.nextElementSibling;
+        }
+        if (this.timeline.lastElementChild !== this.markerGroup) this.timeline.append(this.markerGroup);
+      } else {
+        this.markerGroup?.remove();
       }
-      if (this.markerGroup && !this.markerGroup.children.length) this.markerGroup.remove();
+      if (focus?.isConnected && focus !== this.document.activeElement && [...this.markers.values()].includes(focus)) {
+        focus.focus({preventScroll: true});
+      }
+    }
+    updateMarker(ask) {
+      let marker = this.markers.get(ask.id);
+      if (!marker) {
+        marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
+        marker.setAttribute("aria-controls", "thread-asks");
+        marker.append(this.node("span", "", "ask-marker-title"), this.node("span", "", "ask-marker-status"),
+          this.node("span", "", "ask-marker-action"));
+        this.markers.set(ask.id, marker);
+      }
+      const snoozed = this.isSnoozed(ask);
+      const blocking = ask.blocking && !snoozed;
+      const expanded = this.element.open && this.selected === ask.id;
+      const title = splitQuestion(ask.question).title;
+      const status = snoozed ? copy.sections.snoozed : blocking ? copy.groups.blocking : ask.overdue ? "" : "Waiting";
+      const detail = [status, ask.overdue && copy.groups.overdue].filter(Boolean).join(" · ");
+      const [question, state, action] = marker.children;
+      if (question.textContent !== title) question.textContent = title;
+      if (state.textContent !== detail) state.textContent = detail;
+      const label = expanded ? "Viewing" : "Open";
+      if (action.textContent !== label) action.textContent = label;
+      marker.setAttribute("aria-label", label + " ask: " + title + " · " + detail);
+      marker.setAttribute("aria-expanded", String(expanded));
+      marker.classList.toggle("ask-marker-blocking", blocking);
+      marker.classList.toggle("ask-marker-overdue", ask.overdue && !snoozed);
+      marker.classList.toggle("ask-marker-snoozed", snoozed);
+      return marker;
     }
     render() {
       if (!this.element) return;
@@ -1308,38 +1717,66 @@
       this.next.disabled = selectedIndex >= this.items.length - 1;
       const position = this.sheet && this.items.length > 1
         ? copy.thread.position(selectedIndex, this.items.length, waiting.length) : copy.thread.open(waiting.length);
-      if (this.position.textContent !== position) this.position.textContent = position;
+      if (this.sheet && this.items.length > 1) {
+        if (this.listToggle.textContent !== position) {
+          this.listToggle.textContent = position;
+          this.listToggle.setAttribute("aria-label", "Asks, " + position);
+        }
+        if (this.position.children[0] !== this.listToggle) this.position.replaceChildren(this.listToggle);
+      } else {
+        if (this.listOpen) {
+          this.showList(false);
+          this.closeButton.focus();
+        }
+        if (this.position.textContent !== position) this.position.textContent = position;
+      }
       this.renderQueue(logged.length);
       if (!ask) {
         this.content.replaceChildren(this.node("p", source.failure ? copy.thread.failed : copy.thread.empty, "ask-inspector-empty"));
         return;
       }
       const key = this.recordKey(ask);
-      if (!this.records.has(key)) {
-        if (ask.status === "resolved") {
+      const previous = this.records.get(key);
+      if (ask.status === "resolved") {
+        if (!previous) {
           const row = this.buildResolvedRow(ask, {thread: false});
           row.append(...source.reopenControls(ask, this.dismissed === ask.id ? "Undo dismissal" : "Reopen"));
           this.records.set(key, {element: row});
-        } else {
-          this.records.set(key, this.buildRow(ask, {thread: false, snoozed: this.isSnoozed(ask)}));
+        }
+      } else {
+        // Snooze changes the available actions. Carry the response over when this ask is next shown.
+        const snoozed = this.isSnoozed(ask);
+        if (previous?.snoozed !== snoozed) {
+          this.records.set(key, this.buildRow(ask, {thread: false, snoozed, draft: previous?.readDraft()}));
         }
       }
       const record = this.records.get(key);
+      record.updateLabel?.();
       record.update?.(ask);
       if (this.content.children[0] !== record.element) {
         const focused = this.content.contains(document.activeElement);
         this.content.replaceChildren(record.element);
         if (focused) this.closeButton.focus({preventScroll: true});
+        if (this.docked) this.revealSelection();
       }
+    }
+    revealSelection() {
+      const current = this.queueEntries.find(entry => Number(entry.dataset.ask) === this.selected);
+      if (!current?.getBoundingClientRect) return;
+      const viewport = this.queue.getBoundingClientRect();
+      const top = current.getBoundingClientRect().top - viewport.top;
+      const bottom = this.content.getBoundingClientRect().bottom - viewport.bottom;
+      if (top < 0) this.queue.scrollTop += top;
+      else if (bottom > 0) this.queue.scrollTop += Math.min(top, bottom);
     }
     recordKey(ask) {
       return ask.status === "resolved"
         ? [ask.id, ask.resolution, ask.resolved_at, this.source.reopenEnabled].join(":")
-        : [ask.id, this.legacy, this.isSnoozed(ask)].join(":");
+        : [ask.id, this.legacy].join(":");
     }
     renderQueue(loggedCount) {
       const signature = JSON.stringify([this.thread, loggedCount, this.items.map(ask => [ask.id, ask.question,
-        ask.status, ask.blocking, this.isSnoozed(ask)])]);
+        ask.status, ask.blocking, ask.overdue, this.isSnoozed(ask)])]);
       if (signature !== this.queueSignature) {
         this.queueSignature = signature;
         const active = Number(this.document.activeElement?.dataset?.ask);
@@ -1348,22 +1785,45 @@
           const title = splitQuestion(ask.question).title;
           const button = this.button("", () => this.select(ask.id), "ask-inspector-item");
           button.append(this.node("span", title));
+          const urgency = state === "blocking" ? copy.groups.blocking
+            : state === "open" && ask.overdue ? copy.groups.overdue : "";
+          if (urgency) button.append(this.node("span", urgency, "ask-urgency"));
+          button.addEventListener("keydown", event => {
+            if ((!this.docked && !this.listOpen) || event.altKey || event.ctrlKey || event.metaKey) return;
+            const index = this.queueEntries.indexOf(button);
+            const target = {ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: this.queueEntries.length - 1}[event.key];
+            if (Number.isInteger(target)) {
+              event.preventDefault();
+              this.queueEntries[target]?.focus();
+            }
+          });
           if (state !== "open") button.setAttribute("aria-label", title + ", " + state);
           button.dataset.ask = String(ask.id);
           button.dataset.state = state;
           return button;
         });
         this.queueEntries = entries;
-        this.queue.replaceChildren(...entries);
+        // Keep the editor connected during list updates, including IME composition.
+        if (this.content.parentElement === this.queue) {
+          for (const child of [...this.queue.children]) if (child !== this.content) child.remove();
+          const split = entries.findIndex(entry => Number(entry.dataset.ask) === this.selected) + 1;
+          this.content.before(...entries.slice(0, split));
+          this.content.after(...entries.slice(split));
+        } else this.queue.replaceChildren(...entries);
         if (loggedCount > THREAD_HISTORY_ROWS) {
           this.queue.append(this.node("p", copy.thread.noMore(loggedCount - THREAD_HISTORY_ROWS), "ask-inspector-empty"));
         }
         if (active) (entries.find(entry => Number(entry.dataset.ask) === active) ?? this.closeButton).focus({preventScroll: true});
       }
       for (const entry of this.queueEntries) {
-        if (Number(entry.dataset.ask) === this.selected) entry.setAttribute("aria-current", "true");
+        const current = Number(entry.dataset.ask) === this.selected;
+        entry.setAttribute("aria-expanded", String(current));
+        entry.setAttribute("aria-controls", "thread-asks-content");
+        if (current) entry.setAttribute("aria-current", "true");
         else entry.removeAttribute("aria-current");
+        if (current && this.docked && entry.nextElementSibling !== this.content) entry.after?.(this.content);
       }
+      if ((!this.docked || !this.items.length) && this.content.parentElement === this.queue) this.queue.after(this.content);
     }
   }
 

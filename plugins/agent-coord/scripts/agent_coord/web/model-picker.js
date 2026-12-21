@@ -55,6 +55,10 @@
     return svg;
   }
   globalThis.providerLogo = logo;
+  function effortName(value) {
+    const names = {minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max"};
+    return Object.hasOwn(names, value) ? names[value] : value;
+  }
   function createPicker(prefix) {
     const isModel = prefix === "model", label = isModel ? "Model" : "Effort";
     const select = document.getElementById(prefix + "-picker");
@@ -71,32 +75,138 @@
       menu.hidden = true; trigger.setAttribute("aria-expanded", "false");
       if (focus) trigger.focus();
     }
-    function position() {
+    // Overlay scrollbars leave no gutter when idle. Keep a position mark in
+    // the existing padding, without replacing the browser's scroll controls.
+    let scrollRange = 0, markerTravel = 0;
+    function moveMarker() {
+      if (!scrollRange) return;
+      const progress = Math.min(1, Math.max(0, menu.scrollTop / scrollRange));
+      menu.style.setProperty("--model-scroll-offset", progress * markerTravel + "px");
+    }
+    function sizeMarker() {
+      const height = menu.clientHeight, total = menu.scrollHeight;
+      const gutter = menu.offsetWidth - menu.clientWidth - 2 * menu.clientLeft;
+      scrollRange = gutter > 0 ? 0 : total - height;
+      menu.classList.toggle("model-scrollable", scrollRange > 0);
+      if (!scrollRange) return;
+      const bounds = menu.getBoundingClientRect();
+      const inset = parseFloat(getComputedStyle(menu).getPropertyValue("--space-2"));
+      const track = height - 2 * inset;
+      const size = Math.max(2 * inset, track * height / total);
+      markerTravel = track - size;
+      menu.style.setProperty("--model-scroll-right", bounds.right - menu.clientLeft + "px");
+      menu.style.setProperty("--model-scroll-top", bounds.top + menu.clientTop + "px");
+      menu.style.setProperty("--model-scroll-size", size + "px");
+      moveMarker();
+    }
+    if (isModel) menu.addEventListener("scroll", moveMarker, {passive: true});
+    function position(anchor = document.activeElement) {
       const rect = trigger.getBoundingClientRect(), gap = 8, edge = 12;
       const viewport = window.visualViewport;
       const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
       const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-      const above = rect.top - top - edge - gap, below = top + height - rect.bottom - edge - gap;
+      const bottom = top + height - edge;
+      let ceiling = top + edge;
+      if (isModel) {
+        const header = trigger.closest(".conversation")?.querySelector(".conversation-head");
+        const boundary = (header?.getBoundingClientRect().bottom || 0) + gap;
+        // On very short viewports keep room for at least a heading and a choice.
+        if (boundary + 80 <= bottom) ceiling = Math.max(ceiling, boundary);
+      }
+      const above = Math.min(rect.top - gap, bottom) - ceiling;
+      const below = bottom - Math.max(rect.bottom + gap, ceiling);
       const upwards = above >= Math.min(320, below);
-      menu.style.width = Math.min(288, width - edge * 2) + "px";
-      menu.style.maxHeight = Math.max(80, Math.min(360, upwards ? above : below)) + "px";
+      const panelWidth = isModel ? (menu.childElementCount > 1 ? 360 : 288) : (width <= 480 ? width : 288);
+      menu.style.width = Math.min(panelWidth, width - edge * 2) + "px";
+      const limit = Math.min(isModel ? 600 : 360, bottom - ceiling);
+      menu.style.maxHeight = Math.min(limit, Math.max(isModel ? 80 : 50, upwards ? above : below)) + "px";
+      if (isModel && anchor?.matches('[role="option"]') && menu.contains(anchor) && menu.scrollHeight > menu.clientHeight) {
+        fitModelGroups(anchor);
+      }
       menu.style.left = Math.max(left + edge, Math.min(rect.left, left + width - menu.offsetWidth - edge)) + "px";
-      menu.style.top = (upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + "px";
+      const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
+      menu.style.top = Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) + "px";
+      if (!isModel && anchor === document.activeElement && menu.contains(anchor)) revealEffort(anchor);
+      if (isModel && anchor === document.activeElement) revealModel();
+      if (isModel) sizeMarker();
+    }
+    function fitModelGroups(anchor) {
+      // Include preceding providers when the active group still fits. Measure
+      // in scroll coordinates so sticky headings do not shift the boundaries.
+      const available = menu.clientHeight, group = anchor.parentElement;
+      const end = group.nextElementSibling ? group.offsetTop + group.offsetHeight : menu.scrollHeight;
+      let first = group;
+      while (first.previousElementSibling && end - first.previousElementSibling.offsetTop <= available) {
+        first = first.previousElementSibling;
+      }
+      let start = first.offsetTop;
+      const rows = options();
+      let fit;
+      if (menu.scrollHeight - start <= available) {
+        // At the catalog end, align the first complete row below its sticky heading.
+        const row = rows.find(item => menu.scrollHeight - item.offsetTop + item.parentElement.firstElementChild.offsetHeight <= available);
+        if (row) start = row.offsetTop - row.parentElement.firstElementChild.offsetHeight;
+        fit = menu.scrollHeight - start;
+      } else {
+        const last = rows.findLast(row => row.offsetTop + row.offsetHeight - start <= available);
+        fit = last && last.offsetTop + last.offsetHeight - start;
+      }
+      if (fit > available * 0.75) menu.style.maxHeight = (fit + menu.offsetHeight - available) + "px";
+      if (anchor !== document.activeElement) menu.scrollTop = start;
+    }
+    function revealModel() {
+      const row = document.activeElement;
+      if (!menu.contains(row) || !row.matches('[role="option"]')) return;
+      const group = row.parentElement, heading = group.firstElementChild;
+      const previous = row.previousElementSibling === heading
+        ? group.previousElementSibling?.lastElementChild : row.previousElementSibling;
+      const next = row.nextElementSibling || group.nextElementSibling?.querySelector('[role="option"]');
+      const height = menu.clientHeight, inset = heading.offsetHeight;
+      const sticky = row.offsetHeight + inset <= height;
+      // Reserve space for the neighboring choices, including the preceding
+      // provider's pinned heading when moving across a group boundary.
+      let start = row.offsetTop - (sticky ? inset : 0);
+      let end = row.offsetTop + row.offsetHeight;
+      const before = previous && previous.offsetTop - previous.parentElement.firstElementChild.offsetHeight;
+      const after = next && next.offsetTop + next.offsetHeight;
+      if (!next && menu.scrollHeight - start <= height) end = menu.scrollHeight;
+      if (next && after - start <= height) end = after;
+      if (previous && end - before <= height) start = before;
+      const scroll = Math.max(end - height, Math.min(start, menu.scrollTop));
+      menu.classList.toggle("model-heading-static", !sticky);
+      menu.scrollTop = scroll;
+    }
+    function revealEffort(row) {
+      const end = row.offsetTop + row.offsetHeight;
+      const start = !row.dataset.value && end <= menu.clientHeight ? 0 : row.offsetTop;
+      menu.scrollTop = Math.min(start, Math.max(menu.scrollTop, end - menu.clientHeight));
+    }
+    function focusChoice(choice) {
+      choice?.focus({preventScroll: true});
+      if (isModel) revealModel();
+      else if (choice) revealEffort(choice);
     }
     let signature = "";
-    function sync() {
-      trigger.disabled = select.disabled;
-      if (trigger.disabled) close();
+    function sync(saving = false) {
+      // Native disabling blurs the trigger. Keep its current focus during a
+      // save so completion never needs to reclaim focus from another control.
+      const retainFocus = !isModel && saving && select.disabled && document.activeElement === trigger;
+      trigger.disabled = select.disabled && !retainFocus;
+      if (!isModel) trigger.setAttribute("aria-disabled", String(select.disabled));
+      if (select.disabled) close();
       const selected = select.selectedOptions[0];
       const groups = isModel ? [...select.querySelectorAll("optgroup")].map(group => ({label: group.label,
-        options: [...group.children].map(option => ({value: option.value, label: option.textContent}))})) : [{options: [...select.options].map(option => ({value: option.value, label: option.textContent}))}];
+        options: [...group.children].map(option => ({value: option.value, label: option.label}))})) : [{options: [...select.options].map(option => ({value: option.value, label: option.textContent, disabled: option.disabled}))}];
       const next = JSON.stringify([groups, select.value]);
       if (next === signature) return;
       signature = next;
       const focused = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
       const client = isModel && selected ? JSON.parse(selected.value)[0] : "codex";
       trigger.replaceChildren(...(isModel ? [logo(client) || logo("codex")] : []), el("span", "model-trigger-name", selected?.textContent || label));
-      trigger.setAttribute("aria-label", label + ": " + (selected?.textContent || "Choose " + label.toLowerCase()));
+      const name = isModel ? selected?.label : selected?.textContent;
+      trigger.setAttribute("aria-label", !isModel && selected?.value && name
+        ? name[0].toUpperCase() + name.slice(1) + " effort"
+        : label + ": " + (name || "Choose " + label.toLowerCase()));
       menu.replaceChildren();
       for (const [index, group] of groups.entries()) {
         const provider = isModel ? JSON.parse(group.options[0]?.value || '["codex"]')[0] : null;
@@ -109,10 +219,27 @@
           const button = el("button", "model-option"); button.type = "button"; button.tabIndex = -1;
           button.dataset.value = option.value; button.setAttribute("role", "option");
           button.setAttribute("aria-selected", String(option.value === select.value));
-          button.append(el("span", "model-option-name", option.label), el("span", "model-check", option.value === select.value ? "✓" : ""));
+          const optionName = el("span", "model-option-name", option.label);
+          if (!isModel) {
+            const configured = !option.value && select.dataset.configuredEffort;
+            if (configured) {
+              optionName.textContent = "Follow configuration";
+              optionName.append(el("span", "model-detail", effortName(configured)));
+            } else if (option.value) optionName.textContent = effortName(option.value);
+            if (option.disabled) {
+              button.setAttribute("aria-disabled", "true");
+              optionName.append(el("span", "model-detail", "Unavailable"));
+            }
+          }
+          const separator = isModel ? option.label.indexOf(" · ") : -1;
+          if (separator > 0) {
+            optionName.textContent = option.label.slice(0, separator);
+            optionName.append(el("span", "model-detail", option.label.slice(separator + 3)));
+          }
+          button.append(optionName, el("span", "model-check", option.value === select.value ? "✓" : ""));
           button.lastChild.setAttribute("aria-hidden", "true");
           button.onclick = () => {
-            if (select.disabled) return;
+            if (select.disabled || option.disabled) return;
             select.value = option.value; close(true);
             select.dispatchEvent(new Event("change", {bubbles: true}));
           };
@@ -121,17 +248,19 @@
         menu.append(section);
       }
       if (!menu.hidden) {
-        position();
-        if (focused) (options().find(option => option.dataset.value === focused) || options()[0])?.focus();
+        const choice = focused != null && (options().find(option => option.dataset.value === focused) || options()[0]);
+        position(choice || undefined);
+        if (choice) focusChoice(choice);
       }
     }
     function open(last = false) {
-      if (trigger.disabled) return;
-      select.onfocus?.(); sync(); menu.hidden = false; position();
+      if (trigger.disabled || select.disabled) return;
+      select.onfocus?.(); sync(); menu.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       const choices = options();
-      (last ? choices.at(-1) : choices.find(option => option.getAttribute("aria-selected") === "true") || choices[0])?.focus({preventScroll: true});
-      document.activeElement?.scrollIntoView({block: "nearest"});
+      const choice = last ? choices.at(-1) : choices.find(option => option.getAttribute("aria-selected") === "true") || choices[0];
+      position(choice);
+      focusChoice(choice);
     }
     trigger.onclick = () => menu.hidden ? open() : close();
     trigger.onkeydown = event => {
@@ -143,7 +272,7 @@
       if (event.key === "Tab") { close(true); return; }
       const target = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 :
         event.key === "ArrowDown" ? (index + 1) % choices.length : event.key === "ArrowUp" ? (index - 1 + choices.length) % choices.length : null;
-      if (target != null) { event.preventDefault(); choices[target]?.focus(); }
+      if (target != null) { event.preventDefault(); focusChoice(choices[target]); }
     };
     document.addEventListener("pointerdown", event => {
       if (!menu.hidden && !menu.contains(event.target) && !trigger.contains(event.target)) close();
@@ -151,8 +280,19 @@
     document.addEventListener("focusin", event => {
       if (!menu.hidden && !menu.contains(event.target) && !trigger.contains(event.target)) close();
     });
-    window.addEventListener("resize", () => { if (!menu.hidden) position(); });
-    window.visualViewport?.addEventListener("resize", () => { if (!menu.hidden) position(); });
+    let pendingPosition = false;
+    function reposition() {
+      if (menu.hidden || pendingPosition) return;
+      if (!isModel) return position();
+      pendingPosition = true;
+      requestAnimationFrame(() => {
+        pendingPosition = false;
+        if (!menu.hidden) position();
+      });
+    }
+    window.addEventListener("resize", reposition);
+    window.visualViewport?.addEventListener("resize", reposition);
+    window.visualViewport?.addEventListener("scroll", reposition);
     return {sync, close};
   }
   globalThis.modelPicker = createPicker("model");

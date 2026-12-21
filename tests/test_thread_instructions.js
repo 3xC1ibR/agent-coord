@@ -44,3 +44,265 @@ test("roles are cached per provider and folder and require a current backend", a
   assert.match(await view.check(draft), /No agent named missing/);
   assert.equal(await view.check({session: {client: "claude"}, binding: {}}), null);
 });
+
+function editorFixture() {
+  const nodes = [], saved = [], reports = [];
+  const document = {body: {append() {}}, createElement(tag) {
+    const element = Object.assign(new EventTarget(), {
+      tag, classList: {toggle() {}, add() {}, remove() {}}, style: {setProperty() {}},
+      children: [], append(...children) { this.children.push(...children); }, remove() {}, focus() {}, scrollIntoView() {},
+      getAttribute(key) { return this[key]; },
+      setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.dispatchEvent(new Event("close")); },
+    });
+    nodes.push(element);
+    return element;
+  }};
+  const view = new ThreadInstructions({document, reportError: error => reports.push(error),
+    api: async () => roles({client: "codex", supports_primary_agent: false})});
+  const draft = {session: {client: "codex", cwd: "/work"}, binding: {system_instructions: "Review."}};
+  const edit = () => view.edit(draft, {onSave: binding => saved.push(binding)});
+  const find = name => nodes.findLast(node => node.id === name || node.tag === name || node.textContent === name);
+  return {view, draft, edit, find, saved, reports};
+}
+
+test("a pending catalog cannot open an obsolete editor or replace a later lookup", async () => {
+  for (const change of [{client: "claude"}, {cwd: "/other"}]) {
+    const {view, draft, edit} = editorFixture();
+    view.dialog = () => assert.fail("obsolete editor opened");
+    const pending = edit();
+    Object.assign(draft.session, change);
+    assert.equal(await pending, null);
+  }
+  const {view, edit, find} = editorFixture();
+  let release;
+  const lookup = view.api;
+  view.api = () => new Promise(resolve => { release = resolve; });
+  const earlier = edit();
+  view.api = lookup;
+  const later = edit();
+  await new Promise(setImmediate);
+  release(roles({supports_primary_agent: false}));
+  assert.equal(await earlier, null);
+  assert.equal((await view.roles("codex", "/work")).client, "codex");
+  find("Cancel").onclick();
+  assert.equal(await later, null);
+});
+
+test("an incompatible agent requires explicit removal and validation never reports draft data", async () => {
+  const {draft, edit, find, reports, saved} = editorFixture();
+  draft.binding.primary_agent = "private-agent";
+  const pending = edit();
+  await new Promise(setImmediate);
+  const submit = () => find("form").onsubmit(new Event("submit"));
+  submit();
+  assert.deepEqual(saved, []);
+  assert.equal(find("Save").disabled, true);
+  assert.equal(reports.length, 1);
+  assert.doesNotMatch(JSON.stringify(reports), /private-agent|Review\.|work/);
+  find("Remove agent").onclick();
+  assert.equal(find("Save").disabled, false);
+  const text = find("textarea");
+  text.value = "é".repeat(16385);
+  text.dispatchEvent(new Event("input"));
+  assert.equal(text["aria-invalid"], "true");
+  text.value = "  " + "é".repeat(16384);
+  text.dispatchEvent(new Event("input"));
+  assert.equal(text["aria-invalid"], undefined);
+  submit();
+  assert.deepEqual(await pending, {system_instructions: text.value.trim()});
+});
+
+test("neither Clear nor Save can commit changes to a different folder", async () => {
+  for (const action of ["Clear", "Save"]) {
+    const {draft, edit, find, saved} = editorFixture();
+    const pending = edit();
+    await new Promise(setImmediate);
+    draft.session.cwd = "/other";
+    if (action === "Clear") find(action).onclick();
+    else find("form").onsubmit(new Event("submit"));
+    assert.deepEqual(saved, []);
+    assert.equal(await pending, null);
+  }
+});
+
+test("a replaced draft cannot open or accept an edit and a failed catalog can be retried", async () => {
+  const {view, draft, find, saved} = editorFixture();
+  let active = draft;
+  const edit = () => view.edit(draft, {isCurrent: () => active === draft, onSave: value => saved.push(value)});
+  const obsolete = edit();
+  active = {...draft};
+  assert.equal(await obsolete, null);
+  assert.equal(find("dialog"), undefined);
+  active = draft;
+  const lookup = view.api;
+  view.api = async () => { throw new Error("Catalog unavailable"); };
+  await assert.rejects(edit(), /Catalog unavailable/);
+  view.api = lookup;
+  const retry = edit();
+  await new Promise(setImmediate);
+  active = {...draft};
+  find("Clear").onclick();
+  assert.equal(await retry, null);
+  assert.deepEqual(saved, []);
+});
+
+test("Clear describes the entire binding even after removing an incompatible agent locally", async () => {
+  const {draft, edit, find, saved} = editorFixture();
+  draft.binding.primary_agent = "reviewer";
+  const pending = edit();
+  await new Promise(setImmediate);
+  const clear = find("Clear"), note = find("instruction-commitment");
+  assert.match(note.textContent, /draft.*instructions.*thread starts/i);
+  assert.doesNotMatch(note.textContent, /agent/i);
+  const commitment = note.textContent;
+  find("Remove agent").onclick();
+  const text = find("textarea");
+  assert.equal(text.value, "Review.");
+  for (const value of ["", "Changed locally"]) {
+    text.value = value;
+    text.dispatchEvent(new Event("input"));
+    assert.equal(clear.disabled, false);
+    assert.match(clear.title, /agent and instructions/);
+    assert.equal(find(clear["aria-describedby"]).textContent, clear.title);
+    assert.equal(note.textContent, commitment);
+  }
+  find("Cancel").onclick();
+  assert.equal(await pending, null);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(draft.binding, {primary_agent: "reviewer", system_instructions: "Review."});
+});
+
+test("Clear identifies agent-only and text-only drafts without exposing names or text", async () => {
+  for (const binding of [{primary_agent: "reviewer"}, {system_instructions: "Review."}]) {
+    const {draft, edit, find, saved} = editorFixture();
+    draft.binding = binding;
+    const pending = edit();
+    await new Promise(setImmediate);
+    const clear = find("Clear");
+    assert.equal(clear.disabled, false);
+    assert.match(clear.title, binding.primary_agent ? /agent/ : /instructions/);
+    assert.doesNotMatch(clear.title, binding.primary_agent ? /instructions|reviewer/ : /agent|Review/);
+    assert.equal(find(clear["aria-describedby"]).textContent, clear.title);
+    clear.onclick();
+    assert.deepEqual(await pending, {});
+    assert.deepEqual(saved, [{}]);
+  }
+});
+
+test("Save describes the draft and only current blockers as either field is corrected", async () => {
+  for (const agentFirst of [true, false]) {
+    const {draft, edit, find, saved, reports} = editorFixture();
+    draft.binding = {primary_agent: "reviewer", system_instructions: "é".repeat(16385)};
+    const pending = edit();
+    await new Promise(setImmediate);
+    const save = find("Save"), text = find("textarea");
+    const note = find("instruction-commitment");
+    const agentError = find("instruction-agent-error"), textError = find("instruction-text-error");
+    const check = (...errors) => {
+      assert.equal(save.disabled, Boolean(errors.length));
+      assert.deepEqual(save["aria-describedby"].split(" "), [...errors, note].map(node => node.id));
+      assert.equal([agentError, textError].filter(node => node.role === "alert").length, 1);
+      assert.equal(text["aria-describedby"], errors.includes(textError) ? textError.id : "instruction-provider");
+      if (errors.length) {
+        find("form").onsubmit(new Event("submit"));
+        assert.deepEqual(saved, []);
+      }
+    };
+    const correctText = () => {
+      text.value = "é".repeat(16384);
+      text.dispatchEvent(new Event("input"));
+    };
+    const removeAgent = () => find("Remove agent").onclick();
+    check(agentError, textError);
+    if (agentFirst) removeAgent(); else correctText();
+    check(agentFirst ? textError : agentError);
+    if (agentFirst) correctText(); else removeAgent();
+    check();
+    assert.equal(reports.length, 2);
+    find("Cancel").onclick();
+    assert.equal(await pending, null);
+  }
+});
+
+test("None is a selectable project agent distinct from the empty value across repeated changes", async t => {
+  globalThis.Option = class {
+    constructor(text, value) { Object.assign(this, {text, value}); }
+  };
+  t.after(() => { delete globalThis.Option; });
+  const {view, draft, edit, find, saved} = editorFixture();
+  draft.session.client = "claude";
+  draft.binding.primary_agent = "missing";
+  view.api = async () => roles({primary_agents: [
+    {name: "None", scope: "project", description: "<review>"},
+    {name: "none", scope: "personal", description: ""},
+  ]});
+  const pending = edit();
+  await new Promise(setImmediate);
+  const agent = find("select");
+  assert.deepEqual(agent.children.map(option => option.value), ["", "None", "none", "missing"]);
+  assert.notEqual(agent.children[0].text, agent.children[1].text);
+  assert.match(agent.children[1].text, /^None.*Project/);
+  assert.match(agent.children[2].text, /^none.*Personal/);
+  assert.match(agent.children[3].text, /missing.*not found/);
+  const detail = find("instruction-agent-detail");
+  for (const value of ["None", "none", "missing", "", "None"]) {
+    agent.value = value;
+    agent.dispatchEvent(new Event("change"));
+    assert.equal(find("Save").disabled, value === "missing");
+    assert.equal(detail.textContent, value === "None" ? "<review>" : "");
+    assert.equal(detail.hidden, value !== "None");
+    assert.equal(find("textarea").value, "Review.");
+    assert.equal(draft.binding.primary_agent, "missing");
+  }
+  find("form").onsubmit(new Event("submit"));
+  assert.deepEqual(await pending, {system_instructions: "Review.", primary_agent: "None"});
+  assert.deepEqual(saved, [await pending]);
+});
+
+test("missing agent recovery offers only available choices and No agent preserves instructions", async t => {
+  globalThis.Option = class {};
+  t.after(() => { delete globalThis.Option; });
+  for (const alternatives of [[], [{name: "reviewer"}]]) {
+    const {view, draft, edit, find, saved, reports} = editorFixture();
+    view.api = async () => roles({primary_agents: alternatives});
+    draft.session.client = "claude";
+    draft.binding.primary_agent = "private-agent";
+    const pending = edit();
+    await new Promise(setImmediate);
+    const agent = find("select"), error = find("instruction-agent-error");
+    assert.match(error.textContent, /folder.*to save.*No agent.*keep.*instructions/i);
+    assert.equal(error.textContent.includes("another agent"), alternatives.length > 0);
+    assert.equal(agent["aria-describedby"], error.id);
+    assert.equal(find("Save").disabled, true);
+    const submit = () => find("form").onsubmit(new Event("submit"));
+    submit();
+    assert.deepEqual(saved, []);
+    assert.equal(reports.length, 1);
+    assert.doesNotMatch(JSON.stringify(reports), /private-agent|Review\.|work/);
+    agent.value = "";
+    agent.dispatchEvent(new Event("change"));
+    assert.equal(agent["aria-describedby"], alternatives.length ? undefined : "instruction-agent-detail");
+    assert.equal(find("Save").disabled, false);
+    submit();
+    assert.deepEqual(await pending, {system_instructions: "Review."});
+  }
+});
+
+test("Clear releases touch feedback without committing on pointer events", async () => {
+  const {edit, find, saved} = editorFixture();
+  const pending = edit();
+  await new Promise(setImmediate);
+  const clear = find("Clear"), classes = new Set();
+  clear.classList = {add: name => classes.add(name), remove: name => classes.delete(name)};
+  for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    clear.dispatchEvent(Object.assign(new Event("pointerdown"), {pointerType: "touch", isPrimary: true}));
+    assert.ok(classes.has("touch-pressed"));
+    clear.dispatchEvent(new Event(end));
+    assert.equal(classes.size, 0);
+    assert.deepEqual(saved, []);
+  }
+  find("Cancel").onclick();
+  assert.equal(await pending, null);
+});

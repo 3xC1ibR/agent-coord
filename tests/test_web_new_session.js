@@ -473,6 +473,84 @@ test("effort disables for unknown models, unsupported models, running and closed
   }
 });
 
+async function existingEffortMenu() {
+  const c = await effortSetup();
+  c.state.selected = "existing";
+  c.state.newSessionDraft = null;
+  const trigger = c.$("effort-trigger"), menu = c.$("effort-menu"), select = c.$("effort-picker");
+  const doc = c.document = {body: c.node("body"), getElementById: c.$, addEventListener() {},
+    createElement(tag) {
+      const element = c.node(tag);
+      return Object.assign(element, {
+        setAttribute(key, value) { this[key] = value; },
+        getAttribute(key) { return this[key]; },
+        lastChild: null, append(...items) { this.children.push(...items); this.lastChild = items.at(-1); },
+        focus() { doc.activeElement = this; }, scrollIntoView() {},
+      });
+    }};
+  c.window = {addEventListener() {}, innerWidth: 900, innerHeight: 700};
+  Object.assign(trigger, {setAttribute(key, value) { this[key] = value; },
+    getBoundingClientRect: () => ({left: 100, top: 400, bottom: 444}), focus() { doc.activeElement = trigger; }});
+  Object.defineProperty(trigger, "disabled", {set(value) {
+    if (value && doc.activeElement === trigger) doc.activeElement = doc.body;
+    this.inactive = value;
+  }, get() { return this.inactive; }});
+  Object.assign(menu, {hidden: true, style: {}, offsetWidth: 288, offsetHeight: 250,
+    querySelectorAll() { return this.children.flatMap(group => group.children.slice(1)); },
+    contains(element) { return this.querySelectorAll().includes(element); }});
+  Object.defineProperties(select, {options: {get: () => select.children},
+    selectedOptions: {get: () => select.children.filter(option => option.value === select.value)}});
+  c.Option = function(textContent, value) { return {textContent, value}; };
+  c.$("model-menu").addEventListener = () => {};
+  delete select.dataset.signature;
+  vm.runInContext(fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/model-picker.js"), "utf8"), c);
+  c.modelPicker = null;
+  c.renderModelPicker();
+  select.onfocus = null;
+  trigger.onclick();
+  return {c, doc, trigger, select, menu};
+}
+
+test("an effort missing from the catalog remains identifiable without becoming a choice", async () => {
+  const {c, menu, select} = await existingEffortMenu();
+  c.state.detail.session.effort = "Previous level";
+  c.renderModelPicker();
+  const previous = menu.querySelectorAll().at(-1);
+  assert.equal(previous.dataset.value, "Previous level");
+  assert.equal(previous.getAttribute("aria-disabled"), "true");
+  assert.equal(previous.getAttribute("aria-selected"), "true");
+  select.dispatchEvent = () => assert.fail("Unavailable effort must not save");
+  previous.onclick();
+  assert.equal(menu.hidden, false);
+});
+
+test("catalog refresh retains the configured option even with an empty value", async () => {
+  const {c, doc, menu} = await existingEffortMenu();
+  assert.equal(doc.activeElement.dataset.value, "");
+  c.state.modelCatalogs.get("codex")[0].supportedReasoningEfforts.push({reasoningEffort: "medium"});
+  c.renderModelPicker();
+  assert.equal(menu.contains(doc.activeElement), true);
+  assert.equal(doc.activeElement.dataset.value, "");
+});
+
+test("effort save and reset retain trigger focus unless the user moves to the editor", async () => {
+  const {c, doc, trigger, select, menu} = await existingEffortMenu();
+  const writes = [];
+  c.api = async (_, {effort}) => { writes.push(effort); return {...c.state.detail.session, effort}; };
+  for (const value of ["high", "", "low"]) {
+    c.effortPicker.close(true);
+    select.value = value;
+    const saving = c.changeSessionEffort();
+    assert.equal(select.disabled, true);
+    trigger.onclick();
+    assert.equal(menu.hidden, true);
+    if (value === "low") doc.activeElement = c.$("message");
+    await saving;
+    assert.equal(doc.activeElement === (value === "low" ? c.$("message") : trigger), true);
+  }
+  assert.deepEqual(writes, ["high", null, "low"]);
+});
+
 test("effort saves or resets existing settings, preserves errors and ignores replies after navigation", async () => {
   const c = await effortSetup(); c.state.selected = "existing"; c.state.newSessionDraft = null;
   c.api = async (path, body) => {
@@ -875,4 +953,203 @@ test("native draft choices remain provider-specific while the legacy preference 
   assert.equal(c.state.detail.session.permission_mode, "workspace-write");
   c.selectDraftModel({client: "claude", model: "sonnet"});
   assert.equal(c.state.detail.session.permission_mode, "plan");
+});
+
+test("provider round trips discard obsolete permission feedback and retain unrelated feedback", async () => {
+  for (const legacy of ["default", "yolo"]) {
+    const c = setup();
+    await c.newSession();
+    vm.runInContext(source.slice(source.indexOf("async function saveSessionPermissions("), source.indexOf("function renderStatus()")), c);
+    c.sessionPermissionsUnavailable = () => false;
+    c.sessionPermissionLabel = session => session.permission_mode;
+    const draft = c.state.newSessionDraft;
+    draft.commandFeedback = "Saved draft";
+    await c.saveSessionPermissions({id: "full-access", label: "Full access"});
+    assert.equal(draft.commandFeedback, "Saved draft");
+    c.selectDraftModel({client: "claude", model: "sonnet"});
+    assert.equal(draft.commandFeedback, "Saved draft");
+    c.$("message").value = "/permissions " + legacy;
+    await c.sendMessage();
+    assert.ok(draft.commandFeedback.startsWith("Permissions: " + legacy));
+    c.selectDraftModel({client: "codex", model: "gpt-test"});
+    assert.equal(draft.commandFeedback, null);
+    assert.equal(draft.session.permission_mode, "full-access");
+    c.$("message").value = "/permissions";
+    await c.sendMessage();
+    assert.match(draft.commandFeedback, /full-access/);
+    c.selectDraftModel({client: "claude", model: "sonnet"});
+    assert.equal(draft.commandFeedback, null);
+    assert.equal(draft.session.permission_mode, undefined);
+    assert.equal(draft.session.yolo, legacy === "yolo");
+    assert.equal(c.calls.some(call => call.path === "sessions"), false);
+  }
+});
+
+test("accepting a working directory refreshes the destination and checks the binding in place", async () => {
+  const c = setup();
+  await c.newSession();
+  c.ThreadInstructions = require("../plugins/agent-coord/scripts/agent_coord/web/thread-instructions.js");
+  c.state.config.threadInstructions = true;
+  const draft = c.state.newSessionDraft, checked = [];
+  draft.binding = {primary_agent: "editor"};
+  c.state.threadInstructions = {async check(current) {
+    checked.push(current.session.cwd);
+    return "Agent unavailable here";
+  }};
+  const trigger = c.$("draft-instructions");
+  trigger.classList.toggle = () => {};
+  trigger.setAttribute = c.$("status-instructions").setAttribute = () => {};
+  vm.runInContext(source.slice(source.indexOf("function sessionPermissionsUnavailable("), source.indexOf("function renderStatus()")), c);
+  c.renderStatus = c.renderSessionSettings;
+  assert.match(source, /onWorkingDirectory: updateDraftWorkingDirectory/);
+  c.$("message").value = "Keep these edits";
+  await c.updateDraftWorkingDirectory("/workspace/library");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.$("draft-path").children.filter(part => typeof part === "string").join(""), "/workspace/library");
+  assert.equal(c.$("draft-working-directory").title, "Working directory: /workspace/library");
+  assert.equal(c.state.folders.selected.cwd, "/workspace");
+  assert.equal(c.$("message").value, "Keep these edits");
+  assert.deepEqual(checked, ["/workspace/library"]);
+  assert.equal(trigger.title, "Agent unavailable here");
+  assert.equal(c.state.newSessionDraft, draft);
+});
+
+test("only local permission feedback moves into draft setup and announces once across refreshes", async () => {
+  const c = setup();
+  await c.newSession();
+  vm.runInContext(source.slice(source.indexOf("function sessionPermissionsUnavailable("), source.indexOf("function renderStatus()")), c);
+  c.$("status-instructions").setAttribute = () => {};
+  const access = c.$("draft-access"), message = c.$("command-feedback"), queue = c.$("queued-messages");
+  const moves = [], announcements = [];
+  for (const [id, anchor] of [["draft-access", access], ["queued-messages", queue]]) {
+    anchor.id = id;
+    anchor.parentElement = {};
+    anchor.after = element => {
+      assert.equal(element, message);
+      moves.push(id);
+      element.parentElement = anchor.parentElement;
+      element.previousElementSibling = anchor;
+    };
+  }
+  message.parentElement = queue.parentElement;
+  Object.defineProperty(message, "textContent", {
+    get() { return announcements.at(-1) ?? ""; },
+    set(value) { announcements.push(value); },
+  });
+  c.renderStatus = c.renderSessionSettings;
+  for (const command of ["/permissions default", "/yolo"]) {
+    c.$("message").value = command;
+    await c.sendMessage();
+    c.renderStatus();
+    assert.equal(access.hidden, true);
+    assert.equal(message.hidden, false);
+    assert.equal(message.parentElement, access.parentElement);
+  }
+  assert.deepEqual(moves, ["draft-access"]);
+  assert.deepEqual(announcements, ["Permissions · Approval prompts enabled", "YOLO · Full access, no approvals"]);
+  await c.saveSessionPermissions({id: "plan", label: "Plan"});
+  assert.equal(message.hidden, true);
+  assert.equal(access.hidden, false);
+  assert.equal(access.textContent, "Plan");
+  c.state.newSessionDraft.commandFeedback = "Available models";
+  c.renderStatus();
+  assert.equal(message.parentElement, queue.parentElement);
+  assert.equal(message.textContent, "Available models");
+  assert.deepEqual(moves, ["draft-access", "queued-messages"]);
+});
+
+test("draft sizing follows the last visible line on keyboard shrink without moving a selection or a reader", () => {
+  const input = {value: "Long draft", selectionStart: 10, selectionEnd: 10, scrollHeight: 720, scrollTop: 313,
+    addEventListener() {}, getClientRects: () => []};
+  let notify, pendingFrame, scheduled = 0;
+  const c = vm.createContext({
+    state: {selected: "new-session"}, document: {activeElement: input},
+    getComputedStyle: element => ({lineHeight: element.scrollHeight / 30 + "px"}),
+    window: {addEventListener() {}},
+    ResizeObserver: class {
+      constructor(callback) { notify = height => callback([{contentRect: {width: 320, height}}]); }
+      observe(element) { assert.equal(element, input); }
+    },
+    requestAnimationFrame(callback) { pendingFrame = callback; return ++scheduled; },
+  });
+  vm.runInContext(source.slice(source.indexOf("function setupComposerSizing("), source.indexOf("async function boot(")), c);
+  c.setupComposerSizing(input);
+  notify(404);
+  pendingFrame();
+  notify(84);
+  assert.equal(input.scrollTop, 720, "Reveal the end caret when the bottom of the last line is clipped");
+  for (const scenario of ["selection", "reading", "blurred", "conversation"]) {
+    notify(404);
+    input.scrollTop = scenario === "reading" ? 120 : 313;
+    input.selectionStart = scenario === "selection" ? 2 : input.value.length;
+    c.document.activeElement = scenario === "blurred" ? null : input;
+    c.state.selected = scenario === "conversation" ? "existing" : "new-session";
+    const previous = input.scrollTop;
+    notify(84);
+    assert.equal(input.scrollTop, previous, scenario);
+  }
+  assert.equal(scheduled, 1, "A height notification does not schedule a second measurement");
+});
+
+test("draft effort presentation survives cached picker transitions and equal explicit choices", async () => {
+  const c = setup();
+  const trigger = c.$("effort-trigger"), picker = c.$("effort-picker");
+  let signature;
+  c.effortPicker = {sync() {
+    const option = picker.children.find(item => item.value === picker.value);
+    picker.selectedOptions = [{textContent: option.text}];
+    const next = JSON.stringify([picker.children, picker.value]);
+    if (next === signature) return;
+    signature = next;
+    trigger.firstElementChild = {textContent: option.text, classList: {toggle(name, active) {
+      assert.equal(name, "draft-effort-value");
+      trigger.compact = active;
+    }}};
+  }};
+  await c.newSession();
+  const draft = c.state.newSessionDraft;
+  c.state.modelCatalogs.set("codex", [{model: "gpt-test", supportedReasoningEfforts: [{reasoningEffort: "high"}]}]);
+  for (const selected of ["existing", "new-session", "existing", "new-session"]) {
+    c.state.selected = selected;
+    c.state.detail = selected === "new-session" ? draft : {session: {...draft.session}, work_thread: {}};
+    c.renderModelPicker();
+    assert.equal(trigger.firstElementChild.textContent, selected === "new-session" ? "high" : "high (configured)");
+    assert.equal(trigger.compact, selected === "new-session");
+    assert.equal(picker.value, "");
+    assert.equal(picker.children[0].text, "high (configured)");
+  }
+  for (const value of ["high", "", "high"]) {
+    picker.value = value;
+    await c.changeSessionEffort();
+    assert.equal(trigger.firstElementChild.textContent, "high");
+    assert.equal(picker.value, value);
+    assert.equal(draft.session.effort, value || null);
+    assert.equal(picker.children[0].text, "high (configured)");
+  }
+  await c.sendSessionDraft("Compare the two options", []);
+  assert.equal(c.calls.find(call => call.path === "sessions").body.effort, "high");
+});
+
+test("configured model follows the provider and folder even with an explicit draft model", async () => {
+  const c = setup();
+  await c.newSession();
+  const session = c.state.detail.session;
+  const first = () => c.$("model-picker").children[0].children[0];
+  assert.equal(first().label, "Follow configuration · GPT Test");
+  session.model = "custom";
+  await c.loadSessionDefaults(session);
+  c.renderModelPicker();
+  assert.equal(first().label, "Follow configuration · GPT Test");
+  assert.equal(first().value, c.modelValue("codex", ""));
+  assert.equal(c.$("model-picker").value, c.modelValue("codex", "custom"));
+  assert.equal(c.$("model-picker").children[0].children.at(-1).text, "custom");
+
+  session.cwd = "/different";
+  c.renderModelPicker();
+  assert.equal(first().label, "Follow configuration");
+  const key = c.defaultsKey({...session, model: null});
+  c.state.sessionDefaults.set(key, {model: "custom", modelLabel: "Custom"});
+  c.renderModelPicker();
+  assert.equal(first().label, "Follow configuration · Custom");
+  assert.equal(c.$("model-picker").children[1].children[0].label, "Follow configuration");
 });

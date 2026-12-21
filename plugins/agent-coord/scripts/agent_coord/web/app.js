@@ -700,7 +700,7 @@ async function resumeThreadSnooze(thread) {
   await state.rollUp?.responded(ticket);
   await refreshList();
 }
-function threadCard(thread, compact = false, inAttention = false) {
+function threadCard(thread, compact = false, inAttention = false, family) {
   const reason = threadGrouping.reason(thread);
   const acknowledged = threadGrouping.acknowledgedRequest(thread);
   const needsInput = threadGrouping.awaitsUser(thread) && ["blocked", "review"].includes(reason.key);
@@ -717,14 +717,23 @@ function threadCard(thread, compact = false, inAttention = false) {
   button.setAttribute("aria-current", state.selected === thread.thread_id ? "true" : "false");
   const title = node("div", null, "session-title");
   if (compact) {
-    if (status === "running") title.append(node("span", statusLabel, "sr-only"));
-    else {
-      const dot = node("span", "", "dot " + status); dot.setAttribute("aria-label", statusLabel);
-      title.append(dot);
+    const mark = family.mark;
+    const request = family.request || statusLabel;
+    const condition = mark === "failed" ? "Failed" : mark === "request" ? family.label || request
+      : mark === "working" ? "Working" : mark === "reply" ? "Unread result" : statusLabel;
+    if (mark || !thread.pinned) title.append(sidebarMark(mark, condition));
+    if (thread.pinned) {
+      const pin = node("span", null, "sidebar-pin");
+      pin.setAttribute("role", "img");
+      pin.setAttribute("aria-label", "Pinned");
+      pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 3 7 7-3 1-4 5v4L4 10h4l5-4zM9 15l-6 6"/></svg>';
+      title.append(pin);
     }
     title.append(node("span", thread.title));
 
     button.append(title);
+    if ((mark === "request" || mark === "failed") && !family.total)
+      button.append(node("small", condition, "sidebar-condition" + (mark === "failed" ? " sidebar-failure" : "")));
     if (thread.creation_mode === "orchestration" && thread.cwd) {
       const folder = node("small", thread.cwd.split("/").filter(Boolean).pop() || "/", "placement-label");
       folder.title = "Working folder: " + thread.cwd;
@@ -846,7 +855,14 @@ function threadCard(thread, compact = false, inAttention = false) {
   }
   return button;
 }
-function threadMenuItems(thread, {inbox = false} = {}) {
+async function respondFromList(thread) {
+  await select(thread.thread_id);
+  const inspector = state.asks?.thread;
+  if (state.selected !== thread.thread_id || inspector?.thread !== thread.thread_id) return;
+  const id = thread.open_ask?.id;
+  if (thread.status !== "needs input" && id != null && inspector.openItems?.some(ask => ask.id === id && !ask.snoozed)) inspector.open(id);
+}
+function threadMenuItems(thread, {inbox = false, response = null} = {}) {
   thread = {...thread};
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -868,9 +884,10 @@ function threadMenuItems(thread, {inbox = false} = {}) {
   if (thread.attention === "later") items.unshift({label: "Move to Now", run: () => action(() => toggleThreadLater(thread))});
   if (inbox && thread.attention !== "archived") {
     // The same rule as the row's Dismiss action; live approvals and blocking questions resolve only by answering.
-    if (thread.unread_result || thread.unread) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
+    if (WorkingSet.markable(thread)) items.unshift({label: "Mark as read", run: () => action(() => markThreadRead(thread))});
     if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
+    if (response) items.unshift({label: response, run: () => action(() => respondFromList(thread))});
     // Phone rows keep one options control; Close lives here instead of beside it.
     items.push({label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread))});
   }
@@ -959,6 +976,7 @@ function renderList() {
   const signature = [
     state.overviewLayout?.mode || "list",
     state.inventoryRevision || 0,
+    state.agentTreeController?.revision || 0,
     threadsStamp,
     upcoming.map(u => u.id || u.next_run_at || "").join(","),
     state.selected || "",
@@ -983,7 +1001,7 @@ function renderList() {
   $("release-stops-open").title = "Release " + stopped + (stopped === 1 ? " stopped conversation" : " stopped conversations");
   $("release-stops-open").ariaLabel = $("release-stops-open").title;
   $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") +
-    " · " + projects + (projects === 1 ? " group" : " groups") +
+    (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") +
     (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
   if (signature === state.listSignature) { if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads); renderStatus(); state.dispatchDock?.flush(); return; }
   state.listSignature = signature;
@@ -996,16 +1014,22 @@ function renderList() {
   const sidebarScrollTop = $("sessions").scrollTop, sidebarScrollLeft = $("sessions").scrollLeft;
   $("sessions").replaceChildren(); $("overview").replaceChildren();
   const agentTree = agentThreadTree(threads);
+  const activity = new Map();
+  agentTree.activity = thread => {
+    if (!activity.has(thread)) activity.set(thread, threadViews.sidebarActivity(thread, agentTree.children, state.agentTreeController?.tree));
+    return activity.get(thread);
+  };
   const priorSidebar = state.sidebarCards || new Map();
   state.sidebarCards = new Map();
   function sidebarCard(thread, group) {
-    if (!agentTree.children || agentTree.children.has(thread.thread_id) || thread.created_by_thread_id ||
+    if (!agentTree.children || agentTree.children.has(thread.thread_id) || agentTree.activity(thread).hasChildren ||
+        thread.created_by_thread_id ||
         thread.forked_from || thread.forked_sessions?.length || thread.attention_items?.length)
       return agentThreadCard(thread, agentTree, true);
     const key = group + ":" + thread.thread_id;
     const revision = [thread.updated_at, thread.title, thread.status, thread.response_state, thread.unread_result,
       thread.needs_attention, thread.snoozed_until, thread.pinned, thread.quiet, state.selected === thread.thread_id,
-      state.agentTreeController?.childCount(thread.thread_id) || 0, threadGrouping.status(thread).label].join("|");
+      agentTree.activity(thread).request, agentTree.activity(thread).mark, threadGrouping.status(thread).label].join("|");
     const previous = priorSidebar.get(key);
     const card = previous?.revision === revision ? previous : {revision, node: agentThreadCard(thread, agentTree, true)};
     state.sidebarCards.set(key, card);
@@ -1013,15 +1037,39 @@ function renderList() {
   }
   const groups = threadGrouping.groupThreads(agentTree.roots);
   const filtered = Boolean(query || $("phase-filter").value || ["attention", "completed"].includes($("view").value) || $("repository").value || $("project").value);
+  const expansion = state.sidebarExpansion ||= new Map();
+  const selectionChanged = state.sidebarSelection !== state.selected;
+  state.sidebarSelection = state.selected;
+  if (selectionChanged) state.sidebarFoldedSelection = new Set();
   function addSidebarGroup(key, label, sidebarItems) {
     if (!sidebarItems.length) return;
-    const section = node("section", null, "thread-group " + key), heading = groupHeading(label);
+    const section = node("details", null, "thread-group " + key), heading = groupHeading(label, "summary");
+    const disclosureKey = JSON.stringify([viewId, groupBy, key]);
+    const defaultOpen = filtered || groupBy !== "phase" || archived || key === "later";
     section.setAttribute("aria-label", label);
     section.dataset.group = key;
-    if (key === "priority") heading.className += " sr-only";
+    const total = node("span", null, "sidebar-total");
+    const marks = new Set(sidebarItems.map(thread => agentTree.activity(thread).mark));
+    if (marks.has("failed")) total.append(sidebarMark("failed", "Failed"));
+    else if (marks.has("request")) total.append(sidebarMark("request", "Needs attention"));
+    else if (marks.has("working")) total.append(sidebarMark("working", "Working"));
+    total.append(node("span", String(sidebarItems.length)));
+    heading.append(total);
     section.append(heading);
     for (const thread of sidebarItems) section.append(sidebarCard(thread, key));
+    // Reveal a new selection, but let the user fold it again while updates arrive.
+    const selected = state.selected && section.querySelector?.('[aria-current="true"]');
+    const reveal = selected && !state.sidebarFoldedSelection?.has(disclosureKey);
+    section.open = Boolean(reveal || (expansion.get(disclosureKey) ?? defaultOpen));
+    let opened = section.open;
+    section.ontoggle = () => {
+      if (!section.isConnected || section.open === opened) return;
+      opened = section.open;
+      expansion.set(disclosureKey, opened);
+      if (selected) (state.sidebarFoldedSelection ||= new Set()).add(disclosureKey);
+    };
     $("sessions").append(section);
+    if (focusGroup === key && !focused && inSidebar) heading.focus({preventScroll: true});
   }
   state.schedules?.renderUpcoming($("overview"), upcoming);
   if (groupBy === "domain") {
@@ -1034,15 +1082,29 @@ function renderList() {
   } else if ($("view").value === "later") {
     addSidebarGroup("later", "Later", groups.later);
   } else {
-    if (groups.priority.length) addSidebarGroup("priority", "Attention", groups.priority);
+    const pins = groupBy === "phase" ? threadViews.sidebarPins(threads, agentTree.parents) : [];
     const organized = groupBy === "phase" ? groups.phases : threadOrganization.groupThreads(groups.phases.flatMap(group => group.threads), groupBy);
-    for (const group of organized) addSidebarGroup(group.key, group.label, group.threads);
+    // Include pinned agents and requests, in the same order as the Inbox.
+    if (pins.length) {
+      const shortcuts = node("div", null, "sidebar-shortcuts");
+      shortcuts.setAttribute("role", "group");
+      shortcuts.setAttribute("aria-label", "Pinned threads");
+      for (const thread of pins) shortcuts.append(sidebarCard(thread, "shortcut"));
+      $("sessions").append(shortcuts);
+    }
+    // Keep requests reachable in the existing stakes-first Attention group, too.
+    addSidebarGroup("priority", "Attention", groups.priority);
+    const pinnedThreads = new Set(pins);
+    for (const group of organized) {
+      addSidebarGroup(group.key, group.label, group.threads.filter(t => !pinnedThreads.has(t)));
+    }
   }
   if (!threads.length && !upcoming.length) {
     $("sessions").append(node("p", filtered ? "No matching threads" : "Nothing here yet", "empty"));
   }
   $("welcome").scrollTop = welcomeScrollTop; $("welcome").scrollLeft = welcomeScrollLeft;
   $("sessions").scrollTop = sidebarScrollTop; $("sessions").scrollLeft = sidebarScrollLeft;
+  if (selectionChanged && state.selected) $("sessions").querySelector?.('[aria-current="true"]')?.scrollIntoView({block: "nearest"});
   state.dispatchDock?.flush();
   if (focused && inSidebar) {
     const candidates = [...$("sessions").querySelectorAll("[data-thread]")].filter(el => el.dataset.thread === focused && el.dataset.action === focusAction);
@@ -1067,11 +1129,12 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
   if (list && listHost && !$("welcome").hidden) {
     state.threadList ||= WorkingSet.createList({document,
       onOpen: id => action(() => select(id)),
+      onRespond: thread => action(() => respondFromList(thread)),
       onShowAgents: id => action(() => state.agentTreeController.open(id)),
       onDismiss: thread => action(() => markThreadHandled(thread)),
       onRead: thread => action(() => markThreadRead(thread)),
       onClose: thread => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, {inbox: true}), event)});
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, {inbox: true, response}), event)});
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
@@ -1164,6 +1227,13 @@ function supervisorOf(thread) {
   if (Object.hasOwn(thread, "supervisor_thread_id")) return thread.supervisor_thread_id;
   return thread.creation_mode === "orchestration" ? thread.created_by_thread_id : null;
 }
+function sidebarMark(mark, label) {
+  const dot = node("span", "", "sidebar-mark");
+  dot.dataset.mark = mark;
+  dot.setAttribute("role", "img");
+  dot.setAttribute("aria-label", label);
+  return dot;
+}
 function agentThreadTree(threads) {
   // Filter first: a hidden, closed, or differently placed creator must never
   // swallow a matching child. Keep the original records and counts untouched.
@@ -1191,14 +1261,14 @@ function agentThreadTree(threads) {
     (a.created_at || 0) - (b.created_at || 0) || a.thread_id.localeCompare(b.thread_id));
   // An agent row needs the user by the same rule as its tab dot and tree badge, which honors dismissal.
   const requiresInput = thread => threadViews.needsAction(thread);
-  return {children, requiresInput,
+  return {children, parents, requiresInput,
     // Use the badge's attention predicate: unread findings and replies need
     // their own card even when their creator has nothing in Attention.
     roots: threads.filter(thread => !visible.has(thread.attention_grouped_under) &&
       (!parents.has(thread.thread_id) || threadGrouping.awaitsUser(thread)))};
 }
 function agentThreadCard(thread, tree, compact = false, inAttention = false) {
-  const card = threadCard(thread, compact, inAttention);
+  const card = threadCard(thread, compact, inAttention, compact && tree.activity(thread));
   const children = tree.children.get(thread.thread_id) || [];
   const familyCount = compact ? state.agentTreeController?.childCount(thread.thread_id) || 0 : 0;
   const forks = compact && (thread.forked_from || thread.forked_sessions?.length);
@@ -1241,12 +1311,19 @@ function agentThreadChildren(parent, tree, compact) {
   const familyLabel = (compact && state.agentTreeController?.familyLabel?.(parent.thread_id)) || threadGrouping.familyLabel(outsideScope ? Array(familyCount).fill({}) : scoped);
   const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= new Map();
-  const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
-  details.open = expansion.get(key) ?? true;
-  details.ontoggle = () => { if (details.isConnected) expansion.set(key, details.open); };
-  const working = children.filter(thread => threadGrouping.status(thread).key === "running").length;
-  // As in the inbox, only what escalates (approval or stall) counts toward the parent's "needs you".
-  const needsInput = children.filter(child => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
+  const key = (compact ? "sidebar:" + state.projectCwd + ":" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
+  const shortcut = compact && parent.pinned;
+  const selected = compact && scoped.some(child => child.thread_id === state.selected);
+  details.open = (selected && !state.sidebarFoldedSelection?.has(key)) || (expansion.get(key) ?? !shortcut);
+  let opened = details.open;
+  details.ontoggle = () => {
+    if (!details.isConnected || opened === details.open) return;
+    opened = details.open;
+    expansion.set(key, opened);
+    if (selected) (state.sidebarFoldedSelection ||= new Set()).add(key);
+  };
+  const family = compact ? tree.activity(parent) : WorkingSet.familyActivity(scoped);
+  const working = family.working;
   const unread = children.filter(thread => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
   const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
   if (outsideScope) {
@@ -1254,7 +1331,8 @@ function agentThreadChildren(parent, tree, compact) {
     summary.textContent = familyLabel;
     summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
   }
-  const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
+  if (shortcut && !outsideScope) summary.append(node("span", familyLabel));
+  const counts = [!shortcut && family.condition === "approval" ? family.total + " needs you" : family.label].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";
@@ -1541,7 +1619,7 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   if (state.selected !== id) return;
   if (state.detail?.work_thread.browser_session) {
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({preventScroll: true});
-  } else $("session-name").focus({preventScroll: true});
+  } else conversationTitleControl().focus({preventScroll: true});
 }
 // A read that receives nothing for this long has stalled.
 const READ_INACTIVITY_LIMIT = 15000;
@@ -1950,6 +2028,7 @@ function renderTitle() {
   $("rename-form").hidden = !editing;
   $("session-name").textContent = state.detail?.work_thread.title || "Opening thread…";
   $("session-name").disabled = !state.detail;
+  $("session-name").setAttribute?.("aria-label", "Rename thread · " + $("session-name").textContent);
   // One origin line: the conversation a fork came from, or the one a provider's own
   // subagent reports to. Only that conversation can message the subagent.
   const parent = subagentParent(state.detail?.work_thread);
@@ -1974,6 +2053,12 @@ function subagentParent(work) {
   const parent = state.sessions.find(thread => thread.thread_id === id) || state.agentTreeController?.tree?.nodes.get(id);
   return {thread_id: id, title: parent?.title || "its parent conversation"};
 }
+function conversationTitleControl() {
+  const title = $("session-name");
+  if (title.getClientRects?.().length === 0)
+    return $("conversation-tabs").querySelector('[aria-selected="true"][aria-controls="conversation"]') || title;
+  return title;
+}
 function startTitleEdit() {
   if (!state.detail || state.titleEdit?.saving) return;
   const saved = state.titleDrafts?.get(state.selected);
@@ -1988,7 +2073,7 @@ function cancelTitleEdit({focus = true} = {}) {
   state.titleDrafts?.delete(state.titleEdit?.id);
   state.titleEdit = null;
   renderTitle();
-  if (focus) $("session-name").focus();
+  if (focus) conversationTitleControl().focus();
 }
 async function saveTitleEdit({focus = true} = {}) {
   const edit = state.titleEdit;
@@ -2041,7 +2126,17 @@ function renderSessionSettings() {
   const directoryChoice = $("draft-working-directory");
   if (directoryChoice) {
     directoryChoice.hidden = !isSessionDraft() || !!state.newSessionDraft?.createdId;
-    directoryChoice.title = "Working directory: " + (session?.cwd || "");
+    if (!directoryChoice.hidden) {
+      const path = $("draft-path"), destination = session?.cwd || "Folder…";
+      if (path.textContent !== destination) {
+        // Prefer a break at a directory boundary without altering the copied path.
+        const parts = destination.split("/");
+        if (parts.length === 1) path.textContent = destination;
+        else path.replaceChildren(parts[0], ...parts.slice(1).flatMap(part => ["/", node("wbr"), part]));
+      }
+      directoryChoice.title = "Working directory: " + destination;
+      directoryChoice.setAttribute?.("aria-label", "Choose working directory: " + destination);
+    }
   }
   renderThreadInstructions(session);
   const group = state.organization?.projects?.find(group => group.id === work?.project_id);
@@ -2057,12 +2152,28 @@ function renderSessionSettings() {
   if ($("edit-permissions").textContent !== permissionLabel) $("edit-permissions").textContent = permissionLabel;
   $("edit-permissions").disabled = sessionPermissionsUnavailable();
   state.permissionMenu?.sync(composerDraftId(), $("edit-permissions").disabled);
-  const feedback = state.selected === "new-session" ? state.newSessionDraft?.commandFeedback : state.commandFeedback.get(state.selected);
-  const permissions = /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
-  $("command-feedback").textContent = permissions === "yolo" ? "YOLO · Full access, no approvals"
+  const draft = state.selected === "new-session" ? state.newSessionDraft : null;
+  const feedback = draft ? draft.commandFeedback : state.commandFeedback.get(state.selected);
+  const message = $("command-feedback");
+  const access = draft && $("draft-access");
+  const localPermission = draft && !draft.createdId && /^Permissions: /.test(feedback);
+  // Keep one live region. Only move it when entering or leaving local permission feedback.
+  if (localPermission) {
+    if (message.parentElement !== access.parentElement) access.after(message);
+  } else if (message.previousElementSibling?.id === "draft-access") {
+    $("queued-messages").after(message);
+  }
+  if (draft) {
+    access.hidden = !!draft.createdId || localPermission;
+    const value = label || (session.yolo ? "Full access, no approvals" : "Approval prompts enabled");
+    if (access.textContent !== value) access.textContent = value;
+  }
+  const permissions = draft && session?.permission_mode ? null : /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
+  const summary = permissions === "yolo" ? "YOLO · Full access, no approvals"
     : permissions === "default" ? "Permissions · Approval prompts enabled" : feedback || "";
-  $("command-feedback").title = permissions ? feedback : "";
-  $("command-feedback").hidden = !browserSession || !feedback;
+  message.title = permissions ? feedback : "";
+  message.hidden = !browserSession || !feedback;
+  if (message.textContent !== summary) message.textContent = summary;
   renderModelPicker();
 }
 // New Session's Instructions control and a bound thread's read-only indicator.
@@ -2102,12 +2213,16 @@ function renderThreadInstructions(session) {
 async function editDraftInstructions() {
   const draft = isSessionDraft() && !state.newSessionDraft.createdId ? state.newSessionDraft : null;
   if (!draft) return;
-  await state.threadInstructions.edit(draft, {onSave: binding => {
-    draft.binding = binding;
-    draft.bindingCheck = {key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null};
-    renderStatus();
-    navigation?.remember?.();
-  }});
+  await state.threadInstructions.edit(draft, {
+    isCurrent: () => isSessionDraft() && state.newSessionDraft === draft,
+    trigger: $("draft-instructions"),
+    onSave: binding => {
+      draft.binding = binding;
+      draft.bindingCheck = {key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null};
+      renderStatus();
+      navigation?.remember?.();
+    },
+  });
 }
 async function newSessionWithInstructions({client, binding}) {
   // Start or reuse a fresh draft; the selection is copied, never linked.
@@ -2149,10 +2264,14 @@ async function saveSessionPermissions(mode, {id = state.selected, client = state
   if (localDraft) {
     Object.assign(draft.session, body);
     (draft.permissionChoices ||= {})[client] = mode;
-    draft.commandFeedback = null;
+    if (/^Permissions: /.test(draft.commandFeedback)) draft.commandFeedback = null;
   } else {
     const session = await api(sessionPath(draft?.createdId && id === "new-session" ? draft.createdId : id), body);
-    if (id === state.selected && state.detail) state.detail.session = session;
+    if (id === state.selected && state.detail) {
+      state.detail.session = session;
+      if (id === "new-session" && draft === state.newSessionDraft && /^Permissions: /.test(draft?.commandFeedback))
+        draft.commandFeedback = null;
+    }
   }
   if (id === state.selected) renderStatus();
   if (!localDraft) await refreshList();
@@ -2246,7 +2365,7 @@ function renderStatus() {
   $("assign-workspace-project").disabled = !headerWork;
   $("edit-checkpoint").disabled = !state.detail;
   $("add-link").disabled = !state.detail;
-  $("session-name").disabled = !state.detail || isSessionDraft();
+  $("session-name").disabled = $("rename-thread").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !headerDraftWork;
   $("quiet-thread").disabled = !headerWork;
   $("collapse-background").disabled = !headerWork;
@@ -2260,8 +2379,8 @@ function renderStatus() {
   const openingCold = state.detailRefreshing && !state.detail && !thread;
   let prompt = archived || openingCold ? $("composer-hint").textContent :
     dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message…";
-  const mobilePrompt = archived || openingCold ? prompt : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message agent…";
-  if (!archived && !openingCold && !dispatcher && !running &&
+  const mobilePrompt = prompt;
+  if (state.selected !== "new-session" && !archived && !openingCold && !dispatcher && !running &&
       typeof document !== "undefined" && document.activeElement === $("message") &&
       !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
   $("message").placeholder = prompt;
@@ -2351,7 +2470,7 @@ function turnElapsedTiming(detail = state.detail) {
   const terminal = ["completed", "failed", "interrupted"].includes(turn?.status);
   const currentId = detail?.activeTurn || turn?.id;
   const value = work?.browser_session
-    ? turn?.startedAt ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null)
+    ? turn?.startedAt ?? turn?.started_at ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null)
     : work?.turn_started_at;
   const started = timestampSeconds(value);
   // The status reads "Needs input" while a request is open; active time is
@@ -2373,7 +2492,7 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
     const hidden = !(visible || connection) || mobile;
     if (element.hidden !== hidden) $("composer-tooltip").hidePopover?.();
     element.hidden = hidden;
-    state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+    state.mobileChat?.elapsed?.(mobile && !connection ? text : "");
     state.mobileChat?.connection?.(mobile ? connection : "");
   };
   if (connection) {
@@ -2381,7 +2500,21 @@ function renderTurnElapsed(now = Date.now() / 1000 - (state.runtimeClockOffset |
     show(connection);
     return;
   }
-  if (!visible) { element.textContent = ""; show(""); return; }
+  if (!visible) {
+    element.textContent = "";
+    let summary = "";
+    // A completion can arrive before the session clears its running flag.
+    // Show the recorded duration on the phone, never a clock counting past it.
+    if (mobile && state.selected && detail?.running && detail.activeTurn && turn?.status === "completed"
+        && !detail.requests?.length && work?.status !== "needs input") {
+      const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
+      const duration = ended - started;
+      if (Number.isFinite(duration) && duration >= 0)
+        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
+    }
+    show(summary);
+    return;
+  }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
     element.textContent = "Provider reconnecting…";
     element.title = "The provider is retrying this turn. Saved progress is retained.";
@@ -3456,7 +3589,10 @@ function renderTimeline() {
     : "This subagent has finished. Its transcript is read-only."), "empty"));
   else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError ||
     "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
-  else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
+  else if (!el.childNodes.length) {
+    el.append(node("span", "This is the beginning of your session.", "sr-only"),
+      node("p", "What would you like to work on?", "conversation-prompt"));
+  }
   state.asks?.thread.setTimeline(el, state.selected, askMarkerFocus);
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);
@@ -3561,65 +3697,415 @@ function requestButton(label, decision, request, form) {
   }, button);
   return button;
 }
+function approvalCommand(command) {
+  // Avoid creating a large DOM for scripts. Preserve all whitespace for copying.
+  if (typeof command !== "string") return node("pre", JSON.stringify(command, null, 2));
+  if (command.length > 4096) return node("pre", command);
+  const parts = command.split(/(\s+)/);
+  if (parts.length > 255) return node("pre", command);
+  const operation = node("pre");
+  for (const part of parts) {
+    if (!part) continue;
+    if (!/\S/.test(part)) {
+      operation.append(part);
+      continue;
+    }
+    // If a path outgrows the line, keep its filename together when possible.
+    const start = part.lastIndexOf("/") + 1;
+    const argument = node("span", part.slice(0, start || part.length));
+    if (start && start < part.length) argument.append(node("span", part.slice(start)));
+    operation.append(argument);
+  }
+  return operation;
+}
+
+function approvalDetails(label, value, permissions = false) {
+  const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const operation = node("pre", raw);
+  // Render the final empty line so browser selection includes its newline.
+  if (raw.endsWith("\n")) operation.append(node("br"));
+  if (raw.length > 16384) return operation;
+  let fields = value;
+  if (typeof value === "string") {
+    try {
+      fields = JSON.parse(value);
+      // Parsing can round numbers or discard duplicate keys. Ignore only
+      // whitespace outside quoted strings when checking the round trip.
+      const compact = value.replace(/"(?:[^"\\]|\\.)*"|\s+/g, token => token.startsWith('"') ? token : "");
+      if (JSON.stringify(fields) !== compact) return operation;
+    } catch { return operation; }
+  }
+  // Only fold the serialization when every field has a readable counterpart.
+  const rows = node("dl");
+  function add(name, item) {
+    rows.append(node("dt", name), node("dd", item));
+  }
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return operation;
+  for (const [key, item] of Object.entries(fields)) {
+    if (permissions && key === "fileSystem" && item && typeof item === "object" && Object.keys(item).length) {
+      for (const [mode, paths] of Object.entries(item)) {
+        if (!["read", "write"].includes(mode) || !Array.isArray(paths) || !paths.length) return operation;
+        for (const path of paths) {
+          if (typeof path !== "string" || !path.trim()) return operation;
+          add(mode === "read" ? "Read" : "Write", path);
+        }
+      }
+    } else if (permissions && key === "network" && typeof item?.enabled === "boolean" && Object.keys(item).length === 1) {
+      add("Network", item.enabled ? "Enabled" : "Disabled");
+    } else {
+      if (!key.trim() || (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")) return operation;
+      if (typeof item === "string" && (!item.trim() || item.includes("\n"))) return operation;
+      add(key === "file_path" ? "File path" : key, String(item));
+    }
+  }
+  if (!rows.childElementCount) return operation;
+  const details = node("details");
+  details.append(node("summary", label), operation);
+  const review = node("div");
+  review.append(rows, details);
+  return review;
+}
+
+function renderApproval(request, box, actions, position) {
+  const {params, method} = request;
+  const client = state.detail?.work_thread?.client || "codex";
+  const provider = {muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude", codex: "Codex"}[client] || client;
+  const permissions = method === "item/permissions/requestApproval";
+  const files = method === "item/fileChange/requestApproval";
+  // These adapters share the command approval method for arbitrary tool inputs.
+  const tool = ["claude", "kimi", "antigravity", "muse"].includes(client);
+  const hasInput = params.command != null && params.command !== "";
+  const purpose = permissions ? "use these permissions" : files ? "change files" :
+    params.networkApprovalContext ? "access the network" : tool ? "use this tool" :
+    hasInput ? "run this command" : "proceed";
+  const title = "Allow " + provider + " to " + purpose + "?";
+  const heading = node("h3", title);
+  const logo = globalThis.providerLogo?.(client);
+  if (logo) heading.prepend(logo);
+  box.classList.add("approval");
+  box.setAttribute("aria-label", title);
+  const review = node("div", null, "approval-review");
+  review.tabIndex = 0;
+  review.append(heading);
+  if (params.reason) review.append(node("p", params.reason));
+  if (hasInput) review.append(tool ? approvalDetails("Tool input", params.command) : approvalCommand(params.command));
+  if (params.grantRoot) review.append(node("pre", params.grantRoot));
+  if (params.permissions) review.append(approvalDetails("Permission details", params.permissions, true));
+  if (params.networkApprovalContext) review.append(approvalDetails("Network details", params.networkApprovalContext));
+  if (!hasInput && !params.grantRoot && !params.permissions && !params.networkApprovalContext) {
+    review.append(files ? node("pre", "Apply the file changes shown above.") : node("p", "No operation details provided."));
+  }
+  box.append(review);
+  const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
+  const labels = {accept: permissions && client === "codex" ? "Allow for this turn" : "Allow once",
+    acceptForSession: "Allow for this session", decline: "Decline", cancel: "Cancel"};
+  let consequence;
+  if (client === "claude" && choices.includes("decline") && choices.includes("cancel")) {
+    consequence = node("span", "Cancel also interrupts Claude.", "approval-consequence");
+    consequence.id = "approval-consequence-" + position;
+  }
+  for (const decision of choices) {
+    if (typeof decision !== "string" || !Object.hasOwn(labels, decision)) continue;
+    const button = requestButton(labels[decision], decision, request);
+    if (decision === "accept" || decision === "acceptForSession") button.classList.add("grant");
+    if (consequence && (decision === "decline" || decision === "cancel")) {
+      button.setAttribute("aria-describedby", consequence.id);
+    }
+    actions.append(button);
+  }
+  if (consequence) actions.append(consequence);
+}
 function renderRequests() {
   const area = $("requests");
   if (state.detailRefreshing || state.conversations?.get(state.selected)?.requestsRefreshing) { area.replaceChildren(); delete area.dataset.signature; return; }
   // Preserve partially entered answers while unrelated events stream.
-  const signature = JSON.stringify((state.detail?.requests || []).map(r => r.key));
-  if (area.dataset.signature === signature) return;
+  const requests = state.detail?.requests || [];
+  const signature = JSON.stringify(requests.map(r => [r.key, r.method]));
+  // Keep question definitions off DOM attributes. A provider may reuse a key
+  // for a different question, or another session may have the same keys.
+  const definitions = new Map();
+  for (const request of requests) {
+    if (request.method === "item/tool/requestUserInput" || request.method === "mcpServer/elicitation/request") {
+      definitions.set(request, JSON.stringify([state.selected, request.key, request.method, request.params]));
+    }
+  }
+  const drafts = new Map();
+  for (const section of area.childNodes) {
+    if (section.questionDefinition) drafts.set(section.questionDefinition, section);
+  }
+  if (area.dataset.signature === signature && [...definitions.values()].every(key => drafts.has(key))) return;
+  const focused = area.ownerDocument?.activeElement;
   area.dataset.signature = signature; area.replaceChildren();
-  for (const request of state.detail?.requests || []) {
-    const box = node("section", null, "request"), params = request.params;
+  for (const request of requests) {
+    const definition = definitions.get(request);
+    const draft = drafts.get(definition);
+    if (draft) {
+      area.append(draft);
+      if (draft.contains(focused)) focused.focus();
+      continue;
+    }
+    const box = node("section", null, "request");
     const actions = node("div", null, "actions");
+    if (definition) box.questionDefinition = definition;
     if (request.method === "item/tool/requestUserInput") {
-      box.append(node("h3", (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex") + " has a question"));
-      const fields = [];
-      for (const question of params.questions || []) {
-        const label = node("label", question.question);
-        const fixed = question.allowCustomAnswer === false && question.options?.length;
-        const input = node(fixed ? "select" : "input");
-        if (fixed) {
-          input.multiple = !!question.multiSelect;
-          for (const option of question.options) {
-            const choice = node("option", option.label); choice.value = option.value || option.label; input.append(choice);
-          }
-        } else input.type = question.isSecret ? "password" : "text";
-        if (!fixed && question.options?.length) {
-          const options = node("datalist"); options.id = "options-" + request.key + "-" + fields.length;
-          for (const option of question.options) options.append(node("option", option.label));
-          input.setAttribute("list", options.id); label.append(options);
-        }
-        label.append(input); box.append(label); fields.push([question.id, input]);
-      }
-      actions.append(requestButton("Send answer", "accept", request, () => ({answers: Object.fromEntries(fields.map(([id, input]) => [id, {answers: input.multiple ? Array.from(input.selectedOptions, option => option.value) : [input.value]}]))})));
-      if (params.allowCancel) actions.append(requestButton("Cancel", "cancel", request));
+      renderProviderQuestions(request, box, actions);
     } else if (request.method === "mcpServer/elicitation/request") {
-      box.append(node("h3", "A tool needs your input"), node("p", params.message || ""));
-      const fields = [];
-      const properties = params.requestedSchema?.properties || {};
-      for (const [key, schema] of Object.entries(properties)) {
-        const label = node("label", schema.title || key);
-        const input = node(schema.enum ? "select" : "input");
-        if (schema.enum) for (const value of schema.enum) input.append(node("option", String(value)));
-        else input.type = schema.type === "boolean" ? "checkbox" : ["number", "integer"].includes(schema.type) ? "number" : "text";
-        label.append(input); box.append(label); fields.push([key, schema, input]);
-      }
-      if (params.mode === "url") {
-        try { const url = new URL(params.url); if (["http:", "https:"].includes(url.protocol)) { const link = node("a", "Open tool sign-in page ↗"); link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer"; box.append(link); } } catch (_) { /* Invalid URLs remain inert. */ }
-      }
-      actions.append(requestButton("Continue", "accept", request, () => ({content: Object.fromEntries(fields.map(([key, schema, input]) => [key, schema.type === "boolean" ? input.checked : ["number", "integer"].includes(schema.type) ? Number(input.value) : input.value]))})), requestButton("Cancel", "cancel", request));
+      renderToolInput(request, box, actions);
     } else if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(request.method)) {
-      box.append(node("h3", (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex") + " is requesting approval"));
-      if (params.reason) box.append(node("p", params.reason));
-      box.append(node("pre", params.command || (params.permissions || params.networkApprovalContext ? JSON.stringify(params.permissions || params.networkApprovalContext, null, 2) : params.grantRoot || "Apply the file changes shown above.")));
-      const choices = params.availableDecisions || (request.method === "item/permissions/requestApproval" ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
-      const labels = {accept: "Allow once", acceptForSession: "Allow for session", decline: "Decline", cancel: "Cancel"};
-      for (const decision of choices) if (typeof decision === "string" && labels[decision]) actions.append(requestButton(labels[decision], decision, request));
+      renderApproval(request, box, actions, area.childElementCount);
     } else {
       box.append(node("h3", "This request is not supported yet"), node("p", "Cancel this request to continue."));
       actions.append(requestButton("Cancel request", "cancel", request));
     }
     box.append(actions); area.append(box);
+  }
+}
+
+// A refresh may remove and recreate the controls before the response arrives.
+// Track only unresolved endpoints and their most recently mounted buttons.
+const pendingToolDecisions = new Map();
+
+let toolDescriptionSequence = 0;
+
+function renderToolInput(request, box, actions) {
+  const params = request.params;
+  const signIn = params.mode === "url";
+  box.classList.add("tool-input");
+  const body = node("div", null, "tool-fields");
+  const heading = node("div", null, "tool-heading");
+  heading.append(node("h3", params.message || (signIn ? "Sign in" : "Tool input")));
+  if (signIn && params.serverName) {
+    const attribution = node("span", "Requested by ", "tool-attribution");
+    attribution.append(node("bdi", params.serverName));
+    heading.append(attribution);
+  }
+  body.append(heading);
+  box.append(body);
+
+  const fields = [];
+  if (signIn) {
+    box.classList.add("tool-sign-in");
+    let url;
+    try { url = new URL(params.url); } catch { /* Keep malformed destinations inert. */ }
+    if (url && ["http:", "https:"].includes(url.protocol)) {
+      const label = "Sign in at " + url.host;
+      const link = node("a", label, "primary");
+      link.setAttribute("aria-label", label + " (opens in a new tab or window)");
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", "M14 3h7v7M21 3 10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5");
+      icon.append(path);
+      link.append(icon);
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      body.append(link, node("span", "After signing in, return here and choose Continue."));
+    } else {
+      body.append(node("span", "No valid sign-in link was provided."));
+    }
+  } else {
+    for (const [key, schema] of Object.entries(params.requestedSchema?.properties || {})) {
+      const label = node("label");
+      const caption = node("span", schema.title || key);
+      const input = node(schema.enum ? "select" : "input");
+      const numeric = ["number", "integer"].includes(schema.type);
+      if (schema.enum) {
+        for (const value of schema.enum) {
+          const option = node("option", String(value));
+          option.value = String(value);
+          input.append(option);
+        }
+      } else {
+        input.type = schema.type === "boolean" ? "checkbox" : numeric ? "number" : "text";
+        if (schema.type === "number") input.step = "any";
+      }
+      if (input.type === "checkbox") label.append(input, caption);
+      else label.append(caption, input);
+      body.append(label);
+      fields.push([key, () => {
+        if (schema.enum) return schema.enum[input.selectedIndex];
+        if (input.type === "checkbox") return input.checked;
+        return numeric ? Number(input.value) : input.value;
+      }]);
+    }
+  }
+
+  const accept = requestButton("Continue", "accept", request, () => ({
+    content: Object.fromEntries(fields.map(([key, read]) => [key, read()]))
+  }));
+  if (signIn) accept.className = "tool-continue";
+  const cancel = requestButton("Cancel", "cancel", request);
+  const endpoint = JSON.stringify([state.selected, request.key]);
+  const buttons = [accept, cancel];
+  function lockDecisions() {
+    pendingToolDecisions.set(endpoint, buttons);
+    for (const button of buttons) button.disabled = true;
+  }
+  if (pendingToolDecisions.has(endpoint)) lockDecisions();
+  for (const button of buttons) {
+    const submit = button.onclick;
+    button.onclick = async () => {
+      if (pendingToolDecisions.has(endpoint)) return;
+      lockDecisions();
+      try { await submit(); }
+      finally {
+        for (const current of pendingToolDecisions.get(endpoint)) current.disabled = false;
+        pendingToolDecisions.delete(endpoint);
+      }
+    };
+  }
+  actions.append(accept, cancel);
+  if (!signIn) {
+    box.classList.add("tool-form");
+    const effect = fields.length ? "Continue sends your input" : "Continue sends your acceptance";
+    const description = node("span", effect, "tool-effect");
+    if (params.serverName) description.append(" to ", node("bdi", params.serverName));
+    description.append(".");
+    description.id = "tool-effect-" + ++toolDescriptionSequence;
+    accept.setAttribute("aria-describedby", description.id);
+    actions.append(description);
+  }
+}
+
+function renderProviderQuestions(request, box, actions) {
+  const {questions = [], allowCancel} = request.params;
+  const client = state.detail?.work_thread?.client;
+  const provider = ({muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude"})[client] || "Codex";
+  box.classList.add("provider-questions");
+  const body = node("div", null, "question-fields");
+  box.append(body);
+  const requiredLabels = [];
+  const fields = questions.map((question, index) => {
+    const group = node("fieldset");
+    const legend = node("legend", question.question);
+    const options = question.options || [];
+    const fixed = question.allowCustomAnswer === false;
+    const suggestionsAllowed = options.length && !fixed && !question.multiSelect && !question.isSecret;
+    if (suggestionsAllowed) legend.append(node("span", "Choose or type your answer", "question-guidance"));
+    if (questions.length > 1) {
+      const required = node("span", "Required", "question-required");
+      requiredLabels.push(required);
+      legend.append(required);
+    }
+    group.append(legend);
+    body.append(group);
+    const choices = node("div", null, "question-choices");
+    const multipleWithText = !fixed && question.multiSelect && !question.isSecret;
+    if (options.length && (fixed || multipleWithText)) {
+      const controls = options.map(option => {
+        const label = node("label");
+        const input = node("input");
+        input.type = question.multiSelect ? "checkbox" : "radio";
+        input.name = JSON.stringify([request.key, index]);
+        input.value = option.value || option.label;
+        input.disabled = !input.value.trim();
+        const caption = node("span", option.label);
+        if (multipleWithText && option.description) {
+          input.setAttribute("aria-label", option.label);
+          input.setAttribute("aria-description", option.description);
+          caption.append(node("span", option.description));
+        }
+        // Native focus scrolling only reveals the small checkbox or radio.
+        input.onfocus = () => {
+          label.scrollIntoView({block: "nearest"});
+          if (label.offsetHeight > body.clientHeight) input.scrollIntoView({block: "center"});
+        };
+        label.append(input, caption);
+        choices.append(label);
+        return input;
+      });
+      group.append(choices);
+      let custom;
+      if (multipleWithText) {
+        const label = node("label", "Custom answer (optional)", "question-custom");
+        custom = node("input", null, "question-answer");
+        custom.type = "text";
+        custom.setAttribute("aria-label", question.question + " Custom answer (optional)");
+        label.append(custom);
+        group.append(label);
+      }
+      return () => {
+        const values = new Set(controls.filter(input => input.checked).map(input => input.value));
+        if (custom?.value.trim()) values.add(custom.value);
+        return [...values];
+      };
+    }
+    const input = node("input", null, "question-answer");
+    input.type = question.isSecret ? "password" : "text";
+    input.required = true;
+    input.setAttribute("aria-label", question.question);
+    input.placeholder = "Type your answer";
+    if (suggestionsAllowed) {
+      const suggestions = options.map(option => {
+        const button = node("button", option.label);
+        button.type = "button";
+        if (option.description) button.append(node("span", option.description));
+        button.onclick = () => {
+          input.value = option.label;
+          reflectSuggestion();
+          updateDraft();
+          input.focus();
+        };
+        choices.append(button);
+        return button;
+      });
+      const response = node("div", null, "question-suggestions");
+      input.setAttribute("aria-label", "Your answer · " + question.question);
+      response.append(choices, input);
+      group.append(response);
+      function reflectSuggestion() {
+        suggestions.forEach((button, i) =>
+          button.setAttribute("aria-pressed", String(input.value === options[i].label)));
+      }
+      input.oninput = reflectSuggestion;
+      reflectSuggestion();
+    } else group.append(input);
+    return () => input.value.trim() ? [input.value] : [];
+  });
+
+  const status = node("span");
+  status.setAttribute("role", "status");
+  const send = requestButton(fields.length > 1 ? "Send answers" : "Send answer", "accept", request,
+    () => ({answers: Object.fromEntries(fields.map((read, i) => [questions[i].id, {answers: read()}]))}));
+  const cancel = allowCancel && requestButton("Cancel", "cancel", request);
+  actions.append(status);
+  if (cancel) actions.append(cancel);
+  actions.append(send);
+
+  let pending = false;
+  function updateDraft() {
+    const responses = fields.map(read => read());
+    requiredLabels.forEach((label, index) => {
+      const answered = String(responses[index].length > 0);
+      if (label.getAttribute("aria-hidden") !== answered) label.setAttribute("aria-hidden", answered);
+    });
+    const count = responses.filter(values => values.length).length;
+    send.disabled = pending || !count || count !== fields.length;
+    const progress = fields.length > 1 ? count + " of " + fields.length + " answered"
+      : questions[0]?.multiSelect ? responses[0].length + " selected" : "";
+    const summary = progress ? provider + " · " + progress : provider;
+    if (status.textContent !== summary) status.textContent = summary;
+  }
+  body.oninput = updateDraft;
+  updateDraft();
+  for (const button of [send, cancel].filter(Boolean)) {
+    const submit = button.onclick;
+    button.onclick = async () => {
+      if (pending || button.disabled) return;
+      pending = true;
+      body.inert = true;
+      if (cancel) cancel.disabled = true;
+      updateDraft();
+      try { await submit(); }
+      finally {
+        pending = false;
+        body.inert = false;
+        if (cancel) cancel.disabled = false;
+        updateDraft();
+      }
+    };
   }
 }
 function scheduleTimelineRender({userMessage = false} = {}) {
@@ -4418,16 +4904,27 @@ function sessionModelClients() {
   return isSessionDraft() && !state.newSessionDraft.createdId ?
     ["codex", "claude", "antigravity", "kimi", "muse"] : [state.detail?.session?.client || "codex"];
 }
+async function updateDraftWorkingDirectory(cwd) {
+  if (!isSessionDraft()) await newSession();
+  const draft = state.newSessionDraft;
+  if (!draft || draft.createdId) return;
+  draft.session.cwd = cwd;
+  Object.assign(draft.work_thread, {cwd, project_cwd: cwd});
+  renderSessionSettings();
+  renderFolders();
+}
 function selectDraftModel({client, model}) {
-  if (!isSessionDraft() || state.newSessionDraft.createdId || state.busy || state.detailRefreshing) return;
-  if (state.newSessionDraft.session.client !== client) {
-    delete state.newSessionDraft.session.permission_mode;
-    delete state.newSessionDraft.session.permission_modes;
-    const remembered = state.newSessionDraft.permissionChoices?.[client];
-    if (remembered) state.newSessionDraft.session.permission_mode = remembered.id;
+  const draft = state.newSessionDraft;
+  if (!isSessionDraft() || draft.createdId || state.busy || state.detailRefreshing) return;
+  if (draft.session.client !== client) {
+    if (/^Permissions: /.test(draft.commandFeedback)) draft.commandFeedback = null;
+    delete draft.session.permission_mode;
+    delete draft.session.permission_modes;
+    const remembered = draft.permissionChoices?.[client];
+    if (remembered) draft.session.permission_mode = remembered.id;
   }
-  Object.assign(state.newSessionDraft.session, {client, model: model || null, effort: null});
-  state.newSessionDraft.work_thread.client = client;
+  Object.assign(draft.session, {client, model: model || null, effort: null});
+  draft.work_thread.client = client;
   renderStatus();
 }
 function renderModelPicker() {
@@ -4438,14 +4935,26 @@ function renderModelPicker() {
   const clients = sessionModelClients();
   const catalogs = state.modelCatalogs ||= new Map();
   const saved = state.detail.transferReadSource === "saved";
-  const signature = JSON.stringify([clients, session.model, [...catalogs], effective, saved]);
+  // Defaults fetched for an explicit model describe that choice alone.
+  const configured = clients.map(provider => {
+    const inherited = provider === client && (!session.model || session.model === "default");
+    const settings = inherited ? effective : effectiveSessionSettings({...session, client: provider, model: null});
+    if (settings.unavailable) return "Model unavailable";
+    if (settings.modelLabel && settings.modelLabel !== "default") return settings.modelLabel;
+    return inherited && !saved ? "Loading model…" : "";
+  });
+  const signature = JSON.stringify([clients, session.model, [...catalogs], configured, saved]);
   if (picker.dataset.signature !== signature) {
     picker.dataset.signature = signature;
     picker.replaceChildren();
-    for (const provider of clients) {
+    for (const [index, provider] of clients.entries()) {
       const group = node("optgroup"); group.label = provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi Code" : provider === "antigravity" ? "Google Antigravity" : provider === "claude" ? "Claude Code" : "Codex";
-      if (draft || !session.model || session.model === "default") group.append(new Option(provider === client ?
-        effective.modelLabel || (effective.unavailable ? "Model unavailable" : saved ? "Configured model" : "Loading model…") : group.label + " configured model", modelValue(provider, "")));
+      if (draft || !session.model || session.model === "default") {
+        const name = configured[index];
+        const option = new Option(name || "Configured model", modelValue(provider, ""));
+        option.label = name ? "Follow configuration · " + name : "Follow configuration";
+        group.append(option);
+      }
       const models = catalogs.get(provider) || [];
       for (const model of models) group.append(new Option(model.displayName || model.model, modelValue(provider, model.model)));
       if (provider === client && session.model && !models.some(model => model.model === session.model)) {
@@ -4460,33 +4969,46 @@ function renderModelPicker() {
   $("model-picker-status").textContent = errors.length ? errors.map(provider => (provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi" : provider === "antigravity" ? "Antigravity" : provider === "claude" ? "Claude Code" : "Codex") + " models unavailable").join(" · ") : "";
   if (["antigravity", "kimi", "muse"].includes(client) && state.modelErrors?.has(client)) $("model-picker-status").textContent = state.modelErrors.get(client);
   globalThis.modelPicker?.sync();
-  renderEffortPicker();
+  renderEffortPicker(draft);
   // Looking up an inherited setting starts a provider RPC. A saved view can
   // display its stored choice immediately and resolve defaults on picker focus.
   if (!saved) loadSessionDefaults(session);
 }
-function renderEffortPicker() {
+function renderEffortPicker(draft = false) {
   const session = state.detail?.session, picker = $("effort-picker");
   const effective = session ? effectiveSessionSettings(session) : {};
   const models = state.modelCatalogs?.get(session?.client || "codex") || [];
   const model = models.find(item => item.model === session?.model || item.model === effective.model || item.resolvedModel === effective.model && effective.model);
   const efforts = model?.supportedReasoningEfforts || [];
   const inheritedEffort = session && state.sessionDefaults?.get(defaultsKey(session))?.effort;
-  const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort]);
-  if (picker.dataset.signature !== signature) {
+  const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort, draft]);
+  const changed = picker.dataset.signature !== signature;
+  if (changed) {
     picker.dataset.signature = signature;
+    picker.dataset.configuredEffort = inheritedEffort || "";
     picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" :
       effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
     if (session?.effort && !efforts.some(item => item.reasoningEffort === session.effort)) {
-      picker.append(new Option(session.effort, session.effort));
+      const saved = new Option(session.effort, session.effort);
+      saved.disabled = true;
+      picker.append(saved);
     }
   }
   picker.value = session?.effort || "";
   picker.disabled = $("model-picker").disabled || !efforts.length;
-  $("effort-trigger").hidden = !efforts.length;
-  $("effort-trigger").title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
-  globalThis.effortPicker?.sync();
+  const trigger = $("effort-trigger");
+  trigger.hidden = !efforts.length;
+  trigger.title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
+  globalThis.effortPicker?.sync(state.modelSaving?.has(state.selected));
+  // The picker caches by options and selection. Switching surfaces can leave
+  // both unchanged, so restore the ordinary label even on a picker cache hit.
+  if (changed && trigger.firstElementChild) {
+    const name = trigger.firstElementChild;
+    name.classList.toggle("draft-effort-value", !!(draft && effective.effort));
+    if (!picker.value && inheritedEffort)
+      name.textContent = draft ? inheritedEffort : picker.selectedOptions[0].textContent;
+  }
 }
 async function changeSessionEffort() {
   const id = state.selected, draft = isSessionDraft(), effort = $("effort-picker").value || null;
@@ -4579,7 +5101,7 @@ async function newSession() {
   if (typeof layoutContext === "function") layoutContext();
   $("page-location").textContent = "New session";
   state.timelineThread = null;
-  $("timeline").replaceChildren(node("p", "Choose a model and send a message to start.", "empty"));
+  $("timeline").replaceChildren();
   state.timelineScroll?.reset();
   $("requests").replaceChildren(); delete $("requests").dataset.signature;
   $("thread-context").hidden = true;
@@ -4842,6 +5364,10 @@ function openProjectScratchpad() {
 }
 $("open-project-scratchpad").onclick = () => openProjectScratchpad();
 $("back-home").onclick = goHome;
+$("sidebar-inbox").onclick = goHome;
+new MutationObserver(() => {
+  $("sidebar-inbox").setAttribute("aria-current", $("welcome").hidden ? "false" : "page");
+}).observe($("welcome"), {attributeFilter: ["hidden"]});
 $("sidebar-search").onclick = () => { goHome(); $("search").focus(); $("search").select(); };
 const sidebarProjects = $("sidebar-projects");
 document.addEventListener("pointerdown", event => { if (!sidebarProjects.contains(event.target)) sidebarProjects.open = false; });
@@ -4866,7 +5392,7 @@ $("settings-dialog").addEventListener("close", () => {
   const button = $("open-settings").getClientRects().length ? $("open-settings") : $("menu-toggle");
   button.focus({preventScroll: true});
 });
-const mobileNavigation = window.matchMedia("(max-width: 720px)");
+const mobileNavigation = window.matchMedia("(max-width: 1024px)");
 let sidebarCollapsed = false;
 try { sidebarCollapsed = localStorage.getItem("agent-coord.sidebar-collapsed") === "true"; } catch { /* Storage may be unavailable. */ }
 function setNavigation(open) {
@@ -5665,6 +6191,14 @@ $("snooze-form").onsubmit = async event => {
 };
 $("handle-response").onclick = () => action(onHeaderThread(markThreadHandled), $("handle-response"));
 $("session-name").onclick = startTitleEdit;
+$("rename-thread").onclick = onHeaderThread(startTitleEdit);
+// Re-selecting the current title edits it. Leave other tabs, modifiers,
+// the overview and drag gestures to the existing tab controller.
+$("conversation-tabs").addEventListener("click", event => {
+  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || $("session-name").disabled) return;
+  const tab = event.target.closest('.conversation-tab-select[aria-selected="true"]');
+  if (tab && tab.dataset.threadTab === state.selected && tab === conversationTitleControl()) startTitleEdit();
+}, true);
 $("rename-name").oninput = () => {
   $("rename-name").setCustomValidity("");
   if (state.titleEdit) {
@@ -5901,7 +6435,7 @@ function setupConversationTransfer({state, document, select, goHome, renderStatu
 }
 
 function setupComposerSizing(input) {
-  let frame = 0, width;
+  let frame = 0, width, draftHeight;
   const resize = () => {
     if (frame) return;
     frame = requestAnimationFrame(() => {
@@ -5915,7 +6449,17 @@ function setupComposerSizing(input) {
   };
   input.addEventListener("input", resize);
   const observer = new ResizeObserver(entries => {
-    const nextWidth = entries[0].contentRect.width;
+    const {width: nextWidth, height} = entries[0].contentRect;
+    if (state.selected === "new-session") {
+      // A visual keyboard can shorten the editor without a width or input event.
+      // Follow an end caret only if the user was already reading the last line.
+      if (height > 0 && height < draftHeight && document.activeElement === input &&
+          input.selectionStart === input.value.length && input.scrollHeight > height) {
+        const hiddenBelow = input.scrollHeight - input.scrollTop - draftHeight;
+        if (hiddenBelow < parseFloat(getComputedStyle(input).lineHeight)) input.scrollTop = input.scrollHeight;
+      }
+      draftHeight = height;
+    }
     if (nextWidth !== width) { width = nextWidth; resize(); }
   });
   observer.observe(input);
@@ -5929,7 +6473,7 @@ async function boot() {
   window.addEventListener("focus", refreshTimeFormats);
   const historyNavigation = new agentCoordNavigation.HistoryNavigation(window);
   state.permissionMenu = new PermissionMenu({document, view: window});
-  state.threadInstructions = new ThreadInstructions({document, api, onNewThread: options => action(() => newSessionWithInstructions(options))});
+  state.threadInstructions = new ThreadInstructions({document, api, reportError: errorAlerts.toast, onNewThread: options => action(() => newSessionWithInstructions(options))});
   state.resizeComposer = setupComposerSizing($("message"));
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({timeline: $("timeline"), input: $("message"), composer: $("composer"),
@@ -6190,13 +6734,8 @@ async function boot() {
   state.folderPicker = new FolderPicker({document, folders: state.folders, api, desktop, remote: state.config.remote,
     onError: showError, onOpened: switchProject,
     hostProjects: () => state.workspaceProjects || [], hasThreads: () => !!state.sessions?.length,
-    onWorkingDirectory: async cwd => {
-      if (!isSessionDraft()) await newSession();
-      if (!state.newSessionDraft || state.newSessionDraft.createdId) return;
-      Object.assign(state.newSessionDraft.session, {cwd});
-      Object.assign(state.newSessionDraft.work_thread, {cwd, project_cwd: cwd});
-      renderFolders();
-    }});
+    reportError: errorAlerts.toast, getDraft: () => isSessionDraft() ? state.newSessionDraft : null,
+    onWorkingDirectory: updateDraftWorkingDirectory});
   state.projectTabs = new ProjectTabs({document, folders: state.folders, onSwitch: switchProject, onError: showError,
     getLayout: () => state.overviewLayout.mode});
   savedViews = new SavedViews({document, api, storage: windowStorage, preferences,
@@ -6207,7 +6746,7 @@ async function boot() {
     onSwitch: async () => { goHome(); await refreshList(); window.agentCoordPanes?.restoreView(); }, onError: showError});
   state.projectCwd = state.folders.selected?.cwd || "";
   state.sidecars = new SidecarsUI({document, api, getThreads: () => state.sessions, openThread: select, onError: showError});
-  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({document, api, onError: showError, changed: renderStatus});
+  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({document, api, reportError: errorAlerts.toast, onError: showError, changed: renderStatus});
   window.addEventListener("pagehide", () => clearInterval(state.sidecars.timer), {once: true});
   let askStorage; try { askStorage = localStorage; } catch { /* Reply marks then last for this page. */ }
   const askThread = id => state.sessions?.find(thread => thread.thread_id === id)
@@ -6249,6 +6788,9 @@ async function boot() {
     notify: (...args) => state.threadActions.notify(...args), onError: showError});
   state.threadTabs = new ThreadTabs({document, container: $("conversation-tabs"),
     onOverviewMenu: (anchor, event) => state.overviewLayout.open(anchor, event),
+    onRename: id => {
+      if (id === state.selected && !$("session-name").disabled) startTitleEdit();
+    },
     storage: workspaceStorage, fallbackStorage: legacyWorkspaceStorage,
     scope: (state.config.workspaceRoot || "") + ":" + ((state.conversationWindow ? desktop.windowId : desktop?.folderSlot) || "browser"),
     onError: showError, onScratchpad: openProjectScratchpad,

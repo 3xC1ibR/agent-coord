@@ -538,3 +538,144 @@ test("empty legacy windows do not adopt Projects opened in other windows", () =>
   const folders = new WorkingFolders({storage: memory, api});
   assert.equal(folders.needsProjectUpgrade, false);
 });
+
+function browserPicker() {
+  const {picker, folders, document} = pickerFixture();
+  const $ = id => document.getElementById(id);
+  const dialog = $("folder-dialog"), input = $("folder-path"), applied = [], requests = [], reports = [];
+  const element = () => ({attributes: {}, children: [], append(...nodes) { this.children.push(...nodes); },
+    setAttribute(key, value) { this.attributes[key] = value; },
+    removeAttribute(key) { delete this.attributes[key]; }, focus() {}});
+  document.createElement = element;
+  Object.assign(input, element());
+  Object.assign($("folder-locations"), element());
+  Object.assign(dialog, {dataset: {}, showModal() { this.open = true; },
+    addEventListener(name, callback) { this[name + "Listener"] = callback; },
+    close() { this.open = false; this.closeListener(); }});
+  Object.assign(picker, {desktop: null, render() {}, getDraft: () => input,
+    reportError: error => reports.push(error), onWorkingDirectory: cwd => applied.push(cwd),
+    api: (route, body) => new Promise((resolve, reject) => requests.push({route, body, resolve, reject}))});
+  return {$, picker, folders, dialog, input, requests, applied, reports,
+    open: () => picker.choose({workingDirectory: true, initialPath: "/current"}),
+    submit: () => $("folder-form").onsubmit({preventDefault() {}}),
+    edit(path) { input.value = path; input.oninput?.(); }};
+}
+
+for (const failure of [false, true]) test("a canceled lookup cannot " + (failure ? "show an error in" : "accept") + " a later dialog", async () => {
+  const f = browserPicker(), first = f.open();
+  f.edit("/old");
+  const pending = f.submit();
+  f.dialog.close();
+  assert.equal(await first, false);
+  const second = f.open();
+  f.edit("/new");
+  const enabled = !f.$("folder-submit").disabled;
+  if (failure) f.requests[1].reject(Object.assign(Error("Unavailable"), {alertRecorded: true}));
+  else f.requests[1].resolve({cwd: "/old"});
+  await pending;
+  assert.equal(f.dialog.open, true);
+  assert.equal(f.$("folder-error").hidden, true);
+  assert.deepEqual(f.applied, []);
+  assert.ok(enabled);
+  assert.equal(f.input.value, "/new");
+  f.dialog.close();
+  assert.equal(await second, false);
+});
+
+test("the current path can be accepted once even when reselected during resolution", async () => {
+  const f = browserPicker(), closed = f.open();
+  const pending = f.submit();
+  f.$("folder-locations").children[0].onclick();
+  await f.submit();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].route, "workspaces/resolve");
+  assert.deepEqual(f.requests[1].body, {path: "/current"});
+  f.requests[1].resolve({cwd: "/current"});
+  await pending;
+  assert.equal(await closed, true);
+  assert.deepEqual(f.applied, ["/current"]);
+});
+
+test("edits supersede pending resolutions and a replacement draft cannot receive the result", async () => {
+  const f = browserPicker(), closed = f.open();
+  const first = f.submit();
+  f.edit("/new folder ");
+  const next = f.submit();
+  assert.deepEqual(f.requests[2].body, {path: "/new folder "});
+  f.requests[1].resolve({cwd: "/old"});
+  await first;
+  assert.ok(f.dialog.open && f.$("folder-submit").disabled);
+  f.picker.getDraft = () => null;
+  f.requests[2].resolve({cwd: "/new folder "});
+  await next;
+  assert.equal(await closed, false);
+  assert.deepEqual(f.applied, []);
+});
+
+test("late suggestions cannot replace a newer list or manual path", async () => {
+  const f = browserPicker(), first = f.open();
+  f.dialog.close();
+  await first;
+  const second = f.open();
+  f.edit("/manual");
+  f.requests[1].resolve({data: [{cwd: "/new"}, {cwd: "/new"}]});
+  await new Promise(setImmediate);
+  f.requests[0].resolve({data: [{cwd: "/old"}]});
+  await new Promise(setImmediate);
+  assert.deepEqual(f.$("folder-locations").children.map(row => row.value), ["/current", "/new"]);
+  assert.equal(f.input.value, "/manual");
+  f.dialog.close();
+  await second;
+});
+
+test("inline failures report only safe details and corrections remove the description", async () => {
+  const f = browserPicker(), closed = f.open();
+  for (const alertRecorded of [true, false]) {
+    f.edit("/private");
+    const pending = f.submit();
+    f.requests.at(-1).reject(Object.assign(Error("secret /private"), {status: 400, alertRecorded}));
+    await pending;
+    assert.equal(f.input.attributes["aria-describedby"], "folder-error");
+    assert.equal(f.input.value, "/private");
+    if (alertRecorded) f.edit("/fixed");
+    else f.$("folder-locations").children[0].onclick();
+    assert.deepEqual(f.input.attributes, {});
+    assert.equal(f.$("folder-error").textContent, "");
+  }
+  assert.deepEqual(f.reports, [{message: "Could not check working folder.", path: "workspaces/resolve", status: 400}]);
+  f.dialog.close();
+  await closed;
+});
+
+test("browser Open project retains its target prompt, endpoint and native datalist", async () => {
+  const f = browserPicker();
+  f.folders.adopt({cwd: "/original"});
+  const target = f.$("project-target-dialog");
+  Object.assign(target, {addEventListener(name, callback) { this.finish = callback; },
+    showModal() { this.returnValue = "cancel"; this.finish(); }});
+  const closed = f.picker.choose();
+  assert.equal(f.input.attributes.list, "folder-choices");
+  f.edit("/project");
+  const pending = f.submit();
+  assert.equal(f.requests[1].route, "workspaces/open");
+  f.requests[1].resolve({cwd: "/project"});
+  await pending;
+  assert.equal(await closed, false);
+  assert.equal(f.$("project-target-path").textContent, "/project");
+  assert.equal(f.folders.selected.cwd, "/original");
+});
+
+test("the native working folder chooser resolves without opening a project", async () => {
+  const f = pickerFixture(), paths = [];
+  f.picker.render = () => {};
+  f.picker.onWorkingDirectory = cwd => paths.push(cwd);
+  f.picker.api = async (route, {path}) => {
+    assert.equal(route, "workspaces/resolve");
+    return {cwd: path};
+  };
+  assert.equal(await f.picker.choose({workingDirectory: true}), true);
+  f.setPicked(null);
+  assert.equal(await f.picker.choose({workingDirectory: true}), false);
+  assert.deepEqual(paths, ["/chosen"]);
+  assert.equal(f.folders.selected, null);
+});

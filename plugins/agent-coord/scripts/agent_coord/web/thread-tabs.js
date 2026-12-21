@@ -13,8 +13,8 @@ function defineRootId(item, rootId) {
   return item;
 }
 class ThreadTabs {
-  constructor({document, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onError, canNavigate = () => true}) {
-    Object.assign(this, {document, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onError, canNavigate});
+  constructor({document, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate = () => true}) {
+    Object.assign(this, {document, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate});
     this.baseKey = "agent-coord.thread-tabs." + scope;
     this.projects = new Map(); this.selections = new Map(); this.scratchpads = new Map(); this.items = []; this.selected = null;
     container?.setAttribute("role", "tablist");
@@ -254,6 +254,12 @@ class ThreadTabs {
   }
   reveal(id, focus = false) {
     const button = [...(this.container?.querySelectorAll("[role=tab]") || [])].find(button => button.dataset.threadTab === (id || ""));
+    // Arrow keys can reveal any open tab in the single-title List band.
+    if (button && id && this.switcher?.offsetWidth) {
+      const previous = this.container.querySelector("[data-preview-tab]");
+      if (previous) delete previous.dataset.previewTab;
+      button.parentElement.dataset.previewTab = "";
+    }
     if (focus) button?.focus({preventScroll: true});
     button?.scrollIntoView?.({block: "nearest", inline: "nearest"});
   }
@@ -271,6 +277,63 @@ class ThreadTabs {
       : event.key === "ArrowRight" ? (index + 1) % ids.length : event.key === "ArrowLeft" ? (index + ids.length - 1) % ids.length : -1;
     if (next >= 0) { event.preventDefault(); this.reveal(ids[next], true); }
   }
+  showSwitcher() {
+    const element = (tag, className, text = "") => {
+      const node = this.document.createElement(tag);
+      node.className = className;
+      node.textContent = text;
+      if (tag === "button") node.type = "button";
+      return node;
+    };
+    const dialog = element("dialog", "mobile-thread-sheet list-tab-sheet");
+    dialog.setAttribute("aria-label", "Open conversations");
+    const heading = element("div", "mobile-sheet-heading");
+    const done = element("button", "quiet", "Done");
+    done.onclick = () => dialog.close();
+    heading.append(element("h2", "", "Open conversations"), done);
+    const list = element("div", "list-tab-choices");
+    dialog.append(heading, list);
+    const choose = (item, id) => {
+      const row = element("div", "list-tab-row");
+      const select = element("button", "quiet list-tab-select");
+      const shown = this.displayed(item);
+      const logo = globalThis.providerLogo?.(shown.client, shown.client);
+      if (logo) select.append(logo);
+      const title = element("span", "list-tab-title", item.title);
+      if (shown !== item && shown.title) title.append(element("small", "", "Showing " + shown.title));
+      const status = (state, label) => {
+        const detail = element("small", "", label);
+        detail.dataset.state = state;
+        title.append(detail);
+      };
+      if (tabViews.needsAction(shown, this.threads)) status("attention", "Action required");
+      else if (shown.response_state === "working") status("working", "Working");
+      else if (shown.unread_result) status("unread", "Unread result");
+      if (shown !== item && tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
+      select.append(title);
+      select.onclick = () => { dialog.close(); this.activate(id); };
+      const close = element("button", "quiet list-tab-close", "Close");
+      close.setAttribute("aria-label", "Close tab · " + item.title);
+      close.onclick = () => { dialog.close(); this.close(id); };
+      row.append(select, close);
+      list.append(row);
+    };
+    for (const item of this.items) choose(item, item.thread_id);
+    if (this.scratchpadOpen) choose({title: "Scratchpad"}, "project-scratchpad");
+    const media = this.document.defaultView.matchMedia("(max-width: 720px)");
+    const dismiss = () => dialog.close();
+    media.addEventListener("change", dismiss);
+    dialog.onclick = event => {
+      if (event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close();
+    };
+    dialog.onclose = () => {
+      media.removeEventListener("change", dismiss);
+      dialog.remove();
+      if (this.switcher?.offsetWidth) this.switcher.focus({preventScroll: true});
+    };
+    this.document.body.append(dialog);
+    dialog.showModal();
+  }
   endDrag() {
     this.dragging = null; this.onDragEnd?.(); this.render();
   }
@@ -279,11 +342,12 @@ class ThreadTabs {
     if (!this.container || this.dragging) return;
     const signature = JSON.stringify([this.selected ?? null, this.selected === undefined, this.scratchpadOpen,
       this.items.map(item => { const shown = this.displayed(item);
-        return [item.thread_id, item.title, item.conversation_id, shown.title, shown.response_state, shown.unread_result,
+        return [item.thread_id, item.title, item.conversation_id, shown.title, shown.client, shown.response_state, shown.unread_result,
           tabViews.needsAction(shown, this.threads), shown === item ? null : tabViews.needsAction(item, this.threads)]; })]);
     if (signature === this.signature) return;
     this.signature = signature;
     const focused = this.container.contains(this.document.activeElement) ? this.document.activeElement?.dataset.threadTab : undefined;
+    const switcherFocused = this.switcher && this.document.activeElement === this.switcher;
     const scroll = this.container.scrollLeft;
     this.container.replaceChildren();
     const add = (item, id) => {
@@ -306,6 +370,14 @@ class ThreadTabs {
       tab.onkeydown = event => this.keydown(event, id);
       wrapper.dataset.selected = String(this.selected === id);
       wrapper.append(tab);
+      if (this.onRename && id && id !== "new-session" && !scratchpad && this.selected === id && shown === item) {
+        const rename = this.document.createElement("button");
+        rename.type = "button"; rename.className = "conversation-tab-rename";
+        rename.title = "Rename conversation"; rename.setAttribute("aria-label", rename.title);
+        rename.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>';
+        rename.onclick = () => this.onRename(id);
+        wrapper.append(rename);
+      }
       if (id) {
         const close = this.document.createElement("button"); close.type = "button"; close.className = "conversation-tab-close";
         close.textContent = "×"; close.title = "Close tab"; close.setAttribute("aria-label", "Close tab · " + item.title);
@@ -330,6 +402,12 @@ class ThreadTabs {
       } else if (!id) {
         wrapper.classList.add("overview-tab");
         tab.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>';
+        if (this.container.id === "conversation-tabs" && this.selected === null) {
+          tab.setAttribute("aria-label", "Inbox");
+          tab.title = "Inbox";
+          const inbox = this.document.createElement("span");
+          inbox.textContent = "Inbox"; tab.append(inbox);
+        }
         if (this.onOverviewMenu) {
           const arrow = this.document.createElement("button"); arrow.type = "button"; arrow.className = "overview-layout-arrow"; arrow.textContent = "▾";
           arrow.title = "Overview layout"; arrow.setAttribute("aria-label", "Choose overview layout");
@@ -348,6 +426,24 @@ class ThreadTabs {
     add({title: "Overview"}, null);
     if (this.scratchpadOpen) add({title: "Scratchpad"}, "project-scratchpad");
     for (const item of this.items) add(item, item.thread_id);
+    this.switcher = null;
+    if (this.container.id === "conversation-tabs" && this.selected === null && (this.items.length || this.scratchpadOpen)) {
+      const first = this.items.length ? this.container.querySelector('[aria-controls="conversation"]')
+        : this.container.querySelector('[aria-controls="project-scratchpad-page"]');
+      first.parentElement.dataset.previewTab = "";
+      const count = Math.max(0, this.items.length - 1);
+      const switcher = this.document.createElement("button");
+      switcher.type = "button";
+      switcher.className = "quiet list-tab-switcher";
+      switcher.textContent = count ? "+" + count : "";
+      switcher.setAttribute("aria-label", "Switch conversations · " + this.items.length + " open" +
+        (count ? ", " + count + " more" : ""));
+      switcher.setAttribute("aria-haspopup", "dialog");
+      switcher.onclick = () => this.showSwitcher();
+      this.switcher = switcher;
+      this.container.append(switcher);
+      if (switcherFocused) switcher.focus({preventScroll: true});
+    }
     this.container.scrollLeft = scroll;
     if (focused !== undefined) this.reveal(focused || null, true);
   }

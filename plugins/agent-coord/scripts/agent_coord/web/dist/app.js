@@ -3508,6 +3508,27 @@ const WorkingSet = (() => {
     return null;
   }
   const livePrompt = (t) => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  function markable(t) {
+    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) && t.attention !== "archived" && grouping.reason(t).key !== "blocked";
+  }
+  function responseAction(t) {
+    if (t.attention === "archived" || t.native_subagent) return null;
+    const request = requestOf(t);
+    if (request === "approval") return "Answer";
+    if (request === "question") {
+      if (t.open_ask.snoozed) return null;
+      return t.open_ask.kind === "review" ? "Review" : "Answer";
+    }
+    if (running(t) || t.status === "stalled" || request === "failed" || request === "reminder") return null;
+    if (!request && !(t.unread_result || t.unread || t.needs_attention || t.unhandled_response)) return null;
+    const choice = handoff(t);
+    if (request === "needs-you" || t.response_state === "input") return choice === "review" ? "Review" : "Answer";
+    const reason = t.attention_reason || choice;
+    if (reason === "review") return "Review";
+    if (reason === "blocked" || t.response_state === "action") return "Answer";
+    if (reason === "reply" || t.response_state === "reply") return "Reply";
+    return null;
+  }
   function dismissible(t) {
     const request = requestOf(t);
     return !running(t) && t.attention !== "archived" && !livePrompt(t) && Boolean(t.can_handle_response ?? (t.unhandled_response || request === "failed" || request === "needs-you"));
@@ -3518,6 +3539,27 @@ const WorkingSet = (() => {
     if (t.status === "stalled" || ["approval", "failed"].includes(request)) return true;
     const context = t.prior_response?.notification_context || t.notification_context;
     return Boolean((context?.silent_requested || t.notification_context?.silent_requested) && t.needs_attention && (request === "question" || request === "needs-you"));
+  }
+  function familyActivity(descendants) {
+    const working = descendants.filter(running).length;
+    const alerts = descendants.filter((child) => !parked(child) && escalates(child)).map((child) => child.status === "stalled" ? "stalled" : requestOf(child));
+    const condition = ["failed", "approval", "stalled", "question", "needs-you"].find((key) => alerts.includes(key));
+    if (!condition) return { working, total: 0, label: "" };
+    const count = alerts.filter((key) => key === condition).length;
+    const noun = { approval: "approval", question: "question", "needs-you": "decision" }[condition];
+    const label = count + " " + (noun ? noun + (count === 1 ? "" : "s") : condition);
+    return { working, total: alerts.length, condition, label };
+  }
+  function statusMark(t, family, working) {
+    const request = requestOf(t);
+    if (request === "failed" || family.condition === "failed") return "failed";
+    if (family.total || interrupts(request) || t.status === "stalled" || !working && request === "needs-you" && (t.unread || t.unread_result)) return "request";
+    if (working || family.working) return "working";
+    return t.unread_result ? "reply" : "";
+  }
+  function sortPins(pins, inAttention) {
+    const rank = (t) => inAttention(t) || ["approval", "question", "needs-you", "failed"].includes(requestOf(t)) ? 0 : running(t) ? 1 : 2;
+    return pins.sort((a, b) => rank(a) - rank(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
   }
   function unreadNow(t, request, now) {
     const unread = request === "needs-you" ? t.unread || t.unread_result : !request && t.unread_result;
@@ -3610,8 +3652,7 @@ const WorkingSet = (() => {
     }
     sections.attention.sort(grouping.attentionOrder);
     const origins = new Map(rows.map((row) => [row.thread.thread_id, row.origin]));
-    const pinOrder = (t) => origins.get(t.thread_id) === "attention" || ["approval", "question", "needs-you", "failed"].includes(requestOf(t)) ? 0 : running(t) ? 1 : 2;
-    sections.pinned.sort((a, b) => pinOrder(a) - pinOrder(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
+    sortPins(sections.pinned, (t) => origins.get(t.thread_id) === "attention");
     for (const key of ["working", "quiet", "idle", "empty"])
       sections[key].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
     const agentOrder = (t) => ["approval", "question", "needs-you"].includes(requestOf(t)) ? 2 : running(t) ? 1 : 0;
@@ -3622,7 +3663,7 @@ const WorkingSet = (() => {
     const s = Math.max(0, now - at);
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
-  function createList({ document: document2, onOpen, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1e3 }) {
+  function createList({ document: document2, onOpen, onRespond, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1e3 }) {
     const el = (tag, cls, text) => {
       const n = document2.createElement(tag);
       if (cls) n.className = cls;
@@ -3658,7 +3699,7 @@ const WorkingSet = (() => {
       const working = active || familyWorking;
       const unread = !working && !!(t.unread_result || request === "needs-you" && t.unread);
       const stalled = !request && t.status === "stalled";
-      const label = active ? interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working" : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
+      const label = active ? interrupts(request) ? REQUEST_LABELS[request] : "Working" : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
       const children = data.agents.get(t.thread_id) || [];
       const scopedDescendants = [...children];
       for (let i = 0; i < scopedDescendants.length; i++) scopedDescendants.push(...data.agents.get(scopedDescendants[i].thread_id) || []);
@@ -3670,11 +3711,10 @@ const WorkingSet = (() => {
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !working && (!!request && (interrupts(request) || unread) || stalled));
-      li.classList.toggle("tl-reply", unread && !request);
-      li.classList.toggle("tl-working", working);
+      const family = familyActivity(descendants);
+      const markState = statusMark(t, family, working);
+      for (const key of ["request", "reply", "working", "failed"]) li.classList.toggle("tl-" + key, markState === key);
       li.classList.toggle("tl-agent", agent);
-      li.classList.toggle("tl-failed", request === "failed");
       li.classList.toggle("tl-detail", detail);
       li.classList.toggle("tl-family-open", isOpen);
       li.classList.toggle("tl-stalled", stalled);
@@ -3707,8 +3747,6 @@ const WorkingSet = (() => {
       head.append(open);
       if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
-        const working2 = descendants.filter(running).length, waiting = descendants.filter((c) => escalates(c) && requestOf(c) !== "failed").length;
-        const failed = descendants.filter((c) => requestOf(c) === "failed").length;
         const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
           if (tree) {
@@ -3723,38 +3761,57 @@ const WorkingSet = (() => {
         toggle.dataset.action = "agents";
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
-        if (working2) toggle.append(" · " + working2 + " working");
-        if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
-        if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
+        if (family.working) toggle.append(" · " + family.working + " working");
+        if (family.total) {
+          toggle.append(" · ", el("span", "tl-warm", family.label));
+          toggle.append(el("span", "sr-only", " · " + family.total + (family.total === 1 ? " needs you" : " need you")));
+        }
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
         disclosure = toggle;
       }
+      const response = onRespond && responseAction(t);
+      li.classList.toggle("tl-decision", response === "Answer" || response === "Review");
       const summary = el("span", "tl-summary");
       const source2 = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
       const activity = active ? grouping.status(t).label : "";
       const statusLabel = activity && activity !== "Working" ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
       const summaryLabel = [subagent && !supervisor && "Subagent", source2, statusLabel].filter(Boolean).join(" · ");
-      if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
-      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
+      const checkpoint = request === "needs-you" ? (t.prior_response || t).checkpoint : t.checkpoint;
+      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const shown2 = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
+      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
+      const shown2 = repeatsTitle ? "" : text.slice(prefix);
+      if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown2) summary.append(el("span", "tl-text", shown2));
-      if (summaryLabel || shown2) summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
+      if (summaryLabel || shown2) {
+        summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
+        open.setAttribute("aria-description", summary.title);
+      }
       main.append(...[head, disclosure, summary].filter(Boolean));
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
-      li.append(el("span", "tl-phase", subagent ? "" : grouping.phaseLabel(t)));
+      const phase = subagent ? "" : grouping.phaseLabel(t);
+      li.append(el("span", "tl-phase", phase));
+      if (t.pinned && active && disclosure && phase && phase !== "New" && phase !== "Done")
+        main.append(el("span", "tl-pin-phase", phase));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1e3).toLocaleString();
       li.append(stamp);
       const actions = el("span", "tl-actions");
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
-      const canDismiss = Boolean(onDismiss && dismissible(t));
-      const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
+      const menuActions = onMenu && onRespond;
+      const canDismiss = Boolean(!menuActions && onDismiss && dismissible(t));
+      const canRead = Boolean(onRead && unread && markable(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
-      const showRead = canRead && !showDismiss;
-      if (showDismiss) {
+      const showRead = canRead && !showDismiss && !stickyReason;
+      if (response) {
+        const respond = button(response, "tl-action tl-respond", () => onRespond(t), response + " · " + t.title);
+        respond.dataset.thread = t.thread_id;
+        respond.dataset.action = "respond";
+        actions.append(respond);
+      } else if (showDismiss) {
         const dismiss = button("Dismiss", "tl-action tl-dismiss", () => onDismiss(t), "Dismiss · " + t.title);
         dismiss.dataset.thread = t.thread_id;
         dismiss.dataset.action = "dismiss";
@@ -3765,15 +3822,15 @@ const WorkingSet = (() => {
         read.dataset.action = "read";
         actions.append(read);
       }
-      if (onClose && t.attention !== "archived") {
-        const stops = ["running", "needs input"].includes(t.status);
-        const close = button(stops ? "Stop and close" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+      if (onClose && !menuActions && t.attention !== "archived") {
+        const label2 = ["running", "needs input"].includes(t.status) ? "Stop and close" : "Close";
+        const close = button(label2, "tl-action tl-close", () => onClose(t), label2 + " " + t.title);
         close.dataset.thread = t.thread_id;
         close.dataset.action = "close";
         actions.append(close);
       }
       if (onMenu) {
-        const more = button("", "tl-action tl-options", (event) => onMenu(t, more, event), "Thread options · " + t.title);
+        const more = button("", "tl-action tl-options", (event) => onMenu(t, more, event, response), "Thread options · " + t.title);
         more.append(icon("options"));
         more.dataset.thread = t.thread_id;
         more.dataset.action = "more";
@@ -3899,7 +3956,26 @@ const WorkingSet = (() => {
       }
     };
   }
-  return { create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, escalates, parentOf };
+  return {
+    create,
+    derive,
+    levelOf,
+    columnOf,
+    needsReply,
+    groupFor,
+    createList,
+    listSections,
+    placementOf,
+    requestOf,
+    dismissible,
+    markable,
+    escalates,
+    parentOf,
+    familyActivity,
+    statusMark,
+    sortPins,
+    requestLabels: REQUEST_LABELS
+  };
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;
 const threadOrganization = /* @__PURE__ */ (() => {
@@ -5867,7 +5943,30 @@ const threadViews = (() => {
     if (["ArrowLeft", "ArrowRight"].includes(event.key)) return (index + (event.key === "ArrowLeft" ? -1 : 1) + count) % count;
     return null;
   }
-  return { filters, inWorkspace, matches, badges, needsAction, same, shortcut };
+  function sidebarPins(threads, parents, now = Date.now() / 1e3) {
+    const pins = threads.filter((t) => t.pinned && !t.snoozed && t.attention !== "archived");
+    return overview.sortPins(pins, (t) => parents?.has(t.thread_id) ? overview.escalates(t) && t.attention !== "later" : overview.placementOf(t, null, now, void 0, false) === "attention");
+  }
+  function sidebarActivity(thread, children, inventory) {
+    const id = thread.thread_id;
+    let descendants;
+    if (inventory?.nodes.has(id)) {
+      descendants = inventory.openDescendants(id).map((key) => inventory.nodes.get(key));
+    } else {
+      descendants = [...children?.get(id) || []];
+      for (const child of descendants) descendants.push(...children.get(child.thread_id) || []);
+    }
+    const family = overview.familyActivity(descendants);
+    const active = family.working > 0 || grouping.status(thread).key === "running";
+    return {
+      ...family,
+      active,
+      hasChildren: descendants.length > 0,
+      mark: overview.statusMark(thread, family, active),
+      request: overview.requestLabels[overview.requestOf(thread)]
+    };
+  }
+  return { filters, inWorkspace, matches, badges, needsAction, same, shortcut, sidebarActivity, sidebarPins };
 })();
 class SavedViews {
   constructor({ document: document2, api: api2, onSwitch, onRefresh, onError, notify, storage, preferences, scope = "", getLayout = () => "cards" }) {
@@ -5907,6 +6006,7 @@ class SavedViews {
   setupLayout() {
     this.mobile = this.doc.defaultView?.matchMedia("(max-width: 720px)");
     if (!this.mobile) return;
+    const tablet = this.doc.defaultView.matchMedia("(min-width: 721px) and (max-width: 1100px)");
     const host = this.$("mobile-overview");
     const hostHome = this.doc.createComment("project view selector");
     host.before(hostHome);
@@ -5939,6 +6039,28 @@ class SavedViews {
       element.before(marker);
       return { element, marker };
     });
+    const menu = this.$("view-menu"), menuActions = this.$("mobile-view-actions");
+    const addGroup = this.$("add-group"), tile = this.$("tile-threads");
+    const filterActions = [this.$("reset-view"), this.$("update-view")];
+    menuActions.addEventListener("click", () => {
+      if (this.tabletList) menu.open = false;
+    });
+    let mobileLayout;
+    this.positionOverviewActions = () => {
+      if (this.mobile.matches !== mobileLayout) return;
+      const list = this.getLayout() === "list";
+      this.tabletList = tablet.matches && list;
+      if (this.mobile.matches) {
+        const button = this.$("welcome-new"), destination = list ? tools : host;
+        if (button.parentElement !== destination) destination.insertBefore(button, destination === host ? menu : null);
+      } else if (this.tabletList && menu.parentElement !== utilities) {
+        utilities.append(menu);
+        menuActions.append(addGroup, tile, ...filterActions);
+      } else if (!this.tabletList && menu.parentElement !== navigation2) {
+        navigation2.append(addGroup, menu, placement, ...filterActions);
+        utilities.insertBefore(tile, this.$("leave-tiles"));
+      }
+    };
     const sync = () => {
       this.closeMenu();
       for (const { element, marker } of homes) marker.after(element);
@@ -5946,30 +6068,25 @@ class SavedViews {
       tools.classList.toggle("tools-in-header", !this.mobile.matches);
       if (this.mobile.matches) {
         this.doc.querySelector(".workspace-bar").insertBefore(host, this.$("connection"));
-        host.append(this.$("send-work-mobile-open"), this.$("welcome-new"), this.$("view-menu"));
-        this.$("mobile-view-actions").append(this.$("add-group"), this.$("reset-view"), this.$("update-view"));
+        host.append(this.$("send-work-mobile-open"), menu);
+        menuActions.append(addGroup, ...filterActions);
         this.doc.querySelector(".filter-panel").prepend(viewPicker, this.$("groups-menu"), this.$("group-by-domain"));
       } else {
         hostHome.after(host);
-        navigation2.append(
-          this.$("saved-view-tabs"),
-          this.$("groups-menu"),
-          this.$("add-group"),
-          this.$("view-menu"),
-          placement,
-          this.$("reset-view"),
-          this.$("update-view")
-        );
-        utilities.append(search, filters, this.$("tile-threads"), this.$("leave-tiles"));
+        navigation2.append(this.$("saved-view-tabs"), this.$("groups-menu"), placement);
+        utilities.append(search, filters, this.$("leave-tiles"));
         this.doc.querySelector(".filter-panel").prepend(this.$("group-by-domain"));
         const header = this.doc.querySelector(".workspace-bar");
         header.insertBefore(actions, this.$("connection"));
-        const menu = header.querySelector(".workspace-switcher-panel");
-        if (menu) menu.append(this.$("start-dispatcher"));
+        const menu2 = header.querySelector(".workspace-switcher-panel");
+        if (menu2) menu2.append(this.$("start-dispatcher"));
       }
+      mobileLayout = this.mobile.matches;
+      this.positionOverviewActions();
       this.changed();
     };
     this.mobile.addEventListener("change", sync);
+    tablet.addEventListener("change", sync);
     sync();
   }
   $(id) {
@@ -6470,7 +6587,7 @@ class SavedViews {
     this.$("update-view").hidden = !dirty || !custom;
     this.$("update-view").textContent = pending?.promise ? "Saving…" : pending?.error ? "Retry saving" : "Save filters";
     this.$("update-view").disabled = this.busy || Boolean(pending?.promise);
-    this.$("view-menu").hidden = !custom && !group && !this.mobile?.matches;
+    this.$("view-menu").hidden = !custom && !group && !this.mobile?.matches && !this.tabletList;
     this.$("view-custom-actions").hidden = !custom;
     this.$("group-rename").hidden = !group;
     this.$("group-hide").hidden = !group;
@@ -6529,9 +6646,12 @@ class SavedViews {
     this.threads = threads;
     if (this.dragGroup?.key === this.key) return;
     if (this.loaded && this.cwd) this.rebuild();
+    this.positionOverviewActions?.();
     this.changed();
-    const badges = this.badgeCounts(threads, this.getLayout(), Date.now() / 1e3);
-    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()]]);
+    const layout = this.getLayout();
+    const badges = this.badgeCounts(threads, layout, Date.now() / 1e3);
+    const standalone = layout === "list" && !this.items.some((view) => view.kind === "group");
+    const signature = JSON.stringify([this.items, this.activeId, badges, [...this.hiddenGroupIds()], standalone]);
     if (signature === this.signature) return;
     this.signature = signature;
     const tabs = this.$("saved-view-tabs"), hadFocus = tabs.contains(this.doc.activeElement);
@@ -6565,11 +6685,12 @@ class SavedViews {
       tab.setAttribute("aria-selected", String(selected));
       tab.setAttribute("aria-controls", "welcome");
       tab.tabIndex = selected || !this.local(this.current()) && index === 0 ? 0 : -1;
-      tab.title = view.name;
-      tab.setAttribute("aria-label", view.name + (counts2.attention ? " · " + counts2.attention + " need attention" : "") + (counts2.active ? " · Working" : counts2.completed ? " · New responses" : ""));
+      const name = standalone && view.id === "all" ? "All threads" : view.name;
+      tab.title = name;
+      tab.setAttribute("aria-label", name + (counts2.attention ? " · " + counts2.attention + " need attention" : "") + (counts2.active ? " · Working" : counts2.completed ? " · New responses" : ""));
       const label = this.doc.createElement("span");
       label.className = "view-tab-name";
-      label.textContent = view.name;
+      label.textContent = name;
       tab.append(label);
       if (counts2.attention) {
         const badge = this.doc.createElement("span");
@@ -7148,10 +7269,11 @@ class ProjectTabs {
     picker.append(open);
     picker.value = this.folders.selected?.cwd || "";
     const attention = this.doc.getElementById("mobile-project-attention"), activity = this.doc.getElementById("mobile-project-activity");
-    if (attention) {
-      attention.textContent = String(selectedCounts.attention || "");
-      attention.hidden = !selectedCounts.attention;
-      attention.setAttribute("aria-label", (selectedCounts.attention || 0) + " need attention");
+    for (const badge of [attention, this.doc.getElementById("sidebar-attention")]) {
+      if (!badge) continue;
+      badge.textContent = String(selectedCounts.attention || "");
+      badge.hidden = !selectedCounts.attention;
+      badge.setAttribute("aria-label", (selectedCounts.attention || 0) + " need attention");
     }
     if (activity) {
       activity.hidden = !selectedCounts.action && !selectedCounts.active && !selectedCounts.completed;
@@ -7239,13 +7361,15 @@ class FolderPicker {
     onOpened,
     onError,
     onWorkingDirectory,
+    getDraft,
+    reportError,
     canSwitch = () => true,
     hostProjects = () => [],
     hasThreads = () => false
   }) {
     this.doc = document2;
     this.$ = (id) => document2.getElementById(id);
-    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, canSwitch, hostProjects, hasThreads });
+    Object.assign(this, { folders, api: api2, desktop, remote, onOpened, onError, onWorkingDirectory, getDraft, reportError, canSwitch, hostProjects, hasThreads });
     this.$("open-folder").onclick = this.$("welcome-folder").onclick = () => this.choose().catch(onError);
     if (this.$("open-project-tab")) this.$("open-project-tab").onclick = () => this.choose().catch(onError);
     this.$("working-folder").onchange = async () => {
@@ -7267,22 +7391,136 @@ class FolderPicker {
         this.render();
       }
     };
+  }
+  reportFailure(error, path, message) {
+    if (!error?.alertRecorded) this.reportError?.({ path, message, status: error?.status });
+  }
+  locationButton(path, current, select2) {
+    const button = this.doc.createElement("button"), name = this.doc.createElement("strong");
+    const location2 = this.doc.createElement("span");
+    button.type = "button";
+    button.value = path;
+    name.textContent = path.split("/").filter(Boolean).pop() || "/";
+    location2.textContent = path;
+    button.append(name, location2);
+    if (path === current) {
+      const marker = this.doc.createElement("small");
+      marker.textContent = "Current";
+      button.append(marker);
+    }
+    button.onclick = () => select2(path);
+    return button;
+  }
+  async browserChoice(working, current) {
+    const dialog = this.$("folder-dialog"), input = this.$("folder-path"), submit = this.$("folder-submit");
+    const error = this.$("folder-error"), preview = this.$("folder-preview"), choices = this.$("folder-choices");
+    const locations = this.$("folder-locations"), status = this.$("folder-status");
+    const route = working ? "workspaces/resolve" : "workspaces/open", action2 = submit.textContent;
+    let active = true, pending = null, chosen = null;
+    const visible = () => active && dialog.open;
+    const clearError = () => {
+      error.hidden = true;
+      error.textContent = "";
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    };
+    const showPath = () => {
+      preview.hidden = !working || input.scrollWidth <= input.clientWidth;
+      preview.textContent = preview.hidden ? "" : input.value;
+    };
+    const refresh = () => {
+      submit.disabled = !!pending;
+      submit.textContent = !working ? action2 : pending ? "Checking…" : error.hidden ? action2 : "Try again";
+      for (const button of locations.children) button.setAttribute("aria-pressed", String(button.value === input.value));
+      showPath();
+    };
+    input.oninput = () => {
+      if (pending?.path !== input.value) pending = null;
+      clearError();
+      refresh();
+    };
+    const select2 = (path) => {
+      input.value = path;
+      input.oninput();
+      input.focus();
+      input.scrollIntoView?.({ block: "nearest" });
+    };
     this.$("folder-form").onsubmit = async (event) => {
       event.preventDefault();
-      if (this.$("folder-submit").disabled) return;
-      this.$("folder-submit").disabled = true;
+      if (!visible() || pending) return;
+      const request = { path: input.value };
+      pending = request;
+      clearError();
+      refresh();
       try {
-        this.chosen = await this.api(this.choosingWorkingDirectory ? "workspaces/resolve" : "workspaces/open", { path: this.$("folder-path").value });
-        this.accepted = true;
-        this.$("folder-dialog").close();
-      } catch (error) {
-        this.$("folder-error").textContent = error.message;
-        this.$("folder-error").hidden = false;
-      } finally {
-        this.$("folder-submit").disabled = false;
+        const result = await this.api(route, request);
+        if (!visible() || pending !== request) return;
+        chosen = result;
+        dialog.close();
+      } catch (failure) {
+        if (working) this.reportFailure(failure, route, "Could not check working folder.");
+        if (!visible() || pending !== request) return;
+        pending = null;
+        error.textContent = working ? WorkingFolders.refused(failure) ? "Folder unavailable. Edit the path or select another folder." : "Couldn’t check this folder. Try again." : failure.message;
+        error.hidden = false;
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "folder-error");
+        refresh();
+        if (working) {
+          input.focus();
+          error.scrollIntoView?.({ block: "nearest" });
+        }
       }
     };
-    if (remote) this.$("folder-description").textContent = "Choose a folder on the computer running Ribbon Field.";
+    dialog.dataset.mode = working ? "working" : "project";
+    this.$("folder-label").textContent = working ? "Folder path on the host computer" : "Folder path";
+    this.$("folder-suggestions").hidden = !working;
+    if (working) input.removeAttribute("list");
+    else input.setAttribute("list", "folder-choices");
+    input.value = current;
+    clearError();
+    choices.replaceChildren();
+    locations.replaceChildren();
+    status.textContent = "Loading folders…";
+    const closed = new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
+    dialog.showModal();
+    this.$("folder-content").scrollTop = 0;
+    input.focus();
+    if (working && current) locations.append(this.locationButton(current, current, select2));
+    refresh();
+    const view = this.doc.defaultView;
+    const observer = working && view?.ResizeObserver ? new view.ResizeObserver(showPath) : null;
+    observer?.observe(input);
+    const viewport = working ? view?.visualViewport : null;
+    const position = () => {
+      if (viewport?.scale !== 1) return;
+      dialog.style.setProperty("--folder-height", viewport.height + "px");
+      dialog.style.setProperty("--folder-top", viewport.offsetTop + "px");
+    };
+    position();
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
+    this.api("workspaces").then((result) => {
+      if (!visible()) return;
+      const paths = result.data.map((item) => item.cwd);
+      if (!working) return choices.replaceChildren(...paths.map((path) => new Option(path, path)));
+      const suggestions = new Set(paths.filter((path) => path && path !== current));
+      locations.append(...Array.from(suggestions, (path) => this.locationButton(path, current, select2)));
+      refresh();
+      status.textContent = suggestions.size ? "" : "No other suggestions. Enter a folder path above.";
+    }).catch((failure) => {
+      if (!working) return;
+      this.reportFailure(failure, "workspaces", "Could not load suggested folders.");
+      if (visible()) status.textContent = "Suggestions unavailable. Enter a folder path above.";
+    });
+    await closed;
+    active = false;
+    input.oninput = null;
+    this.$("folder-form").onsubmit = null;
+    observer?.disconnect();
+    viewport?.removeEventListener("resize", position);
+    viewport?.removeEventListener("scroll", position);
+    return chosen;
   }
   render(context = this.context, onboarding = this.onboarding) {
     this.context = context;
@@ -7345,45 +7583,31 @@ class FolderPicker {
   async choose({ navigate = true, workingDirectory = false, initialPath = "" } = {}) {
     if (this.pending || !this.canSwitch()) return false;
     this.pending = true;
-    this.choosingWorkingDirectory = workingDirectory;
+    const draft = workingDirectory && this.getDraft?.();
     const heading = this.$("folder-title");
-    if (heading) heading.textContent = workingDirectory ? "Choose working directory" : "Open project";
+    if (heading) heading.textContent = workingDirectory ? "Working folder" : "Open project";
     const description = this.$("folder-description");
-    if (description) description.textContent = workingDirectory ? "Choose where this conversation will run." : this.remote ? "Choose a folder on the computer running Ribbon Field." : "Choose the directory for this project.";
+    if (description) description.textContent = workingDirectory ? "This conversation will run here. Your project and draft stay the same." : this.remote ? "Choose a folder on the computer running Ribbon Field." : "Choose the directory for this project.";
     const submit = this.$("folder-submit");
-    if (submit) submit.textContent = workingDirectory ? "Choose folder" : "Open project";
+    if (submit) submit.textContent = workingDirectory ? "Use folder" : "Open project";
     try {
-      let accepted = false;
+      let chosen;
       if (this.desktop?.chooseFolder) {
         const path = await this.desktop.chooseFolder();
-        if (path) {
-          this.chosen = await this.api(workingDirectory ? "workspaces/resolve" : "workspaces/open", { path });
-          accepted = true;
-        }
+        if (path) chosen = await this.api(workingDirectory ? "workspaces/resolve" : "workspaces/open", { path });
       } else {
-        this.accepted = false;
-        this.$("folder-error").hidden = true;
-        this.$("folder-path").value = initialPath || this.folders.selected?.cwd || "";
-        const dialog = this.$("folder-dialog");
-        const closed = new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
-        dialog.showModal();
-        this.$("folder-path").focus();
-        this.api("workspaces").then((result) => {
-          if (dialog.open) this.$("folder-choices").replaceChildren(...result.data.map((item) => new Option(item.cwd, item.cwd)));
-        }).catch(() => {
-        });
-        await closed;
-        accepted = this.accepted;
+        chosen = await this.browserChoice(workingDirectory, initialPath || this.folders.selected?.cwd || "");
       }
-      if (accepted && workingDirectory) {
-        await this.onWorkingDirectory(this.chosen.cwd);
+      if (chosen && workingDirectory) {
+        if (draft !== this.getDraft?.() || draft?.createdId) return false;
+        await this.onWorkingDirectory(chosen.cwd);
         return true;
       }
-      if (accepted) {
+      if (chosen) {
         const target = this.$("project-target-dialog");
         let destination = "tab";
         if (navigate && this.folders.projects.length && target?.showModal) {
-          this.$("project-target-path").textContent = this.chosen.cwd;
+          this.$("project-target-path").textContent = chosen.cwd;
           target.returnValue = "cancel";
           const closed = new Promise((resolve) => target.addEventListener("close", resolve, { once: true }));
           target.showModal();
@@ -7391,16 +7615,16 @@ class FolderPicker {
           destination = target.returnValue;
         }
         if (destination === "window") {
-          const url = "/?directory=" + encodeURIComponent(this.chosen.cwd) + "&new_project=1";
+          const url = "/?directory=" + encodeURIComponent(chosen.cwd) + "&new_project=1";
           if (this.desktop?.newWindow) await this.desktop.newWindow(url);
           else if (!this.doc.defaultView.open(url, "_blank", "popup")) throw new Error("Allow a new window to open this project.");
           return false;
         }
         if (destination !== "tab") return false;
-        this.folders.adopt(this.chosen);
+        this.folders.adopt(chosen);
         await this.onOpened();
       }
-      return accepted;
+      return !!chosen;
     } finally {
       this.pending = false;
       this.render();
@@ -9107,8 +9331,8 @@ function defineRootId(item, rootId) {
   return item;
 }
 class ThreadTabs {
-  constructor({ document: document2, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onError, canNavigate = () => true }) {
-    Object.assign(this, { document: document2, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onError, canNavigate });
+  constructor({ document: document2, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate = () => true }) {
+    Object.assign(this, { document: document2, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate });
     this.baseKey = "agent-coord.thread-tabs." + scope;
     this.projects = /* @__PURE__ */ new Map();
     this.selections = /* @__PURE__ */ new Map();
@@ -9392,6 +9616,11 @@ class ThreadTabs {
   }
   reveal(id, focus = false) {
     const button = [...this.container?.querySelectorAll("[role=tab]") || []].find((button2) => button2.dataset.threadTab === (id || ""));
+    if (button && id && this.switcher?.offsetWidth) {
+      const previous = this.container.querySelector("[data-preview-tab]");
+      if (previous) delete previous.dataset.previewTab;
+      button.parentElement.dataset.previewTab = "";
+    }
     if (focus) button?.focus({ preventScroll: true });
     button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -9416,6 +9645,69 @@ class ThreadTabs {
       this.reveal(ids[next], true);
     }
   }
+  showSwitcher() {
+    const element = (tag, className, text = "") => {
+      const node2 = this.document.createElement(tag);
+      node2.className = className;
+      node2.textContent = text;
+      if (tag === "button") node2.type = "button";
+      return node2;
+    };
+    const dialog = element("dialog", "mobile-thread-sheet list-tab-sheet");
+    dialog.setAttribute("aria-label", "Open conversations");
+    const heading = element("div", "mobile-sheet-heading");
+    const done = element("button", "quiet", "Done");
+    done.onclick = () => dialog.close();
+    heading.append(element("h2", "", "Open conversations"), done);
+    const list = element("div", "list-tab-choices");
+    dialog.append(heading, list);
+    const choose = (item, id) => {
+      const row = element("div", "list-tab-row");
+      const select2 = element("button", "quiet list-tab-select");
+      const shown = this.displayed(item);
+      const logo = globalThis.providerLogo?.(shown.client, shown.client);
+      if (logo) select2.append(logo);
+      const title = element("span", "list-tab-title", item.title);
+      if (shown !== item && shown.title) title.append(element("small", "", "Showing " + shown.title));
+      const status = (state2, label) => {
+        const detail = element("small", "", label);
+        detail.dataset.state = state2;
+        title.append(detail);
+      };
+      if (tabViews.needsAction(shown, this.threads)) status("attention", "Action required");
+      else if (shown.response_state === "working") status("working", "Working");
+      else if (shown.unread_result) status("unread", "Unread result");
+      if (shown !== item && tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
+      select2.append(title);
+      select2.onclick = () => {
+        dialog.close();
+        this.activate(id);
+      };
+      const close = element("button", "quiet list-tab-close", "Close");
+      close.setAttribute("aria-label", "Close tab · " + item.title);
+      close.onclick = () => {
+        dialog.close();
+        this.close(id);
+      };
+      row.append(select2, close);
+      list.append(row);
+    };
+    for (const item of this.items) choose(item, item.thread_id);
+    if (this.scratchpadOpen) choose({ title: "Scratchpad" }, "project-scratchpad");
+    const media = this.document.defaultView.matchMedia("(max-width: 720px)");
+    const dismiss = () => dialog.close();
+    media.addEventListener("change", dismiss);
+    dialog.onclick = (event) => {
+      if (event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close();
+    };
+    dialog.onclose = () => {
+      media.removeEventListener("change", dismiss);
+      dialog.remove();
+      if (this.switcher?.offsetWidth) this.switcher.focus({ preventScroll: true });
+    };
+    this.document.body.append(dialog);
+    dialog.showModal();
+  }
   endDrag() {
     this.dragging = null;
     this.onDragEnd?.();
@@ -9434,6 +9726,7 @@ class ThreadTabs {
           item.title,
           item.conversation_id,
           shown.title,
+          shown.client,
           shown.response_state,
           shown.unread_result,
           tabViews.needsAction(shown, this.threads),
@@ -9444,6 +9737,7 @@ class ThreadTabs {
     if (signature === this.signature) return;
     this.signature = signature;
     const focused = this.container.contains(this.document.activeElement) ? this.document.activeElement?.dataset.threadTab : void 0;
+    const switcherFocused = this.switcher && this.document.activeElement === this.switcher;
     const scroll = this.container.scrollLeft;
     this.container.replaceChildren();
     const add = (item, id) => {
@@ -9470,6 +9764,16 @@ class ThreadTabs {
       tab.onkeydown = (event) => this.keydown(event, id);
       wrapper.dataset.selected = String(this.selected === id);
       wrapper.append(tab);
+      if (this.onRename && id && id !== "new-session" && !scratchpad && this.selected === id && shown === item) {
+        const rename = this.document.createElement("button");
+        rename.type = "button";
+        rename.className = "conversation-tab-rename";
+        rename.title = "Rename conversation";
+        rename.setAttribute("aria-label", rename.title);
+        rename.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>';
+        rename.onclick = () => this.onRename(id);
+        wrapper.append(rename);
+      }
       if (id) {
         const close = this.document.createElement("button");
         close.type = "button";
@@ -9510,6 +9814,13 @@ class ThreadTabs {
       } else if (!id) {
         wrapper.classList.add("overview-tab");
         tab.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>';
+        if (this.container.id === "conversation-tabs" && this.selected === null) {
+          tab.setAttribute("aria-label", "Inbox");
+          tab.title = "Inbox";
+          const inbox = this.document.createElement("span");
+          inbox.textContent = "Inbox";
+          tab.append(inbox);
+        }
         if (this.onOverviewMenu) {
           const arrow = this.document.createElement("button");
           arrow.type = "button";
@@ -9533,6 +9844,22 @@ class ThreadTabs {
     add({ title: "Overview" }, null);
     if (this.scratchpadOpen) add({ title: "Scratchpad" }, "project-scratchpad");
     for (const item of this.items) add(item, item.thread_id);
+    this.switcher = null;
+    if (this.container.id === "conversation-tabs" && this.selected === null && (this.items.length || this.scratchpadOpen)) {
+      const first = this.items.length ? this.container.querySelector('[aria-controls="conversation"]') : this.container.querySelector('[aria-controls="project-scratchpad-page"]');
+      first.parentElement.dataset.previewTab = "";
+      const count = Math.max(0, this.items.length - 1);
+      const switcher = this.document.createElement("button");
+      switcher.type = "button";
+      switcher.className = "quiet list-tab-switcher";
+      switcher.textContent = count ? "+" + count : "";
+      switcher.setAttribute("aria-label", "Switch conversations · " + this.items.length + " open" + (count ? ", " + count + " more" : ""));
+      switcher.setAttribute("aria-haspopup", "dialog");
+      switcher.onclick = () => this.showSwitcher();
+      this.switcher = switcher;
+      this.container.append(switcher);
+      if (switcherFocused) switcher.focus({ preventScroll: true });
+    }
     this.container.scrollLeft = scroll;
     if (focused !== void 0) this.reveal(focused || null, true);
   }
@@ -10094,6 +10421,17 @@ class MobileChat {
     this.$ = (id) => doc.getElementById(id);
     const pane = view.frameElement?.classList.contains("conversation-pane-frame");
     this.media = view.matchMedia(`(max-width: ${pane ? 800 : 720}px), (max-width: 1100px) and (hover: none) and (pointer: coarse)`);
+    this.tabs = !pane && this.$("conversation-tabs")?.parentElement;
+    if (this.tabs) {
+      this.tabsHome = doc.createComment("workspace tabs");
+      this.tabs.before(this.tabsHome);
+      this.tabObserver = new view.ResizeObserver(() => {
+        if (this.tabs.parentElement === this.tabsHome.parentElement) return;
+        const current = this.tabs.querySelector(".conversation-tab[data-selected=true]");
+        current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      });
+      this.tabObserver.observe(this.$("conversation-tabs"));
+    }
     this.dialog = this.$("mobile-thread-sheet");
     this.trigger = this.$("mobile-chat-actions");
     this.notice = this.$("error");
@@ -10131,7 +10469,10 @@ class MobileChat {
     }, { capture: true });
     this.media.addEventListener("change", () => this.sync());
     if (view.MutationObserver) {
-      this.noticeObserver = new view.MutationObserver(() => this.layoutNotice());
+      this.noticeObserver = new view.MutationObserver(() => {
+        this.layoutNotice();
+        this.layoutTabs();
+      });
       this.noticeObserver.observe(this.$("conversation"), { attributes: true, attributeFilter: ["hidden"] });
     }
     view.visualViewport?.addEventListener("resize", () => this.viewport());
@@ -10146,6 +10487,8 @@ class MobileChat {
     this.$("composer-tools")?.hidePopover?.();
     this.$("composer-tooltip")?.hidePopover?.();
     this.doc.body.classList.toggle("mobile-chat", this.matches);
+    const stop = this.$("stop");
+    if (stop) this.$(this.matches ? "composer-more" : "send").before(stop);
     if (this.matches) {
       this.$("mobile-sheet-actions").append(this.actions);
       this.$("mobile-sheet-context").append(this.panel);
@@ -10176,8 +10519,19 @@ class MobileChat {
     if (desktop !== void 0) this.prompts = { desktop, mobile };
     if (this.prompts) this.$("message").placeholder = this.matches ? this.prompts.mobile : this.prompts.desktop;
   }
+  // The desktop conversation shares one header with its open tabs. The
+  // overview and dispatcher need their tabs back outside the conversation.
+  layoutTabs() {
+    if (!this.tabs) return;
+    const inHeader = !this.matches && !this.docked && !this.$("conversation").hidden;
+    const target = inHeader ? this.doc.querySelector(".conversation-head") : this.tabsHome.parentElement;
+    if (this.tabs.parentElement === target) return;
+    if (inHeader) target.prepend(this.tabs);
+    else this.tabsHome.after(this.tabs);
+  }
   layoutComposer(docked = this.docked) {
     this.docked = docked;
+    this.layoutTabs();
     const marker = this.homes.find((home) => home.element === this.composerOptions).marker;
     const target = this.matches && !docked ? this.$("mobile-sheet-composer") : marker.parentElement;
     if (this.composerOptions.parentElement !== target) {
@@ -10284,6 +10638,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
     return svg;
   }
   globalThis.providerLogo = logo;
+  function effortName(value) {
+    const names = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+    return Object.hasOwn(names, value) ? names[value] : value;
+  }
   function createPicker(prefix) {
     const isModel = prefix === "model", label = isModel ? "Model" : "Effort";
     const select2 = document.getElementById(prefix + "-picker");
@@ -10302,34 +10660,127 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       trigger.setAttribute("aria-expanded", "false");
       if (focus) trigger.focus();
     }
-    function position() {
+    let scrollRange = 0, markerTravel = 0;
+    function moveMarker() {
+      if (!scrollRange) return;
+      const progress = Math.min(1, Math.max(0, menu.scrollTop / scrollRange));
+      menu.style.setProperty("--model-scroll-offset", progress * markerTravel + "px");
+    }
+    function sizeMarker() {
+      const height = menu.clientHeight, total = menu.scrollHeight;
+      const gutter = menu.offsetWidth - menu.clientWidth - 2 * menu.clientLeft;
+      scrollRange = gutter > 0 ? 0 : total - height;
+      menu.classList.toggle("model-scrollable", scrollRange > 0);
+      if (!scrollRange) return;
+      const bounds = menu.getBoundingClientRect();
+      const inset = parseFloat(getComputedStyle(menu).getPropertyValue("--space-2"));
+      const track = height - 2 * inset;
+      const size = Math.max(2 * inset, track * height / total);
+      markerTravel = track - size;
+      menu.style.setProperty("--model-scroll-right", bounds.right - menu.clientLeft + "px");
+      menu.style.setProperty("--model-scroll-top", bounds.top + menu.clientTop + "px");
+      menu.style.setProperty("--model-scroll-size", size + "px");
+      moveMarker();
+    }
+    if (isModel) menu.addEventListener("scroll", moveMarker, { passive: true });
+    function position(anchor = document.activeElement) {
       const rect = trigger.getBoundingClientRect(), gap = 8, edge = 12;
       const viewport = window.visualViewport;
       const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
       const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-      const above = rect.top - top - edge - gap, below = top + height - rect.bottom - edge - gap;
+      const bottom = top + height - edge;
+      let ceiling = top + edge;
+      if (isModel) {
+        const header = trigger.closest(".conversation")?.querySelector(".conversation-head");
+        const boundary = (header?.getBoundingClientRect().bottom || 0) + gap;
+        if (boundary + 80 <= bottom) ceiling = Math.max(ceiling, boundary);
+      }
+      const above = Math.min(rect.top - gap, bottom) - ceiling;
+      const below = bottom - Math.max(rect.bottom + gap, ceiling);
       const upwards = above >= Math.min(320, below);
-      menu.style.width = Math.min(288, width - edge * 2) + "px";
-      menu.style.maxHeight = Math.max(80, Math.min(360, upwards ? above : below)) + "px";
+      const panelWidth = isModel ? menu.childElementCount > 1 ? 360 : 288 : width <= 480 ? width : 288;
+      menu.style.width = Math.min(panelWidth, width - edge * 2) + "px";
+      const limit = Math.min(isModel ? 600 : 360, bottom - ceiling);
+      menu.style.maxHeight = Math.min(limit, Math.max(isModel ? 80 : 50, upwards ? above : below)) + "px";
+      if (isModel && anchor?.matches('[role="option"]') && menu.contains(anchor) && menu.scrollHeight > menu.clientHeight) {
+        fitModelGroups(anchor);
+      }
       menu.style.left = Math.max(left + edge, Math.min(rect.left, left + width - menu.offsetWidth - edge)) + "px";
-      menu.style.top = (upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + "px";
+      const y = upwards ? rect.top - gap - menu.offsetHeight : rect.bottom + gap;
+      menu.style.top = Math.max(ceiling, Math.min(y, bottom - menu.offsetHeight)) + "px";
+      if (!isModel && anchor === document.activeElement && menu.contains(anchor)) revealEffort(anchor);
+      if (isModel && anchor === document.activeElement) revealModel();
+      if (isModel) sizeMarker();
+    }
+    function fitModelGroups(anchor) {
+      const available = menu.clientHeight, group = anchor.parentElement;
+      const end = group.nextElementSibling ? group.offsetTop + group.offsetHeight : menu.scrollHeight;
+      let first = group;
+      while (first.previousElementSibling && end - first.previousElementSibling.offsetTop <= available) {
+        first = first.previousElementSibling;
+      }
+      let start = first.offsetTop;
+      const rows = options();
+      let fit;
+      if (menu.scrollHeight - start <= available) {
+        const row = rows.find((item) => menu.scrollHeight - item.offsetTop + item.parentElement.firstElementChild.offsetHeight <= available);
+        if (row) start = row.offsetTop - row.parentElement.firstElementChild.offsetHeight;
+        fit = menu.scrollHeight - start;
+      } else {
+        const last = rows.findLast((row) => row.offsetTop + row.offsetHeight - start <= available);
+        fit = last && last.offsetTop + last.offsetHeight - start;
+      }
+      if (fit > available * 0.75) menu.style.maxHeight = fit + menu.offsetHeight - available + "px";
+      if (anchor !== document.activeElement) menu.scrollTop = start;
+    }
+    function revealModel() {
+      const row = document.activeElement;
+      if (!menu.contains(row) || !row.matches('[role="option"]')) return;
+      const group = row.parentElement, heading = group.firstElementChild;
+      const previous = row.previousElementSibling === heading ? group.previousElementSibling?.lastElementChild : row.previousElementSibling;
+      const next = row.nextElementSibling || group.nextElementSibling?.querySelector('[role="option"]');
+      const height = menu.clientHeight, inset = heading.offsetHeight;
+      const sticky = row.offsetHeight + inset <= height;
+      let start = row.offsetTop - (sticky ? inset : 0);
+      let end = row.offsetTop + row.offsetHeight;
+      const before = previous && previous.offsetTop - previous.parentElement.firstElementChild.offsetHeight;
+      const after = next && next.offsetTop + next.offsetHeight;
+      if (!next && menu.scrollHeight - start <= height) end = menu.scrollHeight;
+      if (next && after - start <= height) end = after;
+      if (previous && end - before <= height) start = before;
+      const scroll = Math.max(end - height, Math.min(start, menu.scrollTop));
+      menu.classList.toggle("model-heading-static", !sticky);
+      menu.scrollTop = scroll;
+    }
+    function revealEffort(row) {
+      const end = row.offsetTop + row.offsetHeight;
+      const start = !row.dataset.value && end <= menu.clientHeight ? 0 : row.offsetTop;
+      menu.scrollTop = Math.min(start, Math.max(menu.scrollTop, end - menu.clientHeight));
+    }
+    function focusChoice(choice) {
+      choice?.focus({ preventScroll: true });
+      if (isModel) revealModel();
+      else if (choice) revealEffort(choice);
     }
     let signature = "";
-    function sync() {
-      trigger.disabled = select2.disabled;
-      if (trigger.disabled) close();
+    function sync(saving = false) {
+      const retainFocus = !isModel && saving && select2.disabled && document.activeElement === trigger;
+      trigger.disabled = select2.disabled && !retainFocus;
+      if (!isModel) trigger.setAttribute("aria-disabled", String(select2.disabled));
+      if (select2.disabled) close();
       const selected = select2.selectedOptions[0];
       const groups = isModel ? [...select2.querySelectorAll("optgroup")].map((group) => ({
         label: group.label,
-        options: [...group.children].map((option) => ({ value: option.value, label: option.textContent }))
-      })) : [{ options: [...select2.options].map((option) => ({ value: option.value, label: option.textContent })) }];
+        options: [...group.children].map((option) => ({ value: option.value, label: option.label }))
+      })) : [{ options: [...select2.options].map((option) => ({ value: option.value, label: option.textContent, disabled: option.disabled })) }];
       const next = JSON.stringify([groups, select2.value]);
       if (next === signature) return;
       signature = next;
       const focused = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
       const client = isModel && selected ? JSON.parse(selected.value)[0] : "codex";
       trigger.replaceChildren(...isModel ? [logo(client) || logo("codex")] : [], el("span", "model-trigger-name", selected?.textContent || label));
-      trigger.setAttribute("aria-label", label + ": " + (selected?.textContent || "Choose " + label.toLowerCase()));
+      const name = isModel ? selected?.label : selected?.textContent;
+      trigger.setAttribute("aria-label", !isModel && selected?.value && name ? name[0].toUpperCase() + name.slice(1) + " effort" : label + ": " + (name || "Choose " + label.toLowerCase()));
       menu.replaceChildren();
       for (const [index, group] of groups.entries()) {
         const provider = isModel ? JSON.parse(group.options[0]?.value || '["codex"]')[0] : null;
@@ -10348,10 +10799,27 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
           button.dataset.value = option.value;
           button.setAttribute("role", "option");
           button.setAttribute("aria-selected", String(option.value === select2.value));
-          button.append(el("span", "model-option-name", option.label), el("span", "model-check", option.value === select2.value ? "✓" : ""));
+          const optionName = el("span", "model-option-name", option.label);
+          if (!isModel) {
+            const configured = !option.value && select2.dataset.configuredEffort;
+            if (configured) {
+              optionName.textContent = "Follow configuration";
+              optionName.append(el("span", "model-detail", effortName(configured)));
+            } else if (option.value) optionName.textContent = effortName(option.value);
+            if (option.disabled) {
+              button.setAttribute("aria-disabled", "true");
+              optionName.append(el("span", "model-detail", "Unavailable"));
+            }
+          }
+          const separator = isModel ? option.label.indexOf(" · ") : -1;
+          if (separator > 0) {
+            optionName.textContent = option.label.slice(0, separator);
+            optionName.append(el("span", "model-detail", option.label.slice(separator + 3)));
+          }
+          button.append(optionName, el("span", "model-check", option.value === select2.value ? "✓" : ""));
           button.lastChild.setAttribute("aria-hidden", "true");
           button.onclick = () => {
-            if (select2.disabled) return;
+            if (select2.disabled || option.disabled) return;
             select2.value = option.value;
             close(true);
             select2.dispatchEvent(new Event("change", { bubbles: true }));
@@ -10361,20 +10829,21 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
         menu.append(section);
       }
       if (!menu.hidden) {
-        position();
-        if (focused) (options().find((option) => option.dataset.value === focused) || options()[0])?.focus();
+        const choice = focused != null && (options().find((option) => option.dataset.value === focused) || options()[0]);
+        position(choice || void 0);
+        if (choice) focusChoice(choice);
       }
     }
     function open(last = false) {
-      if (trigger.disabled) return;
+      if (trigger.disabled || select2.disabled) return;
       select2.onfocus?.();
       sync();
       menu.hidden = false;
-      position();
       trigger.setAttribute("aria-expanded", "true");
       const choices = options();
-      (last ? choices.at(-1) : choices.find((option) => option.getAttribute("aria-selected") === "true") || choices[0])?.focus({ preventScroll: true });
-      document.activeElement?.scrollIntoView({ block: "nearest" });
+      const choice = last ? choices.at(-1) : choices.find((option) => option.getAttribute("aria-selected") === "true") || choices[0];
+      position(choice);
+      focusChoice(choice);
     }
     trigger.onclick = () => menu.hidden ? open() : close();
     trigger.onkeydown = (event) => {
@@ -10398,7 +10867,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
       const target = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : event.key === "ArrowDown" ? (index + 1) % choices.length : event.key === "ArrowUp" ? (index - 1 + choices.length) % choices.length : null;
       if (target != null) {
         event.preventDefault();
-        choices[target]?.focus();
+        focusChoice(choices[target]);
       }
     };
     document.addEventListener("pointerdown", (event) => {
@@ -10407,12 +10876,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = { MobileCh
     document.addEventListener("focusin", (event) => {
       if (!menu.hidden && !menu.contains(event.target) && !trigger.contains(event.target)) close();
     });
-    window.addEventListener("resize", () => {
-      if (!menu.hidden) position();
-    });
-    window.visualViewport?.addEventListener("resize", () => {
-      if (!menu.hidden) position();
-    });
+    let pendingPosition = false;
+    function reposition() {
+      if (menu.hidden || pendingPosition) return;
+      if (!isModel) return position();
+      pendingPosition = true;
+      requestAnimationFrame(() => {
+        pendingPosition = false;
+        if (!menu.hidden) position();
+      });
+    }
+    window.addEventListener("resize", reposition);
+    window.visualViewport?.addEventListener("resize", reposition);
+    window.visualViewport?.addEventListener("scroll", reposition);
     return { sync, close };
   }
   globalThis.modelPicker = createPicker("model");
@@ -12918,8 +13394,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     return node2;
   }
   class ReviewUI2 {
-    constructor({ document: document2, api: api2, onError, changed }) {
-      Object.assign(this, { document: document2, api: api2, onError, changed });
+    constructor({ document: document2, api: api2, onError, reportError, changed }) {
+      Object.assign(this, { document: document2, api: api2, onError, reportError, changed });
       this.settings = /* @__PURE__ */ new Map();
       this.requests = /* @__PURE__ */ new Map();
       this.button = element(document2, "button", "Review", "quiet");
@@ -12980,76 +13456,162 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     async configure() {
       const key = this.key, detail = this.detail, dialog = this.dialog;
       const saved = this.settings.get(key);
-      dialog.replaceChildren(
-        element(this.document, "h2", "Review this request"),
-        element(this.document, "p", "A dedicated critic reviews a text answer or plan before it is delivered. One revision and recheck; at most four turns and ten minutes. This does not prevent tool actions.")
+      const node2 = (tag, text, cls) => element(this.document, tag, text, cls);
+      const form = node2("form"), body = node2("div", "", "review-body");
+      const title = node2("h2", "Review this request");
+      title.tabIndex = -1;
+      title.autofocus = true;
+      const summary = node2("p", "", "review-summary");
+      summary.append(
+        node2("strong", saved ? "On for the next eligible request only." : "Next eligible request only."),
+        " A dedicated critic checks the text answer or plan before delivery."
       );
-      const form = element(this.document, "form");
-      dialog.append(form);
-      const field = (label, tag) => {
-        const wrapper = element(this.document, "label", label), input = element(this.document, tag);
+      const fields = node2("div", "", "review-fields"), critic = node2("div", "", "review-critic");
+      body.append(title, summary, fields);
+      form.append(body);
+      dialog.replaceChildren(form);
+      dialog.onclose = () => {
+        if (!dialog.open) this.document.getElementById("composer-more")?.focus?.();
+      };
+      const field = (group, label, tag) => {
+        const wrapper = node2("label", label), input = node2(tag);
         wrapper.append(input);
-        form.append(wrapper);
+        group.append(wrapper);
         return input;
       };
       const option = (value, text) => {
-        const node2 = element(this.document, "option", text);
-        node2.value = value;
-        return node2;
+        const item = node2("option", text);
+        item.value = value;
+        return item;
       };
-      const client = field("Critic provider", "select");
-      for (const [value, label] of [["codex", "Codex"], ["claude", "Claude Code"], ["antigravity", "Antigravity"], ["kimi", "Kimi Code"], ["muse", "Muse Code"]]) client.append(option(value, label));
-      client.value = saved?.client || detail.session?.client || detail.work_thread.client || "codex";
-      const model = field("Critic model", "select"), effort = field("Reasoning", "select");
-      const instructions = field("Review standard", "textarea");
-      instructions.rows = 5;
+      const instructions = field(fields, "Review standard", "textarea");
       instructions.required = true;
       instructions.maxLength = 4e3;
-      instructions.value = saved?.standard || standard;
-      form.append(element(this.document, "p", "The critic receives your original request, earlier user messages and repository instructions. Findings distinguish checks from inference and unverified claims. Agreement is not proof of correctness."));
-      const error = element(this.document, "p");
+      instructions.value = saved?.standard ?? standard;
+      const validation = node2("p", "", "review-error");
+      validation.id = "review-validation";
+      validation.setAttribute("role", "alert");
+      instructions.setAttribute("aria-describedby", validation.id);
+      instructions.parentElement.append(validation);
+      fields.append(critic);
+      const client = field(critic, "Critic provider", "select");
+      for (const [value, label] of [["codex", "Codex"], ["claude", "Claude Code"], ["antigravity", "Antigravity"], ["kimi", "Kimi Code"], ["muse", "Muse Code"]]) client.append(option(value, label));
+      client.value = saved?.client || detail.session?.client || detail.work_thread.client || "codex";
+      const model = field(critic, "Critic model", "select");
+      const error = node2("p", "", "review-error"), retry = node2("button", "Retry");
+      error.id = "review-catalog-error";
       error.setAttribute("role", "alert");
-      form.append(error);
-      const controls = element(this.document, "div", "", "review-controls");
+      model.setAttribute("aria-describedby", error.id);
+      retry.type = "button";
+      const recovery = node2("div", "", "review-recovery");
+      recovery.append(error, retry);
+      critic.append(recovery);
+      const effort = field(critic, "Reasoning", "select");
+      const notes = node2("dl");
+      for (const [term, description] of [
+        ["Limits", "One revision and recheck within four turns and ten minutes. Tools can still run."],
+        ["Shared with critic", "Your original request, earlier user messages and repository instructions."],
+        ["Findings", "The critic separates checks, inferences and unverified claims. Agreement isn’t proof."]
+      ]) notes.append(node2("dt", term), node2("dd", description));
+      body.append(notes);
+      const controls = node2("div", "", "review-controls");
       form.append(controls);
-      const off = element(this.document, "button", "Turn off"), cancel = element(this.document, "button", "Cancel"), save = element(this.document, "button", "Enable review", "primary");
-      off.type = cancel.type = "button";
+      if (saved) {
+        const off = node2("button", "Turn off", "quiet");
+        off.type = "button";
+        off.onclick = () => {
+          this.sent(key);
+          dialog.close();
+          this.changed();
+        };
+        controls.append(off);
+      }
+      const cancel = node2("button", "Cancel"), save = node2("button", saved ? "Save changes" : "Enable review", "primary");
+      cancel.type = "button";
       save.type = "submit";
-      off.onclick = () => {
-        this.sent(key);
-        dialog.close();
-        this.changed();
-      };
       cancel.onclick = () => dialog.close();
-      controls.append(off, cancel, save);
-      let models = [], flight = 0;
+      controls.append(cancel, save);
+      let models = [], flight = 0, provider;
+      const selected = () => provider === client.value ? models.find((item) => item.model === model.value) : null;
+      const validate = () => {
+        const choice = selected();
+        const valid = instructions.value.trim().length > 0 && instructions.value.length <= instructions.maxLength;
+        validation.textContent = valid ? "" : "Enter a review standard of up to 4,000 characters.";
+        save.disabled = !valid || !choice || effort.value !== "" && !choice.supportedReasoningEfforts?.some((item) => item.reasoningEffort === effort.value);
+      };
       const efforts = () => {
-        effort.replaceChildren(option("", "Model default"));
-        for (const item of models.find((m) => m.model === model.value)?.supportedReasoningEfforts || []) effort.append(option(item.reasoningEffort, item.reasoningEffort));
-        if (saved?.effort && [...effort.options].some((o) => o.value === saved.effort)) effort.value = saved.effort;
+        const choice = selected();
+        effort.disabled = !choice;
+        effort.replaceChildren(option("", choice ? "Model default" : "—"));
+        for (const { reasoningEffort: value } of choice?.supportedReasoningEfforts || []) {
+          effort.append(option(value, value.charAt(0).toUpperCase() + value.slice(1)));
+        }
+        effort.value = saved?.client === provider && saved.effort && [...effort.options].some((o) => o.value === saved.effort) ? saved.effort : "";
+        validate();
+      };
+      const showFailure = (message, reason) => {
+        recovery.hidden = false;
+        error.textContent = message;
+        if (!reason?.alertRecorded) this.reportError?.({
+          message: "Review (" + provider + "): " + message,
+          status: reason?.status,
+          path: "models?client=" + provider
+        });
       };
       const load = async () => {
         const current = ++flight;
-        save.disabled = model.disabled = true;
+        provider = client.value;
+        const active = () => current === flight && dialog.open && dialog.contains(form) && client.value === provider;
+        models = [];
+        model.disabled = true;
+        model.replaceChildren(option("", "Loading…"));
+        model.value = "";
+        efforts();
         error.textContent = "";
+        recovery.hidden = true;
+        let data, failure;
         try {
-          const data = await this.api("models?client=" + encodeURIComponent(client.value));
-          if (current !== flight || !dialog.open) return;
-          models = data.data;
-          model.replaceChildren(...models.map((m) => option(m.model, m.displayName || m.model)));
-          if (!models.length) throw new Error("No models available for this provider.");
-          const preferred = saved?.model || (client.value === detail.session?.client ? detail.session.model : null);
-          if (models.some((m) => m.model === preferred)) model.value = preferred;
-          efforts();
-          save.disabled = model.disabled = false;
+          data = await this.api("models?client=" + encodeURIComponent(provider));
         } catch (reason) {
-          if (current === flight && dialog.open) error.textContent = reason.message;
+          failure = reason;
         }
+        if (!active()) return;
+        models = Array.isArray(data?.data) ? data.data.filter((item) => item?.model) : [];
+        if (!models.length) {
+          model.replaceChildren(option("", "Unavailable"));
+          showFailure(failure ? "Could not load models." : "No models available.", failure);
+          return;
+        }
+        const preferred = saved?.client === provider ? saved.model : provider === detail.session?.client ? detail.session.model : null;
+        const available = models.some((item) => item.model === preferred);
+        const missing = saved?.client === provider && saved.model && !available;
+        model.replaceChildren(...models.map((item) => option(item.model, item.displayName || item.model)));
+        if (missing) {
+          const placeholder = option("", "Choose a model");
+          placeholder.disabled = true;
+          model.prepend(placeholder);
+          showFailure("Saved model unavailable. Choose another model.");
+        }
+        model.value = available ? preferred : missing ? "" : models[0].model;
+        model.disabled = false;
+        efforts();
+      };
+      retry.onclick = () => {
+        client.focus?.();
+        return load();
       };
       client.onchange = load;
-      model.onchange = efforts;
+      model.onchange = () => {
+        if (selected()) {
+          error.textContent = "";
+          recovery.hidden = true;
+        }
+        efforts();
+      };
+      effort.onchange = instructions.oninput = validate;
       form.onsubmit = (event) => {
         event.preventDefault();
+        validate();
         if (save.disabled) return;
         this.settings.set(key, { client: client.value, model: model.value, effort: effort.value || null, standard: instructions.value });
         dialog.close();
@@ -13129,7 +13691,15 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
 (() => {
   const copy = {
     viewName: "Queue",
-    summary: "What agents need from you.",
+    response: "Respond to ",
+    draft: "Draft",
+    other: "Other requests",
+    navigation: "↑ ↓ Move between asks · → Respond",
+    custom: "Custom answer or note…",
+    optionHint: "Enter sends your answer. Pick a choice to attach this as a note. Shift+Enter discusses in thread.",
+    note: "Optional note…",
+    decisionKinds: { choice: "Choice", question: "Question", structured: "Form" },
+    actionHint: (label) => "Enter: " + label + " · Shift+Enter discusses in thread",
     sections: { open: "Open", snoozed: "Snoozed", resolved: "Resolved" },
     kinds: { decision: "Decision", action: "Action", approval: "Approval", review: "Review", request: "Request" },
     // The control that records each resolution, and how a recorded resolution reads.
@@ -13157,9 +13727,9 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     },
     groups: { blocking: "Blocking", overdue: "Overdue", unassigned: "No project" },
     empty: {
-      open: "Nothing needs you. Agents file an ask here when they need a decision, an action, an approval, a review or a resource.",
+      open: "No open asks.",
       snoozed: "No snoozed asks.",
-      resolved: "No resolved asks yet. Each ask you resolve is recorded here.",
+      resolved: "No resolved asks yet.",
       filtered: "No resolved asks match these filters."
     },
     legacyNotice: "Showing decisions only. Kinds, notes, snooze, dismissal and the resolved log appear once the backend update is applied.",
@@ -13169,7 +13739,9 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       empty: "There are no asks in this conversation.",
       failed: "Asks couldn’t be refreshed. Open Queue to try again.",
       noMore: (count) => count + " earlier in the Queue.",
-      customAnswer: "Add a note, or answer in your own words",
+      customAnswerLabel: "Custom answer",
+      alternative: "Or write your own answer",
+      choiceNote: "Optional note for this choice",
       optionNote: "Optional note"
     },
     // Typing an answer and pressing Enter resolves the ask; Shift+Enter or Discuss in thread comments without closing it.
@@ -13200,7 +13772,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
   };
   const SECTIONS = ["open", "snoozed", "resolved"];
-  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "Next week"]];
+  const SNOOZE_CHOICES = [["hour", "In 1 hour"], ["three_hours", "In 3 hours"], ["tomorrow", "Tomorrow at 9 AM"], ["week", "In 7 days at 9 AM"]];
   const REFRESH_MILLISECONDS = 5e3;
   const RESOLVED_REREAD_MILLISECONDS = 6e4;
   const LONG_TEXT_CHARACTERS = 240, LONG_TEXT_LINES = 3;
@@ -13321,11 +13893,13 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       if (className) item.className = className;
       return item;
     };
-    const element = node2("div", null, "ask-fields"), controls = [], checks = [];
+    const element = node2("div", null, "ask-fields"), controls = [], checks = [], requiredLabels = [];
     for (const [index, field] of fields.entries()) {
       const key = field.id, kind = field.type === "bool" ? "boolean" : field.type;
       if (!Object.hasOwn(values, key)) Object.defineProperty(values, key, { value: field.default ?? null, writable: true, enumerable: true, configurable: true });
-      const section = node2("div", null, "ask-field"), label = node2("label", (field.label || field.name || key) + (field.required ? " *" : ""));
+      const name = field.label || field.name || key;
+      const section = node2("div", null, "ask-field"), label = node2("label", name + (field.required ? " *" : ""));
+      if (field.required) requiredLabels.push({ label, name });
       const id = `${prefix}-field-${index}`, error = node2("p", null, "ask-field-error");
       error.id = id + "-error";
       error.hidden = true;
@@ -13442,7 +14016,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         return message ? interactive[0] : null;
       });
     }
-    return { element, controls, values, validate() {
+    return { element, controls, values, requiredLabels, validate() {
       const failed = checks.map((check) => check()).filter(Boolean);
       failed[0]?.focus();
       return !failed.length;
@@ -13462,6 +14036,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
     return list;
   }
+  const queueResolutions = {
+    action: ["done", "not_done", "dismissed"],
+    approval: ["approved", "declined", "dismissed"],
+    review: ["accepted", "changes_requested", "dismissed"],
+    request: ["granted", "declined", "dismissed"]
+  };
   class AskRows {
     isSnoozed(ask) {
       if (ask.snoozed_until) return new Date(ask.snoozed_until).getTime() > this.clock();
@@ -13535,7 +14115,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
     /* The Queue names the asking thread. Its conversation Inspector shows the full rationale
        and lets the user select a preset answer before submitting it. */
-    buildRow(ask, { snoozed: snoozedSection = false, grouped = false, thread = true } = {}) {
+    buildRow(ask, { snoozed: snoozedSection = false, grouped = false, thread = true, draft } = {}) {
       const element = this.node("article", "", "ask-row");
       element.dataset.id = String(ask.id);
       element.dataset.kind = ask.kind || "decision";
@@ -13550,13 +14130,25 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const due = this.node("span", "", "ask-flag");
       const snoozed = this.node("span", "", "ask-flag");
       if (!thread) meta.append(blocking);
-      meta.append(this.node("span", copy.kinds[ask.kind || "decision"] || ask.kind, "ask-kind"));
+      const status = thread ? this.node("span", "", "ask-status") : meta;
+      status.append(this.node("span", copy.kinds[ask.kind || "decision"] || thread && copy.decisionKinds[ask.kind] || ask.kind, "ask-kind"));
       const effort = formatEffort(ask.effort_minutes);
-      if (effort) meta.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
-      meta.append(age, ...thread ? [this.threadControl(ask), blocking] : [], stale, due, snoozed);
+      if (effort) status.append(this.node("span", (thread ? "takes about " : "about ") + effort, "ask-effort"));
+      if (thread) {
+        const origin = this.node("span", "", "ask-origin");
+        const project = ask.project_label || ask.project_name;
+        if (project && project !== ask.thread_title) origin.append(this.node("span", project, "ask-project"));
+        origin.append(this.threadControl(ask));
+        meta.append(origin, status);
+      }
+      status.append(age, ...thread ? [blocking] : [], stale, due, snoozed);
       const link = this.linkControl(ask);
       if (link) meta.append(link);
-      body.append(head, meta);
+      if (thread) {
+        const source = this.node("div", "", "ask-source");
+        source.append(meta);
+        body.append(head, source);
+      } else body.append(head, meta);
       if (thread) body.append(...heading.detail);
       if (ask.unblocks) {
         const unblocks = this.node("p", "", "ask-unblocks");
@@ -13572,10 +14164,11 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       }
       const legacy = this.legacy;
       const kind = ask.kind || "decision";
-      const resolutions = ask.resolutions || ["answered", "dismissed"];
-      const decision = kind === "decision";
+      const resolutions = ask.resolutions ?? (thread && queueResolutions[kind] || ["answered", "dismissed"]);
+      const decision = kind === "decision" || thread && Object.hasOwn(copy.decisionKinds, kind);
+      const canResolve = decision ? kind !== "decision" || resolutions.includes("answered") : resolutions.some((value) => value !== "dismissed");
       const form = this.node("form", "", "ask-resolve" + (ask.fields?.length ? " ask-resolve-structured" : ""));
-      const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, {}, { prefix: (thread ? "ask-" : "thread-ask-") + ask.id }) : null;
+      const structured = ask.fields?.length ? structuredAskForm(this.document, ask.fields, draft?.values ?? {}, { prefix: (thread ? "ask-" : "thread-ask-") + ask.id }) : null;
       if (structured) {
         form.noValidate = true;
         (thread ? form : body).append(structured.element);
@@ -13585,11 +14178,18 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       input.type = "text";
       input.maxLength = 4e3;
       input.placeholder = copy.reply.placeholder;
+      if (draft) input.value = draft.text;
       input.setAttribute("aria-label", copy.reply.label + ": " + ask.question);
-      const send = this.node("button", copy.reply.send, "ask-send" + (commitsFields || !thread && decision ? " primary" : ""));
+      const send = this.node("button", copy.reply.send, "ask-send" + (decision ? " primary" : ""));
       send.type = "submit";
       send.title = copy.reply.sendTitle;
       const reply = this.node("div", "", "ask-reply");
+      const responseLabel = !thread && this.node("label", "", "ask-response-label");
+      if (responseLabel) {
+        input.id = "thread-ask-note-" + ask.id;
+        responseLabel.htmlFor = input.id;
+        reply.append(responseLabel);
+      }
       reply.append(input, send);
       const hint = this.node("p", copy.reply.hint, "ask-hint");
       hint.hidden = true;
@@ -13603,12 +14203,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const record = { element, controls, error, input };
       const text = () => input.value.trim();
       const note = () => text() ? { note: text() } : {};
-      let selectedOption;
+      let selectedOption = !thread && decision && ask.options?.includes(draft?.option) ? draft.option : void 0;
       const optionControls = /* @__PURE__ */ new Map();
       record.sync = () => {
-        if (optionControls.size) input.placeholder = selectedOption == null ? copy.thread.customAnswer : copy.thread.optionNote;
         hint.hidden = !thread || !text();
-        if (!thread) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
+        record.updateDraft?.();
+        if (!thread || decision) send.disabled = this.pending.has(ask.id) || !(text() || selectedOption != null || commitsFields);
       };
       input.oninput = record.sync;
       const fieldValues = () => structured ? { values: { ...structured.values } } : {};
@@ -13617,6 +14217,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         return this.resolve(ask, { resolution, ...note(), ...resolution === "dismissed" ? {} : fieldValues() }, record);
       };
       const submitAnswer = () => {
+        if (thread && (!canResolve || decision && !text() && !commitsFields)) {
+          input.focus?.();
+          return;
+        }
         if (selectedOption != null) {
           if (structured && !structured.validate()) return;
           return this.resolve(ask, legacy ? { option: selectedOption } : { resolution: "answered", option: selectedOption, ...note(), ...fieldValues() }, record);
@@ -13637,8 +14241,13 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const primaryResolution = resolutions.find((r) => r !== "dismissed") || resolutions[0] || "answered";
         return this.resolve(ask, primaryResolution === "answered" ? { resolution: "answered", answer: text() } : { resolution: primaryResolution, note: text() }, record);
       };
+      const requiresOutcome = !thread && !decision && (structured || !resolutions.includes("answered"));
       form.onsubmit = (event) => {
         event?.preventDefault?.();
+        if (requiresOutcome) {
+          entry.children[0]?.focus();
+          return;
+        }
         return submitAnswer();
       };
       input.onkeydown = (event) => {
@@ -13658,8 +14267,9 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       if (decision) {
         if (!thread) choices.setAttribute("role", "group");
         if (!thread) choices.setAttribute("aria-label", "Answer options");
-        for (const option of ask.options || []) {
+        for (const option of thread && !canResolve ? [] : ask.options || []) {
           const choice = this.button(option, () => {
+            if (thread && structured && !structured.validate()) return;
             if (thread) return this.resolve(
               ask,
               legacy ? { option } : { resolution: "answered", option, ...note(), ...fieldValues() },
@@ -13667,10 +14277,11 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
             );
             selectedOption = selectedOption === option ? void 0 : option;
             for (const [value, control] of optionControls) control.setAttribute("aria-pressed", String(selectedOption === value));
+            record.updateLabel();
             record.sync();
           }, "ask-option");
           if (!thread) {
-            choice.setAttribute("aria-pressed", "false");
+            choice.setAttribute("aria-pressed", String(selectedOption === option));
             const marked = option.match(/^Recommended:\s*(.+)$/i) || option.match(/^(.+?)\s*\(recommended\)$/i);
             if (marked) {
               choice.textContent = "";
@@ -13685,6 +14296,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         const [affirm, ...others] = resolutions.filter((resolution) => resolution !== "dismissed");
         if (affirm) {
           const primary = this.button(copy.resolve[affirm] || affirm, resolveWith(affirm), "ask-affirm");
+          if (thread) hint.textContent = copy.actionHint(primary.textContent);
           controls.push(primary);
           entry.append(primary);
         }
@@ -13704,9 +14316,10 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         body.append(replied);
         form.append(body);
       }
+      let converse;
       if (ownerOf(ask)) {
         const discuss = () => text() ? this.reply(ask, text(), record) : this.converse(ask, "", record);
-        const converse = this.button(
+        converse = this.button(
           copy.reply.converse,
           discuss,
           "ask-text-control"
@@ -13727,27 +14340,91 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         choices2.setAttribute("role", "group");
         choices2.setAttribute("aria-label", "Snooze until");
         choices2.id = "ask-snooze-choices-" + ask.id;
-        const snooze = this.button("Snooze…", () => {
-          const open = choices2.hidden;
+        const destinations = /* @__PURE__ */ new Map();
+        const view = this.document.defaultView;
+        let refresh;
+        const updateTimes = () => {
+          const now = this.clock();
+          const today = new Date(now).toDateString();
+          let dateChanged = false;
+          for (const [value, { day, time }] of destinations) {
+            const date = new Date(snoozeUntil(value, now) * 1e3);
+            time.textContent = date.toLocaleTimeString(void 0, { hour: "numeric", minute: "2-digit" });
+            const label = date.toDateString() === today ? "" : date.toLocaleDateString(void 0, { weekday: "short", month: "short", day: "numeric" });
+            if (day.textContent !== label) {
+              day.textContent = label;
+              dateChanged = true;
+            }
+          }
+          if (this.sheet || refresh == null || dateChanged) record.positionOptions?.();
+          if (later.matches?.(":popover-open")) refresh = view.setTimeout(updateTimes, 6e4 - now % 6e4);
+        };
+        let pressed;
+        const clearPress = () => {
+          if (pressed) delete pressed.dataset.pressed;
+          pressed = null;
+        };
+        later.addEventListener("pointerdown", (event) => {
+          if (choices2.hidden || event.pointerType !== "touch" || !event.isPrimary) return;
+          const button = event.target.closest("button");
+          if (!button || button.disabled) return;
+          pressed = button;
+          pressed.dataset.pressed = "";
+        });
+        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+          later.addEventListener(type, (event) => {
+            if (event.isPrimary) clearPress();
+          });
+        }
+        const updateSnoozeDraft = () => {
+          const isNote = requiresOutcome || selectedOption != null || commitsFields;
+          const description = !choices2.hidden && text() ? isNote ? "Note stays unsent" : "Answer stays unsent" : null;
+          if (snooze.getAttribute("aria-description") === description) return;
+          for (const element2 of [snooze, choices2]) {
+            if (description) element2.setAttribute("aria-description", description);
+            else element2.removeAttribute("aria-description");
+          }
+        };
+        const setPicker = (open) => {
+          clearPress();
+          if (refresh != null) {
+            view.clearTimeout(refresh);
+            refresh = null;
+          }
           for (const child of later.children) child.hidden = open && child !== snooze && child !== choices2;
           choices2.hidden = !open;
+          if (!open) delete later.dataset.shortRows;
+          snooze.textContent = open ? "Snooze" : "Snooze…";
+          snooze.setAttribute("aria-label", open ? "Snooze, back to more options" : "Snooze: " + ask.question);
           snooze.setAttribute("aria-expanded", String(open));
-          record.positionOptions?.();
+          updateSnoozeDraft();
+          if (open) updateTimes();
+        };
+        const snooze = this.button("Snooze…", () => {
+          setPicker(choices2.hidden);
+          if (choices2.hidden) record.positionOptions?.();
         }, "ask-text-control ask-snooze-toggle");
-        snooze.setAttribute("aria-label", "Snooze: " + ask.question);
-        snooze.setAttribute("aria-expanded", "false");
         snooze.setAttribute("aria-controls", choices2.id);
         for (const [value, label] of SNOOZE_CHOICES) {
-          const choice = this.button(label, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          const duration = value === "week" ? "In 7 days" : value === "tomorrow" ? "Tomorrow" : label;
+          const choice = this.button(duration, () => this.snooze(ask, snoozeUntil(value, this.clock()), record), "ask-text-control");
+          const destination = this.node("span", "", "ask-snooze-time");
+          const day = this.node("span"), time = this.node("span");
+          destinations.set(value, { day, time });
+          destination.append(day, time);
+          choice.append(destination);
           controls.push(choice);
           choices2.append(choice);
         }
+        record.updateSnoozeDraft = updateSnoozeDraft;
+        setPicker(false);
+        later.addEventListener("beforetoggle", () => setPicker(false));
         controls.push(snooze);
         later.append(snooze, choices2);
       } else {
         const select2 = this.node("select", "", "ask-snooze");
         select2.setAttribute("aria-label", "Snooze: " + ask.question);
-        const placeholder = this.node("option", "Snooze…");
+        const placeholder = this.node("option", "Snooze");
         placeholder.value = "";
         select2.append(placeholder, ...SNOOZE_CHOICES.map(([value, label]) => {
           const option = this.node("option", label);
@@ -13759,12 +14436,22 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           select2.value = "";
           if (until != null) return this.snooze(ask, until, record);
         };
+        const picker = this.node("span", "", "ask-snooze-picker");
+        picker.append(select2);
+        const description = this.node("span", "", "ask-snooze-description");
+        description.id = "queue-snooze-help-" + ask.id;
+        select2.setAttribute("aria-describedby", description.id);
+        record.updateSnoozeDraft = () => {
+          description.textContent = text() ? "Snooze won’t send your draft." : "";
+        };
         controls.push(select2);
-        later.append(select2);
+        later.append(picker, description);
       }
-      if (!legacy) {
-        const dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
+      let dismiss;
+      if (!legacy && (!thread || resolutions.includes("dismissed"))) {
+        dismiss = this.button(copy.resolve.dismissed, resolveWith("dismissed"), "ask-text-control");
         dismiss.title = "Close this ask without acting on it. The agent is told.";
+        dismiss.className += " ask-dismiss";
         controls.push(dismiss);
         later.append(dismiss);
       }
@@ -13779,34 +14466,108 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         more.setAttribute("aria-expanded", "false");
         more.setAttribute("popovertarget", later.id);
         controls.push(more);
-        reply.append(more);
-        record.positionOptions = () => {
-          if (!later.matches?.(":popover-open")) return;
-          const view = this.document.defaultView, rect = more.getBoundingClientRect();
-          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
-          later.style.left = Math.max(gap, Math.min(rect.right - later.offsetWidth, view.innerWidth - later.offsetWidth - gap)) + "px";
-          later.style.top = Math.max(gap, rect.top - later.offsetHeight - gap) + "px";
-        };
-        later.addEventListener("toggle", (event) => {
-          const open = event.newState === "open";
-          more.setAttribute("aria-expanded", String(open));
-          if (open) record.positionOptions();
-          else {
-            const choices2 = later.querySelector(".ask-snooze-choices");
-            if (choices2) {
-              for (const child of later.children) child.hidden = child === choices2;
-              later.querySelector(".ask-snooze-toggle").setAttribute("aria-expanded", "false");
+        if (requiresOutcome) {
+          send.hidden = true;
+          entry.append(more);
+        } else reply.append(more);
+        input.placeholder = "";
+        record.updateLabel = () => {
+          if (structured && record.sheet !== this.sheet) {
+            record.sheet = this.sheet;
+            for (const { label: label2, name } of structured.requiredLabels) {
+              label2.textContent = name + (this.sheet ? " (required)" : " *");
             }
           }
+          let label = copy.reply.label;
+          if (this.sheet && optionControls.size) {
+            label = selectedOption == null ? copy.thread.alternative : copy.thread.choiceNote;
+          } else if (requiresOutcome || selectedOption != null || commitsFields) {
+            label = copy.thread.optionNote;
+          } else if (optionControls.size) label = copy.thread.customAnswerLabel;
+          if (responseLabel.textContent !== label) responseLabel.textContent = label;
+          input.setAttribute("aria-label", label + ": " + ask.question);
+        };
+        const describe = (button, label, description) => {
+          if (!button || button.textContent === label && button.title === description) return;
+          button.textContent = label;
+          button.setAttribute("aria-label", label);
+          button.setAttribute("aria-description", description);
+          button.title = description;
+        };
+        record.updateDraft = () => {
+          record.updateSnoozeDraft?.();
+          if (more.getAttribute("aria-expanded") !== "true") return;
+          const hasNote = Boolean(text());
+          if (hasNote) describe(converse, "Send comment", "Send this message to the thread now and keep the ask open.");
+          else if (this.source.compose) describe(converse, "Quote in thread", "Quote the ask in the composer without sending anything.");
+          else describe(converse, copy.reply.converse, "Open the thread without sending anything.");
+          if (dismiss) describe(dismiss, copy.resolve.dismissed, hasNote ? "Close the ask and notify the agent with your note." : "Close the ask and notify the agent.");
+        };
+        const view = this.document.defaultView;
+        const closeOptions = () => later.hidePopover();
+        record.positionOptions = () => {
+          if (!later.matches?.(":popover-open")) return;
+          const picking = later.querySelector(".ask-snooze-choices:not([hidden])");
+          const gap = parseFloat(view.getComputedStyle(this.document.documentElement).getPropertyValue("--space-2"));
+          const dock = picking && !this.sheet ? later.closest("#thread-asks").getBoundingClientRect() : null;
+          const bottom = dock ? Math.min(view.innerHeight, dock.bottom) : view.innerHeight;
+          if (dock) later.style.setProperty("--ask-picker-limit", bottom - 2 * gap + "px");
+          let height = later.offsetHeight;
+          if (picking && this.sheet) later.parentElement.style.setProperty("--ask-picker-height", height + "px");
+          const rect = more.getBoundingClientRect();
+          if (dock && rect.bottom + height + 2 * gap > bottom) {
+            later.dataset.shortRows = "";
+            height = later.offsetHeight;
+          }
+          const width = later.offsetWidth;
+          const placement = view.getComputedStyle(later).getPropertyValue("--ask-options-placement").trim();
+          let left = rect.right - width, top = rect.top - height - gap;
+          if (placement === "above-label") {
+            top = responseLabel.getBoundingClientRect().top - height - gap;
+          } else if (placement === "beside") {
+            left = rect.right + gap;
+            top = rect.bottom - height;
+          } else if (placement === "below" && rect.bottom + gap + height <= bottom - gap) {
+            top = rect.bottom + gap;
+          } else if (dock) {
+            left = dock.left - width - gap;
+            top = rect.bottom - height;
+          }
+          later.style.left = Math.max(gap, Math.min(left, view.innerWidth - width - gap)) + "px";
+          later.style.top = Math.max(gap, Math.min(top, bottom - height - gap)) + "px";
+        };
+        later.addEventListener("beforetoggle", (event) => {
+          const open = event.newState === "open";
+          more.setAttribute("aria-expanded", String(open));
+          if (!open) {
+            view.removeEventListener("resize", closeOptions);
+            return;
+          }
+          record.updateDraft();
+          view.addEventListener("resize", closeOptions, { once: true });
+          view.requestAnimationFrame(record.positionOptions);
         });
         later.addEventListener("click", (event) => {
           if (event.target.closest("button") && !event.target.closest(".ask-snooze-toggle") && !event.target.disabled) later.hidePopover();
         }, { capture: true });
       }
       if (thread) {
-        entry.append(later);
-        form.append(entry);
-        element.append(replied, form, error);
+        if (entry.children.length) {
+          form.dataset.responses = decision ? "options" : "actions";
+          form.append(entry);
+        }
+        if (!canResolve) {
+          form.dataset.responses = "actions";
+          hint.textContent = copy.reply.converseTitle;
+        }
+        if (form.dataset.responses === "options" && !legacy) hint.textContent = copy.optionHint;
+        hint.id = "queue-answer-help-" + ask.id;
+        input.setAttribute("aria-describedby", hint.id);
+        input.title = hint.textContent;
+        form.append(later);
+        element.append(replied);
+        this.attachResponse(record, ask, form, structured, hint);
+        record.sync();
       } else {
         const footer = this.node("div", "", "ask-inspector-footer");
         footer.append(reply, entry, later, error);
@@ -13814,15 +14575,25 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         element.append(form);
         record.sync();
       }
+      record.snoozed = snoozedSection;
+      record.readDraft = () => ({ text: input.value, values: structured?.values, option: selectedOption });
       record.update = (current) => {
         const now = this.clock();
-        age.textContent = "asked " + (formatAge(current.age_seconds) === "just now" ? "just now" : formatAge(current.age_seconds) + " ago");
+        const elapsed = formatAge(current.age_seconds);
+        const ageText = elapsed === "just now" ? elapsed : elapsed + " ago";
+        if (thread && age.dataset.elapsed !== elapsed) {
+          age.dataset.elapsed = elapsed;
+          age.replaceChildren(this.node("span", "asked", "sr-only"), this.node("span", ageText));
+        } else if (!thread) age.textContent = "asked " + ageText;
         blocking.hidden = grouped || !current.blocking;
         stale.hidden = !current.stale;
         stale.textContent = !current.stale ? "" : current.stale_reason === "thread_closed" ? "Stale · thread closed" : current.stale_reason === "role_vacant" ? "Stale · role has no holder" : "Stale · thread idle " + formatAge(current.idle_seconds);
-        due.hidden = !current.due_at;
+        const deadline = current.due_at && formatDay(current.due_at, now);
+        const showOverdue = current.overdue && (!grouped || current.blocking);
+        due.hidden = thread ? !deadline && !showOverdue : !current.due_at;
         age.hidden = !Number.isFinite(current.age_seconds);
-        due.textContent = current.due_at ? (current.overdue ? "Overdue · due " : "Due ") + formatDay(current.due_at, now) : "";
+        const overduePrefix = !thread && this.sheet ? "Overdue since " : "Overdue · due ";
+        due.textContent = deadline ? (showOverdue ? overduePrefix : "Due ") + deadline : showOverdue ? copy.groups.overdue : "";
         due.className = "ask-flag" + (current.overdue ? " ask-flag-attention" : "");
         snoozed.hidden = !this.isSnoozed(current);
         snoozed.textContent = this.isSnoozed(current) ? "Snoozed until " + formatMoment(current.snoozed_until, now) : "";
@@ -13846,7 +14617,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       );
       const meta = this.node("p", "", "ask-meta");
       meta.append(
-        this.node("span", copy.kinds[ask.kind] || ask.kind, "ask-kind"),
+        this.node("span", copy.kinds[ask.kind] || thread && copy.decisionKinds[ask.kind] || ask.kind, "ask-kind"),
         this.node("span", "resolved " + formatMoment(ask.resolved_at, this.clock()), "ask-age")
       );
       if (thread) meta.append(this.threadControl(ask));
@@ -13956,17 +14727,51 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     setup() {
       const { elements } = this;
       elements.title.textContent = copy.viewName;
-      elements.summary.textContent = copy.summary;
+      elements.summary.hidden = true;
+      elements.close.before?.(elements.sections);
+      elements.list.addEventListener("keydown", (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || event.target.closest("input, select, textarea, [contenteditable]")) return;
+        const direction = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+        const row = event.target.closest(".ask-row");
+        if (!row || this.section === "resolved") return;
+        if (direction) {
+          event.preventDefault();
+          const target = this.order[this.order.indexOf(row.dataset.id) + direction];
+          if (target) this.focusResponse(target);
+        } else if (event.key === "ArrowRight" && event.target.matches(".ask-disclosure")) {
+          event.preventDefault();
+          this.focusResponse(row.dataset.id);
+          const first = row.querySelector(".ask-fields :is(input, textarea, button, select), .ask-entry button");
+          (first || row.querySelector(".ask-note")).focus();
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          row.querySelector(".ask-response").open = false;
+          row.querySelector(".ask-disclosure").focus();
+        }
+      });
       elements.sections.setAttribute("aria-label", copy.viewName + " sections");
       for (const section of SECTIONS) {
         const tab = this.button("", () => this.select(section), "asks-section");
         tab.setAttribute("role", "tab");
+        tab.onkeydown = (event) => {
+          if (event.key === "ArrowDown" && this.section !== "resolved" && this.order?.length) {
+            event.preventDefault();
+            this.focusResponse(this.order[0]);
+          } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            const offset = event.key === "ArrowLeft" ? -1 : 1;
+            const next = SECTIONS[(SECTIONS.indexOf(section) + offset + SECTIONS.length) % SECTIONS.length];
+            this.tabs.get(next).tab.focus();
+            this.select(next);
+          }
+        };
         tab.setAttribute("aria-controls", "asks-list");
         const count = this.node("span", "", "asks-section-count");
         tab.append(this.node("span", copy.sections[section]), count);
         this.tabs.set(section, { tab, count });
         elements.sections.append(tab);
       }
+      elements.close.setAttribute("aria-label", "Close " + copy.viewName);
       elements.close.onclick = () => this.close();
       elements.notice.textContent = copy.legacyNotice;
       for (const [kind, label] of Object.entries(copy.kinds)) {
@@ -13984,6 +14789,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     }
     async select(section) {
       this.section = section;
+      this.elements.list.scrollTop = 0;
       this.render();
       if (section === "resolved") await this.refresh();
     }
@@ -14106,6 +14912,55 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       if (this.section === "resolved") return this.renderResolved();
       this.renderOpen();
     }
+    // One native disclosure owns each response. The question, thread and consequence
+    // stay outside it, so switching decisions never removes context or a draft.
+    attachResponse(record, ask, form, structured, hint) {
+      const { element, input, error } = record;
+      const response = this.node("details", "", "ask-response");
+      response.name = "queue-response";
+      const toggle = this.node("summary", "", "ask-disclosure");
+      toggle.setAttribute("aria-label", copy.response + splitQuestion(ask.question).title);
+      toggle.title = copy.navigation;
+      response.append(toggle, form);
+      element.append(response, error);
+      Object.assign(record, { response, toggle });
+      const draft = this.node("span", copy.draft, "ask-draft");
+      draft.hidden = true;
+      element.append(draft);
+      record.updateDraft = () => {
+        const changed = ask.fields?.some((field) => structured.values[field.id] !== (field.default ?? null));
+        draft.hidden = !input.value.trim() && !changed;
+        record.updateSnoozeDraft?.();
+      };
+      if (structured) {
+        for (const type of ["click", "input", "change"]) form.addEventListener(type, record.updateDraft);
+      }
+      element.addEventListener("click", (event) => {
+        if (event.target.closest("a, button, details") || this.document.getSelection()?.toString()) return;
+        toggle.click();
+        toggle.focus({ preventScroll: true });
+      });
+      response.addEventListener("toggle", () => {
+        if (!response.open || !response.isConnected) return;
+        if (form.dataset.responses === "options" && !this.legacy) input.placeholder = copy.custom;
+        if (form.dataset.responses === "actions") {
+          input.placeholder = copy.note;
+          input.setAttribute("aria-label", copy.note + " " + ask.question);
+        }
+        this.revealResponse(element);
+      });
+    }
+    revealResponse(element) {
+      const list = this.elements.list;
+      element.scrollIntoView({ block: element.offsetHeight > list.clientHeight ? "start" : "nearest" });
+    }
+    focusResponse(id) {
+      const record = this.records.get(id);
+      if (!record) return;
+      record.response.open = true;
+      record.toggle.focus({ preventScroll: true });
+      this.revealResponse(record.element);
+    }
     renderOpen() {
       const snoozedSection = this.section === "snoozed";
       const visible = this.open.filter((ask) => this.isSnoozed(ask) === snoozedSection);
@@ -14115,34 +14970,78 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         urgent: false,
         items: visible.slice().sort((a, b) => String(a.snoozed_until).localeCompare(String(b.snoozed_until)))
       }] : [] : openGroups(visible);
-      const live = /* @__PURE__ */ new Set();
+      const live = new Set(this.open.map((ask) => String(ask.id)));
       for (const group of groups) for (const ask of group.items) {
-        const key = this.section + ":" + ask.id;
-        live.add(key);
-        if (!this.records.has(key)) this.records.set(key, this.buildRow(ask, { snoozed: snoozedSection, grouped: !snoozedSection }));
+        const key = String(ask.id);
+        const previous2 = this.records.get(key);
+        const responseKey = JSON.stringify([ask.kind, ask.resolutions, ownerOf(ask)]);
+        if (previous2?.snoozed !== snoozedSection || previous2.responseKey !== responseKey) {
+          const record = this.buildRow(ask, {
+            snoozed: snoozedSection,
+            grouped: !snoozedSection,
+            draft: previous2?.readDraft()
+          });
+          record.responseKey = responseKey;
+          if (previous2?.response.open) record.response.open = true;
+          this.records.set(key, record);
+        }
         this.records.get(key).update(ask);
       }
       for (const key of [...this.records.keys()]) if (!live.has(key)) this.records.delete(key);
-      const signature = this.section + "|" + groups.map((group) => group.key + ":" + group.items.map((ask) => ask.id).join(",")).join("|");
+      const signature = this.section + "|" + JSON.stringify(groups.map((group) => [
+        group.key,
+        group.title,
+        group.items.map((ask) => [ask.id, this.records.get(String(ask.id)).responseKey])
+      ]));
       if (signature === this.signature) return;
+      const sameSection = this.order?.length && this.signature?.startsWith(this.section + "|");
       this.signature = signature;
       const { list } = this.elements;
+      const previous = list.querySelector?.(".ask-response[open]")?.closest(".ask-row").dataset.id;
+      const index = previous ? this.order.indexOf(previous) : -1;
+      this.order = groups.flatMap((group) => group.items.map((ask) => String(ask.id)));
+      const advance = sameSection && index >= 0 && !this.order.includes(previous);
+      if (!sameSection) list.scrollTop = 0;
       const active = this.document.activeElement;
       const selectionStart = active?.selectionStart, selectionEnd = active?.selectionEnd;
       list.replaceChildren();
       if (!groups.length) {
-        list.append(this.node("p", copy.empty[this.section], "asks-empty"));
+        const empty = this.node("p", copy.empty[this.section], "asks-empty");
+        empty.setAttribute("role", "status");
+        list.append(empty);
+        if (advance) this.tabs.get(this.section).tab.focus();
         return;
       }
+      const projectCount = visible.filter((ask) => !ask.blocking && !ask.overdue).length;
+      const hasPriority = !groups[0].key.startsWith("project:");
+      let projects;
       for (const group of groups) {
+        const byProject = group.key.startsWith("project:");
+        if (byProject && !projects) {
+          projects = this.node("section", "", "ask-projects");
+          if (hasPriority) {
+            const heading = this.node("h3", copy.other, "asks-other-title");
+            heading.append(this.node("span", String(projectCount), "ask-group-count"));
+            projects.append(heading);
+          }
+          list.append(projects);
+        }
         const section = this.node("section", "", "ask-group" + (group.urgent ? " ask-group-urgent" : ""));
         if (group.title) {
-          const heading = this.node("h3", group.title, "ask-group-title");
+          const heading = this.node(
+            byProject && hasPriority ? "h4" : "h3",
+            group.title,
+            "ask-group-title" + (byProject ? " sr-only" : "")
+          );
           heading.append(this.node("span", String(group.items.length), "ask-group-count"));
           section.append(heading);
         }
-        for (const ask of group.items) section.append(this.records.get(this.section + ":" + ask.id).element);
-        list.append(section);
+        for (const ask of group.items) section.append(this.records.get(String(ask.id)).element);
+        (byProject ? projects : list).append(section);
+      }
+      if (advance) this.focusResponse(this.order[Math.min(index, this.order.length - 1)]);
+      else if (!sameSection && !this.order.some((id) => this.records.get(id).response.open)) {
+        this.records.get(this.order[0]).response.open = true;
       }
       if (active && list.contains?.(active)) {
         active.focus?.();
@@ -14152,6 +15051,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     renderResolved() {
       const { elements } = this;
       this.signature = null;
+      this.order = [];
       const labels = [...new Set(this.resolved.map((ask) => ask.project_label || "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
       const selected = elements.project.value;
       const first = elements.project.children[0];
@@ -14319,6 +15219,9 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.badge = $2("thread-asks-count");
       this.position = $2("thread-asks-position");
       this.queue = $2("thread-asks-queue");
+      this.listToggle = this.button("", () => this.showList(!this.listOpen), "ask-list-toggle");
+      this.listToggle.setAttribute("aria-controls", "thread-asks-queue");
+      this.listToggle.setAttribute("aria-expanded", "false");
       this.content = $2("thread-asks-content");
       this.previous = $2("thread-asks-previous");
       this.next = $2("thread-asks-next");
@@ -14334,6 +15237,12 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.next.onclick = () => this.step(1);
       element.addEventListener("keydown", (event) => {
         if (event.key !== "Escape") return;
+        if (this.listOpen) {
+          event.preventDefault();
+          this.showList(false);
+          this.listToggle.focus();
+          return;
+        }
         const options = element.querySelector("[popover]:popover-open");
         if (!options) return;
         event.preventDefault();
@@ -14412,11 +15321,20 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const due = source.clock() - (source.resolvedReadAt ?? -Infinity) >= RESOLVED_REREAD_MILLISECONDS;
       return thread && this.element && due ? source.readResolved() : Promise.resolve();
     }
+    showList(open) {
+      this.listOpen = open;
+      this.listToggle.setAttribute("aria-expanded", String(open));
+      if (open) {
+        this.element.dataset.listOpen = "";
+        this.queueEntries.find((entry) => Number(entry.dataset.ask) === this.selected)?.focus();
+      } else delete this.element.dataset.listOpen;
+    }
     setSheet(sheet) {
       if (this.sheet === sheet) return;
       const { element, document: document2 } = this, active = document2.activeElement;
       const open = element.open;
       if (open) element.close();
+      this.showList(false);
       this.sheet = sheet;
       if (sheet) element.dataset.sheet = "";
       else delete element.dataset.sheet;
@@ -14426,6 +15344,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         this.render();
         const focus = element.contains(active) && active.getClientRects().length ? active : this.closeButton;
         focus.focus({ preventScroll: true });
+        if (this.docked) this.revealSelection();
+        if (focus !== this.closeButton) focus.scrollIntoView?.({ block: "nearest" });
         this.onLayout?.();
       }
     }
@@ -14446,6 +15366,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     close({ restoreFocus = true } = {}) {
       if (!this.element?.open) return;
       const wasInside = this.element.contains(this.document.activeElement);
+      this.showList(false);
       this.element.close();
       this.toggle.setAttribute("aria-expanded", "false");
       this.render();
@@ -14457,8 +15378,14 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.origin = null;
     }
     select(id, focus) {
+      if (this.listOpen) {
+        this.showList(false);
+        focus ??= this.listToggle;
+      }
+      const unchanged = id === this.selected;
       this.selected = id;
       this.render();
+      if (unchanged && this.docked) this.revealSelection();
       focus?.focus({ preventScroll: true });
     }
     step(offset) {
@@ -14474,7 +15401,6 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       return this.source.open.filter((ask) => ownerOf(ask) === this.thread).sort((a, b) => rank(a) - rank(b) || b.age_seconds - a.age_seconds || a.id - b.id);
     }
     setTimeline(timeline, thread, focus) {
-      if (this.markerGroup && !timeline.contains(this.markerGroup)) this.markerGroup.replaceChildren();
       this.timeline = timeline;
       this.timelineThread = thread;
       this.renderMarkers();
@@ -14483,43 +15409,79 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
     renderMarkers() {
       if (this.timelineThread !== this.thread || !this.timeline) return;
       const asks = this.openItems || [];
-      const ordered = asks.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id);
-      const live = new Set(ordered.map((ask) => ask.id));
-      const fallback = [];
+      const live = new Set(asks.map((ask) => ask.id));
       for (const [id, marker] of this.markers) {
         if (!live.has(id)) {
           marker.remove();
           this.markers.delete(id);
         }
       }
-      let messages;
-      for (const ask of ordered) {
-        let marker = this.markers.get(ask.id);
-        if (!marker) {
-          marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
-          marker.setAttribute("aria-controls", "thread-asks");
-          this.markers.set(ask.id, marker);
-        }
-        const blocking = ask.blocking && !this.isSnoozed(ask);
-        const title = splitQuestion(ask.question).title;
-        if (marker.textContent !== title) marker.textContent = title;
-        marker.setAttribute("aria-label", (blocking ? "Blocking ask: " : "Ask: ") + title);
-        marker.setAttribute("aria-expanded", String(this.element.open && this.selected === ask.id));
-        marker.classList.toggle("ask-marker-blocking", blocking);
-        if (this.timeline.contains(marker)) continue;
-        messages ??= [...this.timeline.querySelectorAll(".message > time[datetime]")].map((time) => ({ at: Date.parse(time.dateTime), message: time.parentElement }));
+      if (!asks.length) {
+        this.markerGroup?.remove();
+        return;
+      }
+      const messages = [...this.timeline.querySelectorAll(":scope > .message > .message-footer > time[datetime]")].map((time) => ({ at: Date.parse(time.dateTime), message: time.parentElement.parentElement })).filter((entry) => Number.isFinite(entry.at)).sort((a, b) => a.at - b.at);
+      const ordered = asks.map((ask) => {
         const at = Date.parse(ask.created_at);
-        const later = messages.findIndex((entry) => entry.at > at);
-        const preceding = later > 0 ? messages[later - 1].message : null;
-        if (preceding) preceding.after(marker);
-        else fallback.unshift(marker);
+        return { ask, at: Number.isFinite(at) ? at : Infinity };
+      }).sort((a, b) => a.at - b.at || a.ask.id - b.ask.id);
+      const focus = this.document.activeElement;
+      const fallback = [];
+      let later = 0, previous;
+      for (const { ask, at } of ordered) {
+        const marker = this.updateMarker(ask);
+        while (later < messages.length && messages[later].at <= at) previous = messages[later++].message;
+        if (!previous || later === messages.length) {
+          fallback.push(marker);
+          continue;
+        }
+        if (previous.nextElementSibling !== marker) this.timeline.insertBefore(marker, previous.nextElementSibling);
+        previous = marker;
       }
       if (fallback.length) {
         this.markerGroup ??= this.node("div", "", "ask-timeline-unplaced");
-        this.markerGroup.append(...fallback);
-        if (!this.timeline.contains(this.markerGroup)) this.timeline.append(this.markerGroup);
+        let next = this.markerGroup.firstElementChild;
+        for (const marker of fallback) {
+          if (marker !== next) this.markerGroup.insertBefore(marker, next);
+          next = marker.nextElementSibling;
+        }
+        if (this.timeline.lastElementChild !== this.markerGroup) this.timeline.append(this.markerGroup);
+      } else {
+        this.markerGroup?.remove();
       }
-      if (this.markerGroup && !this.markerGroup.children.length) this.markerGroup.remove();
+      if (focus?.isConnected && focus !== this.document.activeElement && [...this.markers.values()].includes(focus)) {
+        focus.focus({ preventScroll: true });
+      }
+    }
+    updateMarker(ask) {
+      let marker = this.markers.get(ask.id);
+      if (!marker) {
+        marker = this.button("", () => this.open(ask.id, marker), "ask-timeline-marker");
+        marker.setAttribute("aria-controls", "thread-asks");
+        marker.append(
+          this.node("span", "", "ask-marker-title"),
+          this.node("span", "", "ask-marker-status"),
+          this.node("span", "", "ask-marker-action")
+        );
+        this.markers.set(ask.id, marker);
+      }
+      const snoozed = this.isSnoozed(ask);
+      const blocking = ask.blocking && !snoozed;
+      const expanded = this.element.open && this.selected === ask.id;
+      const title = splitQuestion(ask.question).title;
+      const status = snoozed ? copy.sections.snoozed : blocking ? copy.groups.blocking : ask.overdue ? "" : "Waiting";
+      const detail = [status, ask.overdue && copy.groups.overdue].filter(Boolean).join(" · ");
+      const [question, state2, action2] = marker.children;
+      if (question.textContent !== title) question.textContent = title;
+      if (state2.textContent !== detail) state2.textContent = detail;
+      const label = expanded ? "Viewing" : "Open";
+      if (action2.textContent !== label) action2.textContent = label;
+      marker.setAttribute("aria-label", label + " ask: " + title + " · " + detail);
+      marker.setAttribute("aria-expanded", String(expanded));
+      marker.classList.toggle("ask-marker-blocking", blocking);
+      marker.classList.toggle("ask-marker-overdue", ask.overdue && !snoozed);
+      marker.classList.toggle("ask-marker-snoozed", snoozed);
+      return marker;
     }
     render() {
       if (!this.element) return;
@@ -14549,32 +15511,59 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.previous.disabled = selectedIndex === 0;
       this.next.disabled = selectedIndex >= this.items.length - 1;
       const position = this.sheet && this.items.length > 1 ? copy.thread.position(selectedIndex, this.items.length, waiting.length) : copy.thread.open(waiting.length);
-      if (this.position.textContent !== position) this.position.textContent = position;
+      if (this.sheet && this.items.length > 1) {
+        if (this.listToggle.textContent !== position) {
+          this.listToggle.textContent = position;
+          this.listToggle.setAttribute("aria-label", "Asks, " + position);
+        }
+        if (this.position.children[0] !== this.listToggle) this.position.replaceChildren(this.listToggle);
+      } else {
+        if (this.listOpen) {
+          this.showList(false);
+          this.closeButton.focus();
+        }
+        if (this.position.textContent !== position) this.position.textContent = position;
+      }
       this.renderQueue(logged.length);
       if (!ask) {
         this.content.replaceChildren(this.node("p", source.failure ? copy.thread.failed : copy.thread.empty, "ask-inspector-empty"));
         return;
       }
       const key = this.recordKey(ask);
-      if (!this.records.has(key)) {
-        if (ask.status === "resolved") {
+      const previous = this.records.get(key);
+      if (ask.status === "resolved") {
+        if (!previous) {
           const row = this.buildResolvedRow(ask, { thread: false });
           row.append(...source.reopenControls(ask, this.dismissed === ask.id ? "Undo dismissal" : "Reopen"));
           this.records.set(key, { element: row });
-        } else {
-          this.records.set(key, this.buildRow(ask, { thread: false, snoozed: this.isSnoozed(ask) }));
+        }
+      } else {
+        const snoozed = this.isSnoozed(ask);
+        if (previous?.snoozed !== snoozed) {
+          this.records.set(key, this.buildRow(ask, { thread: false, snoozed, draft: previous?.readDraft() }));
         }
       }
       const record = this.records.get(key);
+      record.updateLabel?.();
       record.update?.(ask);
       if (this.content.children[0] !== record.element) {
         const focused = this.content.contains(document2.activeElement);
         this.content.replaceChildren(record.element);
         if (focused) this.closeButton.focus({ preventScroll: true });
+        if (this.docked) this.revealSelection();
       }
     }
+    revealSelection() {
+      const current = this.queueEntries.find((entry) => Number(entry.dataset.ask) === this.selected);
+      if (!current?.getBoundingClientRect) return;
+      const viewport = this.queue.getBoundingClientRect();
+      const top = current.getBoundingClientRect().top - viewport.top;
+      const bottom = this.content.getBoundingClientRect().bottom - viewport.bottom;
+      if (top < 0) this.queue.scrollTop += top;
+      else if (bottom > 0) this.queue.scrollTop += Math.min(top, bottom);
+    }
     recordKey(ask) {
-      return ask.status === "resolved" ? [ask.id, ask.resolution, ask.resolved_at, this.source.reopenEnabled].join(":") : [ask.id, this.legacy, this.isSnoozed(ask)].join(":");
+      return ask.status === "resolved" ? [ask.id, ask.resolution, ask.resolved_at, this.source.reopenEnabled].join(":") : [ask.id, this.legacy].join(":");
     }
     renderQueue(loggedCount) {
       const signature = JSON.stringify([this.thread, loggedCount, this.items.map((ask) => [
@@ -14582,6 +15571,7 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
         ask.question,
         ask.status,
         ask.blocking,
+        ask.overdue,
         this.isSnoozed(ask)
       ])]);
       if (signature !== this.queueSignature) {
@@ -14592,22 +15582,43 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
           const title = splitQuestion(ask.question).title;
           const button = this.button("", () => this.select(ask.id), "ask-inspector-item");
           button.append(this.node("span", title));
+          const urgency = state2 === "blocking" ? copy.groups.blocking : state2 === "open" && ask.overdue ? copy.groups.overdue : "";
+          if (urgency) button.append(this.node("span", urgency, "ask-urgency"));
+          button.addEventListener("keydown", (event) => {
+            if (!this.docked && !this.listOpen || event.altKey || event.ctrlKey || event.metaKey) return;
+            const index = this.queueEntries.indexOf(button);
+            const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: this.queueEntries.length - 1 }[event.key];
+            if (Number.isInteger(target)) {
+              event.preventDefault();
+              this.queueEntries[target]?.focus();
+            }
+          });
           if (state2 !== "open") button.setAttribute("aria-label", title + ", " + state2);
           button.dataset.ask = String(ask.id);
           button.dataset.state = state2;
           return button;
         });
         this.queueEntries = entries;
-        this.queue.replaceChildren(...entries);
+        if (this.content.parentElement === this.queue) {
+          for (const child of [...this.queue.children]) if (child !== this.content) child.remove();
+          const split = entries.findIndex((entry) => Number(entry.dataset.ask) === this.selected) + 1;
+          this.content.before(...entries.slice(0, split));
+          this.content.after(...entries.slice(split));
+        } else this.queue.replaceChildren(...entries);
         if (loggedCount > THREAD_HISTORY_ROWS) {
           this.queue.append(this.node("p", copy.thread.noMore(loggedCount - THREAD_HISTORY_ROWS), "ask-inspector-empty"));
         }
         if (active) (entries.find((entry) => Number(entry.dataset.ask) === active) ?? this.closeButton).focus({ preventScroll: true });
       }
       for (const entry of this.queueEntries) {
-        if (Number(entry.dataset.ask) === this.selected) entry.setAttribute("aria-current", "true");
+        const current = Number(entry.dataset.ask) === this.selected;
+        entry.setAttribute("aria-expanded", String(current));
+        entry.setAttribute("aria-controls", "thread-asks-content");
+        if (current) entry.setAttribute("aria-current", "true");
         else entry.removeAttribute("aria-current");
+        if (current && this.docked && entry.nextElementSibling !== this.content) entry.after?.(this.content);
       }
+      if ((!this.docked || !this.items.length) && this.content.parentElement === this.queue) this.queue.after(this.content);
     }
   }
   class AsksUI2 {
@@ -17725,11 +18736,13 @@ if (typeof module !== "undefined") module.exports = AgentTree;
 class ThreadInstructions {
   static MAXIMUM_BYTES = 32768;
   static PROVIDERS = { codex: "Codex", claude: "Claude Code", antigravity: "Google Antigravity", kimi: "Kimi Code", muse: "Muse Code" };
-  constructor({ document: doc = document, api: api2, onNewThread }) {
+  constructor({ document: doc = document, api: api2, onNewThread, reportError }) {
     this.doc = doc;
     this.api = api2;
     this.onNewThread = onNewThread;
+    this.reportError = reportError;
     this.catalogs = /* @__PURE__ */ new Map();
+    this.lookups = /* @__PURE__ */ new Map();
   }
   static normalized(binding) {
     const text = typeof binding?.system_instructions === "string" ? binding.system_instructions.trim() : "";
@@ -17765,10 +18778,16 @@ class ThreadInstructions {
     const key = client + "\n" + (cwd || "");
     const cached = this.catalogs.get(key);
     if (!refresh && cached && Date.now() - cached.at < 3e4) return cached.value;
-    const value = await this.api("roles?client=" + encodeURIComponent(client) + (cwd ? "&cwd=" + encodeURIComponent(cwd) : ""));
-    if (typeof value?.supports_system_instructions !== "boolean") throw new Error("Update Ribbon Field to use thread instructions.");
-    this.catalogs.set(key, { at: Date.now(), value });
-    return value;
+    const request = this.api("roles?client=" + encodeURIComponent(client) + (cwd ? "&cwd=" + encodeURIComponent(cwd) : ""));
+    this.lookups.set(key, request);
+    try {
+      const value = await request;
+      if (typeof value?.supports_system_instructions !== "boolean") throw new Error("Update Ribbon Field to use thread instructions.");
+      if (this.lookups.get(key) === request) this.catalogs.set(key, { at: Date.now(), value });
+      return value;
+    } finally {
+      if (this.lookups.get(key) === request) this.lookups.delete(key);
+    }
   }
   // Returns a sentence explaining why the draft's selection cannot be used, or null.
   static problem(binding, roles) {
@@ -17798,6 +18817,7 @@ class ThreadInstructions {
     return element;
   }
   dialog() {
+    this.element?.close();
     this.element?.remove();
     const dialog = this.node("dialog", "", "thread-instructions-dialog");
     dialog.setAttribute("aria-labelledby", "thread-instructions-title");
@@ -17816,7 +18836,7 @@ class ThreadInstructions {
     heading.id = "thread-instructions-rules-title";
     const provider = ThreadInstructions.provider(roles.client);
     const files = roles.rule_files || [];
-    section.append(heading, this.node("p", files.length ? provider + " also reads these files from the folder by itself. They stay separate from the thread's instructions." : "No rule files for " + provider + " in this folder.", "muted"));
+    section.append(heading, this.node("p", files.length ? provider + " reads these files separately." : "No rule files for " + provider + " in this folder.", "muted"));
     if (files.length) {
       const list = this.node("ul");
       for (const file of files.slice(0, 20)) list.append(this.node("li", file.path));
@@ -17826,57 +18846,107 @@ class ThreadInstructions {
     return section;
   }
   // Editable dialog for a New Session draft. Resolves after Save, Clear or Cancel.
-  async edit(draft, { onSave } = {}) {
+  async edit(draft, { onSave, isCurrent = () => true, trigger } = {}) {
     const client = draft.session.client || "codex";
-    const roles = await this.roles(client, draft.session.cwd, { refresh: true });
+    const { cwd } = draft.session;
+    if (this.element?.open) return null;
+    const request = Symbol();
+    this.editRequest = request;
+    const valid = () => this.editRequest === request && isCurrent() && !draft.createdId && (draft.session.client || "codex") === client && draft.session.cwd === cwd;
+    let roles;
+    try {
+      roles = await this.roles(client, cwd, { refresh: true });
+    } catch (error2) {
+      if (!valid()) return null;
+      throw error2;
+    }
+    if (!valid()) return null;
     const current = ThreadInstructions.normalized(draft.binding);
     const dialog = this.dialog();
+    dialog.classList.add("instruction-editor");
     const form = this.node("form");
+    const content = this.node("div", "", "instruction-fields");
     const title = this.node("h2", "Thread instructions");
     title.id = "thread-instructions-title";
-    form.append(title, this.node("p", roles.summary + " They can't be changed after the thread starts.", "muted"));
-    let agent = null;
+    content.append(title);
+    const agentField = this.node("div", "", "instruction-agent");
+    const detail = this.node("p", "", "muted");
+    detail.id = "instruction-agent-detail";
+    const unassigned = !roles.primary_agents.length && !current.primary_agent ? "No agents found" : "No agent";
+    const agentError = this.node("p", "", "instruction-error");
+    agentError.id = "instruction-agent-error";
+    let retainedAgent = current.primary_agent;
+    const remove = this.node("button", "Remove agent", "quiet");
+    remove.type = "button";
+    let agent = null, missingAgent = null;
     if (roles.supports_primary_agent) {
-      const agentField = this.node("label", "Agent");
+      const label = this.node("label", "Agent");
       agent = this.node("select");
-      agent.append(new Option("None", ""));
+      const scopeLabel = (item) => item.scope === "personal" ? "Personal" : item.scope === "project" ? "Project" : "";
+      agent.append(new Option(unassigned, ""));
       for (const item of roles.primary_agents) {
-        const option = new Option(item.name + (item.scope === "personal" ? " (personal)" : ""), item.name);
+        const scope = scopeLabel(item);
+        const option = new Option(scope ? item.name + " — " + scope : item.name, item.name);
         if (item.description) option.title = item.description;
         agent.append(option);
       }
-      if (current.primary_agent && !roles.primary_agents.some((item) => item.name === current.primary_agent))
-        agent.append(new Option(current.primary_agent + " (not found)", current.primary_agent));
+      if (current.primary_agent && !roles.primary_agents.some((item) => item.name === current.primary_agent)) {
+        missingAgent = current.primary_agent;
+        agent.append(new Option(missingAgent + " (not found)", missingAgent));
+      }
       agent.value = current.primary_agent || "";
-      agentField.append(agent);
-      if (!roles.primary_agents.length) agentField.append(this.node("span", "No agents found. " + roles.primary_agent_note, "muted"));
-      form.append(agentField);
-    } else {
-      form.append(this.node("p", roles.primary_agent_note, "muted"));
+      const picker = this.node("span", "", "instruction-agent-picker");
+      const identity = this.node("span", "", "instruction-agent-identity");
+      identity.setAttribute("aria-hidden", "true");
+      const name = this.node("bdi");
+      const source = this.node("span", "", "muted");
+      identity.append(name, source);
+      picker.append(agent, identity);
+      label.append(picker);
+      agentField.append(label, detail);
+      const showSelection = () => {
+        const item = roles.primary_agents.find((entry) => entry.name === agent.value);
+        const empty = !roles.primary_agents.length && !agent.value;
+        name.textContent = agent.value || unassigned;
+        source.textContent = item ? scopeLabel(item) : agent.value ? "Not found" : "";
+        detail.textContent = empty ? roles.primary_agent_note + " Reopen Thread instructions after adding an agent." : item?.description || "";
+        detail.hidden = !detail.textContent;
+      };
+      showSelection();
+      agent.addEventListener("input", showSelection);
+      agent.addEventListener("change", () => {
+        showSelection();
+        validate();
+      });
+    } else if (retainedAgent) {
+      agentField.append(this.node("strong", "Agent"), this.node("p", retainedAgent), remove);
+      remove.setAttribute("aria-describedby", agentError.id);
+    }
+    if (agent || retainedAgent) {
+      agentField.append(agentError);
+      content.append(agentField);
     }
     const field = this.node("label", "System instructions");
     const text = this.node("textarea");
-    text.rows = 10;
-    text.maxLength = 4e4;
-    text.placeholder = "For example: You review changes for correctness and test coverage. Don't edit files.";
+    text.rows = 8;
+    text.placeholder = roles.supports_system_instructions ? "For example, check each claim against its source." : "";
     text.value = current.system_instructions || "";
     text.disabled = !roles.supports_system_instructions && !text.value;
+    const hint = this.node("p", roles.summary, "muted");
+    hint.id = "instruction-provider";
     const count = this.node("span", "", "thread-instructions-count muted");
     count.setAttribute("role", "status");
-    const updateCount = () => {
-      const bytes = ThreadInstructions.bytes(text.value.trim());
-      count.textContent = bytes.toLocaleString() + " of " + roles.maximum_bytes.toLocaleString() + " bytes";
-      count.hidden = bytes < roles.maximum_bytes * 0.8;
-      count.classList.toggle("over-limit", bytes > roles.maximum_bytes);
-    };
-    text.addEventListener("input", updateCount);
-    updateCount();
-    field.append(text, count);
-    form.append(field);
-    form.append(this.rules(roles));
-    const error = this.node("p", "", "dialog-error");
-    error.setAttribute("role", "alert");
-    error.hidden = true;
+    const error = this.node("p", "", "instruction-error");
+    error.id = "instruction-text-error";
+    const feedback = this.node("div", "", "instruction-feedback");
+    feedback.append(error, count);
+    field.append(text);
+    const editor = this.node("div", "", "instruction-text");
+    editor.append(field, feedback, hint);
+    content.append(editor, this.rules(roles));
+    const footer = this.node("footer");
+    const note = this.node("p", agent ? "Save updates the draft. The agent and instructions lock when the thread starts." : "Save updates the draft. Instructions lock when the thread starts.");
+    note.id = "instruction-commitment";
     const actions = this.node("div", "", "dialog-actions");
     const clear = this.node("button", "Clear", "quiet thread-instructions-clear");
     clear.type = "button";
@@ -17884,34 +18954,140 @@ class ThreadInstructions {
     cancel.type = "button";
     const save = this.node("button", "Save", "primary");
     save.type = "submit";
+    const clearScope = this.node("span");
+    clearScope.id = "instruction-clear-scope";
+    clearScope.hidden = true;
+    clear.setAttribute("aria-describedby", clearScope.id);
+    clear.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch" && event.isPrimary && !clear.disabled)
+        clear.classList.add("touch-pressed");
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+      clear.addEventListener(type, () => clear.classList.remove("touch-pressed"));
     actions.append(clear, cancel, save);
-    form.append(error, actions);
+    footer.append(note, actions, clearScope);
+    form.append(content, footer);
     dialog.append(form);
+    const provider = ThreadInstructions.provider(client);
+    const reported = /* @__PURE__ */ new Set();
+    const showError2 = (notice, control, message, reason) => {
+      notice.hidden = !message;
+      if (notice.textContent !== message) notice.textContent = message;
+      if (message) {
+        control?.setAttribute("aria-invalid", "true");
+        if (!reported.has(reason)) {
+          reported.add(reason);
+          this.reportError?.({ name: "ValidationError", message: "Edit thread instructions: " + reason });
+        }
+      } else control?.removeAttribute("aria-invalid");
+    };
+    const validate = () => {
+      const binding = ThreadInstructions.normalized({ system_instructions: text.value, primary_agent: agent ? agent.value : retainedAgent });
+      const bytes = ThreadInstructions.bytes(binding.system_instructions);
+      const excess = bytes - roles.maximum_bytes;
+      count.hidden = bytes < roles.maximum_bytes * 0.8;
+      count.textContent = count.hidden ? "" : bytes.toLocaleString() + " of " + roles.maximum_bytes.toLocaleString() + " bytes";
+      count.classList.toggle("over-limit", excess > 0);
+      const missing = agent && binding.primary_agent && binding.primary_agent === missingAgent;
+      const unsupported = !agent && retainedAgent;
+      showError2(
+        agentError,
+        agent,
+        unsupported ? provider + " can’t use this agent. Removing it keeps your instructions." : missing ? "Unavailable in this folder. To save, choose " + (roles.primary_agents.length ? "another agent or " : "") + unassigned + " to keep just the instructions." : "",
+        unsupported ? "unsupported agent" : "missing agent"
+      );
+      if (agent) {
+        if (missing) agent.setAttribute("aria-describedby", agentError.id);
+        else if (!detail.hidden) agent.setAttribute("aria-describedby", detail.id);
+        else agent.removeAttribute("aria-describedby");
+      }
+      const incompatible = binding.system_instructions && !roles.supports_system_instructions;
+      showError2(
+        error,
+        text,
+        incompatible ? provider + " can’t use these instructions. Delete the text or switch providers." : excess > 0 ? "Remove " + excess.toLocaleString() + (excess === 1 ? " byte." : " bytes.") : "",
+        incompatible ? "unsupported instructions" : "byte limit exceeded"
+      );
+      const alert = agentError.hidden ? error : agentError;
+      if (alert.getAttribute("role") !== "alert") {
+        (agentError.hidden ? agentError : error).removeAttribute("role");
+        alert.setAttribute("role", "alert");
+      }
+      hint.hidden = !!incompatible;
+      text.setAttribute("aria-describedby", error.hidden ? hint.id : error.id);
+      const hasAgent = binding.primary_agent || current.primary_agent;
+      const hasText = binding.system_instructions || current.system_instructions;
+      clear.disabled = !hasAgent && !hasText;
+      const removed = hasAgent && hasText ? "the agent and instructions" : hasAgent ? "the agent" : "instructions";
+      const description = clear.disabled ? "" : "Remove " + removed + " from this draft. Keep the message.";
+      if (clear.title !== description) {
+        clear.title = description;
+        clearScope.textContent = description;
+      }
+      const blockers = [agentError, error].filter((notice) => !notice.hidden);
+      const saveDescription = [...blockers, note].map((node2) => node2.id).join(" ");
+      if (save.getAttribute("aria-describedby") !== saveDescription)
+        save.setAttribute("aria-describedby", saveDescription);
+      save.disabled = blockers.length > 0;
+      return binding;
+    };
+    remove.onclick = () => {
+      retainedAgent = null;
+      agentField.hidden = true;
+      validate();
+      (text.disabled ? cancel : text).focus();
+    };
+    const view = this.doc.defaultView;
+    text.addEventListener("input", () => {
+      const wasValid = error.hidden;
+      validate();
+      if (wasValid && !error.hidden) feedback.scrollIntoView({ block: "nearest" });
+    });
+    validate();
+    const sizeForm = () => {
+      if (!dialog.open || !view) return;
+      form.style.removeProperty("--instruction-form-height");
+      form.style.setProperty("--instruction-form-height", form.getBoundingClientRect().height + "px");
+    };
+    const viewport = view?.visualViewport;
+    const position = (event) => {
+      if (viewport?.scale !== 1) return;
+      dialog.style.setProperty("--instruction-height", viewport.height + "px");
+      dialog.style.setProperty("--instruction-top", viewport.offsetTop + "px");
+      if (event?.type === "resize") sizeForm();
+      if (event?.type === "resize" && content.contains(this.doc.activeElement))
+        this.doc.activeElement.scrollIntoView({ block: "nearest" });
+    };
+    position();
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
     return new Promise((resolve) => {
-      const finish = (value) => {
+      let result = null;
+      dialog.addEventListener("close", () => {
+        viewport?.removeEventListener("resize", position);
+        viewport?.removeEventListener("scroll", position);
+        if (!this.element && isCurrent()) trigger?.focus({ preventScroll: true });
+        resolve(result);
+      }, { once: true });
+      const commit = (binding) => {
+        if (valid() && dialog.open) {
+          result = binding;
+          onSave?.(binding);
+        }
         dialog.close();
-        resolve(value);
       };
-      cancel.onclick = () => finish(null);
-      clear.onclick = () => {
-        onSave?.({});
-        finish({});
-      };
-      dialog.addEventListener("cancel", () => resolve(null), { once: true });
+      cancel.onclick = () => dialog.close();
+      clear.onclick = () => commit({});
       form.onsubmit = (event) => {
         event.preventDefault();
-        const binding = ThreadInstructions.normalized({ system_instructions: text.value, primary_agent: agent?.value });
-        const problem = ThreadInstructions.problem(binding, roles);
-        if (problem) {
-          error.textContent = problem;
-          error.hidden = false;
-          return;
-        }
-        onSave?.(binding);
-        finish(binding);
+        const binding = validate();
+        if (!save.disabled) commit(binding);
       };
+      const focus = !agentError.hidden ? agent || remove : text.disabled ? cancel : text;
+      focus.autofocus = true;
       dialog.showModal();
-      (text.disabled ? cancel : text).focus();
+      sizeForm();
+      focus.focus();
     });
   }
   // Read-only inspection of a bound thread's pinned selection.
@@ -18711,7 +19887,7 @@ async function resumeThreadSnooze(thread) {
   await state.rollUp?.responded(ticket);
   await refreshList();
 }
-function threadCard(thread, compact = false, inAttention = false) {
+function threadCard(thread, compact = false, inAttention = false, family) {
   const reason = threadGrouping.reason(thread);
   const acknowledged = threadGrouping.acknowledgedRequest(thread);
   const needsInput = threadGrouping.awaitsUser(thread) && ["blocked", "review"].includes(reason.key);
@@ -18728,14 +19904,21 @@ function threadCard(thread, compact = false, inAttention = false) {
   button.setAttribute("aria-current", state.selected === thread.thread_id ? "true" : "false");
   const title = node("div", null, "session-title");
   if (compact) {
-    if (status === "running") title.append(node("span", statusLabel, "sr-only"));
-    else {
-      const dot = node("span", "", "dot " + status);
-      dot.setAttribute("aria-label", statusLabel);
-      title.append(dot);
+    const mark = family.mark;
+    const request = family.request || statusLabel;
+    const condition = mark === "failed" ? "Failed" : mark === "request" ? family.label || request : mark === "working" ? "Working" : mark === "reply" ? "Unread result" : statusLabel;
+    if (mark || !thread.pinned) title.append(sidebarMark(mark, condition));
+    if (thread.pinned) {
+      const pin = node("span", null, "sidebar-pin");
+      pin.setAttribute("role", "img");
+      pin.setAttribute("aria-label", "Pinned");
+      pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 3 7 7-3 1-4 5v4L4 10h4l5-4zM9 15l-6 6"/></svg>';
+      title.append(pin);
     }
     title.append(node("span", thread.title));
     button.append(title);
+    if ((mark === "request" || mark === "failed") && !family.total)
+      button.append(node("small", condition, "sidebar-condition" + (mark === "failed" ? " sidebar-failure" : "")));
     if (thread.creation_mode === "orchestration" && thread.cwd) {
       const folder = node("small", thread.cwd.split("/").filter(Boolean).pop() || "/", "placement-label");
       folder.title = "Working folder: " + thread.cwd;
@@ -18879,7 +20062,14 @@ function threadCard(thread, compact = false, inAttention = false) {
   }
   return button;
 }
-function threadMenuItems(thread, { inbox = false } = {}) {
+async function respondFromList(thread) {
+  await select(thread.thread_id);
+  const inspector = state.asks?.thread;
+  if (state.selected !== thread.thread_id || inspector?.thread !== thread.thread_id) return;
+  const id = thread.open_ask?.id;
+  if (thread.status !== "needs input" && id != null && inspector.openItems?.some((ask) => ask.id === id && !ask.snoozed)) inspector.open(id);
+}
+function threadMenuItems(thread, { inbox = false, response = null } = {}) {
   thread = { ...thread };
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -18903,9 +20093,10 @@ function threadMenuItems(thread, { inbox = false } = {}) {
     items.push({ label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
   if (thread.attention === "later") items.unshift({ label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
   if (inbox && thread.attention !== "archived") {
-    if (thread.unread_result || thread.unread) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
+    if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
+    if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
     items.push({ label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
@@ -19017,6 +20208,7 @@ function renderList() {
   const signature = [
     state.overviewLayout?.mode || "list",
     state.inventoryRevision || 0,
+    state.agentTreeController?.revision || 0,
     threadsStamp,
     upcoming.map((u) => u.id || u.next_run_at || "").join(","),
     state.selected || "",
@@ -19040,7 +20232,7 @@ function renderList() {
   $("release-stops-open").textContent = stopped + " stopped…";
   $("release-stops-open").title = "Release " + stopped + (stopped === 1 ? " stopped conversation" : " stopped conversations");
   $("release-stops-open").ariaLabel = $("release-stops-open").title;
-  $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") + " · " + projects + (projects === 1 ? " group" : " groups") + (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
+  $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") + (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") + (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
   if (signature === state.listSignature) {
     if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
     renderStatus();
@@ -19058,10 +20250,15 @@ function renderList() {
   $("sessions").replaceChildren();
   $("overview").replaceChildren();
   const agentTree = agentThreadTree(threads);
+  const activity = /* @__PURE__ */ new Map();
+  agentTree.activity = (thread) => {
+    if (!activity.has(thread)) activity.set(thread, threadViews.sidebarActivity(thread, agentTree.children, state.agentTreeController?.tree));
+    return activity.get(thread);
+  };
   const priorSidebar = state.sidebarCards || /* @__PURE__ */ new Map();
   state.sidebarCards = /* @__PURE__ */ new Map();
   function sidebarCard(thread, group) {
-    if (!agentTree.children || agentTree.children.has(thread.thread_id) || thread.created_by_thread_id || thread.forked_from || thread.forked_sessions?.length || thread.attention_items?.length)
+    if (!agentTree.children || agentTree.children.has(thread.thread_id) || agentTree.activity(thread).hasChildren || thread.created_by_thread_id || thread.forked_from || thread.forked_sessions?.length || thread.attention_items?.length)
       return agentThreadCard(thread, agentTree, true);
     const key = group + ":" + thread.thread_id;
     const revision = [
@@ -19075,7 +20272,8 @@ function renderList() {
       thread.pinned,
       thread.quiet,
       state.selected === thread.thread_id,
-      state.agentTreeController?.childCount(thread.thread_id) || 0,
+      agentTree.activity(thread).request,
+      agentTree.activity(thread).mark,
       threadGrouping.status(thread).label
     ].join("|");
     const previous = priorSidebar.get(key);
@@ -19085,15 +20283,38 @@ function renderList() {
   }
   const groups = threadGrouping.groupThreads(agentTree.roots);
   const filtered = Boolean(query || $("phase-filter").value || ["attention", "completed"].includes($("view").value) || $("repository").value || $("project").value);
+  const expansion = state.sidebarExpansion ||= /* @__PURE__ */ new Map();
+  const selectionChanged = state.sidebarSelection !== state.selected;
+  state.sidebarSelection = state.selected;
+  if (selectionChanged) state.sidebarFoldedSelection = /* @__PURE__ */ new Set();
   function addSidebarGroup(key, label, sidebarItems) {
     if (!sidebarItems.length) return;
-    const section = node("section", null, "thread-group " + key), heading = groupHeading(label);
+    const section = node("details", null, "thread-group " + key), heading = groupHeading(label, "summary");
+    const disclosureKey = JSON.stringify([viewId, groupBy, key]);
+    const defaultOpen = filtered || groupBy !== "phase" || archived || key === "later";
     section.setAttribute("aria-label", label);
     section.dataset.group = key;
-    if (key === "priority") heading.className += " sr-only";
+    const total = node("span", null, "sidebar-total");
+    const marks = new Set(sidebarItems.map((thread) => agentTree.activity(thread).mark));
+    if (marks.has("failed")) total.append(sidebarMark("failed", "Failed"));
+    else if (marks.has("request")) total.append(sidebarMark("request", "Needs attention"));
+    else if (marks.has("working")) total.append(sidebarMark("working", "Working"));
+    total.append(node("span", String(sidebarItems.length)));
+    heading.append(total);
     section.append(heading);
     for (const thread of sidebarItems) section.append(sidebarCard(thread, key));
+    const selected = state.selected && section.querySelector?.('[aria-current="true"]');
+    const reveal = selected && !state.sidebarFoldedSelection?.has(disclosureKey);
+    section.open = Boolean(reveal || (expansion.get(disclosureKey) ?? defaultOpen));
+    let opened = section.open;
+    section.ontoggle = () => {
+      if (!section.isConnected || section.open === opened) return;
+      opened = section.open;
+      expansion.set(disclosureKey, opened);
+      if (selected) (state.sidebarFoldedSelection ||= /* @__PURE__ */ new Set()).add(disclosureKey);
+    };
     $("sessions").append(section);
+    if (focusGroup === key && !focused && inSidebar) heading.focus({ preventScroll: true });
   }
   state.schedules?.renderUpcoming($("overview"), upcoming);
   if (groupBy === "domain") {
@@ -19106,9 +20327,20 @@ function renderList() {
   } else if ($("view").value === "later") {
     addSidebarGroup("later", "Later", groups.later);
   } else {
-    if (groups.priority.length) addSidebarGroup("priority", "Attention", groups.priority);
+    const pins = groupBy === "phase" ? threadViews.sidebarPins(threads, agentTree.parents) : [];
     const organized = groupBy === "phase" ? groups.phases : threadOrganization.groupThreads(groups.phases.flatMap((group) => group.threads), groupBy);
-    for (const group of organized) addSidebarGroup(group.key, group.label, group.threads);
+    if (pins.length) {
+      const shortcuts = node("div", null, "sidebar-shortcuts");
+      shortcuts.setAttribute("role", "group");
+      shortcuts.setAttribute("aria-label", "Pinned threads");
+      for (const thread of pins) shortcuts.append(sidebarCard(thread, "shortcut"));
+      $("sessions").append(shortcuts);
+    }
+    addSidebarGroup("priority", "Attention", groups.priority);
+    const pinnedThreads = new Set(pins);
+    for (const group of organized) {
+      addSidebarGroup(group.key, group.label, group.threads.filter((t) => !pinnedThreads.has(t)));
+    }
   }
   if (!threads.length && !upcoming.length) {
     $("sessions").append(node("p", filtered ? "No matching threads" : "Nothing here yet", "empty"));
@@ -19117,6 +20349,7 @@ function renderList() {
   $("welcome").scrollLeft = welcomeScrollLeft;
   $("sessions").scrollTop = sidebarScrollTop;
   $("sessions").scrollLeft = sidebarScrollLeft;
+  if (selectionChanged && state.selected) $("sessions").querySelector?.('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   state.dispatchDock?.flush();
   if (focused && inSidebar) {
     const candidates = [...$("sessions").querySelectorAll("[data-thread]")].filter((el) => el.dataset.thread === focused && el.dataset.action === focusAction);
@@ -19141,11 +20374,12 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.threadList ||= WorkingSet.createList({
       document,
       onOpen: (id) => action(() => select(id)),
+      onRespond: (thread) => action(() => respondFromList(thread)),
       onShowAgents: (id) => action(() => state.agentTreeController.open(id)),
       onDismiss: (thread) => action(() => markThreadHandled(thread)),
       onRead: (thread) => action(() => markThreadRead(thread)),
       onClose: (thread) => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true }), event)
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true, response }), event)
     });
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {
@@ -19264,6 +20498,13 @@ function supervisorOf(thread) {
   if (Object.hasOwn(thread, "supervisor_thread_id")) return thread.supervisor_thread_id;
   return thread.creation_mode === "orchestration" ? thread.created_by_thread_id : null;
 }
+function sidebarMark(mark, label) {
+  const dot = node("span", "", "sidebar-mark");
+  dot.dataset.mark = mark;
+  dot.setAttribute("role", "img");
+  dot.setAttribute("aria-label", label);
+  return dot;
+}
 function agentThreadTree(threads) {
   const visible = new Map(threads.map((thread) => [thread.thread_id, thread]));
   const parents = /* @__PURE__ */ new Map(), children = /* @__PURE__ */ new Map();
@@ -19287,6 +20528,7 @@ function agentThreadTree(threads) {
   const requiresInput = (thread) => threadViews.needsAction(thread);
   return {
     children,
+    parents,
     requiresInput,
     // Use the badge's attention predicate: unread findings and replies need
     // their own card even when their creator has nothing in Attention.
@@ -19294,7 +20536,7 @@ function agentThreadTree(threads) {
   };
 }
 function agentThreadCard(thread, tree, compact = false, inAttention = false) {
-  const card = threadCard(thread, compact, inAttention);
+  const card = threadCard(thread, compact, inAttention, compact && tree.activity(thread));
   const children = tree.children.get(thread.thread_id) || [];
   const familyCount = compact ? state.agentTreeController?.childCount(thread.thread_id) || 0 : 0;
   const forks = compact && (thread.forked_from || thread.forked_sessions?.length);
@@ -19338,13 +20580,19 @@ function agentThreadChildren(parent, tree, compact) {
   const familyLabel = compact && state.agentTreeController?.familyLabel?.(parent.thread_id) || threadGrouping.familyLabel(outsideScope ? Array(familyCount).fill({}) : scoped);
   const details = node(outsideScope ? "div" : "details", null, "agent-children");
   const expansion = state.agentExpansion ||= /* @__PURE__ */ new Map();
-  const key = (compact ? "sidebar:" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
-  details.open = expansion.get(key) ?? true;
+  const key = (compact ? "sidebar:" + state.projectCwd + ":" : "overview:") + (savedViews?.activeId || "all") + ":" + parent.thread_id;
+  const shortcut = compact && parent.pinned;
+  const selected = compact && scoped.some((child) => child.thread_id === state.selected);
+  details.open = selected && !state.sidebarFoldedSelection?.has(key) || (expansion.get(key) ?? !shortcut);
+  let opened = details.open;
   details.ontoggle = () => {
-    if (details.isConnected) expansion.set(key, details.open);
+    if (!details.isConnected || opened === details.open) return;
+    opened = details.open;
+    expansion.set(key, opened);
+    if (selected) (state.sidebarFoldedSelection ||= /* @__PURE__ */ new Set()).add(key);
   };
-  const working = children.filter((thread) => threadGrouping.status(thread).key === "running").length;
-  const needsInput = children.filter((child) => WorkingSet.escalates(child) && WorkingSet.requestOf(child) !== "failed").length;
+  const family = compact ? tree.activity(parent) : WorkingSet.familyActivity(scoped);
+  const working = family.working;
   const unread = children.filter((thread) => thread.unread_result && threadGrouping.status(thread).key !== "running").length;
   const summary = node(outsideScope ? "button" : "summary", null, "agent-children-toggle" + (outsideScope ? " agent-origin" : ""));
   if (outsideScope) {
@@ -19352,7 +20600,8 @@ function agentThreadChildren(parent, tree, compact) {
     summary.textContent = familyLabel;
     summary.onclick = () => action(() => state.agentTreeController.open(parent.thread_id));
   }
-  const counts = [needsInput && needsInput + " needs you"].filter(Boolean);
+  if (shortcut && !outsideScope) summary.append(node("span", familyLabel));
+  const counts = [!shortcut && family.condition === "approval" ? family.total + " needs you" : family.label].filter(Boolean);
   if (counts.length) summary.append(node("span", counts.join(" · "), "agent-counts"));
   summary.dataset.thread = parent.thread_id;
   summary.dataset.action = "agents";
@@ -19639,7 +20888,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
   if (state.selected !== id) return;
   if (state.detail?.work_thread.browser_session) {
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({ preventScroll: true });
-  } else $("session-name").focus({ preventScroll: true });
+  } else conversationTitleControl().focus({ preventScroll: true });
 }
 const READ_INACTIVITY_LIMIT = 15e3;
 const SUSPENDED_TIMER_LATENESS = 5e3;
@@ -20085,6 +21334,7 @@ function renderTitle() {
   $("rename-form").hidden = !editing;
   $("session-name").textContent = state.detail?.work_thread.title || "Opening thread…";
   $("session-name").disabled = !state.detail;
+  $("session-name").setAttribute?.("aria-label", "Rename thread · " + $("session-name").textContent);
   const parent = subagentParent(state.detail?.work_thread);
   const source = parent || state.detail?.work_thread.forked_from;
   $("thread-origin").hidden = !source;
@@ -20109,6 +21359,12 @@ function subagentParent(work) {
   const parent = state.sessions.find((thread) => thread.thread_id === id) || state.agentTreeController?.tree?.nodes.get(id);
   return { thread_id: id, title: parent?.title || "its parent conversation" };
 }
+function conversationTitleControl() {
+  const title = $("session-name");
+  if (title.getClientRects?.().length === 0)
+    return $("conversation-tabs").querySelector('[aria-selected="true"][aria-controls="conversation"]') || title;
+  return title;
+}
 function startTitleEdit() {
   if (!state.detail || state.titleEdit?.saving) return;
   const saved = state.titleDrafts?.get(state.selected);
@@ -20124,7 +21380,7 @@ function cancelTitleEdit({ focus = true } = {}) {
   state.titleDrafts?.delete(state.titleEdit?.id);
   state.titleEdit = null;
   renderTitle();
-  if (focus) $("session-name").focus();
+  if (focus) conversationTitleControl().focus();
 }
 async function saveTitleEdit({ focus = true } = {}) {
   const edit = state.titleEdit;
@@ -20183,7 +21439,16 @@ function renderSessionSettings() {
   const directoryChoice = $("draft-working-directory");
   if (directoryChoice) {
     directoryChoice.hidden = !isSessionDraft() || !!state.newSessionDraft?.createdId;
-    directoryChoice.title = "Working directory: " + (session?.cwd || "");
+    if (!directoryChoice.hidden) {
+      const path = $("draft-path"), destination = session?.cwd || "Folder…";
+      if (path.textContent !== destination) {
+        const parts = destination.split("/");
+        if (parts.length === 1) path.textContent = destination;
+        else path.replaceChildren(parts[0], ...parts.slice(1).flatMap((part) => ["/", node("wbr"), part]));
+      }
+      directoryChoice.title = "Working directory: " + destination;
+      directoryChoice.setAttribute?.("aria-label", "Choose working directory: " + destination);
+    }
   }
   renderThreadInstructions(session);
   const group = state.organization?.projects?.find((group2) => group2.id === work?.project_id);
@@ -20198,11 +21463,26 @@ function renderSessionSettings() {
   if ($("edit-permissions").textContent !== permissionLabel) $("edit-permissions").textContent = permissionLabel;
   $("edit-permissions").disabled = sessionPermissionsUnavailable();
   state.permissionMenu?.sync(composerDraftId(), $("edit-permissions").disabled);
-  const feedback = state.selected === "new-session" ? state.newSessionDraft?.commandFeedback : state.commandFeedback.get(state.selected);
-  const permissions = /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
-  $("command-feedback").textContent = permissions === "yolo" ? "YOLO · Full access, no approvals" : permissions === "default" ? "Permissions · Approval prompts enabled" : feedback || "";
-  $("command-feedback").title = permissions ? feedback : "";
-  $("command-feedback").hidden = !browserSession || !feedback;
+  const draft = state.selected === "new-session" ? state.newSessionDraft : null;
+  const feedback = draft ? draft.commandFeedback : state.commandFeedback.get(state.selected);
+  const message = $("command-feedback");
+  const access = draft && $("draft-access");
+  const localPermission = draft && !draft.createdId && /^Permissions: /.test(feedback);
+  if (localPermission) {
+    if (message.parentElement !== access.parentElement) access.after(message);
+  } else if (message.previousElementSibling?.id === "draft-access") {
+    $("queued-messages").after(message);
+  }
+  if (draft) {
+    access.hidden = !!draft.createdId || localPermission;
+    const value = label || (session.yolo ? "Full access, no approvals" : "Approval prompts enabled");
+    if (access.textContent !== value) access.textContent = value;
+  }
+  const permissions = draft && session?.permission_mode ? null : /^Permissions: (yolo|default)\b/.exec(feedback || "")?.[1];
+  const summary = permissions === "yolo" ? "YOLO · Full access, no approvals" : permissions === "default" ? "Permissions · Approval prompts enabled" : feedback || "";
+  message.title = permissions ? feedback : "";
+  message.hidden = !browserSession || !feedback;
+  if (message.textContent !== summary) message.textContent = summary;
   renderModelPicker();
 }
 function renderThreadInstructions(session) {
@@ -20248,12 +21528,16 @@ function renderThreadInstructions(session) {
 async function editDraftInstructions() {
   const draft = isSessionDraft() && !state.newSessionDraft.createdId ? state.newSessionDraft : null;
   if (!draft) return;
-  await state.threadInstructions.edit(draft, { onSave: (binding) => {
-    draft.binding = binding;
-    draft.bindingCheck = { key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null };
-    renderStatus();
-    navigation?.remember?.();
-  } });
+  await state.threadInstructions.edit(draft, {
+    isCurrent: () => isSessionDraft() && state.newSessionDraft === draft,
+    trigger: $("draft-instructions"),
+    onSave: (binding) => {
+      draft.binding = binding;
+      draft.bindingCheck = { key: (draft.session.client || "codex") + "\n" + (draft.session.cwd || ""), problem: null };
+      renderStatus();
+      navigation?.remember?.();
+    }
+  });
 }
 async function newSessionWithInstructions({ client, binding }) {
   if (state.newSessionDraft?.createdId) state.newSessionDraft = null;
@@ -20299,10 +21583,14 @@ async function saveSessionPermissions(mode, { id = state.selected, client = stat
   if (localDraft) {
     Object.assign(draft.session, body);
     (draft.permissionChoices ||= {})[client] = mode;
-    draft.commandFeedback = null;
+    if (/^Permissions: /.test(draft.commandFeedback)) draft.commandFeedback = null;
   } else {
     const session = await api(sessionPath(draft?.createdId && id === "new-session" ? draft.createdId : id), body);
-    if (id === state.selected && state.detail) state.detail.session = session;
+    if (id === state.selected && state.detail) {
+      state.detail.session = session;
+      if (id === "new-session" && draft === state.newSessionDraft && /^Permissions: /.test(draft?.commandFeedback))
+        draft.commandFeedback = null;
+    }
   }
   if (id === state.selected) renderStatus();
   if (!localDraft) await refreshList();
@@ -20396,7 +21684,7 @@ function renderStatus() {
   $("assign-workspace-project").disabled = !headerWork;
   $("edit-checkpoint").disabled = !state.detail;
   $("add-link").disabled = !state.detail;
-  $("session-name").disabled = !state.detail || isSessionDraft();
+  $("session-name").disabled = $("rename-thread").disabled = !state.detail || isSessionDraft();
   $("organize-thread").disabled = !headerDraftWork;
   $("quiet-thread").disabled = !headerWork;
   $("collapse-background").disabled = !headerWork;
@@ -20409,8 +21697,8 @@ function renderStatus() {
   if (state.detailRefreshing && !state.detail && !thread) $("composer-hint").textContent = "Opening conversation…";
   const openingCold = state.detailRefreshing && !state.detail && !thread;
   let prompt = archived || openingCold ? $("composer-hint").textContent : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message…";
-  const mobilePrompt = archived || openingCold ? prompt : dispatcher ? "Send a request…" : running ? "Add a follow-up…" : "Message agent…";
-  if (!archived && !openingCold && !dispatcher && !running && typeof document !== "undefined" && document.activeElement === $("message") && !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
+  const mobilePrompt = prompt;
+  if (state.selected !== "new-session" && !archived && !openingCold && !dispatcher && !running && typeof document !== "undefined" && document.activeElement === $("message") && !document.body.classList.contains("mobile-chat")) prompt = "Shift+Enter for a new line · / for commands";
   $("message").placeholder = prompt;
   $("composer-tooltip").textContent = $("composer-hint").textContent;
   state.mobileChat?.placeholder(prompt, mobilePrompt);
@@ -20485,7 +21773,7 @@ function turnElapsedTiming(detail = state.detail) {
   const turn = detail?.activeTurn ? turns.find((turn2) => turn2.id === detail.activeTurn) : turns.at(-1);
   const terminal = ["completed", "failed", "interrupted"].includes(turn?.status);
   const currentId = detail?.activeTurn || turn?.id;
-  const value = work?.browser_session ? turn?.startedAt ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null) : work?.turn_started_at;
+  const value = work?.browser_session ? turn?.startedAt ?? turn?.started_at ?? (currentId && currentId === work.turn_id ? work.turn_started_at : null) : work?.turn_started_at;
   const started = timestampSeconds(value);
   const waiting = !!detail?.requests?.length || work?.status === "needs input";
   const visible = !!state.selected && running && !terminal && !waiting && Number.isFinite(started);
@@ -20504,7 +21792,7 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
     const hidden = !(visible || connection) || mobile;
     if (element.hidden !== hidden) $("composer-tooltip").hidePopover?.();
     element.hidden = hidden;
-    state.mobileChat?.elapsed?.(visible && mobile ? text : "");
+    state.mobileChat?.elapsed?.(mobile && !connection ? text : "");
     state.mobileChat?.connection?.(mobile ? connection : "");
   };
   if (connection) {
@@ -20514,7 +21802,14 @@ function renderTurnElapsed(now = Date.now() / 1e3 - (state.runtimeClockOffset ||
   }
   if (!visible) {
     element.textContent = "";
-    show("");
+    let summary = "";
+    if (mobile && state.selected && detail?.running && detail.activeTurn && turn?.status === "completed" && !detail.requests?.length && work?.status !== "needs input") {
+      const ended = timestampSeconds(turn.completedAt ?? turn.completed_at);
+      const duration = ended - started;
+      if (Number.isFinite(duration) && duration >= 0)
+        summary = "Finishing · " + elapsedDuration(Math.floor(duration));
+    }
+    show(summary);
     return;
   }
   if (detail.running && turn?.retryDiagnostic?.willRetry === true && turn.id === detail.activeTurn) {
@@ -21603,7 +22898,12 @@ function renderTimeline() {
   const subagent = state.detail?.work_thread?.native_subagent;
   if (subagent) el.append(node("p", state.detail?.thread.historyError || (subagent.state === "working" ? "This subagent is working for " + subagentParent(state.detail.work_thread).title + ". Only that conversation can message it." : "This subagent has finished. Its transcript is read-only."), "empty"));
   else if (state.detail?.work_thread?.browser_session === false) el.append(node("p", state.detail?.thread.historyError || "Read-only conversation. Continue in its original app or terminal session, or use Continue in browser when available.", "empty"));
-  else if (!el.childNodes.length) el.append(node("p", "This is the beginning of your session. What would you like to work on?", "empty"));
+  else if (!el.childNodes.length) {
+    el.append(
+      node("span", "This is the beginning of your session.", "sr-only"),
+      node("p", "What would you like to work on?", "conversation-prompt")
+    );
+  }
   state.asks?.thread.setTimeline(el, state.selected, askMarkerFocus);
   state.responseActions?.update();
   if (state.timelineScroll) state.timelineScroll.afterRender(atBottom);
@@ -21721,6 +23021,119 @@ function requestButton(label, decision, request, form) {
   }, button);
   return button;
 }
+function approvalCommand(command) {
+  if (typeof command !== "string") return node("pre", JSON.stringify(command, null, 2));
+  if (command.length > 4096) return node("pre", command);
+  const parts = command.split(/(\s+)/);
+  if (parts.length > 255) return node("pre", command);
+  const operation = node("pre");
+  for (const part of parts) {
+    if (!part) continue;
+    if (!/\S/.test(part)) {
+      operation.append(part);
+      continue;
+    }
+    const start = part.lastIndexOf("/") + 1;
+    const argument = node("span", part.slice(0, start || part.length));
+    if (start && start < part.length) argument.append(node("span", part.slice(start)));
+    operation.append(argument);
+  }
+  return operation;
+}
+function approvalDetails(label, value, permissions = false) {
+  const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const operation = node("pre", raw);
+  if (raw.endsWith("\n")) operation.append(node("br"));
+  if (raw.length > 16384) return operation;
+  let fields = value;
+  if (typeof value === "string") {
+    try {
+      fields = JSON.parse(value);
+      const compact = value.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (token) => token.startsWith('"') ? token : "");
+      if (JSON.stringify(fields) !== compact) return operation;
+    } catch {
+      return operation;
+    }
+  }
+  const rows = node("dl");
+  function add(name, item) {
+    rows.append(node("dt", name), node("dd", item));
+  }
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return operation;
+  for (const [key, item] of Object.entries(fields)) {
+    if (permissions && key === "fileSystem" && item && typeof item === "object" && Object.keys(item).length) {
+      for (const [mode, paths] of Object.entries(item)) {
+        if (!["read", "write"].includes(mode) || !Array.isArray(paths) || !paths.length) return operation;
+        for (const path of paths) {
+          if (typeof path !== "string" || !path.trim()) return operation;
+          add(mode === "read" ? "Read" : "Write", path);
+        }
+      }
+    } else if (permissions && key === "network" && typeof item?.enabled === "boolean" && Object.keys(item).length === 1) {
+      add("Network", item.enabled ? "Enabled" : "Disabled");
+    } else {
+      if (!key.trim() || typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean") return operation;
+      if (typeof item === "string" && (!item.trim() || item.includes("\n"))) return operation;
+      add(key === "file_path" ? "File path" : key, String(item));
+    }
+  }
+  if (!rows.childElementCount) return operation;
+  const details = node("details");
+  details.append(node("summary", label), operation);
+  const review = node("div");
+  review.append(rows, details);
+  return review;
+}
+function renderApproval(request, box, actions, position) {
+  const { params, method } = request;
+  const client = state.detail?.work_thread?.client || "codex";
+  const provider = { muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude", codex: "Codex" }[client] || client;
+  const permissions = method === "item/permissions/requestApproval";
+  const files = method === "item/fileChange/requestApproval";
+  const tool = ["claude", "kimi", "antigravity", "muse"].includes(client);
+  const hasInput = params.command != null && params.command !== "";
+  const purpose = permissions ? "use these permissions" : files ? "change files" : params.networkApprovalContext ? "access the network" : tool ? "use this tool" : hasInput ? "run this command" : "proceed";
+  const title = "Allow " + provider + " to " + purpose + "?";
+  const heading = node("h3", title);
+  const logo = globalThis.providerLogo?.(client);
+  if (logo) heading.prepend(logo);
+  box.classList.add("approval");
+  box.setAttribute("aria-label", title);
+  const review = node("div", null, "approval-review");
+  review.tabIndex = 0;
+  review.append(heading);
+  if (params.reason) review.append(node("p", params.reason));
+  if (hasInput) review.append(tool ? approvalDetails("Tool input", params.command) : approvalCommand(params.command));
+  if (params.grantRoot) review.append(node("pre", params.grantRoot));
+  if (params.permissions) review.append(approvalDetails("Permission details", params.permissions, true));
+  if (params.networkApprovalContext) review.append(approvalDetails("Network details", params.networkApprovalContext));
+  if (!hasInput && !params.grantRoot && !params.permissions && !params.networkApprovalContext) {
+    review.append(files ? node("pre", "Apply the file changes shown above.") : node("p", "No operation details provided."));
+  }
+  box.append(review);
+  const choices = params.availableDecisions || (permissions ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
+  const labels = {
+    accept: permissions && client === "codex" ? "Allow for this turn" : "Allow once",
+    acceptForSession: "Allow for this session",
+    decline: "Decline",
+    cancel: "Cancel"
+  };
+  let consequence;
+  if (client === "claude" && choices.includes("decline") && choices.includes("cancel")) {
+    consequence = node("span", "Cancel also interrupts Claude.", "approval-consequence");
+    consequence.id = "approval-consequence-" + position;
+  }
+  for (const decision of choices) {
+    if (typeof decision !== "string" || !Object.hasOwn(labels, decision)) continue;
+    const button = requestButton(labels[decision], decision, request);
+    if (decision === "accept" || decision === "acceptForSession") button.classList.add("grant");
+    if (consequence && (decision === "decline" || decision === "cancel")) {
+      button.setAttribute("aria-describedby", consequence.id);
+    }
+    actions.append(button);
+  }
+  if (consequence) actions.append(consequence);
+}
 function renderRequests() {
   const area = $("requests");
   if (state.detailRefreshing || state.conversations?.get(state.selected)?.requestsRefreshing) {
@@ -21728,81 +23141,289 @@ function renderRequests() {
     delete area.dataset.signature;
     return;
   }
-  const signature = JSON.stringify((state.detail?.requests || []).map((r) => r.key));
-  if (area.dataset.signature === signature) return;
+  const requests = state.detail?.requests || [];
+  const signature = JSON.stringify(requests.map((r) => [r.key, r.method]));
+  const definitions = /* @__PURE__ */ new Map();
+  for (const request of requests) {
+    if (request.method === "item/tool/requestUserInput" || request.method === "mcpServer/elicitation/request") {
+      definitions.set(request, JSON.stringify([state.selected, request.key, request.method, request.params]));
+    }
+  }
+  const drafts = /* @__PURE__ */ new Map();
+  for (const section of area.childNodes) {
+    if (section.questionDefinition) drafts.set(section.questionDefinition, section);
+  }
+  if (area.dataset.signature === signature && [...definitions.values()].every((key) => drafts.has(key))) return;
+  const focused = area.ownerDocument?.activeElement;
   area.dataset.signature = signature;
   area.replaceChildren();
-  for (const request of state.detail?.requests || []) {
-    const box = node("section", null, "request"), params = request.params;
+  for (const request of requests) {
+    const definition = definitions.get(request);
+    const draft = drafts.get(definition);
+    if (draft) {
+      area.append(draft);
+      if (draft.contains(focused)) focused.focus();
+      continue;
+    }
+    const box = node("section", null, "request");
     const actions = node("div", null, "actions");
+    if (definition) box.questionDefinition = definition;
     if (request.method === "item/tool/requestUserInput") {
-      box.append(node("h3", (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex") + " has a question"));
-      const fields = [];
-      for (const question of params.questions || []) {
-        const label = node("label", question.question);
-        const fixed = question.allowCustomAnswer === false && question.options?.length;
-        const input = node(fixed ? "select" : "input");
-        if (fixed) {
-          input.multiple = !!question.multiSelect;
-          for (const option of question.options) {
-            const choice = node("option", option.label);
-            choice.value = option.value || option.label;
-            input.append(choice);
-          }
-        } else input.type = question.isSecret ? "password" : "text";
-        if (!fixed && question.options?.length) {
-          const options = node("datalist");
-          options.id = "options-" + request.key + "-" + fields.length;
-          for (const option of question.options) options.append(node("option", option.label));
-          input.setAttribute("list", options.id);
-          label.append(options);
-        }
-        label.append(input);
-        box.append(label);
-        fields.push([question.id, input]);
-      }
-      actions.append(requestButton("Send answer", "accept", request, () => ({ answers: Object.fromEntries(fields.map(([id, input]) => [id, { answers: input.multiple ? Array.from(input.selectedOptions, (option) => option.value) : [input.value] }])) })));
-      if (params.allowCancel) actions.append(requestButton("Cancel", "cancel", request));
+      renderProviderQuestions(request, box, actions);
     } else if (request.method === "mcpServer/elicitation/request") {
-      box.append(node("h3", "A tool needs your input"), node("p", params.message || ""));
-      const fields = [];
-      const properties = params.requestedSchema?.properties || {};
-      for (const [key, schema] of Object.entries(properties)) {
-        const label = node("label", schema.title || key);
-        const input = node(schema.enum ? "select" : "input");
-        if (schema.enum) for (const value of schema.enum) input.append(node("option", String(value)));
-        else input.type = schema.type === "boolean" ? "checkbox" : ["number", "integer"].includes(schema.type) ? "number" : "text";
-        label.append(input);
-        box.append(label);
-        fields.push([key, schema, input]);
-      }
-      if (params.mode === "url") {
-        try {
-          const url = new URL(params.url);
-          if (["http:", "https:"].includes(url.protocol)) {
-            const link = node("a", "Open tool sign-in page ↗");
-            link.href = url.href;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            box.append(link);
-          }
-        } catch (_) {
-        }
-      }
-      actions.append(requestButton("Continue", "accept", request, () => ({ content: Object.fromEntries(fields.map(([key, schema, input]) => [key, schema.type === "boolean" ? input.checked : ["number", "integer"].includes(schema.type) ? Number(input.value) : input.value])) })), requestButton("Cancel", "cancel", request));
+      renderToolInput(request, box, actions);
     } else if (["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(request.method)) {
-      box.append(node("h3", (state.detail?.work_thread?.client === "muse" ? "Muse Code" : state.detail?.work_thread?.client === "kimi" ? "Kimi" : state.detail?.work_thread?.client === "antigravity" ? "Antigravity" : state.detail?.work_thread?.client === "claude" ? "Claude" : "Codex") + " is requesting approval"));
-      if (params.reason) box.append(node("p", params.reason));
-      box.append(node("pre", params.command || (params.permissions || params.networkApprovalContext ? JSON.stringify(params.permissions || params.networkApprovalContext, null, 2) : params.grantRoot || "Apply the file changes shown above.")));
-      const choices = params.availableDecisions || (request.method === "item/permissions/requestApproval" ? ["accept", "decline"] : ["accept", "acceptForSession", "decline", "cancel"]);
-      const labels = { accept: "Allow once", acceptForSession: "Allow for session", decline: "Decline", cancel: "Cancel" };
-      for (const decision of choices) if (typeof decision === "string" && labels[decision]) actions.append(requestButton(labels[decision], decision, request));
+      renderApproval(request, box, actions, area.childElementCount);
     } else {
       box.append(node("h3", "This request is not supported yet"), node("p", "Cancel this request to continue."));
       actions.append(requestButton("Cancel request", "cancel", request));
     }
     box.append(actions);
     area.append(box);
+  }
+}
+const pendingToolDecisions = /* @__PURE__ */ new Map();
+let toolDescriptionSequence = 0;
+function renderToolInput(request, box, actions) {
+  const params = request.params;
+  const signIn = params.mode === "url";
+  box.classList.add("tool-input");
+  const body = node("div", null, "tool-fields");
+  const heading = node("div", null, "tool-heading");
+  heading.append(node("h3", params.message || (signIn ? "Sign in" : "Tool input")));
+  if (signIn && params.serverName) {
+    const attribution = node("span", "Requested by ", "tool-attribution");
+    attribution.append(node("bdi", params.serverName));
+    heading.append(attribution);
+  }
+  body.append(heading);
+  box.append(body);
+  const fields = [];
+  if (signIn) {
+    box.classList.add("tool-sign-in");
+    let url;
+    try {
+      url = new URL(params.url);
+    } catch {
+    }
+    if (url && ["http:", "https:"].includes(url.protocol)) {
+      const label = "Sign in at " + url.host;
+      const link = node("a", label, "primary");
+      link.setAttribute("aria-label", label + " (opens in a new tab or window)");
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", "M14 3h7v7M21 3 10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5");
+      icon.append(path);
+      link.append(icon);
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      body.append(link, node("span", "After signing in, return here and choose Continue."));
+    } else {
+      body.append(node("span", "No valid sign-in link was provided."));
+    }
+  } else {
+    for (const [key, schema] of Object.entries(params.requestedSchema?.properties || {})) {
+      const label = node("label");
+      const caption = node("span", schema.title || key);
+      const input = node(schema.enum ? "select" : "input");
+      const numeric = ["number", "integer"].includes(schema.type);
+      if (schema.enum) {
+        for (const value of schema.enum) {
+          const option = node("option", String(value));
+          option.value = String(value);
+          input.append(option);
+        }
+      } else {
+        input.type = schema.type === "boolean" ? "checkbox" : numeric ? "number" : "text";
+        if (schema.type === "number") input.step = "any";
+      }
+      if (input.type === "checkbox") label.append(input, caption);
+      else label.append(caption, input);
+      body.append(label);
+      fields.push([key, () => {
+        if (schema.enum) return schema.enum[input.selectedIndex];
+        if (input.type === "checkbox") return input.checked;
+        return numeric ? Number(input.value) : input.value;
+      }]);
+    }
+  }
+  const accept = requestButton("Continue", "accept", request, () => ({
+    content: Object.fromEntries(fields.map(([key, read]) => [key, read()]))
+  }));
+  if (signIn) accept.className = "tool-continue";
+  const cancel = requestButton("Cancel", "cancel", request);
+  const endpoint = JSON.stringify([state.selected, request.key]);
+  const buttons = [accept, cancel];
+  function lockDecisions() {
+    pendingToolDecisions.set(endpoint, buttons);
+    for (const button of buttons) button.disabled = true;
+  }
+  if (pendingToolDecisions.has(endpoint)) lockDecisions();
+  for (const button of buttons) {
+    const submit = button.onclick;
+    button.onclick = async () => {
+      if (pendingToolDecisions.has(endpoint)) return;
+      lockDecisions();
+      try {
+        await submit();
+      } finally {
+        for (const current of pendingToolDecisions.get(endpoint)) current.disabled = false;
+        pendingToolDecisions.delete(endpoint);
+      }
+    };
+  }
+  actions.append(accept, cancel);
+  if (!signIn) {
+    box.classList.add("tool-form");
+    const effect = fields.length ? "Continue sends your input" : "Continue sends your acceptance";
+    const description = node("span", effect, "tool-effect");
+    if (params.serverName) description.append(" to ", node("bdi", params.serverName));
+    description.append(".");
+    description.id = "tool-effect-" + ++toolDescriptionSequence;
+    accept.setAttribute("aria-describedby", description.id);
+    actions.append(description);
+  }
+}
+function renderProviderQuestions(request, box, actions) {
+  const { questions = [], allowCancel } = request.params;
+  const client = state.detail?.work_thread?.client;
+  const provider = { muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude" }[client] || "Codex";
+  box.classList.add("provider-questions");
+  const body = node("div", null, "question-fields");
+  box.append(body);
+  const requiredLabels = [];
+  const fields = questions.map((question, index) => {
+    const group = node("fieldset");
+    const legend = node("legend", question.question);
+    const options = question.options || [];
+    const fixed = question.allowCustomAnswer === false;
+    const suggestionsAllowed = options.length && !fixed && !question.multiSelect && !question.isSecret;
+    if (suggestionsAllowed) legend.append(node("span", "Choose or type your answer", "question-guidance"));
+    if (questions.length > 1) {
+      const required = node("span", "Required", "question-required");
+      requiredLabels.push(required);
+      legend.append(required);
+    }
+    group.append(legend);
+    body.append(group);
+    const choices = node("div", null, "question-choices");
+    const multipleWithText = !fixed && question.multiSelect && !question.isSecret;
+    if (options.length && (fixed || multipleWithText)) {
+      const controls = options.map((option) => {
+        const label = node("label");
+        const input2 = node("input");
+        input2.type = question.multiSelect ? "checkbox" : "radio";
+        input2.name = JSON.stringify([request.key, index]);
+        input2.value = option.value || option.label;
+        input2.disabled = !input2.value.trim();
+        const caption = node("span", option.label);
+        if (multipleWithText && option.description) {
+          input2.setAttribute("aria-label", option.label);
+          input2.setAttribute("aria-description", option.description);
+          caption.append(node("span", option.description));
+        }
+        input2.onfocus = () => {
+          label.scrollIntoView({ block: "nearest" });
+          if (label.offsetHeight > body.clientHeight) input2.scrollIntoView({ block: "center" });
+        };
+        label.append(input2, caption);
+        choices.append(label);
+        return input2;
+      });
+      group.append(choices);
+      let custom;
+      if (multipleWithText) {
+        const label = node("label", "Custom answer (optional)", "question-custom");
+        custom = node("input", null, "question-answer");
+        custom.type = "text";
+        custom.setAttribute("aria-label", question.question + " Custom answer (optional)");
+        label.append(custom);
+        group.append(label);
+      }
+      return () => {
+        const values = new Set(controls.filter((input2) => input2.checked).map((input2) => input2.value));
+        if (custom?.value.trim()) values.add(custom.value);
+        return [...values];
+      };
+    }
+    const input = node("input", null, "question-answer");
+    input.type = question.isSecret ? "password" : "text";
+    input.required = true;
+    input.setAttribute("aria-label", question.question);
+    input.placeholder = "Type your answer";
+    if (suggestionsAllowed) {
+      let reflectSuggestion = function() {
+        suggestions.forEach((button, i) => button.setAttribute("aria-pressed", String(input.value === options[i].label)));
+      };
+      const suggestions = options.map((option) => {
+        const button = node("button", option.label);
+        button.type = "button";
+        if (option.description) button.append(node("span", option.description));
+        button.onclick = () => {
+          input.value = option.label;
+          reflectSuggestion();
+          updateDraft();
+          input.focus();
+        };
+        choices.append(button);
+        return button;
+      });
+      const response = node("div", null, "question-suggestions");
+      input.setAttribute("aria-label", "Your answer · " + question.question);
+      response.append(choices, input);
+      group.append(response);
+      input.oninput = reflectSuggestion;
+      reflectSuggestion();
+    } else group.append(input);
+    return () => input.value.trim() ? [input.value] : [];
+  });
+  const status = node("span");
+  status.setAttribute("role", "status");
+  const send = requestButton(
+    fields.length > 1 ? "Send answers" : "Send answer",
+    "accept",
+    request,
+    () => ({ answers: Object.fromEntries(fields.map((read, i) => [questions[i].id, { answers: read() }])) })
+  );
+  const cancel = allowCancel && requestButton("Cancel", "cancel", request);
+  actions.append(status);
+  if (cancel) actions.append(cancel);
+  actions.append(send);
+  let pending = false;
+  function updateDraft() {
+    const responses = fields.map((read) => read());
+    requiredLabels.forEach((label, index) => {
+      const answered = String(responses[index].length > 0);
+      if (label.getAttribute("aria-hidden") !== answered) label.setAttribute("aria-hidden", answered);
+    });
+    const count = responses.filter((values) => values.length).length;
+    send.disabled = pending || !count || count !== fields.length;
+    const progress = fields.length > 1 ? count + " of " + fields.length + " answered" : questions[0]?.multiSelect ? responses[0].length + " selected" : "";
+    const summary = progress ? provider + " · " + progress : provider;
+    if (status.textContent !== summary) status.textContent = summary;
+  }
+  body.oninput = updateDraft;
+  updateDraft();
+  for (const button of [send, cancel].filter(Boolean)) {
+    const submit = button.onclick;
+    button.onclick = async () => {
+      if (pending || button.disabled) return;
+      pending = true;
+      body.inert = true;
+      if (cancel) cancel.disabled = true;
+      updateDraft();
+      try {
+        await submit();
+      } finally {
+        pending = false;
+        body.inert = false;
+        if (cancel) cancel.disabled = false;
+        updateDraft();
+      }
+    };
   }
 }
 function scheduleTimelineRender({ userMessage = false } = {}) {
@@ -22629,16 +24250,27 @@ async function loadSessionDefaults(session = state.detail?.session) {
 function sessionModelClients() {
   return isSessionDraft() && !state.newSessionDraft.createdId ? ["codex", "claude", "antigravity", "kimi", "muse"] : [state.detail?.session?.client || "codex"];
 }
+async function updateDraftWorkingDirectory(cwd) {
+  if (!isSessionDraft()) await newSession();
+  const draft = state.newSessionDraft;
+  if (!draft || draft.createdId) return;
+  draft.session.cwd = cwd;
+  Object.assign(draft.work_thread, { cwd, project_cwd: cwd });
+  renderSessionSettings();
+  renderFolders();
+}
 function selectDraftModel({ client, model }) {
-  if (!isSessionDraft() || state.newSessionDraft.createdId || state.busy || state.detailRefreshing) return;
-  if (state.newSessionDraft.session.client !== client) {
-    delete state.newSessionDraft.session.permission_mode;
-    delete state.newSessionDraft.session.permission_modes;
-    const remembered = state.newSessionDraft.permissionChoices?.[client];
-    if (remembered) state.newSessionDraft.session.permission_mode = remembered.id;
+  const draft = state.newSessionDraft;
+  if (!isSessionDraft() || draft.createdId || state.busy || state.detailRefreshing) return;
+  if (draft.session.client !== client) {
+    if (/^Permissions: /.test(draft.commandFeedback)) draft.commandFeedback = null;
+    delete draft.session.permission_mode;
+    delete draft.session.permission_modes;
+    const remembered = draft.permissionChoices?.[client];
+    if (remembered) draft.session.permission_mode = remembered.id;
   }
-  Object.assign(state.newSessionDraft.session, { client, model: model || null, effort: null });
-  state.newSessionDraft.work_thread.client = client;
+  Object.assign(draft.session, { client, model: model || null, effort: null });
+  draft.work_thread.client = client;
   renderStatus();
 }
 function renderModelPicker() {
@@ -22654,14 +24286,26 @@ function renderModelPicker() {
   const clients = sessionModelClients();
   const catalogs = state.modelCatalogs ||= /* @__PURE__ */ new Map();
   const saved = state.detail.transferReadSource === "saved";
-  const signature = JSON.stringify([clients, session.model, [...catalogs], effective, saved]);
+  const configured = clients.map((provider) => {
+    const inherited = provider === client && (!session.model || session.model === "default");
+    const settings = inherited ? effective : effectiveSessionSettings({ ...session, client: provider, model: null });
+    if (settings.unavailable) return "Model unavailable";
+    if (settings.modelLabel && settings.modelLabel !== "default") return settings.modelLabel;
+    return inherited && !saved ? "Loading model…" : "";
+  });
+  const signature = JSON.stringify([clients, session.model, [...catalogs], configured, saved]);
   if (picker.dataset.signature !== signature) {
     picker.dataset.signature = signature;
     picker.replaceChildren();
-    for (const provider of clients) {
+    for (const [index, provider] of clients.entries()) {
       const group = node("optgroup");
       group.label = provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi Code" : provider === "antigravity" ? "Google Antigravity" : provider === "claude" ? "Claude Code" : "Codex";
-      if (draft || !session.model || session.model === "default") group.append(new Option(provider === client ? effective.modelLabel || (effective.unavailable ? "Model unavailable" : saved ? "Configured model" : "Loading model…") : group.label + " configured model", modelValue(provider, "")));
+      if (draft || !session.model || session.model === "default") {
+        const name = configured[index];
+        const option = new Option(name || "Configured model", modelValue(provider, ""));
+        option.label = name ? "Follow configuration · " + name : "Follow configuration";
+        group.append(option);
+      }
       const models = catalogs.get(provider) || [];
       for (const model of models) group.append(new Option(model.displayName || model.model, modelValue(provider, model.model)));
       if (provider === client && session.model && !models.some((model) => model.model === session.model)) {
@@ -22676,30 +24320,41 @@ function renderModelPicker() {
   $("model-picker-status").textContent = errors.length ? errors.map((provider) => (provider === "muse" ? "Muse Code" : provider === "kimi" ? "Kimi" : provider === "antigravity" ? "Antigravity" : provider === "claude" ? "Claude Code" : "Codex") + " models unavailable").join(" · ") : "";
   if (["antigravity", "kimi", "muse"].includes(client) && state.modelErrors?.has(client)) $("model-picker-status").textContent = state.modelErrors.get(client);
   globalThis.modelPicker?.sync();
-  renderEffortPicker();
+  renderEffortPicker(draft);
   if (!saved) loadSessionDefaults(session);
 }
-function renderEffortPicker() {
+function renderEffortPicker(draft = false) {
   const session = state.detail?.session, picker = $("effort-picker");
   const effective = session ? effectiveSessionSettings(session) : {};
   const models = state.modelCatalogs?.get(session?.client || "codex") || [];
   const model = models.find((item) => item.model === session?.model || item.model === effective.model || item.resolvedModel === effective.model && effective.model);
   const efforts = model?.supportedReasoningEfforts || [];
   const inheritedEffort = session && state.sessionDefaults?.get(defaultsKey(session))?.effort;
-  const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort]);
-  if (picker.dataset.signature !== signature) {
+  const signature = JSON.stringify([session?.effort, efforts, effective, inheritedEffort, draft]);
+  const changed = picker.dataset.signature !== signature;
+  if (changed) {
     picker.dataset.signature = signature;
+    picker.dataset.configuredEffort = inheritedEffort || "";
     picker.replaceChildren(new Option(inheritedEffort ? inheritedEffort + " (configured)" : effective.unavailable ? "Effort unavailable" : effective.model && !effective.supportsEffort ? "Model default" : "Loading effort…", ""));
     for (const effort of efforts) picker.append(new Option(effort.reasoningEffort, effort.reasoningEffort));
     if (session?.effort && !efforts.some((item) => item.reasoningEffort === session.effort)) {
-      picker.append(new Option(session.effort, session.effort));
+      const saved = new Option(session.effort, session.effort);
+      saved.disabled = true;
+      picker.append(saved);
     }
   }
   picker.value = session?.effort || "";
   picker.disabled = $("model-picker").disabled || !efforts.length;
-  $("effort-trigger").hidden = !efforts.length;
-  $("effort-trigger").title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
-  globalThis.effortPicker?.sync();
+  const trigger = $("effort-trigger");
+  trigger.hidden = !efforts.length;
+  trigger.title = efforts.length ? "Reasoning effort for the next message" : "This model has no configurable reasoning effort";
+  globalThis.effortPicker?.sync(state.modelSaving?.has(state.selected));
+  if (changed && trigger.firstElementChild) {
+    const name = trigger.firstElementChild;
+    name.classList.toggle("draft-effort-value", !!(draft && effective.effort));
+    if (!picker.value && inheritedEffort)
+      name.textContent = draft ? inheritedEffort : picker.selectedOptions[0].textContent;
+  }
 }
 async function changeSessionEffort() {
   const id = state.selected, draft = isSessionDraft(), effort = $("effort-picker").value || null;
@@ -22810,7 +24465,7 @@ async function newSession() {
   if (typeof layoutContext === "function") layoutContext();
   $("page-location").textContent = "New session";
   state.timelineThread = null;
-  $("timeline").replaceChildren(node("p", "Choose a model and send a message to start.", "empty"));
+  $("timeline").replaceChildren();
   state.timelineScroll?.reset();
   $("requests").replaceChildren();
   delete $("requests").dataset.signature;
@@ -23107,6 +24762,10 @@ function openProjectScratchpad() {
 }
 $("open-project-scratchpad").onclick = () => openProjectScratchpad();
 $("back-home").onclick = goHome;
+$("sidebar-inbox").onclick = goHome;
+new MutationObserver(() => {
+  $("sidebar-inbox").setAttribute("aria-current", $("welcome").hidden ? "false" : "page");
+}).observe($("welcome"), { attributeFilter: ["hidden"] });
 $("sidebar-search").onclick = () => {
   goHome();
   $("search").focus();
@@ -23145,7 +24804,7 @@ $("settings-dialog").addEventListener("close", () => {
   const button = $("open-settings").getClientRects().length ? $("open-settings") : $("menu-toggle");
   button.focus({ preventScroll: true });
 });
-const mobileNavigation = window.matchMedia("(max-width: 720px)");
+const mobileNavigation = window.matchMedia("(max-width: 1024px)");
 let sidebarCollapsed = false;
 try {
   sidebarCollapsed = localStorage.getItem("agent-coord.sidebar-collapsed") === "true";
@@ -24031,6 +25690,12 @@ $("snooze-form").onsubmit = async (event) => {
 };
 $("handle-response").onclick = () => action(onHeaderThread(markThreadHandled), $("handle-response"));
 $("session-name").onclick = startTitleEdit;
+$("rename-thread").onclick = onHeaderThread(startTitleEdit);
+$("conversation-tabs").addEventListener("click", (event) => {
+  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || $("session-name").disabled) return;
+  const tab = event.target.closest('.conversation-tab-select[aria-selected="true"]');
+  if (tab && tab.dataset.threadTab === state.selected && tab === conversationTitleControl()) startTitleEdit();
+}, true);
 $("rename-name").oninput = () => {
   $("rename-name").setCustomValidity("");
   if (state.titleEdit) {
@@ -24320,7 +25985,7 @@ function setupConversationTransfer({ state: state2, document: document2, select:
   };
 }
 function setupComposerSizing(input) {
-  let frame = 0, width;
+  let frame = 0, width, draftHeight;
   const resize = () => {
     if (frame) return;
     frame = requestAnimationFrame(() => {
@@ -24332,7 +25997,14 @@ function setupComposerSizing(input) {
   };
   input.addEventListener("input", resize);
   const observer = new ResizeObserver((entries) => {
-    const nextWidth = entries[0].contentRect.width;
+    const { width: nextWidth, height } = entries[0].contentRect;
+    if (state.selected === "new-session") {
+      if (height > 0 && height < draftHeight && document.activeElement === input && input.selectionStart === input.value.length && input.scrollHeight > height) {
+        const hiddenBelow = input.scrollHeight - input.scrollTop - draftHeight;
+        if (hiddenBelow < parseFloat(getComputedStyle(input).lineHeight)) input.scrollTop = input.scrollHeight;
+      }
+      draftHeight = height;
+    }
     if (nextWidth !== width) {
       width = nextWidth;
       resize();
@@ -24351,7 +26023,7 @@ async function boot() {
   window.addEventListener("focus", refreshTimeFormats);
   const historyNavigation = new agentCoordNavigation.HistoryNavigation(window);
   state.permissionMenu = new PermissionMenu({ document, view: window });
-  state.threadInstructions = new ThreadInstructions({ document, api, onNewThread: (options) => action(() => newSessionWithInstructions(options)) });
+  state.threadInstructions = new ThreadInstructions({ document, api, reportError: errorAlerts.toast, onNewThread: (options) => action(() => newSessionWithInstructions(options)) });
   state.resizeComposer = setupComposerSizing($("message"));
   state.timelineScroll = new ConversationScroll($("timeline"), $("jump-to-latest"));
   state.responseActions = new ResponseActions({
@@ -24676,13 +26348,9 @@ async function boot() {
     onOpened: switchProject,
     hostProjects: () => state.workspaceProjects || [],
     hasThreads: () => !!state.sessions?.length,
-    onWorkingDirectory: async (cwd) => {
-      if (!isSessionDraft()) await newSession();
-      if (!state.newSessionDraft || state.newSessionDraft.createdId) return;
-      Object.assign(state.newSessionDraft.session, { cwd });
-      Object.assign(state.newSessionDraft.work_thread, { cwd, project_cwd: cwd });
-      renderFolders();
-    }
+    reportError: errorAlerts.toast,
+    getDraft: () => isSessionDraft() ? state.newSessionDraft : null,
+    onWorkingDirectory: updateDraftWorkingDirectory
   });
   state.projectTabs = new ProjectTabs({
     document,
@@ -24709,7 +26377,7 @@ async function boot() {
   });
   state.projectCwd = state.folders.selected?.cwd || "";
   state.sidecars = new SidecarsUI({ document, api, getThreads: () => state.sessions, openThread: select, onError: showError });
-  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({ document, api, onError: showError, changed: renderStatus });
+  if (globalThis.ReviewUI) state.reviewUI = new ReviewUI({ document, api, reportError: errorAlerts.toast, onError: showError, changed: renderStatus });
   window.addEventListener("pagehide", () => clearInterval(state.sidecars.timer), { once: true });
   let askStorage;
   try {
@@ -24792,6 +26460,9 @@ async function boot() {
     document,
     container: $("conversation-tabs"),
     onOverviewMenu: (anchor, event) => state.overviewLayout.open(anchor, event),
+    onRename: (id) => {
+      if (id === state.selected && !$("session-name").disabled) startTitleEdit();
+    },
     storage: workspaceStorage,
     fallbackStorage: legacyWorkspaceStorage,
     scope: (state.config.workspaceRoot || "") + ":" + ((state.conversationWindow ? desktop.windowId : desktop?.folderSlot) || "browser"),

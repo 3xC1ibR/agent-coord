@@ -392,6 +392,32 @@ const WorkingSet = (() => {
   }
   // A live approval or open question resolves only by answering, never by Dismiss or Mark read.
   const livePrompt = t => t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
+  // A saved, nonblocking checkpoint may still have a separate unread receipt.
+  function markable(t) {
+    return Boolean(t.unread_result || t.unread) && !livePrompt(t) && !running(t) &&
+      t.attention !== "archived" && grouping.reason(t).key !== "blocked";
+  }
+  // A response opens the relevant controls. It never approves or resolves on the user's behalf.
+  function responseAction(t) {
+    if (t.attention === "archived" || t.native_subagent) return null;
+    const request = requestOf(t);
+    if (request === "approval") return "Answer";
+    if (request === "question") {
+      if (t.open_ask.snoozed) return null;
+      return t.open_ask.kind === "review" ? "Review" : "Answer";
+    }
+    if (running(t) || t.status === "stalled" || request === "failed" || request === "reminder") return null;
+    if (!request && !(t.unread_result || t.unread || t.needs_attention || t.unhandled_response)) return null;
+    // Checkpoint input can inherit "review" from the work phase alone. A classified
+    // handoff distinguishes an actual review from a decision in the same phase.
+    const choice = handoff(t);
+    if (request === "needs-you" || t.response_state === "input") return choice === "review" ? "Review" : "Answer";
+    const reason = t.attention_reason || choice;
+    if (reason === "review") return "Review";
+    if (reason === "blocked" || t.response_state === "action") return "Answer";
+    if (reason === "reply" || t.response_state === "reply") return "Reply";
+    return null;
+  }
   // One rule for the inbox row's Dismiss action and the row menu's Dismiss from Attention.
   function dismissible(t) {
     const request = requestOf(t);
@@ -409,6 +435,31 @@ const WorkingSet = (() => {
     const context = t.prior_response?.notification_context || t.notification_context;
     return Boolean((context?.silent_requested || t.notification_context?.silent_requested) && t.needs_attention &&
       (request === "question" || request === "needs-you"));
+  }
+  // The sidebar and Inbox summarize the same open family, even across projects.
+  function familyActivity(descendants) {
+    const working = descendants.filter(running).length;
+    const alerts = descendants.filter(child => !parked(child) && escalates(child))
+      .map(child => child.status === "stalled" ? "stalled" : requestOf(child));
+    const condition = ["failed", "approval", "stalled", "question", "needs-you"].find(key => alerts.includes(key));
+    if (!condition) return {working, total: 0, label: ""};
+    const count = alerts.filter(key => key === condition).length;
+    const noun = {approval: "approval", question: "question", "needs-you": "decision"}[condition];
+    const label = count + " " + (noun ? noun + (count === 1 ? "" : "s") : condition);
+    return {working, total: alerts.length, condition, label};
+  }
+  function statusMark(t, family, working) {
+    const request = requestOf(t);
+    if (request === "failed" || family.condition === "failed") return "failed";
+    if (family.total || interrupts(request) || t.status === "stalled" ||
+        (!working && request === "needs-you" && (t.unread || t.unread_result))) return "request";
+    if (working || family.working) return "working";
+    return t.unread_result ? "reply" : "";
+  }
+  function sortPins(pins, inAttention) {
+    const rank = t => inAttention(t) || ["approval", "question", "needs-you", "failed"].includes(requestOf(t))
+      ? 0 : running(t) ? 1 : 2;
+    return pins.sort((a, b) => rank(a) - rank(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
   }
   function unreadNow(t, request, now) {
     // Unread replies and agent requests leave Attention once read, or after a day.
@@ -505,8 +556,7 @@ const WorkingSet = (() => {
     sections.attention.sort(grouping.attentionOrder);
     // Pinned: what needs you, then what is working, then the rest by recency.
     const origins = new Map(rows.map(row => [row.thread.thread_id, row.origin]));
-    const pinOrder = t => origins.get(t.thread_id) === "attention" || ["approval", "question", "needs-you", "failed"].includes(requestOf(t)) ? 0 : running(t) ? 1 : 2;
-    sections.pinned.sort((a, b) => pinOrder(a) - pinOrder(b) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
+    sortPins(sections.pinned, t => origins.get(t.thread_id) === "attention");
     for (const key of ["working", "quiet", "idle", "empty"])
       sections[key].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || engagedAt(b) - engagedAt(a) || a.thread_id.localeCompare(b.thread_id));
     // Agents waiting on you lead their orchestrator's list, then the ones still working.
@@ -518,7 +568,7 @@ const WorkingSet = (() => {
     const s = Math.max(0, now - at);
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
-  function createList({document, onOpen, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
+  function createList({document, onOpen, onRespond, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text); b.type = "button";
@@ -545,7 +595,7 @@ const WorkingSet = (() => {
       // Every row in Attention names why it is there: a request, a stall or an unread result.
       const stalled = !request && t.status === "stalled";
       // A supervisor's disclosure supplies the working agent count.
-      const label = active ? (interrupts(request) ? "Working · " + REQUEST_LABELS[request] : "Working")
+      const label = active ? (interrupts(request) ? REQUEST_LABELS[request] : "Working")
         : familyWorking ? "" : request ? REQUEST_LABELS[request] : stalled ? "Stalled" : unread ? "Unread result" : "";
       const children = data.agents.get(t.thread_id) || [];
       const scopedDescendants = [...children];
@@ -559,11 +609,10 @@ const WorkingSet = (() => {
       li.setAttribute("aria-level", String(depth + 1));
       li.style.setProperty("--tl-depth", String(depth));
       li.classList.toggle("tl-unread", unread);
-      li.classList.toggle("tl-request", !working && (!!request && (interrupts(request) || unread) || stalled));
-      li.classList.toggle("tl-reply", unread && !request);
-      li.classList.toggle("tl-working", working);
+      const family = familyActivity(descendants);
+      const markState = statusMark(t, family, working);
+      for (const key of ["request", "reply", "working", "failed"]) li.classList.toggle("tl-" + key, markState === key);
       li.classList.toggle("tl-agent", agent);
-      li.classList.toggle("tl-failed", request === "failed");
       li.classList.toggle("tl-detail", detail);
       li.classList.toggle("tl-family-open", isOpen);
       li.classList.toggle("tl-stalled", stalled);
@@ -588,8 +637,6 @@ const WorkingSet = (() => {
       if (supervisor) head.append(el("span", "tl-supervisor", relation + supervisor.title));
       if (descendants.length) {
         // Only what escalates needs the user; agents' questions are for their supervisor.
-        const working = descendants.filter(running).length, waiting = descendants.filter(c => escalates(c) && requestOf(c) !== "failed").length;
-        const failed = descendants.filter(c => requestOf(c) === "failed").length;
         const tree = opensTree(children.length, outsideScope);
         const toggle = button("", "tl-agents", () => {
           if (tree) { onShowAgents(t.thread_id); return; }
@@ -600,12 +647,17 @@ const WorkingSet = (() => {
         toggle.dataset.thread = t.thread_id; toggle.dataset.action = "agents";
         if (!tree) toggle.setAttribute("aria-expanded", String(isOpen));
         toggle.append(icon("disclosure"), grouping.familyLabel(descendants));
-        if (working) toggle.append(" · " + working + " working");
-        if (waiting) toggle.append(" · ", el("span", "tl-warm", waiting + (waiting === 1 ? " needs you" : " need you")));
-        if (failed) toggle.append(" · ", el("span", "tl-danger", failed + " failed"));
+        if (family.working) toggle.append(" · " + family.working + " working");
+        if (family.total) {
+          toggle.append(" · ", el("span", "tl-warm", family.label));
+          // Announce the total as well, including lower-priority conditions in a mixed family.
+          toggle.append(el("span", "sr-only", " · " + family.total + (family.total === 1 ? " needs you" : " need you")));
+        }
         toggle.setAttribute("aria-label", "Agents supervised by " + t.title + ": " + toggle.textContent);
         disclosure = toggle;
       }
+      const response = onRespond && responseAction(t);
+      li.classList.toggle("tl-decision", response === "Answer" || response === "Review");
       const summary = el("span", "tl-summary");
       // The reason leads the summary, so it is read immediately after the title.
       const source = (request || unread || stalled) && globalThis.TurnNotifications?.sourceLabel(t, options.distinguishNotifications);
@@ -614,44 +666,60 @@ const WorkingSet = (() => {
         ? [activity, interrupts(request) && REQUEST_LABELS[request]].filter(Boolean).join(" · ") : label;
       // Beneath its parent a subagent has no relationship line, so its summary names it.
       const summaryLabel = [subagent && !supervisor && "Subagent", source, statusLabel].filter(Boolean).join(" · ");
-      if (summaryLabel) summary.append(el("span", "tl-label", summaryLabel));
-      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || t.checkpoint?.next_action : "";
+      const checkpoint = request === "needs-you" ? (t.prior_response || t).checkpoint : t.checkpoint;
+      const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       // An automatic title is often the opening request; repeating it adds nothing.
       const plain = value => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const shown = text && !plain(text).startsWith(plain(t.title).slice(0, 40)) ? text : "";
+      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      // Strip only redundant status prefixes. Preserve the rest, including commands and identifiers.
+      const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
+      const shown = repeatsTitle ? "" : text.slice(prefix);
+      // Keep the running state available to screen readers and on otherwise empty rows.
+      if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (shown) summary.append(el("span", "tl-text", shown));
-      // A wide row clamps the reason and summary to one line; the tooltip keeps the full text.
-      if (summaryLabel || shown) summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
+      // Long previews retain the full request in the tooltip.
+      if (summaryLabel || shown) {
+        summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
+        open.setAttribute("aria-description", summary.title);
+      }
       main.append(...[head, disclosure, summary].filter(Boolean));
       // The title cell gains a relationship line: a family's disclosure or the app agent's supervisor.
       li.classList.toggle("tl-related", !!(disclosure || supervisor));
       li.append(main);
       // A provider's own subagent keeps no work phase.
-      li.append(el("span", "tl-phase", subagent ? "" : grouping.phaseLabel(t)));
+      const phase = subagent ? "" : grouping.phaseLabel(t);
+      li.append(el("span", "tl-phase", phase));
+      if (t.pinned && active && disclosure && phase && phase !== "New" && phase !== "Done")
+        main.append(el("span", "tl-pin-phase", phase));
       const at = place === "attention" ? arrivedAt(t) : engagedAt(t), stamp = el("time", "tl-time", ago(at, time));
       if (at) stamp.title = (place === "attention" ? "Arrived " : "Last active ") + new Date(at * 1000).toLocaleString();
       li.append(stamp);
       const actions = el("span", "tl-actions");
       const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed" || request === "needs-you" || request === "failed";
-      const canDismiss = Boolean(onDismiss && dismissible(t));
-      const canRead = Boolean(onRead && unread && !running(t) && t.attention !== "archived" && !livePrompt(t));
+      // With a response handler the options menu owns close and dismissal.
+      const menuActions = onMenu && onRespond;
+      const canDismiss = Boolean(!menuActions && onDismiss && dismissible(t));
+      const canRead = Boolean(onRead && unread && markable(t));
       const showDismiss = canDismiss && (stickyReason || !canRead);
-      const showRead = canRead && !showDismiss;
-      if (showDismiss) {
+      const showRead = canRead && !showDismiss && !stickyReason;
+      if (response) {
+        const respond = button(response, "tl-action tl-respond", () => onRespond(t), response + " · " + t.title);
+        respond.dataset.thread = t.thread_id; respond.dataset.action = "respond"; actions.append(respond);
+      } else if (showDismiss) {
         const dismiss = button("Dismiss", "tl-action tl-dismiss", () => onDismiss(t), "Dismiss · " + t.title);
         dismiss.dataset.thread = t.thread_id; dismiss.dataset.action = "dismiss"; actions.append(dismiss);
       } else if (showRead) {
         const read = button("Mark read", "tl-action tl-read", () => onRead(t), "Mark read · " + t.title);
         read.dataset.thread = t.thread_id; read.dataset.action = "read"; actions.append(read);
       }
-      if (onClose && t.attention !== "archived") {
-        const stops = ["running", "needs input"].includes(t.status);
-        const close = button(stops ? "Stop and close" : "Close", "tl-action tl-close", () => onClose(t), (stops ? "Stop and close " : "Close ") + t.title);
+      if (onClose && !menuActions && t.attention !== "archived") {
+        const label = ["running", "needs input"].includes(t.status) ? "Stop and close" : "Close";
+        const close = button(label, "tl-action tl-close", () => onClose(t), label + " " + t.title);
         close.dataset.thread = t.thread_id; close.dataset.action = "close"; actions.append(close);
       }
       if (onMenu) {
-        const more = button("", "tl-action tl-options", event => onMenu(t, more, event), "Thread options · " + t.title);
+        const more = button("", "tl-action tl-options", event => onMenu(t, more, event, response), "Thread options · " + t.title);
         more.append(icon("options"));
         more.dataset.thread = t.thread_id; more.dataset.action = "more"; more.setAttribute("aria-haspopup", "menu"); actions.append(more);
       }
@@ -741,6 +809,7 @@ const WorkingSet = (() => {
       },
     };
   }
-  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf, dismissible, escalates, parentOf};
+  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf,
+    dismissible, markable, escalates, parentOf, familyActivity, statusMark, sortPins, requestLabels: REQUEST_LABELS};
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;
