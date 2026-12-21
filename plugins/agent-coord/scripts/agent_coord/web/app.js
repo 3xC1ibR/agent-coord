@@ -5374,13 +5374,17 @@ function positionComposerTools() {
   const right = Math.min(composer.right, left + width - gap);
   let x = Math.max(composer.left, Math.min(trigger.right, right) - panelWidth);
   let bottom = Math.min(trigger.top, top + height);
-  // Measure only during placement. Keep the trigger gap if the draft fits beside the panel.
-  if (editor.value && draft.top < bottom - gap) {
-    const context = document.createElement("canvas").getContext("2d");
+  // Bound text shaping on viewport changes. Longer drafts use the same
+  // above-editor placement as multiline drafts without allocating a canvas.
+  const measurementLimit = 512;
+  const text = editor.value;
+  if (text && draft.top < bottom - gap) {
+    const context = text.length <= measurementLimit && !text.includes("\n")
+      ? document.createElement("canvas").getContext("2d") : null;
     let textEnd = Infinity;
-    if (context && !editor.value.includes("\n")) {
+    if (context) {
       context.font = getComputedStyle(editor).font;
-      textEnd = draft.left + context.measureText(editor.value).width + gap;
+      textEnd = draft.left + context.measureText(text).width + gap;
     }
     if (textEnd + panelWidth <= right) x = Math.max(x, textEnd);
     else bottom = draft.top;

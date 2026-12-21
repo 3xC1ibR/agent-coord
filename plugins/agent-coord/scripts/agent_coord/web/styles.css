@@ -1652,7 +1652,10 @@ body:not(.mobile-chat) .session-actions #desktop-new-window { display: none; }
 .composer-tools-panel button:disabled[data-unavailable]::after {
   display: block; color: var(--option-note); font-size: var(--text-sm);
 }
-.composer-tools-panel button:disabled[data-unavailable]::after { content: attr(data-unavailable); text-align: right; }
+#composer .composer-tools-panel button:disabled[data-unavailable] {
+  flex-wrap: wrap; row-gap: var(--space-1);
+}
+.composer-tools-panel button:disabled[data-unavailable]::after { content: attr(data-unavailable); }
 .composer-tools-panel [aria-haspopup="dialog"]:enabled::after {
   content: ""; flex: none; width: var(--space-2); height: var(--space-2); color: var(--option-note);
   border: solid currentColor; border-width: var(--rule-width) var(--rule-width) 0 0; transform: rotate(45deg);

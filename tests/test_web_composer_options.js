@@ -70,13 +70,13 @@ test("Open options follow a smaller, offset visual viewport and stop tracking on
   const trigger = {getBoundingClientRect: () => ({top: 640, left: 810, right: 854}), setAttribute() {}};
   const composer = {getBoundingClientRect: () => ({left: 400, right: 940})};
   const editor = {value: "Draft", getBoundingClientRect: () => ({left: 416, top: 608})};
-  let textWidth = 150;
-  const canvas = {getContext: () => ({measureText: () => ({width: textWidth})})};
+  let textWidth = 150, allocations = 0, measurements = 0;
+  const canvas = {getContext: () => ({measureText() { measurements++; return {width: textWidth}; }})};
   const start = source.indexOf("function positionComposerTools(");
   const end = source.indexOf('$("composer-tools").addEventListener("click"', start);
   vm.runInNewContext(source.slice(start, end), {
     $: id => ({"composer-tools": panel, "composer-more": trigger, composer, message: editor})[id],
-    document: {createElement: () => canvas},
+    document: {createElement() { allocations++; return canvas; }},
     getComputedStyle: () => ({getPropertyValue: () => "8px"}),
     window: {visualViewport: viewport, addEventListener() {}, removeEventListener() {}},
     ResizeObserver: class { observe() {} disconnect() {} },
@@ -92,6 +92,17 @@ test("Open options follow a smaller, offset visual viewport and stop tracking on
   listeners.get("resize")();
   assert.equal(panel.style.left, "634px");
   assert.equal(panel.style.top, "414px", "clear the editor when a horizontal shift cannot fit");
+  const work = [allocations, measurements];
+  for (const value of ["x".repeat(100000), "two\nlines"]) {
+    editor.value = value;
+    textWidth = 1;
+    for (let i = 0; i < 10; i++) {
+      listeners.get("scroll")();
+      listeners.get("resize")();
+    }
+    assert.deepEqual([allocations, measurements], work, "long and multiline drafts skip canvas work");
+    assert.equal(panel.style.top, "414px");
+  }
   Object.assign(viewport, {width: 320, height: 240, offsetTop: 20, offsetLeft: 60});
   listeners.get("resize")();
   assert.equal(panel.style.left, "152px");

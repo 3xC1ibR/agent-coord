@@ -6304,9 +6304,12 @@ body:not(.mobile-chat) .session-actions #desktop-new-window {
   color: var(--option-note);
   font-size: var(--text-sm);
 }
+#composer .composer-tools-panel button:disabled[data-unavailable] {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
 .composer-tools-panel button:disabled[data-unavailable]::after {
   content: attr(data-unavailable);
-  text-align: right;
 }
 .composer-tools-panel [aria-haspopup=dialog]:enabled::after {
   content: "";
