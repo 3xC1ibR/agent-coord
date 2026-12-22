@@ -415,6 +415,12 @@ def _parser() -> argparse.ArgumentParser:
     role_transfer = role_commands.add_parser("transfer", help="Hand the caller's role and its agents to another session.")
     role_transfer.add_argument("--to-session", required=True, help="Live session that becomes the holder.")
     role_release = role_commands.add_parser("release", help="Vacate the caller's role; its agents pass to the user.")
+    role_replace = role_commands.add_parser("replace", help="Create a fresh app conversation and transfer a role's duties to it.")
+    role_replace.add_argument("--role", required=True, help="Workspace role name.")
+    role_replace.add_argument("--cwd", default=caller_directory(), help="Directory from which to resolve the role.")
+    role_replace.add_argument("--instructions-file", required=True, help="UTF-8 file to bind verbatim as system instructions.")
+    role_replace.add_argument("--reason", required=True, help="Saved in the appointment history.")
+    role_replace.add_argument("--request-id", required=True, help="Unique operation ID. Reuse it on retries.")
     for role_change in (role_transfer, role_release):
         role_change.add_argument("--reason", required=True, help="Saved in the appointment history and notices.")
     for role_command in (role_list, role_create, role_transfer, role_release):
@@ -862,9 +868,38 @@ def creation_binding(store, arguments):
     return binding
 
 
+def replace_role(arguments):
+    from . import desktop_runtime, instruction_bindings
+    from .store import default_database_path
+
+    text = instruction_bindings.read_instruction_file(arguments.instructions_file)
+    directory = Path(arguments.cwd).expanduser().resolve()
+    database = Path(arguments.db or default_database_path()).expanduser().resolve()
+    request = {"role": arguments.role, "cwd": str(directory), "reason": arguments.reason,
+               "request_id": arguments.request_id, "instructions": text, "requester": caller_session()}
+    try:
+        owner = desktop_runtime.discover(database, timeout=5)
+        if owner is None:
+            raise CoordinationError("Start the Ribbon Field runtime before replacing a role holder.")
+        return desktop_runtime.control(owner, "role-replace", timeout=120, request=request)["receipt"]
+    except CoordinationError:
+        raise
+    except (OSError, ValueError, RuntimeError) as error:
+        if str(error) == "Unknown runtime control action.":
+            raise CoordinationError("The running Ribbon Field backend needs an update to replace role holders.") from error
+        if isinstance(error, RuntimeError):
+            raise CoordinationError(str(error)) from error
+        from .entrypoint import close_http_errors
+        close_http_errors(error)
+        raise CoordinationError("Role replacement outcome unavailable. Retry with the same request ID and file: "
+                                + str(error)) from error
+
+
 def run(arguments: argparse.Namespace, *, store=None) -> Any:
     bind_command_caller(arguments)
     command = arguments.command
+    if command == "role" and arguments.role_command == "replace":
+        return replace_role(arguments)
     if command == "schedule":
         from .schedule_cli import execute as execute_schedule
         return execute_schedule(arguments, store or CoordinationStore(arguments.db))
@@ -1582,7 +1617,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(actual_argv)
     try:
         from .runtime_requests import forward_cli
-        forwarded, result = forward_cli(arguments, actual_argv)
+        forwarded, result = (False, None) if (arguments.command == "role" and arguments.role_command == "replace") else (
+            forward_cli(arguments, actual_argv))
         if not forwarded:
             result = run(arguments)
     except ConflictError as exc:

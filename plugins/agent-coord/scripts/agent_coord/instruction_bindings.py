@@ -125,14 +125,14 @@ def content_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def normalize_text(value) -> str | None:
+def normalize_text(value, *, verbatim=False) -> str | None:
     """Return bounded instruction text, or None when no instructions were given."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise CoordinationError("System instructions must be text.")
-    text = value.replace("\r\n", "\n").strip()
-    if not text:
+    text = value if verbatim else value.replace("\r\n", "\n").strip()
+    if not text.strip():
         return None
     if "\x00" in text:
         raise CoordinationError("System instructions cannot contain NUL characters.")
@@ -293,9 +293,10 @@ def roles(client: str, cwd: str, store=None) -> dict:
     }
 
 
-def prepare(client: str, cwd: str, *, system_instructions=None, primary_agent=None, store=None) -> PreparedBinding | None:
+def prepare(client: str, cwd: str, *, system_instructions=None, primary_agent=None, store=None,
+            verbatim=False) -> PreparedBinding | None:
     """Validate a requested binding before any provider session starts."""
-    text = normalize_text(system_instructions)
+    text = normalize_text(system_instructions, verbatim=verbatim)
     if primary_agent is not None and not isinstance(primary_agent, str):
         raise CoordinationError("Primary agent must be a name.")
     agent = (primary_agent or "").strip() or None

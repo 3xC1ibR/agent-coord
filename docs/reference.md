@@ -486,6 +486,20 @@ agent-coord role transfer --to-session SESSION --reason TEXT
 agent-coord role release --reason TEXT
 ```
 
+When the user asks for a fresh conversation for a role, run:
+
+```bash
+agent-coord role replace --role NAME --instructions-file PATH --reason TEXT --request-id KEY
+```
+
+Use `--cwd` to resolve the role from another workspace. The running Ribbon
+Field backend creates the successor with the holder's provider settings and
+binds the UTF-8 instruction file verbatim. It closes the idle predecessor,
+adds the next generation suffix to its title, transfers the role and its
+continuing duties, then starts the successor. A vacant role can use its last
+holder as the predecessor. Use the same request ID, arguments and instruction
+bytes to recover the original receipt after an uncertain response.
+
 When a supervisor is closed, its open agents pass to the next holder of its
 role, or to you when there is none; busy agents follow when their turn ends.
 Agents you supervise report through the app instead of waking or reopening the

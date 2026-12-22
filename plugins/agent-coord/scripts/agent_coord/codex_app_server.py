@@ -4057,12 +4057,12 @@ class BrowserSessions:
                                             system_instructions=body.get("system_instructions"),
                                             primary_agent=body.get("primary_agent"), store=self.store)
 
-    def create(self, body: dict, *, on_created=None, on_validated=None) -> dict:
+    def create(self, body: dict, *, on_created=None, on_validated=None, prepared_binding=None) -> dict:
         record, associations = self._creation_settings(body)
+        binding = prepared_binding if prepared_binding is not None else self._creation_binding(body, record)
         if on_validated is not None:
             on_validated(record)
         repository, name, client, yolo = (record[key] for key in ("cwd", "name", "client", "yolo"))
-        binding = self._creation_binding(body, record)
         provider = self._provider(client)
         result = provider.request("thread/start", self._options(record, binding=binding))
         thread_id = result["thread"]["id"]

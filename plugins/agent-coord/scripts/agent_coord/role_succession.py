@@ -1,4 +1,4 @@
-"""Operator-only replacement of an app role holder.
+"""Replace an app role holder through the owning runtime.
 
 Provider creation cannot participate in SQLite. Reserve the request before
 thread/start, remember the returned ID before registration, and never repeat
@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 import re
-import subprocess
-import sys
 import uuid
 
 from . import instruction_bindings, supervision, workspace_roles
@@ -24,7 +23,9 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS role_successions (
         request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, role_id TEXT NOT NULL,
         predecessor TEXT NOT NULL, successor TEXT UNIQUE, created_at REAL NOT NULL,
-        start_message_id INTEGER, receipt TEXT)""")
+        start_message_id INTEGER, receipt TEXT, snapshot TEXT)""")
+    if "snapshot" not in {row[1] for row in db.execute("PRAGMA table_info(role_successions)")}:
+        db.execute("ALTER TABLE role_successions ADD COLUMN snapshot TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS role_reply_destinations (
         message_id INTEGER PRIMARY KEY REFERENCES messages(id), recipient TEXT NOT NULL)""")
 
@@ -77,46 +78,18 @@ def pending_start(db, thread_id):
     return row[0] if row else None
 
 
-# The loopback credential alone proves access to the runtime, not user presence.
-# Use the OS prompt, never credentials, an agent-supplied flag or a shell command.
-_AUTHENTICATION = """
-ObjC.import('LocalAuthentication')
-function run(argv) {
-    const context = $.LAContext.alloc.init
-    let result = 'waiting'
-    context.evaluatePolicyLocalizedReasonReply(2, argv[0], function (success, error) {
-        result = success ? 'authorized' : 'denied'
-    })
-    while (result === 'waiting') {
-        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1))
-    }
-    return result
-}
-"""
-
-
-def _authorize(reason):
-    if sys.platform != "darwin":
-        raise CoordinationError("Role succession requires local macOS operator authentication.")
-    try:
-        response = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", _AUTHENTICATION, reason],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  timeout=90, env={"PATH": "/usr/bin:/bin"})
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise CoordinationError("Could not authenticate the local operator.") from error
-    if response.returncode or response.stdout.strip() != b"authorized":
-        raise CoordinationError("The local operator did not authorize this role succession.")
-
-
-def _profile(db, thread):
+def _profile(db, thread, *, allow_closed=False):
     row = db.execute("""SELECT b.client,b.cwd,b.model,b.effort,b.yolo,b.permission_mode,b.service_tier,
-        b.instruction_revision,w.workspace_project_id,o.repository_id,o.project_id
+        b.instruction_revision,w.workspace_project_id,o.repository_id,o.project_id,b.archived,w.attention
         FROM browser_sessions b JOIN work_threads w USING(thread_id)
         LEFT JOIN thread_organization o USING(thread_id)
-        WHERE b.thread_id=? AND b.archived=0 AND w.attention!='archived'""", (thread,)).fetchone()
+        WHERE b.thread_id=?""", (thread,)).fetchone()
     if not row or not row["model"]:
         raise CoordinationError("An open app conversation with a resolved model is required.")
     profile = dict(row)
+    archived, attention = profile.pop("archived"), profile.pop("attention")
+    if not allow_closed and (archived or attention == "archived"):
+        raise CoordinationError("The current holder must be an open app conversation.")
     profile["permission_mode"] = selected_mode(profile)
     binding = db.execute("SELECT revision FROM thread_instruction_bindings WHERE thread_id=?", (thread,)).fetchone()
     if (binding[0] if binding else None) != profile["instruction_revision"]:
@@ -153,23 +126,19 @@ def _idle(db, thread):
         raise CoordinationError("An app request remains outstanding.")
 
 
-def _source(db, request, workspace):
-    source = request["predecessor"]
-    role = workspace_roles._role(db, request["role_id"], workspace)
-    appointment = db.execute("SELECT MAX(id) FROM workspace_role_appointments WHERE role_id=?",
-                             (role["role_id"],)).fetchone()[0]
-    if role["holder_session_id"] != source or appointment != request["appointment"]:
-        raise CoordinationError("The expected role appointment changed.")
-    profile = _profile(db, source)
+def _source(db, role):
+    appointment = db.execute("""SELECT id, from_session_id FROM workspace_role_appointments
+        WHERE role_id=? ORDER BY id DESC LIMIT 1""", (role["role_id"],)).fetchone()
+    holder = role["holder_session_id"]
+    source = holder or (appointment["from_session_id"] if appointment else None)
+    if not source or not appointment:
+        raise CoordinationError("The role needs a current or previous app conversation to replace.")
+    profile = _profile(db, source, allow_closed=holder is None)
     _idle(db, source)
     if pending_start(db, source):
         raise CoordinationError("The previous succession start is still pending.")
     completion = db.execute("SELECT MAX(id) FROM turn_completions WHERE thread_id=?", (source,)).fetchone()[0]
-    turn = db.execute("SELECT turn_key FROM work_threads WHERE thread_id=?", (source,)).fetchone()[0]
-    if completion != request["completion"] or turn != request["turn_key"]:
-        raise CoordinationError("Conversation changed after the snapshot. Capture a fresh snapshot.")
-    if profile["instruction_revision"] != request["instruction_revision"]:
-        raise CoordinationError("The expected instruction binding changed.")
+    turn, title = db.execute("SELECT turn_key,title FROM work_threads WHERE thread_id=?", (source,)).fetchone()
     if db.execute("""SELECT 1 FROM scheduled_prompts WHERE (creator_session_id=? OR target_thread_id=?)
             AND state IN ('starting','running','review')""", (source, source)).fetchone():
         raise CoordinationError("A schedule is starting, running or awaiting delivery review.")
@@ -197,7 +166,9 @@ def _source(db, request, workspace):
         blocker = supervision.blocker(db, child, source)
         if blocker:
             raise CoordinationError(f"Supervised thread {child} cannot move while {blocker}.")
-    return dict(role), profile
+    return {"role_id": role["role_id"], "role_name": role["name"], "holder": holder, "predecessor": source,
+            "appointment": appointment["id"], "completion": completion, "turn_key": turn, "title": title,
+            "profile": profile}
 
 
 def _messages(db, source, target, now):
@@ -262,7 +233,7 @@ def _controllers(db, source, target, now):
     return threads
 
 
-def _duties(sessions, db, source, target, role_id, now):
+def _duties(sessions, db, source, target, role_id, now, request):
     store = sessions.store
     moved = {"jobs": [], "interactive_controls": _controllers(db, source, target, now),
              "assignment_waits": _assignment_waits(sessions.event_subscriptions, db, source, target, now)}
@@ -309,40 +280,42 @@ def _duties(sessions, db, source, target, role_id, now):
     moved["open_asks"] = [row[0] for row in db.execute(
         "SELECT id FROM asks WHERE role_id=? AND status='open'", (role_id,))]
     moved["messages"] = _messages(db, source, target, now)
-    result = workspace_roles._appoint(store, db, role_id=role_id, holder=target, requester_kind=supervision.USER,
-        requester_session=None, reason="Operator requested a fresh role conversation.", workspace=None)
+    result = workspace_roles._appoint(store, db, role_id=role_id, holder=target, requester_kind=supervision.RUNTIME,
+        requester_session=request.get("requester"), reason=request["reason"], workspace=None)
     if result["kept_thread_ids"] or result["deferred_thread_ids"]:
         raise CoordinationError("Supervision cannot move atomically.")
     moved["supervised_agents"] = result["moved_thread_ids"]
     return moved
 
 
-def _create(sessions, request, fingerprint, role, profile):
+def _verify_source(db, snapshot, workspace):
+    role = workspace_roles._role(db, snapshot["role_id"], workspace)
+    if _source(db, role) != snapshot:
+        raise CoordinationError("The role appointment, conversation or settings changed during replacement.")
+
+
+def _create(sessions, request, fingerprint, snapshot, binding):
     store = sessions.store
-    source, key = request["predecessor"], request["request_id"]
+    profile, key = snapshot["profile"], request["request_id"]
     settings = {k: v for k, v in profile.items() if k not in {"instruction_revision", "yolo"}}
     if settings["workspace_project_id"] is None:
         del settings["workspace_project_id"]
     settings["name"] = _preparation_name(fingerprint)
-    binding = instruction_bindings.load(store, source)
-    if (binding.revision if binding else None) != profile["instruction_revision"]:
-        raise CoordinationError("The original instruction binding is unavailable.")
-    if binding:
-        settings.update(system_instructions=binding.text, primary_agent=binding.primary_agent)
-
     def reserve(_record):
-        with store._connection() as db:
+        with store.database_operation("roles.reserve_succession"), store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if _source(db, request, sessions.cwd) != (role, profile):
-                raise CoordinationError("The appointment or its settings changed.")
-            db.execute("""INSERT INTO role_successions(request_id,fingerprint,role_id,predecessor,created_at)
-                VALUES (?,?,?,?,?)""", (key, fingerprint, role["role_id"], source, store.clock()))
+            _verify_source(db, snapshot, sessions.cwd)
+            if db.execute("SELECT 1 FROM role_successions WHERE request_id=?", (key,)).fetchone():
+                raise CoordinationError("The request ID belongs to another succession.")
+            db.execute("""INSERT INTO role_successions(request_id,fingerprint,role_id,predecessor,created_at,snapshot)
+                VALUES (?,?,?,?,?,?)""", (key, fingerprint, snapshot["role_id"], snapshot["predecessor"],
+                                            store.clock(), json.dumps(snapshot)))
 
     def remember(thread):
         with store._connection() as db:
             db.execute("UPDATE role_successions SET successor=? WHERE request_id=?", (thread, key))
 
-    created = sessions.create(settings, on_validated=reserve, on_created=remember)
+    created = sessions.create(settings, on_validated=reserve, on_created=remember, prepared_binding=binding)
     return created["session"]["thread_id"]
 
 
@@ -350,8 +323,32 @@ def _preparation_name(fingerprint):
     return "Pending role appointment " + fingerprint[:16]
 
 
-def _commit(sessions, request, role, profile, target):
-    source, store = request["predecessor"], sessions.store
+def _generation_title(db, title):
+    prefix = title + "-g"
+    generations = (row[0][len(prefix):] for row in db.execute(
+        "SELECT title FROM work_threads WHERE substr(title,1,?)=? COLLATE NOCASE", (len(prefix), prefix)))
+    latest = max((int(value) for value in generations if re.fullmatch(r"[0-9]{1,12}", value)), default=-1)
+    return prefix + str(latest + 1)
+
+
+def _retire(store, db, source, title, now, requester):
+    before = store.threads.audited_state(db, source)
+    store._clear_scope_requirement_in_connection(db, source, now)
+    db.execute("""UPDATE sessions SET name=?, activity='idle', last_seen_at=?, ended_at=COALESCE(ended_at,?)
+                  WHERE session_id=?""", (title, now, now, source))
+    db.execute("UPDATE browser_sessions SET name=?, archived=1, updated_at=? WHERE thread_id=?", (title, now, source))
+    db.execute("""UPDATE work_threads SET title=?, title_source='user', attention='archived',
+                  snoozed_until=NULL, deferred_at=NULL, updated_at=? WHERE thread_id=?""", (title, now, source))
+    db.execute("UPDATE wake_targets SET enabled=0, watcher_pid=NULL, updated_at=? WHERE session_id=?", (now, source))
+    supervision.record_retirement(db, source, now)
+    from .thread_inventory import release_settled_delivery_pause
+    release_settled_delivery_pause(db, source)
+    store.threads.record_state_change(db, source, before, origin=("system", "role-succession", requester),
+                                      reason="role_succession")
+
+
+def _commit(sessions, request, fingerprint, snapshot, binding, target):
+    source, store = snapshot["predecessor"], sessions.store
     with sessions._thread_lock(target):
         for thread in (source, target):
             sessions._await_persistence(thread)
@@ -361,10 +358,9 @@ def _commit(sessions, request, role, profile, target):
         url = NavigationStore(store).link(thread=target)["url"]
         with store.database_operation("roles.succession"), store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if _source(db, request, sessions.cwd) != (role, profile):
-                raise CoordinationError("The appointment or its settings changed.")
+            _verify_source(db, snapshot, sessions.cwd)
             _idle(db, target)
-            if _profile(db, target) != profile:
+            if _profile(db, target) != dict(snapshot["profile"], instruction_revision=binding.revision):
                 raise CoordinationError("Successor settings, project or instruction binding do not match.")
             if (supervision.supervised_threads(db, target)
                     or db.execute("SELECT 1 FROM sidecar_watches WHERE target_id=? OR sidecar_id=? OR owner_id=?",
@@ -376,25 +372,28 @@ def _commit(sessions, request, role, profile, target):
                     or db.execute("SELECT 1 FROM workspace_role_appointments WHERE to_session_id=?", (target,)).fetchone()):
                 raise CoordinationError("The replacement is no longer a fresh conversation.")
             now = store.clock()
-            fingerprint = db.execute("SELECT fingerprint FROM role_successions WHERE request_id=?",
-                                     (request["request_id"],)).fetchone()[0]
             pending = _preparation_name(fingerprint)
-            if db.execute("""UPDATE browser_sessions SET name=(SELECT name FROM browser_sessions WHERE thread_id=?)
-                    WHERE thread_id=? AND name=?""", (source, target, pending)).rowcount != 1:
+            title = snapshot["title"]
+            retired_title = _generation_title(db, title)
+            if db.execute("UPDATE browser_sessions SET name=? WHERE thread_id=? AND name=?",
+                          (title, target, pending)).rowcount != 1:
                 raise CoordinationError("Prepared conversation name changed.")
-            db.execute("UPDATE sessions SET name=(SELECT name FROM sessions WHERE session_id=?) WHERE session_id=?",
-                       (source, target))
+            db.execute("UPDATE sessions SET name=? WHERE session_id=?", (title, target))
             if db.execute("""UPDATE work_threads SET collapse_background_activity=1,
-                    title=(SELECT title FROM work_threads WHERE thread_id=?)
-                    WHERE thread_id=? AND title=?""", (source, target, pending)).rowcount != 1:
+                    title=? WHERE thread_id=? AND title=?""", (title, target, pending)).rowcount != 1:
                 raise CoordinationError("Prepared conversation title changed.")
-            moved = _duties(sessions, db, source, target, role["role_id"], now)
+            role_id, role_name = snapshot["role_id"], snapshot["role_name"]
+            moved = _duties(sessions, db, source, target, role_id, now, request)
+            _retire(store, db, source, retired_title, now, request.get("requester"))
             start, _ = store._insert_message(db, sender_session_id=target, recipient_session_id=target,
-                body=request["start"], classification="action_required", reply_required=False,
+                body=f"You now hold the {role_name} role. Run your startup procedure before handling incoming work.",
+                classification="action_required", reply_required=False,
                 thread_id="event:succession:" + request["request_id"], now=now)
-            receipt = {**{k: request[k] for k in ("request_id", "role_id", "predecessor", "appointment",
-                                                   "archive_digest", "instruction_revision")},
-                       "successor": target, "url": url, "committed_at": now, "moved": moved,
+            receipt = {"request_id": request["request_id"], "role_id": role_id, "role_name": role_name,
+                       "predecessor": source, "predecessor_title": retired_title,
+                       "successor": target, "successor_title": title, "url": url,
+                       "instructions": {**binding.summary(), "sha256": binding.content_digest},
+                       "committed_at": now, "moved": moved,
                        "start_message_id": start["id"]}
             if db.execute("""UPDATE role_successions SET start_message_id=?,receipt=?
                     WHERE request_id=? AND successor=? AND receipt IS NULL""",
@@ -405,24 +404,28 @@ def _commit(sessions, request, role, profile, target):
 
 
 def replace_holder(sessions, request):
-    """Called only by the authenticated desktop control listener, never by agent requests."""
-    fields = {"request_id", "role_id", "predecessor", "appointment", "completion", "turn_key",
-              "instruction_revision", "start", "archive_digest"}
-    if (not isinstance(request, dict) or set(request) != fields
-            or not all(isinstance(request[k], str) and 0 < len(request[k]) <= 200
-                       for k in ("request_id", "role_id", "predecessor", "archive_digest"))
-            or not re.fullmatch("[a-f0-9]{64}", request["archive_digest"])
-            or not re.fullmatch("[a-zA-Z0-9._-]+", request["request_id"])
-            or type(request["appointment"]) is not int
-            or not all(request[k] is None or isinstance(request[k], str) for k in ("instruction_revision", "turn_key"))
-            or (request["completion"] is not None and type(request["completion"]) is not int)
-            or not isinstance(request["start"], str) or not 0 < len(request["start"].strip()) <= 1000
-            or len(request["start"]) > 1000 or not request["start"].isprintable()):
+    """Run the explicitly requested replacement on the runtime that owns the role."""
+    fields = {"request_id", "role", "cwd", "reason", "instructions"}
+    if (not isinstance(request, dict) or set(request) - {"requester"} != fields
+            or any(not isinstance(request[key], str) or not request[key].strip() or "\0" in request[key]
+                   for key in fields)
+            or not re.fullmatch("[a-zA-Z0-9._-]{1,200}", request["request_id"])
+            or len(request["reason"]) > 2000 or len(request["cwd"]) > 4096
+            or (request.get("requester") is not None and
+                (not isinstance(request["requester"], str) or len(request["requester"]) > 200))):
         raise CoordinationError("Invalid role succession request.")
-    store, source = sessions.store, request["predecessor"]
-    fingerprint = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    text = instruction_bindings.normalize_text(request["instructions"], verbatim=True)
+    directory = str(Path(request["cwd"]).expanduser().resolve())
+    if not Path(directory).is_dir() or not sessions.allows_workspace(directory):
+        raise CoordinationError("Choose an existing role workspace directory.")
+    # The caller can retry from a different session. The instruction text is
+    # bound privately and only its digest participates in the request receipt.
+    public = {**request, "instructions": instruction_bindings.content_digest(text)}
+    public.pop("requester", None)
+    fingerprint = hashlib.sha256(json.dumps(public, sort_keys=True).encode()).hexdigest()
+    store = sessions.store
 
-    def inspect():
+    def inspect(*, locked=False):
         with store.reading(), store._connection() as db:
             db.execute("BEGIN")
             row = db.execute("SELECT * FROM role_successions WHERE request_id=?", (request["request_id"],)).fetchone()
@@ -430,32 +433,44 @@ def replace_holder(sessions, request):
                 if row["fingerprint"] != fingerprint:
                     raise CoordinationError("The request ID belongs to another succession.")
                 if row["receipt"]:
-                    return json.loads(row["receipt"]), None, None, None
-                if not row["successor"] or not supervision.is_browser_session(db, row["successor"]):
+                    return json.loads(row["receipt"]), None, None
+                if not row["snapshot"] or (locked and (not row["successor"] or
+                        not supervision.is_browser_session(db, row["successor"]))):
                     raise CoordinationError("Creation outcome uncertain. Inspect the reserved request before proceeding.")
-            role, profile = _source(db, request, sessions.cwd)
-            return None, role, profile, row["successor"] if row else None
+                snapshot = json.loads(row["snapshot"])
+                _verify_source(db, snapshot, sessions.cwd)
+                return None, snapshot, row["successor"]
+            role, problem = workspace_roles.find_role(db, request["role"], directory)
+            if problem:
+                raise CoordinationError(problem)
+            return None, _source(db, role), None
 
-    receipt, role, profile, _ = inspect()
+    receipt, snapshot, _ = inspect()
     if receipt:
         return receipt
+    source, profile = snapshot["predecessor"], snapshot["profile"]
     if not sessions.allows_workspace(profile["cwd"]):
         raise CoordinationError("The role holder is outside this runtime workspace.")
-    _authorize("Replace one Ribbon Field role holder and transfer its schedules, messages, supervision "
-               "and interactive controls. Approve only if you initiated this local command. "
-               f"Appointment {request['appointment']}, request digest {fingerprint[:16]}.")
-    # Never hold runtime admission while waiting for the operator. Recheck
-    # the appointment after admission in case an update or another move won.
     with sessions.admission.enter() as allowed:
         if not allowed:
             raise CoordinationError("Runtime maintenance is pausing role succession.")
         with sessions._thread_lock(source):
             sessions._await_persistence(source)
-            receipt, current_role, current_profile, target = inspect()
+            receipt, current, target = inspect(locked=True)
             if receipt:
                 return receipt
-            if (current_role, current_profile) != (role, profile):
-                raise CoordinationError("The appointment or settings changed during authorization.")
+            if current != snapshot:
+                raise CoordinationError("The role appointment, conversation or settings changed during replacement.")
+            with sessions.lock:
+                if source in sessions.active:
+                    raise CoordinationError("The predecessor is still running.")
+            previous = instruction_bindings.load(store, source)
+            if (previous.revision if previous else None) != profile["instruction_revision"]:
+                raise CoordinationError("The original instruction binding is unavailable.")
+            binding = instruction_bindings.prepare(profile["client"], profile["cwd"], system_instructions=text,
+                primary_agent=previous.primary_agent if previous else None, store=store, verbatim=True)
+            if previous and binding.agent_fingerprint != previous.agent_fingerprint:
+                raise CoordinationError("The provider's primary agent definition changed.")
             if not target:
-                target = _create(sessions, request, fingerprint, role, profile)
-            return _commit(sessions, request, role, profile, target)
+                target = _create(sessions, request, fingerprint, snapshot, binding)
+            return _commit(sessions, request, fingerprint, snapshot, binding, target)

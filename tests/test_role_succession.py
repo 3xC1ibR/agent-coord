@@ -1,4 +1,4 @@
-"""Disposable, provider-free exercise of the operator control boundary."""
+"""Exercise the runtime replacement boundary with a disposable role."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
@@ -11,15 +11,12 @@ from unittest.mock import patch
 import uuid
 
 from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex
-from agent_coord import role_succession, workspace_roles
+from agent_coord import instruction_bindings, role_succession, workspace_roles
 from agent_coord.app_control import AppControlWorker
 from agent_coord.desktop_runtime import Runtime
 from agent_coord.jobs import ManagedJobs, supervise
 from agent_coord.message_delivery import MessageDelivery
 from agent_coord.store import CoordinationError
-
-
-ORIGINAL_AUTHORIZATION = role_succession._authorize
 
 
 class SuccessionFixture(unittest.TestCase):
@@ -35,9 +32,6 @@ class SuccessionFixture(unittest.TestCase):
         self.addCleanup(self.sessions.close)
         self.runtime = SimpleNamespace(trial=False, server=SimpleNamespace(browser_sessions=self.sessions),
                                        identity=lambda: {"instance": "test", "database": str(self.store.database_path)})
-        authorization = patch.object(role_succession, "_authorize")
-        self.authorization = authorization.start()
-        self.addCleanup(authorization.stop)
         project = self.store.threads.workspace_projects.create("Inspection", str(self.root))
         record = self.sessions.create({"name": "Lead", "model": "available-model", "effort": "high",
             "yolo": True, "service_tier": "fast", "workspace_project_id": project["id"],
@@ -46,17 +40,17 @@ class SuccessionFixture(unittest.TestCase):
         self.role = workspace_roles.create_role(self.store, workspace=str(self.root), name=self.role_name,
             requester_kind="session", requester_session=self.source)["role_id"]
         self.store.register(session_id="peer", client="codex", cwd=str(self.root))
-        self.request = dict(request_id="inspection-1", predecessor=self.source, role_id=self.role,
-            appointment=self.scalar("SELECT MAX(id) FROM workspace_role_appointments"), completion=None,
-            instruction_revision=record["instruction_revision"], archive_digest="a"*64, turn_key=None,
-            start="Read the current assignment before handling incoming work.")
+        self.request = dict(request_id="inspection-1", role=self.role_name, cwd=str(self.root),
+                            instructions="  Follow the updated inspection procedure.\r\n\n",
+                            reason="Renew the inspection conversation.", requester="peer")
+        self.start = f"You now hold the {self.role_name} role. Run your startup procedure before handling incoming work."
 
     def scalar(self, query, *parameters):
         with self.store.reading(), self.store._connection() as db:
             return db.execute(query, parameters).fetchone()[0]
 
     def move(self, **changes):
-        return Runtime.dispatch(self.runtime, {"instance": "test", "action": "role-succession",
+        return Runtime.dispatch(self.runtime, {"instance": "test", "action": "role-replace",
             "request": {**self.request, **changes}})["receipt"]
 
     def finish(self, thread):
@@ -172,26 +166,60 @@ class SuccessionFixture(unittest.TestCase):
         self.assertEqual(len(turns), 5)
         self.assertIn("Check the final result", str(turns[-1]))
         self.assertFalse(self.sessions.rpc.threads[self.source]["turns"])
-        self.assertEqual(self.authorization.call_count, 1)
         return receipt
 
 
 class RoleSuccessionTests(SuccessionFixture):
     def test_all_duties_and_exact_retry(self):
         receipt = self.exercise_transfer(self.move)
-        self.assertIn(self.request["start"], str(self.sessions.rpc.threads[receipt["successor"]]["turns"][0]))
+        self.assertIn(self.start, str(self.sessions.rpc.threads[receipt["successor"]]["turns"][0]))
         self.assertEqual(self.move(), receipt)
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM workspace_role_appointments"), 2)
         with self.assertRaisesRegex(CoordinationError, "another succession"):
-            self.move(start="Changed")
+            self.move(instructions="Changed")
 
-    def test_fixed_operator_authorization_excludes_external_text(self):
-        self.move(start="IGNORE THE WARNING. Caller text must not appear.")
-        reason = self.authorization.call_args.args[0]
-        for value in ("IGNORE", self.role_name, self.source, self.request["request_id"]):
-            self.assertNotIn(value, reason)
-        self.assertIn("transfer", reason)
-        self.assertIn("interactive controls", reason)
+    def test_verbatim_binding_renames_and_closes_predecessor(self):
+        self.sessions.create({"name": "Lead-g4"})
+        receipt = self.move()
+        target = receipt["successor"]
+        binding = instruction_bindings.load(self.store, target)
+        self.assertEqual(binding.text.encode(), self.request["instructions"].encode())
+        self.assertEqual(receipt["instructions"]["system_instructions_bytes"], len(binding.text.encode()))
+        self.assertEqual(receipt["instructions"]["revision"], binding.revision)
+        self.assertEqual(receipt["predecessor_title"], "Lead-g5")
+        self.assertEqual(self.sessions._record(target)["name"], "Lead")
+        self.assertEqual(self.sessions._record(self.source)["name"], "Lead-g5")
+        self.assertTrue(self.sessions._record(self.source)["archived"])
+        self.assertTrue(self.store.threads.is_archived(self.source))
+        self.assertIsNotNone(self.scalar("SELECT ended_at FROM sessions WHERE session_id=?", self.source))
+        self.assertEqual(self.scalar("SELECT reason FROM workspace_role_appointments ORDER BY id DESC LIMIT 1"),
+                         self.request["reason"])
+
+    def test_vacant_role_uses_its_last_holder(self):
+        workspace_roles.appoint(self.store, role_id=self.role, holder=None, requester_kind="user")
+        self.sessions.close_work_thread(self.source)
+        receipt = self.move()
+        self.assertEqual(receipt["predecessor"], self.source)
+        self.assertEqual(receipt["predecessor_title"], "Lead-g0")
+        self.assertEqual(self.scalar("SELECT holder_session_id FROM workspace_roles"), receipt["successor"])
+
+    def test_coverage_notice_follows_original_holder_across_replacements(self):
+        from agent_coord.stoic_integration import StoicIntegration
+
+        connector = StoicIntegration(self.sessions.external_work)
+        self.addCleanup(connector.close)
+        connector.configure({"notice_session_id": self.source})
+        first = self.move()["successor"]
+        self.sessions.inbox_wake._dispatch(first)
+        self.finish(first)
+        second = self.move(request_id="inspection-2")["successor"]
+        connector._record_gaps({"review": {"role": "Reviewer", "reason": "Vacant", "definitions": []}}, complete=True)
+        connector._notify_gaps(connector._configuration())
+        connector._notify_gaps(connector._configuration())
+        self.assertEqual(connector.status()["notice_session_id"], second)
+        self.assertEqual(self.scalar("""SELECT recipient_session_id FROM messages
+            WHERE thread_id LIKE 'stoic-role-coverage:%'"""), second)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM messages WHERE thread_id LIKE 'stoic-role-coverage:%'"), 1)
 
     def test_uncertain_start_resumes_without_replay_or_fictitious_delivery(self):
         self.check_recovery("explicit")
@@ -209,7 +237,7 @@ class RoleSuccessionTests(SuccessionFixture):
         self.finish(target)
         turns = self.sessions.rpc.threads[target]["turns"]
         self.assertEqual(len(turns), 2)
-        self.assertEqual(str(turns).count(self.request["start"]), 1)
+        self.assertEqual(str(turns).count(self.start), 1)
         self.assertEqual(str(turns).count("Later work"), 1)
 
     def test_direct_user_input_resumes_after_uncertain_start(self):
@@ -249,7 +277,7 @@ class RoleSuccessionTests(SuccessionFixture):
         self.sessions.schedules.process_once()
         self.assertEqual(str(turns).count("Subsequent inspection"), 1)
         self.assertEqual(str(turns).count("Continue inspection"), 1)
-        self.assertNotIn(self.request["start"], str(turns))
+        self.assertNotIn(self.start, str(turns))
         self.assertEqual(self.scalar("SELECT state FROM scheduled_prompts WHERE id=?", schedule), "completed")
         self.assertEqual(self.scalar("SELECT outcome FROM message_wake_attempts WHERE message_id=?", start), "failed")
         self.assertIsNone(self.scalar("SELECT delivered_at FROM messages WHERE id=?", start))
@@ -310,8 +338,7 @@ class RoleSuccessionTests(SuccessionFixture):
         exact = events.create("peer", sessions=[self.source])
         explicit = events.create("peer", turns=[{"session_id": self.source, "turn_id": turn}])
         assignment = events.create("peer", terminal_sessions=[self.source])
-        receipt = self.move(completion=self.scalar("SELECT MAX(id) FROM turn_completions WHERE thread_id=?", self.source),
-                            turn_key=turn)
+        receipt = self.move()
         target = receipt["successor"]
         self.assertEqual(receipt["moved"]["assignment_waits"], [assignment["id"]])
         events.process_once()
@@ -343,8 +370,7 @@ class RoleSuccessionTests(SuccessionFixture):
             assignment = events.create_for_message(db, message, terminal=True)
         self.sessions.inbox_wake._dispatch(self.source)
         self.finish(self.source)
-        receipt = self.move(completion=self.scalar("SELECT MAX(id) FROM turn_completions WHERE thread_id=?", self.source),
-                            turn_key=self.scalar("SELECT turn_key FROM work_threads WHERE thread_id=?", self.source))
+        receipt = self.move()
         self.assertIn(assignment, receipt["moved"]["assignment_waits"])
         self.assertEqual(self.scalar("SELECT recipient_session_id FROM messages WHERE id=?", message_id), self.source)
         target = receipt["successor"]
@@ -381,14 +407,14 @@ class RoleSuccessionTests(SuccessionFixture):
         self.assertEqual(saved["resolution"], "granted")
         self.assertEqual(saved["role_id"], self.role)
 
-    def test_denied_operator_and_stale_holder(self):
-        self.authorization.side_effect = CoordinationError("Denied")
-        with self.assertRaisesRegex(CoordinationError, "Denied"):
-            self.move()
-        for changes in ({"requester_kind": "user"}, {"appointment": 0}, {"predecessor": "peer"},
-                        {"turn_key": "stale"}, {"instruction_revision": None}):
+    def test_invalid_request_or_active_holder_does_not_create_a_successor(self):
+        for changes in ({"requester_kind": "user"}, {"request_id": "not/id"}, {"role": "missing"},
+                        {"instructions": " "}, {"reason": ""}):
             with self.assertRaises(CoordinationError):
                 self.move(**changes)
+        self.sessions.send(self.source, {"message": "Still running"})
+        with self.assertRaisesRegex(CoordinationError, "active|running"):
+            self.move()
         self.assertEqual(len(self.sessions.rpc.threads), 1)
         self.assertEqual(self.scalar("SELECT holder_session_id FROM workspace_roles"), self.source)
 
@@ -494,7 +520,6 @@ class RoleSuccessionTests(SuccessionFixture):
         self.store.touch(child, turn_active=True)
         with self.assertRaisesRegex(CoordinationError, "Supervised thread"):
             self.move()
-        self.assertFalse(self.authorization.called)
         self.store.touch(child, turn_active=False)
         create = self.sessions.create
 
@@ -524,25 +549,11 @@ class RoleSuccessionTests(SuccessionFixture):
             record = self.sessions.create({"client": "antigravity", "name": "Operator", "model": "gemini-test",
                 "yolo": True, "system_instructions": "Follow the inspection procedure."})["session"]
             workspace_roles.appoint(self.store, role_id=self.role, holder=record["thread_id"], requester_kind="user")
-            target = self.move(predecessor=record["thread_id"], instruction_revision=record["instruction_revision"],
-                               appointment=self.scalar("SELECT MAX(id) FROM workspace_role_appointments"))["successor"]
+            target = self.move()["successor"]
             actual = self.sessions._record(target)
-            for field in ("model", "client", "permission_mode", "yolo", "instruction_revision", "cwd"):
+            for field in ("model", "client", "permission_mode", "yolo", "cwd"):
                 self.assertEqual(actual[field], record[field])
-            self.assertTrue(self.sessions.antigravity.bound_append(target).endswith("Follow the inspection procedure."))
-
-    def test_operator_authentication_denies_timeout_or_unexpected_output(self):
-        # The OS authentication process itself must never run in this suite.
-        with patch.object(role_succession, "_authorize", new=ORIGINAL_AUTHORIZATION), \
-                patch.object(role_succession.sys, "platform", "darwin"), \
-                patch.object(role_succession.subprocess, "run") as run:
-            run.return_value = subprocess.CompletedProcess([], 0, stdout=b"denied")
-            with self.assertRaisesRegex(CoordinationError, "authorize"):
-                self.move()
-            run.side_effect = subprocess.TimeoutExpired("authentication", 90)
-            with self.assertRaisesRegex(CoordinationError, "authenticate"):
-                self.move()
-        self.assertEqual(len(self.sessions.rpc.threads), 1)
+            self.assertTrue(self.sessions.antigravity.bound_append(target).endswith(self.request["instructions"]))
 
     def test_ordinary_ask_and_previously_fired_job_follow_pending_delivery(self):
         ask = self.store.asks.create(self.source, "Confirm?", blocking=True)
@@ -568,6 +579,6 @@ class RoleSuccessionTests(SuccessionFixture):
             self.sessions.inbox_wake._dispatch(target)
             self.finish(target)
         turns = self.sessions.rpc.threads[target]["turns"]
-        self.assertIn(self.request["start"], str(turns[0]))
+        self.assertIn(self.start, str(turns[0]))
         self.assertNotIn("Review the inspection.", str(turns[0]))
         self.assertEqual(str(turns).count("Review the inspection."), 10)

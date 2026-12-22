@@ -144,6 +144,7 @@ class StoicIntegration:
                 "SELECT state,COUNT(*) FROM stoic_execution_bindings GROUP BY state")}
             denied = [dict(row) for row in db.execute(
                 "SELECT run_id,error AS reason FROM stoic_execution_bindings WHERE state='denied' ORDER BY updated_at DESC LIMIT 20")]
+            recipient = self._notice_recipient(db, config)
         return {"enabled": bool(config["enabled"]), "base_url": config["base_url"],
                 "token_file": config["token_file"], "runner_id": config["runner_id"],
                 "max_concurrent_runs": config["max_concurrent_runs"],
@@ -153,7 +154,7 @@ class StoicIntegration:
                 "credential_configured": Path(config["token_file"]).is_file(),
                 "last_connected_at": self.last_connected_at, "last_error": self.last_error,
                 "runs": counts, "denied_runs": denied,
-                "notice_session_id": config.get("notice_session_id"),
+                "notice_session_id": recipient,
                 "route_coverage_checked_at": self.coverage_checked_at, "uncovered_roles": self._gaps(),
                 "preflights": dict(self.preflights)}
 
@@ -292,15 +293,33 @@ class StoicIntegration:
                     definitions_json=excluded.definitions_json""",
                     (gap, value["role"], value["reason"], json.dumps(value["definitions"][:20]), now))
 
+    @staticmethod
+    def _notice_recipient(db, config):
+        """Treat a configured role holder's conversation as a durable role address."""
+        from .supervision import _exists
+        anchor = config.get("notice_session_id")
+        if not anchor or not _exists(db, "workspace_role_appointments"):
+            return anchor
+        roles = db.execute("""SELECT r.holder_session_id FROM workspace_roles r WHERE r.role_id IN (
+            SELECT role_id FROM workspace_role_appointments WHERE to_session_id=? OR from_session_id=?)
+            LIMIT 2""", (anchor, anchor)).fetchall()
+        if not roles:
+            return anchor
+        if len(roles) == 1:
+            return roles[0]["holder_session_id"]
+        # A conversation that held several roles is an ambiguous address.
+        return None
+
     def _notify_gaps(self, config):
         """Send one notice for each uncovered role that has not been announced."""
         from .supervision import retired
-        recipient = config.get("notice_session_id")
-        if not recipient:
+        if not config.get("notice_session_id"):
             return
         with self.store.database_operation("stoic.route_notice", priority="background"), self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM sessions WHERE session_id=?", (recipient,)).fetchone() or retired(db, recipient):
+            recipient = self._notice_recipient(db, config)
+            if (not recipient or not db.execute("SELECT 1 FROM sessions WHERE session_id=?", (recipient,)).fetchone()
+                    or retired(db, recipient)):
                 return
             now = self.store.clock()
             for row in db.execute("SELECT * FROM stoic_route_gaps WHERE notified_at IS NULL ORDER BY first_seen_at, gap").fetchall():
