@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ from types import SimpleNamespace
 
 from .antigravity_setup import provider_directory, resolve_runtime as antigravity_runtime
 from .kimi_config import kimi_home, read_config, revision
+from .kimi_setup import resolve_runtime as kimi_runtime
 from .muse_setup import resolve_runtime as muse_runtime
 from .store import CoordinationError
 
@@ -264,34 +267,34 @@ def kimi_windows(payload):
         raise QuotaError("Kimi returned an unrecognized quota response.")
     windows = []
     for key, identifier, label in (
-        ("limit_5h", "five_hour", "5 hours"), ("limit_month_total", "monthly_total", "Monthly total"),
-        ("limit_7d", "seven_day", "Weekly"), ("limit_month_code", "monthly_code", "Monthly code contribution"),
+        ("limit5h", "five_hour", "5 hours"), ("monthTotal", "monthly_total", "Monthly total"),
+        ("limit7d", "seven_day", "Weekly"), ("monthCode", "monthly_code", "Monthly code contribution"),
     ):
         entry = usages.get(key)
         if not isinstance(entry, dict):
             continue
-        value = entry.get("used_ratio")
-        if type(value) not in {str, float, int}:
+        ratio = _number(entry.get("usedRatio"))
+        percent = _number(ratio * 100.0) if ratio is not None else None
+        if percent is None:
             continue
-        try:
-            percent = float(value) * 100
-        except (ValueError, OverflowError):
-            continue
-        if _number(percent) is not None:
-            window = _window(identifier, label, percent, entry.get("reset_time"))
-            if identifier == "monthly_code":
-                window["breakdown_of"] = "monthly_total"
-            windows.append(window)
+        window = _window(identifier, label, percent, entry.get("resetAt"))
+        if identifier == "monthly_code":
+            window["breakdown_of"] = "monthly_total"
+        windows.append(window)
     return windows
 
 
-def _kimi_credential(now):
+def _kimi_account_revision():
     home = kimi_home()
-    _, config = read_config(home / "config.toml")
+    config_path = home / "config.toml"
+    config_revision = revision(config_path)
+    _, config = read_config(config_path)
     models, providers = config.get("models") or {}, config.get("providers") or {}
     model = models.get(config.get("default_model"), {})
     key = model.get("provider")
     if key != "managed:kimi-code":
+        if key is None:
+            raise QuotaError("Open Kimi Code and sign in to read account limits.", state="sign_in_required")
         raise QuotaError("Account limits require a managed Kimi Code connection.", state="unsupported")
     provider = providers.get(key, {})
     base = str(provider.get("base_url", "")).rstrip("/")
@@ -302,16 +305,74 @@ def _kimi_credential(now):
     if auth.get("storage") != "file" or not match:
         raise QuotaError("Open Kimi Code and sign in to read account limits.", state="sign_in_required")
     path = home / "credentials" / (match[1] + ".json")
-    if path.resolve() != path:
-        raise QuotaError("Kimi sign-in storage is unavailable.", state="sign_in_required")
-    data = _read_json(path)
-    expiry = _number(data.get("expires_at"))
-    token = data.get("access_token")
-    if not isinstance(token, str) or not token or expiry is None or expiry <= now:
-        raise QuotaError("Open Kimi Code and sign in again to refresh the expired credential.", state="sign_in_required")
-    # Only the native CLI owns token refresh. A replacement token invalidates
-    # the previous account observation even if it reuses the same file.
-    return base, token, str(path), expiry
+    if path.resolve() != path or not path.is_file():
+        raise QuotaError("Open Kimi Code and sign in to read account limits.", state="sign_in_required")
+    return config_revision, path, revision(path)
+
+
+def _kimi_web_endpoint(stdout):
+    # The CLI writes one readiness line with an ephemeral loopback bearer.
+    # Read bounded chunks so a partial line cannot defeat the startup deadline.
+    deadline = time.monotonic() + 8
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(stdout, selectors.EVENT_READ)
+        while len(data) < 4096 and selector.select(max(0, deadline - time.monotonic())):
+            chunk = os.read(stdout.fileno(), 4096 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+            line, separator, _ = data.partition(b"\n")
+            if separator:
+                try:
+                    ready = json.loads(line)
+                except ValueError:
+                    break
+                if not isinstance(ready, dict):
+                    break
+                origin = ready.get("origin")
+                token = ready.get("token")
+                port = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})", origin) if isinstance(origin, str) else None
+                if (port and 0 < int(port[1]) <= 65535 and isinstance(token, str)
+                        and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", token)):
+                    return int(port[1]), token
+                break
+    raise QuotaError("Kimi Code could not start its usage service. Check that Kimi Code CLI is up to date.")
+
+
+def _kimi_web_read(port, token, resource):
+    # Do not use a proxy or follow a redirect with the loopback bearer.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=9)
+    try:
+        connection.request("GET", "/api/v1/oauth/" + resource,
+                           headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+        with connection.getresponse() as response:
+            if response.status == 404:
+                raise QuotaError("This Kimi Code CLI version does not expose account usage. Update Kimi Code CLI.",
+                                 state="unavailable")
+            if response.status != 200:
+                raise QuotaError("Kimi Code could not return account usage.")
+            raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("oversized")
+        envelope = json.loads(raw)
+    except (OSError, ValueError, http.client.HTTPException):
+        raise QuotaError("Could not read account usage from Kimi Code.") from None
+    finally:
+        connection.close()
+    result = envelope.get("data") if isinstance(envelope, dict) else None
+    if not isinstance(result, dict) or result.get("kind") not in ("ok", "error"):
+        raise QuotaError("Kimi Code returned an unrecognized usage response.")
+    if result["kind"] == "ok":
+        return result
+    status = result.get("status")
+    if status == 401:
+        raise QuotaError("Open Kimi Code and sign in to read account limits.", state="sign_in_required")
+    if status in (403, 404):
+        raise QuotaError("Kimi Code did not provide account limits for this account.", state="unavailable")
+    if status == 429:
+        raise QuotaError("Kimi Code asked us to wait before refreshing.", retry_after=120)
+    raise QuotaError("Kimi Code could not return account usage. Try again shortly.")
 
 
 def _run_json(command, *, env, timeout=25):
@@ -491,12 +552,10 @@ class ProviderLimits:
     def snapshot(self):
         with self.lock:
             if self.kimi_observation and self.cache["kimi"]["observed_at"] is not None:
-                path, config_revision, credential_revision, expiry = self.kimi_observation
-                expired = self.clock() >= expiry
-                if expired or revision(kimi_home() / "config.toml") != config_revision or revision(path) != credential_revision:
+                config_revision, path, credential_revision = self.kimi_observation
+                if revision(kimi_home() / "config.toml") != config_revision or revision(path) != credential_revision:
                     self.cache["kimi"].update(windows=[], observed_at=None, plan=None, account=None, next_refresh_at=0,
-                        state="sign_in_required" if expired else "not_loaded",
-                        message="Kimi sign-in expired." if expired else "Refresh to load current Kimi account limits.")
+                        state="not_loaded", message="Refresh to load current Kimi account limits.")
                     self.kimi_observation = None
             rows = copy.deepcopy(list(self.cache.values()))
         now = self.clock()
@@ -522,24 +581,27 @@ class ProviderLimits:
             current = self.cache[provider]
             try:
                 if provider == "kimi" and self.native_kimi:
-                    credentials = _kimi_credential(self.clock())
+                    observed = _kimi_account_revision()
                     previous = self.identities.get(provider)
-                    identity = self._identity(provider, repr(credentials))
+                    identity = self._identity(provider, repr(observed))
                     if previous != identity:
                         with self.lock:
                             current["next_refresh_at"] = 0
                 with self.lock:
                     if provider not in self.collectors or self.clock() < current["next_refresh_at"]:
                         return self.snapshot()
+                result = self.collectors[provider]()
                 if provider == "kimi" and self.native_kimi:
-                    path = Path(credentials[2])
-                    observed = (path, revision(kimi_home() / "config.toml"), revision(path), credentials[3])
-                    result = self._kimi(credentials)
-                    if (_kimi_credential(self.clock()) != credentials or revision(path) != observed[2]
-                            or revision(kimi_home() / "config.toml") != observed[1]):
-                        raise QuotaError("Kimi sign-in changed during refresh. Refresh account limits again.", state="unavailable")
-                else:
-                    result = self.collectors[provider]()
+                    current_revision = _kimi_account_revision()
+                    if current_revision != observed:
+                        # Kimi may rotate its OAuth credential during collection.
+                        # Read again against the new revision before publishing usage.
+                        observed = current_revision
+                        result = self.collectors[provider]()
+                        if _kimi_account_revision() != observed:
+                            raise QuotaError("Kimi sign-in changed during refresh. Refresh account limits again.",
+                                             state="unavailable")
+                        self._identity(provider, repr(observed))
                 windows = result.get("windows", [])
                 if not windows:
                     raise QuotaError("This account did not report any quota windows.", state="unavailable")
@@ -562,16 +624,38 @@ class ProviderLimits:
                                    next_refresh_at=now + error.retry_after)
         return self.snapshot()
 
-    def _kimi(self, credential):
-        base, token = credential[:2]
-        headers = {"Authorization": "Bearer " + token}
-        windows = kimi_windows(_http_json(base + "/usages", headers=headers))
+    def _kimi(self):
         try:
-            profile = _http_json(base + "/me", headers=headers)
-            plan = _text(profile.get("user_level_name")) or None
-        except QuotaError:
-            plan = None
-        return {"windows": windows, "plan": plan, "account": None}
+            runtime = kimi_runtime()
+        except CoordinationError:
+            raise QuotaError("Install Kimi Code CLI to read account limits.", state="unavailable") from None
+        with tempfile.TemporaryDirectory(prefix="ribbon-kimi-usage-") as scratch:
+            command = [runtime, "web", "--json", "--no-open", "--host", "127.0.0.1", "--port", "0"]
+            try:
+                process = subprocess.Popen(command, cwd=scratch, env=_cli_environment(),
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError:
+                raise QuotaError("Kimi Code CLI could not be started.") from None
+            with process:
+                try:
+                    port, token = _kimi_web_endpoint(process.stdout)
+                    usage = _kimi_web_read(port, token, "usage")
+                    windows = kimi_windows(usage.get("quota"))
+                    plan = None
+                    if windows:
+                        try:
+                            profile = _kimi_web_read(port, token, "userinfo").get("userInfo")
+                            if isinstance(profile, dict):
+                                plan = _text(profile.get("userLevelName")) or None
+                        except QuotaError:
+                            pass
+                    return {"windows": windows, "plan": plan, "account": None}
+                finally:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
 
     def _codex(self):
         account = self.sessions.rpc.request("account/read", {"refreshToken": False}).get("account")

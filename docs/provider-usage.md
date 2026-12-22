@@ -82,8 +82,8 @@ token-reduction change.
 
 ## Account limit sources
 
-Account limits are read from Codex, Claude, Antigravity, and Muse. Kimi explicitly
-shows unavailable account limits. A provider can omit a window or its percentage;
+Account limits are read from Codex, Claude, Antigravity, Kimi, and Muse.
+A provider can omit a window or its percentage;
 missing values never become zero or an unlimited allowance. A passed reset time
 does not imply the account has reset until the provider reports a new reading.
 
@@ -133,6 +133,13 @@ receipts can be checked with `thread request-status`.
   **View credit activity** opens the current balance and history in Google One.
   The app reads this local record because Google does not expose consumer credit
   balances over ACP. [Google's ACP guidance](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283).
+- **Kimi:** Kimi Code CLI's local `/api/v1/oauth/usage` and `/api/v1/oauth/userinfo`
+  endpoints, available in Kimi Code 2.10.1. The CLI starts with an ephemeral
+  bearer on loopback for the duration of the refresh and manages its own OAuth
+  credential. Ribbon Field shows the windows Kimi returns, including the
+  five-hour and monthly allowances, and drops the cached reading when the
+  local account configuration or credential file changes. Reading either
+  endpoint does not start a model turn.
 - **Muse:** `muse usage --json` (Muse Code 1.4.28 or later; no model turn). Its
   `allowance` is MSP's `SubscriptionUsage`: `window` (shown as Current) and
   `weekly` blocks with `usedPercent`, which may exceed 100, and `resetsAtMs`, plus

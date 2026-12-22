@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import unittest
 import urllib.error
@@ -519,45 +520,120 @@ class UsageHTTPTests(unittest.TestCase):
 
 
 class KimiLimitsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        environment = patch.dict(os.environ, {"KIMI_CODE_HOME": scratch.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        (self.home / "config.toml").write_text(
+            'default_model="m"\n[models.m]\nprovider="managed:kimi-code"\n'
+            '[providers."managed:kimi-code"]\nbase_url="https://api.kimi.ai/coding/v1"\n'
+            'oauth={storage="file",key="oauth/test"}\n')
+        (self.home / "credentials").mkdir()
+        self.credential = self.home / "credentials/test.json"
+        self.credential.write_text('{"access_token":"credential-fixture","expires_at":1}')
+        self.service = limits.ProviderLimits(None, clock=lambda: 100)
+
+    def read(self):
+        return next(row for row in self.service.refresh("kimi")["providers"] if row["provider"] == "kimi")
+
     def test_ratios_and_monthly_contribution(self):
-        payload = {"usages": {"limit_5h": {"used_ratio": "0"},
-            "limit_month_total": {"used_ratio": 1.05, "reset_time": "2027-01-01T00:00:00Z"},
-            "limit_month_code": {"used_ratio": "0.5"}, "limit_7d": {"used_ratio": "NaN"}}}
+        payload = {"usages": {"limit5h": {"usedRatio": 0},
+            "monthTotal": {"usedRatio": 1.05, "resetAt": "2027-01-01T00:00:00Z"},
+            "monthCode": {"usedRatio": 0.5}, "limit7d": {"usedRatio": "NaN"}}}
         windows = limits.kimi_windows(payload)
         self.assertEqual([(r["id"], r["used_percent"]) for r in windows],
                          [("five_hour", 0), ("monthly_total", 105), ("monthly_code", 50)])
         self.assertIsNone(windows[0]["resets_at"])
         self.assertEqual(windows[-1]["breakdown_of"], "monthly_total")
 
-    def test_expiry_and_account_switch_before_cache_read(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"KIMI_CODE_HOME": directory}):
-            home = Path(directory)
-            (home / "config.toml").write_text('default_model="m"\n[models.m]\nprovider="managed:kimi-code"\n'
-                '[providers."managed:kimi-code"]\nbase_url="https://api.kimi.ai/coding/v1"\n'
-                'oauth={storage="file",key="oauth/test"}\n')
-            (home / "credentials").mkdir()
-            credential = home / "credentials/test.json"
-            def set_credential(value, expiry):
-                credential.write_text(json.dumps({"access_token": value, "expires_at": expiry, "refresh_token": "private"}))
-            def fetch(url, *, headers):
-                if url.endswith("/me"):
-                    raise limits.QuotaError("Unavailable")
-                return {"usages": {"limit_5h": {"used_ratio": 0.25}}}
-            now = [100]
-            service = limits.ProviderLimits(None, clock=lambda: now[0])
-            def read():
-                return next(x for x in service.refresh("kimi")["providers"] if x["provider"] == "kimi")
-            set_credential("one", 160)
-            with patch.object(limits, "_http_json", side_effect=fetch) as http:
-                self.assertEqual(read()["windows"][0]["used_percent"], 25)
-                self.assertIsNone(read()["plan"])
-                self.assertEqual(http.call_count, 2)
-                set_credential("two", 130)
-                self.assertEqual(next(r for r in service.snapshot()["providers"] if r["provider"] == "kimi")["windows"], [])
-                self.assertEqual(read()["state"], "ready")
-                self.assertEqual(http.call_count, 4)
-                now[0] = 130
-                self.assertEqual(read()["state"], "sign_in_required")
-                self.assertEqual(read()["windows"], [])
-                self.assertEqual(http.call_count, 4)
-                self.assertNotIn("private", json.dumps(service.snapshot()))
+    def test_reads_both_windows_through_native_kimi_web(self):
+        runtime = self.home / "kimi"
+        runtime.write_text(f"#!{sys.executable}\n" + textwrap.dedent("""\
+            import json
+            import signal
+            import sys
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            from pathlib import Path
+
+            assert sys.argv[1:] == ["web", "--json", "--no-open", "--host", "127.0.0.1", "--port", "0"]
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    assert self.headers.get("Authorization") == "Bearer loopback-fixture"
+                    if self.path == "/api/v1/oauth/usage":
+                        result = {"kind": "ok", "quota": {"usages": {
+                            "limit5h": {"usedRatio": .25, "resetAt": "2026-12-23T00:00:00Z"},
+                            "monthTotal": {"usedRatio": .5, "resetAt": "2027-01-01T00:00:00Z"},
+                        }}}
+                    else:
+                        assert self.path == "/api/v1/oauth/userinfo"
+                        result = {"kind": "ok", "userInfo": {
+                            "userLevelName": "Starter", "nickname": "unpublished-account"
+                        }}
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"data": result}).encode())
+
+            def shutdown(*_):
+                Path(__file__).with_name("stopped").touch()
+                sys.exit(0)
+
+            signal.signal(signal.SIGTERM, shutdown)
+            with HTTPServer(("127.0.0.1", 0), Handler) as server:
+                print(json.dumps({"origin": f"http://127.0.0.1:{server.server_port}",
+                                  "token": "loopback-fixture"}), flush=True)
+                server.serve_forever()
+            """))
+        runtime.chmod(0o700)
+        with patch.object(limits, "kimi_runtime", return_value=str(runtime)):
+            row = self.read()
+        self.assertEqual(row["state"], "ready", row["message"])
+        self.assertEqual(row["plan"], "Starter")
+        self.assertEqual([(window["id"], window["used_percent"], window["resets_at"]) for window in row["windows"]],
+                         [("five_hour", 25, 1797984000), ("monthly_total", 50, 1798761600)])
+        self.assertTrue((self.home / "stopped").is_file())
+        for secret in ("credential-fixture", "loopback-fixture", "unpublished-account"):
+            self.assertNotIn(secret, json.dumps(row))
+
+    def test_account_switch_and_signout_clear_cached_usage(self):
+        collect = Mock(return_value={"windows": [{"id": "five_hour", "used_percent": 25}]})
+        self.service.collectors["kimi"] = collect
+        self.assertEqual(self.read()["state"], "ready")
+        self.assertEqual(self.read()["state"], "ready")
+        self.assertEqual(collect.call_count, 1)
+        self.credential.write_text('{"access_token":"replacement-fixture"}')
+        snapshot = next(row for row in self.service.snapshot()["providers"] if row["provider"] == "kimi")
+        self.assertEqual(snapshot["windows"], [])
+        self.assertEqual(self.read()["state"], "ready")
+        self.assertEqual(collect.call_count, 2)
+        self.credential.unlink()
+        self.assertEqual(self.read()["state"], "sign_in_required")
+        self.assertEqual(self.read()["windows"], [])
+        self.assertEqual(collect.call_count, 2)
+
+    def test_credential_rotation_during_collection_retries_the_read(self):
+        def before_rotation():
+            self.credential.write_text('{"access_token":"rotated-fixture"}')
+            return {"windows": [{"id": "five_hour", "used_percent": 25}]}
+
+        outcomes = iter([before_rotation, lambda: {"windows": [{"id": "five_hour", "used_percent": 50}]}])
+        collect = Mock(side_effect=lambda: next(outcomes)())
+        self.service.collectors["kimi"] = collect
+        self.assertEqual(self.read()["windows"][0]["used_percent"], 50)
+        self.assertEqual(self.read()["windows"][0]["used_percent"], 50)
+        self.assertEqual(collect.call_count, 2)
+
+    def test_native_forbidden_reports_unavailable_without_echoing_provider_error(self):
+        response = Mock(status=200)
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"data":{"kind":"error","status":403,"message":"private diagnostics"}}'
+        with patch.object(limits.http.client.HTTPConnection, "getresponse", return_value=response), \
+             patch.object(limits.http.client.HTTPConnection, "request"):
+            with self.assertRaises(limits.QuotaError) as error:
+                limits._kimi_web_read(1234, "loopback-fixture", "usage")
+        self.assertEqual(error.exception.state, "unavailable")
+        self.assertEqual(str(error.exception), "Kimi Code did not provide account limits for this account.")
