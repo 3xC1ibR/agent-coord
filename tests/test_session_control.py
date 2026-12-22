@@ -6,6 +6,7 @@ import time
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex
 from agent_coord import supervision
 from agent_coord.app_control import AppControl, AppControlWorker
@@ -55,6 +56,102 @@ class InteractiveControlFixture(unittest.TestCase):
         )
         self.worker.process_once()
         return self.control.status(key)
+
+
+class AntigravityInteractiveControlTests(InteractiveControlFixture):
+    """The same controller uses the existing ACP owner, never another session."""
+
+    def setUp(self):
+        from test_antigravity import AntigravityRPC, RetainedACP, prepare_skills
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.enterContext(patch("agent_coord.antigravity.prepare_skills",
+                                side_effect=lambda store, cwd: prepare_skills(store, cwd, home=self.root)))
+        self.store = CoordinationStore(self.root / "state.sqlite3")
+        self.store.register(session_id="ramble", client="codex", cwd=str(self.root))
+        self.sessions = BrowserSessions(
+            self.store, str(self.root), rpc_factory=FakeCodex,
+            antigravity_factory=lambda store, callback: AntigravityRPC(
+                store, callback, connection_factory=RetainedACP),
+        )
+        self.addCleanup(self.sessions.close)
+        self.worker = AppControlWorker(self.sessions)
+        self.addCleanup(self.worker.close)
+        self.control = self.worker.control
+        self.interactive = SessionControl(self.store)
+        create = self.control.request("create", "ramble", {
+            "cwd": str(self.root), "client": "antigravity", "name": "Neon work",
+            "prompt": "Investigate", "subscribe": False, "interactive": True,
+        })
+        self.worker.process_once()
+        self.tid = self.control.status(create["request_id"])["thread_id"]
+        self.connection = self.sessions.antigravity.connections[self.tid]
+
+    def test_watch_and_poll_reuse_native_owner(self):
+        native = self.sessions.antigravity.native[self.tid]
+        self.assertEqual(self.command("watch", "watch")["status"], "completed")
+        self.assertEqual(self.command("watch", "watch")["status"], "completed")
+        snapshot = self.interactive.poll("ramble", {self.tid: 0})["snapshots"][0]
+        self.assertTrue(snapshot["connected"], snapshot)
+        self.assertIsNone(snapshot["active_turn_id"])
+        self.assertIs(self.sessions.antigravity.connections[self.tid], self.connection)
+        self.assertEqual(self.sessions.antigravity.native[self.tid], native)
+        self.assertEqual(sum(method == "session/new" for method, _ in self.connection.calls), 1)
+
+    def test_start_steer_and_replay_use_one_native_turn(self):
+        self.assertEqual(self.command("submit", "start")["status"], "completed")
+        turn = self.sessions.active[self.tid]
+        self.assertEqual(self.command("submit", "steer", turn, "Use yesterday")["status"], "completed")
+        prompts = [params for method, params in self.connection.calls if method == "session/prompt"]
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(prompts[-1]["prompt"][-1]["text"].endswith(AGENT_MESSAGE_LABEL))
+        self.command("submit", "steer", turn, "Use yesterday")
+        self.assertEqual(sum(method == "session/prompt" for method, _ in self.connection.calls), 2)
+        self.assertEqual(self.sessions.active[self.tid], turn)
+        self.assertEqual(len(self.sessions.antigravity._history(self.tid)["turns"]), 1)
+
+    def test_completed_public_reply_is_journaled_once(self):
+        self.command("watch", "watch")
+        self.command("submit", "start")
+        for kind, text in (("agent_thought_chunk", "private reasoning"),
+                           ("agent_message_chunk", "[say]Ready to discuss it.[/say]")):
+            self.connection.callback({"method": "session/update", "params": {
+                "sessionId": self.sessions.antigravity.native[self.tid],
+                "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}},
+            }})
+        self.connection.future.set_result({"stopReason": "end_turn"})
+        self.assertTrue(self.sessions.persistence.flush())
+        result = self.interactive.poll("ramble", {self.tid: 0})["snapshots"][0]
+        messages = [event for event in result["events"] if event["kind"] == "message"]
+        self.assertEqual([event["text"] for event in messages], ["[say]Ready to discuss it.[/say]"])
+        self.assertEqual(self.interactive.snapshot("ramble", self.tid, result["cursor"])["events"], [])
+
+    def test_stale_commands_and_other_callers_cannot_retarget(self):
+        self.command("submit", "start")
+        turn = self.sessions.active[self.tid]
+        self.assertEqual(self.command("submit", "stale", "older")["status"], "failed")
+        self.assertEqual(self.command("interrupt", "stale-stop", "older")["status"], "failed")
+        self.assertEqual(self.sessions.active[self.tid], turn)
+        self.assertEqual(sum(method == "session/prompt" for method, _ in self.connection.calls), 1)
+        self.assertEqual(self.connection.writes, [])
+        self.store.register(session_id="other", client="codex", cwd=str(self.root))
+        with self.assertRaises(CoordinationError):
+            self.control.request("session", "other", {"action": "watch"}, thread_id=self.tid)
+        with self.assertRaises(CoordinationError):
+            self.interactive.snapshot("other", self.tid)
+
+    def test_stop_interrupts_exact_turn_once_and_retains_receipt(self):
+        self.command("submit", "start")
+        turn = self.sessions.active[self.tid]
+        receipt = self.command("interrupt", "stop", turn)
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertNotIn(self.tid, self.sessions.active)
+        self.assertEqual(self.command("interrupt", "stop", turn), receipt)
+        self.assertEqual([item["method"] for item in self.connection.writes], ["session/cancel"])
+        from agent_coord.session_control import supervisor_interrupted
+        self.assertTrue(supervisor_interrupted(self.store, self.tid, turn))
 
 
 class InteractiveControlTests(InteractiveControlFixture):

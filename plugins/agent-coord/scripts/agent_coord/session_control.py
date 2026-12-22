@@ -552,8 +552,8 @@ def validate_interrupt(control, sender, thread, payload, request_id):
         if not supervision.authorizes(db, sender, thread):
             raise CoordinationError("Only this app agent's current supervisor can interrupt it.")
     record = control.settings(thread)
-    if record["client"] not in {"codex", "claude"}:
-        raise CoordinationError("Supervisor interruption requires a Codex or Claude app conversation.")
+    if record["client"] not in {"codex", "claude", "antigravity"}:
+        raise CoordinationError("Supervisor interruption requires a Codex, Claude, or Antigravity app conversation.")
     return record["cwd"]
 
 
@@ -634,9 +634,9 @@ def validate(control, sender, thread, payload):
                 "Supply 1–100000 characters of user input, not a slash command."
             )
     record = control.settings(thread)
-    if record["client"] != "codex":
+    if record["client"] not in {"codex", "antigravity"}:
         raise CoordinationError(
-            "Interactive work currently requires a Codex app conversation."
+            "Interactive work requires a Codex or Antigravity app conversation."
         )
     if adopting and record["archived"]:
         raise CoordinationError("Reopen the conversation before adopting it.")
