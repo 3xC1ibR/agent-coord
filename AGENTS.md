@@ -13,6 +13,10 @@ and Claude plugin. Keep the two client manifests thin. Put shared behavior in
 `plugins/agent-coord/scripts/agent_coord/` and shared agent guidance in
 `plugins/agent-coord/skills/agent-coordination/`.
 
+Ribbon Field is a general agent IDE, execution harness and messaging layer,
+including general provider telemetry. Keep the user's personal `.agent-os`
+workflows out of product code.
+
 Before implementation, inspect concurrent sessions and declare the smallest
 useful file scope with `agent-coord begin-work` when another session is active.
 Do not edit when the command reports a conflict. Release the declaration with
@@ -130,6 +134,13 @@ and the [runtime update contract](docs/runtime-updates.md).
   outcomes. Customer update notifications require published signed feeds and
   archives. Preserve existing authorization and report which outcome occurred.
 - App installation does not replace the plugin refresh procedure above.
+- An active Antigravity turn defers backend replacement. Delegate app builds and
+  backend activations to a quiet Claude worker while Antigravity threads are idle.
+- `scripts/run_tests.py` and `desktop/macos/build.py` refuse to start below
+  30 GiB of free APFS container space. Free space first;
+  `AGENT_COORD_ALLOW_LOW_DISK=1` is the emergency override only (hosted CI sets it).
+- The Mac has 16 GB of memory: four overlapping Swift, Python, JavaScript and
+  WebKit suites reached 93.5% swap. Run one heavy suite at a time.
 
 Use non-interactive options for unattended file operations, SSH and package installation.
 
