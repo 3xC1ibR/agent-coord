@@ -55,11 +55,11 @@
     "request_tokens": 132,
     "quota": {
       "usages": {
-        "limit_5h": {
-          "used_ratio": "0.25"
+        "limit5h": {
+          "usedRatio": 0.25
         },
-        "limit_month_total": {
-          "used_ratio": 0
+        "monthTotal": {
+          "usedRatio": 0
         }
       }
     },
