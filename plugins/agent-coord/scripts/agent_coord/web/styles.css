@@ -1395,7 +1395,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar { display: flex; paddin
   --heading-inset: max(var(--chat-reading-inset), calc((100% - var(--chat-reading-width)) / 2));
   --overview-width: calc(var(--space-16) - var(--space-2));
   flex-shrink: 0; min-height: var(--space-12); flex-wrap: wrap;
-  padding: 0 var(--heading-inset) 0 max(0%, calc(var(--heading-inset) - var(--overview-width) - var(--space-2)));
+  padding: 0;
   gap: var(--space-1); border-bottom-color: var(--line);
 }
 html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --overview-width: 0%; }
@@ -1415,7 +1415,7 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --o
   @media (pointer: coarse) { .conversation-tab-rename { min-width: var(--hit-target); } }
 }
 .conversation-head:has(> .conversation-tab-strip) > .conversation-heading {
-  order: 1; flex-basis: 100%; padding: var(--space-2) 0 var(--space-2) var(--overview-width);
+  order: 1; flex-basis: 100%; padding: var(--space-2) var(--heading-inset);
 }
 .conversation-head:has(#conversation-tabs [aria-selected="true"][aria-controls="conversation"])
   .conversation-heading:not(:has(#agent-breadcrumb:not([hidden]), #thread-origin:not([hidden]), #rename-form:not([hidden]))) {
