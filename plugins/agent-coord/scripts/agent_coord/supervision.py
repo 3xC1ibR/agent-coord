@@ -242,10 +242,14 @@ def retired(db, session_id) -> bool:
     The runtime also ends an app conversation's session when it unloads it while
     idle; opening resumes it, so that is not retirement.
     """
-    if _archived(db, session_id):
-        return True
+    # App conversations retire when closed; their idle provider unload is not
+    # retirement. Terminal and integration callers instead retire when their
+    # session ends. Their thread can stay archived solely to keep a service
+    # identity out of the conversation list while it continues supervising work.
+    if is_browser_session(db, session_id):
+        return _archived(db, session_id)
     row = db.execute("SELECT ended_at FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
-    return bool(row) and row["ended_at"] is not None and not is_browser_session(db, session_id)
+    return bool(row) and row["ended_at"] is not None
 
 
 def record_retirement(db, session_id, now):

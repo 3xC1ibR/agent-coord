@@ -67,8 +67,10 @@ class AntigravityInteractiveControlTests(InteractiveControlFixture):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.enterContext(patch("agent_coord.antigravity.prepare_skills",
-                                side_effect=lambda store, cwd: prepare_skills(store, cwd, home=self.root)))
+        skills = patch("agent_coord.antigravity.prepare_skills",
+                       side_effect=lambda store, cwd: prepare_skills(store, cwd, home=self.root))
+        skills.start()
+        self.addCleanup(skills.stop)
         self.store = CoordinationStore(self.root / "state.sqlite3")
         self.store.register(session_id="ramble", client="codex", cwd=str(self.root))
         self.sessions = BrowserSessions(

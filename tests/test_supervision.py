@@ -85,6 +85,9 @@ class SupervisionTransferTests(unittest.TestCase):
         result = self.transfer(["c1"], requester="successor")
         self.assertEqual(result["mode"], "adoption")
         self.store.threads.ensure("successor")
+        with self.store._connection() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS browser_sessions (thread_id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO browser_sessions VALUES ('successor')")
         self.store.threads.update("successor", attention="archived")
         self.store.register(session_id="heir", client="codex", cwd=str(self.root))
         self.transfer(["c1"], source="successor", target="heir", requester="heir")

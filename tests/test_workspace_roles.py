@@ -25,6 +25,11 @@ class WorkspaceRoleTests(unittest.TestCase):
         for session in ("lead", "next", "other", "c1", "c2", "g1"):
             self.store.register(session_id=session, client="codex", cwd=str(self.root))
             self.store.threads.ensure(session)
+        # These fixtures model app conversations, whose closure retires them.
+        with self.store._connection() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS browser_sessions (thread_id TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO browser_sessions VALUES (?)",
+                           [(name,) for name in ("lead", "next", "other", "c1", "c2", "g1")])
         attach(self.store, "lead", "c1")
         attach(self.store, "lead", "c2")
         attach(self.store, "c1", "g1")
@@ -143,9 +148,6 @@ class WorkspaceRoleTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT COUNT(*) FROM agent_supervisors WHERE thread_id = 'c2'"), [(0,)])
 
     def test_an_idle_unloaded_app_conversation_is_not_retired(self):
-        with self.store._connection() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS browser_sessions (thread_id TEXT PRIMARY KEY)")
-            db.execute("INSERT INTO browser_sessions VALUES ('lead')")
         self.store.end_session("lead")
         self.assertEqual(self.process(), 0)
         self.assertEqual(self.supervisor("c1"), "lead")
@@ -153,6 +155,8 @@ class WorkspaceRoleTests(unittest.TestCase):
             supervision.transfer(self.store, requester="next", from_session="lead", to_session="next",
                                  thread_ids=["c1"], request_id="adopt", reason="Replace", workspace=str(self.root))
         # A terminal session that ended is retired.
+        with self.store._connection() as db:
+            db.execute("DELETE FROM browser_sessions WHERE thread_id = 'c1'")
         self.store.end_session("c1")
         self.process()
         self.assertTrue(self.by_user("g1"))
@@ -160,6 +164,28 @@ class WorkspaceRoleTests(unittest.TestCase):
         result = supervision.transfer(self.store, requester="next", from_session="lead", to_session="next",
                                       thread_ids=["c1"], request_id="adopt", reason="Replace", workspace=str(self.root))
         self.assertEqual(result["mode"], "adoption")
+
+    def test_archived_live_integration_keeps_supervision_until_its_session_ends(self):
+        from agent_coord.session_control import SessionControl
+
+        with self.store._connection() as db:
+            db.execute("DELETE FROM browser_sessions WHERE thread_id = 'lead'")
+        self.store.threads.update("lead", attention="archived")
+        self.store.register(session_id="lead", client="claude", cwd=str(self.root))
+        control = SessionControl(self.store)
+        control.bind("lead", "c1")
+        self.assertEqual(self.process(), 0)
+        self.assertEqual(self.supervisor("c1"), "lead")
+        self.assertEqual(self.store.threads.get("lead")["attention"], "archived")
+        control.authorize("lead", "c1")
+        with self.assertRaisesRegex(CoordinationError, "has not ended or been closed"):
+            supervision.transfer(self.store, requester="next", from_session="lead", to_session="next",
+                                 thread_ids=["c1"], request_id="adopt-live", reason="Replace")
+        self.store.end_session("lead")
+        self.assertEqual(self.process(), 1)
+        self.assertTrue(self.by_user("c1"))
+        with self.assertRaisesRegex(CoordinationError, "current supervisor"):
+            control.authorize("lead", "c1")
 
     def test_display_fields_follow_the_current_supervisor_and_name_the_held_role(self):
         role = self.role(holder="lead")
@@ -247,6 +273,9 @@ class WorkspaceRoleTests(unittest.TestCase):
             store.register(session_id=session, client="codex", cwd=other.name)
             store.threads.ensure(session)
         attach(store, "boss", "worker")
+        with store._connection() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS browser_sessions (thread_id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO browser_sessions VALUES ('boss')")
         store.threads.update("boss", attention="archived")
         store._workspace_roles_swept = True  # Only the recorded closure can trigger succession.
         self.assertEqual(workspace_roles.process(store, other.name), 1)
