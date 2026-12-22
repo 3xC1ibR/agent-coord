@@ -34,6 +34,10 @@ class RoleOwnedAskTests(unittest.TestCase):
         for session in ("first", "second", "third", "worker", "outsider"):
             self.store.register(session_id=session, client="claude", cwd=str(self.root))
             self.store.threads.ensure(session)
+        with self.store._connection() as db:
+            db.execute("CREATE TABLE browser_sessions (thread_id TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO browser_sessions VALUES (?)",
+                           [(name,) for name in ("first", "second", "third", "worker", "outsider")])
 
     def tick(self, seconds=1.0):
         self.now += seconds

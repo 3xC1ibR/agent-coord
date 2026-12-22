@@ -91,6 +91,7 @@ class SupervisionAttachTests(unittest.TestCase):
         with self.assertRaisesRegex(CoordinationError, "is closed"):
             self.attach(["app-orphan"])
         self.store.threads.update("other", attention="archived")
+        self.store.end_session("other")
         with self.assertRaisesRegex(CoordinationError, "cannot be a parent"):
             self.attach(["independent"], parent="other")
 
