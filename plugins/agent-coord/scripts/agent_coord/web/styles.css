@@ -1402,7 +1402,6 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --o
 .conversation-head > .conversation-tab-strip {
   display: flex; align-self: stretch; min-width: 0; flex: 1 1 var(--panel-xs);
 }
-.conversation-tab-rename { display: none; }
 .conversation-head #conversation-tabs {
   flex: 1; padding: 0; border-bottom: 0; scroll-padding-inline-start: var(--overview-width);
   .overview-tab { width: var(--overview-width); }
@@ -1410,9 +1409,6 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --o
   .overview-layout-arrow { flex: 1; padding-inline: var(--space-1); }
   .conversation-tab:not(.overview-tab) { max-width: min(var(--tab-max-w), calc(100% - var(--overview-width))); }
   .overview-tab + .conversation-tab:last-child { max-width: calc(100% - var(--overview-width)); }
-  [aria-selected="true"] { font-size: var(--chat-title-size); font-weight: 500; padding-inline: var(--space-2); cursor: text; }
-  .conversation-tab-rename { display: grid; place-items: center; flex: none; padding: var(--space-1); }
-  @media (pointer: coarse) { .conversation-tab-rename { min-width: var(--hit-target); } }
 }
 .conversation-head:has(> .conversation-tab-strip) > .conversation-heading {
   order: 1; flex-basis: 100%; padding: var(--space-2) var(--heading-inset);

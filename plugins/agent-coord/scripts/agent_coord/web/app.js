@@ -1616,7 +1616,7 @@ async function select(id, {rollUp = false, dock = false, focus = true, stayInPro
   // The conversation is already displayed. Ancillary failures remain visible,
   // but must not abort startup before navigation and native restoration finish.
   if (refreshInventory) await refreshList().catch(showError);
-  if (state.selected !== id) return;
+  if (state.selected !== id || state.threadTabs?.titleEdit) return;
   if (state.detail?.work_thread.browser_session) {
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({preventScroll: true});
   } else conversationTitleControl().focus({preventScroll: true});
@@ -2075,6 +2075,18 @@ function cancelTitleEdit({focus = true} = {}) {
   renderTitle();
   if (focus) conversationTitleControl().focus();
 }
+async function persistThreadTitle(id, title) {
+  await api(threadPath(id), {title});
+  for (const list of [state.sessions, state.viewThreads]) for (const thread of list || [])
+    if (thread.thread_id === id) thread.title = title;
+  const cached = state.conversations?.get(id)?.detail;
+  if (cached?.work_thread) cached.work_thread.title = title;
+  if (state.detail?.work_thread?.thread_id === id) {
+    state.detail.work_thread.title = title;
+    renderTitle();
+  }
+  refreshList().catch(error => showError(error));
+}
 async function saveTitleEdit({focus = true} = {}) {
   const edit = state.titleEdit;
   if (!edit || edit.saving || edit.id !== state.selected) return;
@@ -2091,16 +2103,10 @@ async function saveTitleEdit({focus = true} = {}) {
   if (title === state.detail?.work_thread.title) { cancelTitleEdit({focus}); return; }
   edit.saving = true; edit.error = ""; renderTitle();
   try {
-    await api(threadPath(edit.id), {title});
+    await persistThreadTitle(edit.id, title);
     if (state.titleDrafts.get(edit.id) === draft) state.titleDrafts.delete(edit.id);
-    for (const list of [state.sessions, state.viewThreads]) for (const thread of list || [])
-      if (thread.thread_id === edit.id) thread.title = title;
-    const cached = state.conversations?.get(edit.id)?.detail;
-    if (cached?.work_thread) cached.work_thread.title = title;
-    if (state.selected === edit.id && state.detail?.work_thread) state.detail.work_thread.title = title;
     edit.saving = false;
     if (state.titleEdit === edit && state.selected === edit.id) cancelTitleEdit({focus});
-    refreshList().catch(error => showError(error));
   } catch (error) {
     edit.error = "Couldn’t save the title. " + error.message;
     if (state.titleDrafts.get(edit.id) === draft) state.titleDrafts.set(edit.id, {value, error: edit.error});
@@ -6192,13 +6198,6 @@ $("snooze-form").onsubmit = async event => {
 $("handle-response").onclick = () => action(onHeaderThread(markThreadHandled), $("handle-response"));
 $("session-name").onclick = startTitleEdit;
 $("rename-thread").onclick = onHeaderThread(startTitleEdit);
-// Re-selecting the current title edits it. Leave other tabs, modifiers,
-// the overview and drag gestures to the existing tab controller.
-$("conversation-tabs").addEventListener("click", event => {
-  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || $("session-name").disabled) return;
-  const tab = event.target.closest('.conversation-tab-select[aria-selected="true"]');
-  if (tab && tab.dataset.threadTab === state.selected && tab === conversationTitleControl()) startTitleEdit();
-}, true);
 $("rename-name").oninput = () => {
   $("rename-name").setCustomValidity("");
   if (state.titleEdit) {
@@ -6788,9 +6787,7 @@ async function boot() {
     notify: (...args) => state.threadActions.notify(...args), onError: showError});
   state.threadTabs = new ThreadTabs({document, container: $("conversation-tabs"),
     onOverviewMenu: (anchor, event) => state.overviewLayout.open(anchor, event),
-    onRename: id => {
-      if (id === state.selected && !$("session-name").disabled) startTitleEdit();
-    },
+    threadActions: state.threadActions, onRename: persistThreadTitle,
     storage: workspaceStorage, fallbackStorage: legacyWorkspaceStorage,
     scope: (state.config.workspaceRoot || "") + ":" + ((state.conversationWindow ? desktop.windowId : desktop?.folderSlot) || "browser"),
     onError: showError, onScratchpad: openProjectScratchpad,

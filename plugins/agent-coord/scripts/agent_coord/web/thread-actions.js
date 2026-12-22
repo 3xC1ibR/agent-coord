@@ -61,9 +61,12 @@ function createThreadActions(doc, win) {
     };
     doc.body.append(panel);
     const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
-    panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
-    panel.style.top = Math.max(8, rect.bottom + size.height + 8 > win.innerHeight
-      ? rect.top - size.height - 4 : rect.bottom + 4) + "px";
+    const point = event.type === "contextmenu" && (event.clientX || event.clientY);
+    const left = point ? event.clientX : rect.right - size.width;
+    const top = point ? event.clientY : rect.bottom + 4;
+    panel.style.left = Math.max(8, Math.min(left, win.innerWidth - size.width - 8)) + "px";
+    panel.style.top = Math.max(8, top + size.height + 8 > win.innerHeight
+      ? (point ? top : rect.top - 4) - size.height : top) + "px";
     activeMenu = {trigger, panel}; trigger.setAttribute("aria-expanded", "true");
     [...panel.children].find(button => !button.disabled)?.focus();
   }

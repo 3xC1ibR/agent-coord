@@ -11,7 +11,7 @@ function launchBrowser(preferences, session, desktop, remote = true) {
   const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
   const context = {state: {config: {workspaceRoot: "", remote}}, localStorage: preferences, sessionStorage: session,
     window: {agentCoordDesktop: desktop}, document: undefined, $() {}, api: async (_route, body) => ({cwd: body.path}),
-    showError() {}, openProjectScratchpad() {}, ThreadTabs,
+    showError() {}, openProjectScratchpad() {}, persistThreadTitle() {}, ThreadTabs,
     WorkingFolders: require("../plugins/agent-coord/scripts/agent_coord/web/folders.js").WorkingFolders};
   const storageSetup = source.slice(source.indexOf("  let windowStorage, preferences;"), source.indexOf("  state.overviewPreferences ="));
   const folderSetup = source.slice(source.indexOf("  const desktop = window.agentCoordDesktop;", source.indexOf("  let windowStorage, preferences;")), source.indexOf("  const projectQuery ="));

@@ -9331,8 +9331,9 @@ function defineRootId(item, rootId) {
   return item;
 }
 class ThreadTabs {
-  constructor({ document: document2, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate = () => true }) {
-    Object.assign(this, { document: document2, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, onRename, onError, canNavigate });
+  constructor({ document: document2, container, storage, fallbackStorage, scope = "", onSelect, onScratchpad, onOverviewMenu, threadActions, onRename, onError, canNavigate = () => true }) {
+    Object.assign(this, { document: document2, container, storage, fallbackStorage, onSelect, onScratchpad, onOverviewMenu, threadActions, onRename, onError, canNavigate });
+    this.renaming = /* @__PURE__ */ new Set();
     this.baseKey = "agent-coord.thread-tabs." + scope;
     this.projects = /* @__PURE__ */ new Map();
     this.selections = /* @__PURE__ */ new Map();
@@ -9713,8 +9714,80 @@ class ThreadTabs {
     this.onDragEnd?.();
     this.render();
   }
+  startRename(id) {
+    if (!this.canNavigate() || this.titleEdit) return;
+    const item = this.items.find((item2) => item2.thread_id === id);
+    const tab = [...this.container.querySelectorAll("[data-thread-tab]")].find((tab2) => tab2.dataset.threadTab === id);
+    if (!item || !tab || this.renaming.has(item.root_thread_id || id)) return;
+    const wrapper = tab.parentElement, input = this.document.createElement("input");
+    input.type = "text";
+    input.className = "conversation-tab-title-input";
+    input.setAttribute("aria-label", "Conversation title");
+    input.value = item.title;
+    input.style.inlineSize = tab.getBoundingClientRect().width + "px";
+    this.titleEdit = { item, cwd: this.cwd, selected: this.selected, tab, input };
+    wrapper.draggable = false;
+    tab.hidden = true;
+    tab.before(input);
+    input.oninput = () => input.setCustomValidity("");
+    input.onblur = () => {
+      this.finishRename();
+      this.document.defaultView.setTimeout(() => this.render(), 0);
+    };
+    input.onkeydown = (event) => {
+      event.stopPropagation();
+      if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+      event.preventDefault();
+      this.finishRename({ cancel: event.key === "Escape", focus: true });
+      this.render();
+    };
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+  finishRename({ cancel = false, focus = false } = {}) {
+    if (!this.titleEdit) return;
+    const { item, tab, input } = this.titleEdit, title = input.value.trim();
+    const invalid = !title || title.length > 160;
+    const message = "Enter a thread title between 1 and 160 characters.";
+    if (!cancel && invalid && focus) {
+      input.setCustomValidity(message);
+      input.reportValidity();
+      return;
+    }
+    this.titleEdit = null;
+    input.onblur = null;
+    input.remove();
+    tab.hidden = false;
+    tab.parentElement.draggable = true;
+    if (focus) tab.focus({ preventScroll: true });
+    if (cancel) return;
+    if (invalid) this.onError?.(new Error(message));
+    else if (title !== item.title) this.rename(item.root_thread_id || item.thread_id, title);
+  }
+  async rename(id, title) {
+    this.renaming.add(id);
+    try {
+      await this.onRename(id, title);
+      for (const [cwd, items] of this.projects) {
+        const item = items.find((item2) => (item2.root_thread_id || item2.thread_id) === id);
+        if (item) {
+          item.title = title;
+          this.save(false, cwd);
+        }
+      }
+      this.render();
+    } catch (error) {
+      this.onError?.(error);
+    } finally {
+      this.renaming.delete(id);
+    }
+  }
   render() {
     if (!this.container || this.dragging) return;
+    if (this.titleEdit) {
+      if (this.titleEdit.cwd === this.cwd && this.titleEdit.selected === this.selected && this.items.includes(this.titleEdit.item)) return;
+      this.finishRename();
+    }
     const signature = JSON.stringify([
       this.selected ?? null,
       this.selected === void 0,
@@ -9764,15 +9837,34 @@ class ThreadTabs {
       tab.onkeydown = (event) => this.keydown(event, id);
       wrapper.dataset.selected = String(this.selected === id);
       wrapper.append(tab);
-      if (this.onRename && id && id !== "new-session" && !scratchpad && this.selected === id && shown === item) {
-        const rename = this.document.createElement("button");
-        rename.type = "button";
-        rename.className = "conversation-tab-rename";
-        rename.title = "Rename conversation";
-        rename.setAttribute("aria-label", rename.title);
-        rename.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>';
-        rename.onclick = () => this.onRename(id);
-        wrapper.append(rename);
+      if (this.onRename && id && id !== "new-session" && !scratchpad) {
+        const rename = (event) => {
+          if (!event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) this.startRename(id);
+        };
+        tab.ondblclick = rename;
+        const select2 = tab.onclick;
+        tab.onclick = (event) => {
+          if (event.detail === 2) rename(event);
+          if (!this.titleEdit) select2(event);
+        };
+        if (this.threadActions) {
+          const openMenu = (event) => {
+            event.preventDefault();
+            this.threadActions.showMenu(tab, item.title, [{
+              label: "Rename",
+              run: () => this.startRename(id),
+              disabled: this.renaming.has(item.root_thread_id || id)
+            }], event);
+          };
+          tab.setAttribute("aria-haspopup", "menu");
+          wrapper.oncontextmenu = (event) => {
+            if (event.target !== this.titleEdit?.input) openMenu(event);
+          };
+          tab.onkeydown = (event) => {
+            if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") openMenu(event);
+            else this.keydown(event, id);
+          };
+        }
       }
       if (id) {
         const close = this.document.createElement("button");
@@ -12854,8 +12946,11 @@ function createThreadActions(doc, win) {
     };
     doc.body.append(panel);
     const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
-    panel.style.left = Math.max(8, Math.min(rect.right - size.width, win.innerWidth - size.width - 8)) + "px";
-    panel.style.top = Math.max(8, rect.bottom + size.height + 8 > win.innerHeight ? rect.top - size.height - 4 : rect.bottom + 4) + "px";
+    const point = event.type === "contextmenu" && (event.clientX || event.clientY);
+    const left = point ? event.clientX : rect.right - size.width;
+    const top = point ? event.clientY : rect.bottom + 4;
+    panel.style.left = Math.max(8, Math.min(left, win.innerWidth - size.width - 8)) + "px";
+    panel.style.top = Math.max(8, top + size.height + 8 > win.innerHeight ? (point ? top : rect.top - 4) - size.height : top) + "px";
     activeMenu = { trigger, panel };
     trigger.setAttribute("aria-expanded", "true");
     [...panel.children].find((button) => !button.disabled)?.focus();
@@ -20885,7 +20980,7 @@ async function select(id, { rollUp = false, dock = false, focus = true, stayInPr
     ).catch(showError);
   }
   if (refreshInventory) await refreshList().catch(showError);
-  if (state.selected !== id) return;
+  if (state.selected !== id || state.threadTabs?.titleEdit) return;
   if (state.detail?.work_thread.browser_session) {
     if (focus) (state.mobileChat?.matches && !dock ? $("timeline") : $("message")).focus({ preventScroll: true });
   } else conversationTitleControl().focus({ preventScroll: true });
@@ -21382,6 +21477,18 @@ function cancelTitleEdit({ focus = true } = {}) {
   renderTitle();
   if (focus) conversationTitleControl().focus();
 }
+async function persistThreadTitle(id, title) {
+  await api(threadPath(id), { title });
+  for (const list of [state.sessions, state.viewThreads]) for (const thread of list || [])
+    if (thread.thread_id === id) thread.title = title;
+  const cached = state.conversations?.get(id)?.detail;
+  if (cached?.work_thread) cached.work_thread.title = title;
+  if (state.detail?.work_thread?.thread_id === id) {
+    state.detail.work_thread.title = title;
+    renderTitle();
+  }
+  refreshList().catch((error) => showError(error));
+}
 async function saveTitleEdit({ focus = true } = {}) {
   const edit = state.titleEdit;
   if (!edit || edit.saving || edit.id !== state.selected) return;
@@ -21404,16 +21511,10 @@ async function saveTitleEdit({ focus = true } = {}) {
   edit.error = "";
   renderTitle();
   try {
-    await api(threadPath(edit.id), { title });
+    await persistThreadTitle(edit.id, title);
     if (state.titleDrafts.get(edit.id) === draft) state.titleDrafts.delete(edit.id);
-    for (const list of [state.sessions, state.viewThreads]) for (const thread of list || [])
-      if (thread.thread_id === edit.id) thread.title = title;
-    const cached = state.conversations?.get(edit.id)?.detail;
-    if (cached?.work_thread) cached.work_thread.title = title;
-    if (state.selected === edit.id && state.detail?.work_thread) state.detail.work_thread.title = title;
     edit.saving = false;
     if (state.titleEdit === edit && state.selected === edit.id) cancelTitleEdit({ focus });
-    refreshList().catch((error) => showError(error));
   } catch (error) {
     edit.error = "Couldn’t save the title. " + error.message;
     if (state.titleDrafts.get(edit.id) === draft) state.titleDrafts.set(edit.id, { value, error: edit.error });
@@ -25691,11 +25792,6 @@ $("snooze-form").onsubmit = async (event) => {
 $("handle-response").onclick = () => action(onHeaderThread(markThreadHandled), $("handle-response"));
 $("session-name").onclick = startTitleEdit;
 $("rename-thread").onclick = onHeaderThread(startTitleEdit);
-$("conversation-tabs").addEventListener("click", (event) => {
-  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || $("session-name").disabled) return;
-  const tab = event.target.closest('.conversation-tab-select[aria-selected="true"]');
-  if (tab && tab.dataset.threadTab === state.selected && tab === conversationTitleControl()) startTitleEdit();
-}, true);
 $("rename-name").oninput = () => {
   $("rename-name").setCustomValidity("");
   if (state.titleEdit) {
@@ -26460,9 +26556,8 @@ async function boot() {
     document,
     container: $("conversation-tabs"),
     onOverviewMenu: (anchor, event) => state.overviewLayout.open(anchor, event),
-    onRename: (id) => {
-      if (id === state.selected && !$("session-name").disabled) startTitleEdit();
-    },
+    threadActions: state.threadActions,
+    onRename: persistThreadTitle,
     storage: workspaceStorage,
     fallbackStorage: legacyWorkspaceStorage,
     scope: (state.config.workspaceRoot || "") + ":" + ((state.conversationWindow ? desktop.windowId : desktop?.folderSlot) || "browser"),
