@@ -129,7 +129,9 @@ class RecordingResult(unittest.TextTestResult):
 
     def addSubTest(self, test, subtest, err):
         outcome = "subtest_pass" if err is None else "subtest_failure"
-        self.events.append([subtest.id(), outcome, ""])
+        # A failed subtest keeps its traceback so the report names the assertion.
+        detail = "" if err is None else self._exc_info_to_string(err, test)
+        self.events.append([subtest.id(), outcome, detail])
         super().addSubTest(test, subtest, err)
 
 
