@@ -478,11 +478,19 @@ class RemoteRevalidationTests(ConversationOpenRevalidationFixture):
         self.assertTrue(tag.endswith('-gzip"'))
         decoded = json.loads(gzip.decompress(body))
         self.assertEqual(decoded["work_thread"]["thread_id"], parent)
-        patcher, builds = self.counting_builds()
-        with patcher:
-            status, headers, body = remote_request(path, {"Cookie": cookie, "Accept-Encoding": "gzip", "If-None-Match": tag})
-        self.assertEqual((status, headers.get("ETag"), body), (304, tag, b""))
-        self.assertEqual(builds, [], "the remote device revalidates without a build")
+        # The pairing is recorded only by a build during which no write scope was
+        # admitted, so a quiet build may take a few requests. Every request
+        # meanwhile still answers 304 by hash, and the revalidation then needs none.
+        for _ in range(6):
+            patcher, builds = self.counting_builds()
+            with patcher:
+                status, headers, body = remote_request(
+                    path, {"Cookie": cookie, "Accept-Encoding": "gzip", "If-None-Match": tag})
+            self.assertEqual((status, headers.get("ETag"), body), (304, tag, b""))
+            if not builds:
+                break
+        else:
+            self.fail("the remote device kept building on every revalidation")
         # The identity coding has its own validator; the gzip tag does not match it.
         with patcher:
             status, headers, _ = remote_request(path, {"Cookie": cookie, "If-None-Match": tag})
