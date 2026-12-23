@@ -532,6 +532,8 @@ def browser_change(arguments):
     if arguments.command in {"workspace-project", "project", "repository"}:
         subcommand = getattr(arguments, arguments.command.replace("-", "_") + "_command", None)
         return None if subcommand == "list" else {}
+    if arguments.command == "role" and arguments.role_command == "appoint":
+        return {}
     return None
 
 

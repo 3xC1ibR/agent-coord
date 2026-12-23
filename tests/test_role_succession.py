@@ -67,6 +67,45 @@ class SuccessionFixture(unittest.TestCase):
         return self.sessions.schedules.create(dict(id=str(uuid.uuid4()), message=message, run_at=self.now+60,
             timezone="America/Chicago", target_thread_id=self.source, **settings), creator_session_id=self.source)["id"]
 
+    def test_appointment_of_existing_conversation_moves_continuing_duties(self):
+        target = self.sessions.create({"name": "Incoming lead"})["session"]["thread_id"]
+        child = self.sessions.create({"name": "Worker"})["session"]["thread_id"]
+        workspace_roles.assign_supervisor(self.store, thread_id=child, holder=self.source)
+        schedule = self.schedule("Continue the inspection")
+        jobs = ManagedJobs(self.store)
+        job = jobs.create(self.source, [sys.executable, "-c", "pass"])["id"]
+        wait = self.sessions.event_subscriptions.create(self.source, jobs=[job])["id"]
+        worker = AppControlWorker(self.sessions)
+        self.addCleanup(worker.close)
+        creation = worker.control.request("sidecar", self.source,
+            dict(target_id=self.source, purpose="Review inspection", continuous=True))
+        worker.process_once()
+        watch = worker.control.status(creation["request_id"])["result"]["id"]
+
+        receipt = workspace_roles.appoint_named(self.store, name=self.role_name, holder=target,
+            requester="peer", reason="Cover the inspection", directory=str(self.root))
+
+        self.assertEqual(receipt["moved_thread_ids"], [child])
+        self.assertEqual(receipt["moved_duties"],
+                         {"schedules": [schedule], "jobs": [job], "subscriptions": [wait], "review_watches": [watch]})
+        self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", schedule), target)
+        self.assertEqual(self.scalar("SELECT owner_session_id FROM event_subscriptions WHERE id=?", wait), target)
+        self.assertEqual(self.scalar("SELECT owner_session_id FROM jobs WHERE id=?", job), target)
+        self.assertEqual(self.scalar("SELECT target_id FROM sidecar_watches WHERE id=?", watch), target)
+        self.assertEqual(self.scalar("SELECT owner_id FROM sidecar_watches WHERE id=?", watch), target)
+        self.assertNotEqual(self.scalar("SELECT attention FROM work_threads WHERE thread_id=?", self.source), "archived")
+
+    def test_appointment_to_a_vacancy_recovers_the_former_holders_schedule(self):
+        target = self.sessions.create({"name": "Incoming lead"})["session"]["thread_id"]
+        schedule = self.schedule("Continue the inspection")
+        workspace_roles.appoint(self.store, role_id=self.role, holder=None, requester_kind="user")
+
+        receipt = workspace_roles.appoint_named(self.store, name=self.role_name, holder=target,
+            requester="peer", reason="Restore coverage", directory=str(self.root))
+
+        self.assertEqual(receipt["moved_duties"]["schedules"], [schedule])
+        self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", schedule), target)
+
     def exercise_transfer(self, move):
         repeating = self.schedule("Repeat inspection", recurrence={"frequency": "interval", "minutes": 5})
         single = self.schedule("Single inspection")

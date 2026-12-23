@@ -235,7 +235,7 @@ def _controllers(db, source, target, now):
 
 def _duties(sessions, db, source, target, role_id, now, request):
     store = sessions.store
-    moved = {"jobs": [], "interactive_controls": _controllers(db, source, target, now),
+    moved = {"interactive_controls": _controllers(db, source, target, now),
              "assignment_waits": _assignment_waits(sessions.event_subscriptions, db, source, target, now)}
     # Route only replies to unanswered requests. Preserve attribution and the
     # exchange's actual participants, even across multiple role replacements.
@@ -247,33 +247,7 @@ def _duties(sessions, db, source, target, role_id, now, request):
         AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.in_reply_to=m.id)
         ON CONFLICT(message_id) DO UPDATE SET recipient=excluded.recipient RETURNING message_id""",
         {"old": source, "new": target})]
-    moved["schedules"] = [row[0] for row in db.execute("""UPDATE scheduled_prompts SET
-        creator_session_id=CASE WHEN creator_session_id=:old THEN :new ELSE creator_session_id END,
-        target_thread_id=CASE WHEN target_thread_id=:old THEN :new ELSE target_thread_id END,
-        thread_id=CASE WHEN target_thread_id=:old AND state IN ('waiting','scheduled','paused')
-                       THEN :new ELSE thread_id END,
-        version=version+1, updated_at=:now
-        WHERE (creator_session_id=:old OR target_thread_id=:old)
-          AND (state IN ('scheduled','waiting','paused') OR recurrence_status IN ('active','paused'))
-        RETURNING id""", {"old": source, "new": target, "now": now})]
-    # A job may have already exited while its subscription has not matched yet.
-    if supervision._exists(db, "jobs"):
-        moved["jobs"] = [row[0] for row in db.execute("""UPDATE jobs SET owner_session_id=?
-            WHERE owner_session_id=? AND (state IN ('queued','starting','running') OR id IN
-            (SELECT i.job_id FROM event_subscription_items i JOIN event_subscriptions s ON s.id=i.subscription_id
-             LEFT JOIN messages m ON m.id=COALESCE(i.message_id,s.message_id)
-             WHERE s.owner_session_id=? AND i.kind='job' AND (s.state='pending' OR
-                (m.recipient_session_id=s.owner_session_id AND m.delivered_at IS NULL AND m.suppressed_at IS NULL)))) RETURNING id""",
-            (target, source, source))]
-    moved["subscriptions"] = [row[0] for row in db.execute("""UPDATE event_subscriptions
-        SET owner_session_id=?,updated_at=? WHERE owner_session_id=? AND state='pending' RETURNING id""",
-        (target, now, source))]
-    moved["review_watches"] = [row[0] for row in db.execute("""UPDATE sidecar_watches SET
-        target_id=CASE WHEN target_id=:old THEN :new ELSE target_id END,
-        owner_id=CASE WHEN owner_id=:old THEN :new ELSE owner_id END,
-        last_turn_id=CASE WHEN target_id=:old THEN NULL ELSE last_turn_id END
-        WHERE (target_id=:old OR owner_id=:old) AND state NOT IN ('detached','complete') RETURNING id""",
-        {"old": source, "new": target})]
+    moved.update(workspace_roles.move_continuing_duties(db, source, target, now))
     # Adopt ordinary open asks explicitly. Never rewrite their creator.
     db.execute("UPDATE asks SET role_id=? WHERE session_id=? AND status='open' AND role_id IS NULL",
                (role_id, source))

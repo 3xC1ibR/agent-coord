@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coor
 
 from agent_coord import supervision, workspace_roles
 from agent_coord.app_agent_failures import notify_agent_failure
+from agent_coord.cli import _parser, run
+from agent_coord.context import client_context
 from agent_coord.store import CoordinationError, CoordinationStore
 from test_subagent_close import attach
 
@@ -81,12 +83,12 @@ class WorkspaceRoleTests(unittest.TestCase):
         listed = workspace_roles.list_roles(self.store, str(self.root))["data"]
         self.assertEqual([(r["name"], r["holder_session_id"], r["agent_count"]) for r in listed], [("Field lead", "next", 2)])
 
-    def test_only_the_user_or_holder_changes_a_holder_and_a_session_holds_one_role(self):
+    def test_transfer_checks_the_current_holder_and_a_session_holds_one_role(self):
         created = workspace_roles.create_role(self.store, workspace=str(self.root), name="Chief of staff",
                                               requester_kind="session", requester_session="lead")
         role = created["role_id"]
         self.assertEqual(created["holder_session_id"], "lead")
-        with self.assertRaisesRegex(CoordinationError, "Only the user or the role's current holder"):
+        with self.assertRaisesRegex(CoordinationError, "Only the role's current holder"):
             self.appoint(role, "other", requester_kind="session", requester_session="other")
         handoff = self.appoint(role, "next", requester_kind="session", requester_session="lead")
         self.assertEqual((handoff["holder_session_id"], sorted(handoff["moved_thread_ids"])), ("next", ["c1", "c2"]))
@@ -102,6 +104,54 @@ class WorkspaceRoleTests(unittest.TestCase):
         with self.assertRaisesRegex(CoordinationError, "Vacate the role before deleting it"):
             workspace_roles.delete_role(self.store, role_id=second, workspace=str(self.root))
         self.assertTrue(workspace_roles.delete_role(self.store, role_id=role, workspace=str(self.root))["deleted"])
+
+    def appointment_command(self, name, *options, requester="other"):
+        with client_context(environment={}, directory=str(self.root), session=requester):
+            args = _parser().parse_args(["role", "appoint", "--role", name, "--reason", "Coverage", *options])
+            return run(args, store=self.store)
+
+    def test_cli_appoints_the_caller_to_a_vacant_role_by_default(self):
+        role = self.role()
+        result = self.appointment_command("field lead")
+        self.assertEqual((result["role_id"], result["holder_session_id"]), (role, "other"))
+        self.assertEqual(self.rows("""SELECT from_session_id, to_session_id, requester_kind,
+            requester_session_id, reason FROM workspace_role_appointments"""),
+            [(None, "other", "session", "other", "Coverage")])
+        with self.assertRaisesRegex(CoordinationError, "already holds this role"):
+            self.appointment_command("Field lead")
+
+    def test_cli_nonholder_appoints_another_conversation_and_replays_original_receipt(self):
+        role = self.role(holder="lead")
+        self.store.touch("c2", turn_active=True)
+        options = ("--holder", "next", "--request-id", "cover-lead")
+        result = self.appointment_command("Field lead", *options)
+        self.assertEqual((result["holder_session_id"], result["moved_thread_ids"], result["deferred_thread_ids"]),
+                         ("next", ["c1"], ["c2"]))
+        self.assertEqual(self.rows("""SELECT recipient_session_id, classification, reply_required FROM messages
+            WHERE thread_id LIKE 'role-appointment:%' ORDER BY id"""),
+            [("lead", "informational", 0), ("next", "informational", 0)])
+        self.store.touch("c2", turn_active=False)
+        self.process()
+        self.appoint(role, "lead")
+        self.assertEqual(self.appointment_command("Field lead", *options), result)
+        self.assertEqual(self.rows("SELECT holder_session_id FROM workspace_roles"), [("lead",)])
+        with self.assertRaisesRegex(CoordinationError, "different role appointment"):
+            self.appointment_command("Field lead", "--holder", "c1", "--request-id", "cover-lead")
+
+    def test_named_appointment_preserves_other_roles_and_rejects_retired_sessions(self):
+        self.role("Reviewer", holder="next")
+        self.role("Field lead", holder="lead")
+        with self.assertRaisesRegex(CoordinationError, "already holds another role"):
+            self.appointment_command("Field lead", "--holder", "next")
+        self.store.threads.update("c1", attention="archived")
+        self.store.register(session_id="terminal", client="codex", cwd=str(self.root))
+        self.store.end_session("terminal")
+        for holder in ("c1", "terminal"):
+            with self.subTest(holder=holder), self.assertRaisesRegex(CoordinationError, "closed or ended"):
+                self.appointment_command("Field lead", "--holder", holder)
+        result = self.appointment_command("Field lead", requester="next")
+        self.assertEqual(result["holder_session_id"], "next")
+        self.assertEqual(self.rows("SELECT holder_session_id FROM workspace_roles WHERE name='Reviewer'"), [(None,)])
 
     def test_closing_a_holder_passes_agents_to_the_user_until_the_next_appointment(self):
         role = self.role(holder="lead")

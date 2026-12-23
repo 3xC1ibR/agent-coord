@@ -8,13 +8,14 @@ idle and safe. When a supervisor is closed (or a terminal supervisor ends), its
 open agents pass to the next holder of its role, or to the user when there is
 none. Agents supervised by the user for a role move to its next holder.
 
-The user appoints any holder; a session can create a role for itself and hand
-its own role to another session. Asks a holder files belong to its role (see
+The user or a session can appoint a holder. A session can also create a role
+for itself, hand it off, or release it. Asks a holder files belong to its role (see
 asks.py); a new holder receives the resolutions held while the role had none.
 Otherwise nothing here wakes, resumes or stops an agent.
 """
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 import uuid
@@ -41,6 +42,12 @@ def ensure_schema(db):
             id INTEGER PRIMARY KEY AUTOINCREMENT, role_id TEXT NOT NULL REFERENCES workspace_roles(role_id),
             from_session_id TEXT, to_session_id TEXT, requester_kind TEXT NOT NULL,
             requester_session_id TEXT, reason TEXT NOT NULL, created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workspace_role_appointment_receipts (
+            requester_session_id TEXT NOT NULL, request_id TEXT NOT NULL,
+            appointment_id INTEGER REFERENCES workspace_role_appointments(id) ON DELETE SET NULL,
+            arguments TEXT NOT NULL, receipt TEXT NOT NULL,
+            PRIMARY KEY (requester_session_id, request_id)
         );
     """)
 
@@ -144,11 +151,10 @@ def create_role(store, *, workspace, name, requester_kind, requester_session=Non
 def appoint(store, *, role_id, holder, requester_kind, requester_session=None, reason=None, workspace=None):
     """Make a session the holder of a role, or vacate it with holder None.
 
-    The user may appoint anyone. A session may hand its own role to another live
-    session or vacate it. Agents of the previous holder move as idle as possible.
+    Used by the app and by the holder's transfer and release commands.
     """
     if requester_kind not in {USER, SESSION}:
-        raise CoordinationError("Only the user or the current holder can appoint a role holder.")
+        raise CoordinationError("Invalid role appointment requester.")
     reason = reason or ("Appointed by the user." if requester_kind == USER else "Handed off by the previous holder.")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
         raise CoordinationError("Reason must be nonempty text of at most 2000 characters.")
@@ -156,12 +162,110 @@ def appoint(store, *, role_id, holder, requester_kind, requester_session=None, r
     with store._connection() as db:
         db.execute("BEGIN IMMEDIATE")
         role = _role(db, role_id, workspace)
-        if requester_kind == SESSION and requester_session != role["holder_session_id"]:
-            raise CoordinationError("Only the user or the role's current holder can change its holder.")
+        if requester_kind == SESSION and (not requester_session or requester_session != role["holder_session_id"]):
+            raise CoordinationError("Only the role's current holder can transfer or release their role.")
         result = _appoint(store, db, role_id=role_id, holder=holder, requester_kind=requester_kind,
                           requester_session=requester_session, reason=reason, workspace=workspace)
         return {**_describe(db, db.execute("SELECT * FROM workspace_roles WHERE role_id = ?", (role_id,)).fetchone()),
                 **result}
+
+
+def appoint_named(store, *, name, holder, requester, reason, directory, request_id=None):
+    """Appoint a live session to a named role and commit its receipt with the change."""
+    name = _name(name)
+    directory = str(Path(directory).expanduser().resolve())
+    request_id = request_id if request_id is not None else str(uuid.uuid4())
+    for value, label in ((reason, "Reason"), (request_id, "Request ID")):
+        if not isinstance(value, str) or not value.strip() or len(value) > 2000 or "\0" in value:
+            raise CoordinationError(f"{label} must be nonempty text of at most 2000 characters.")
+    if not requester or not holder:
+        raise CoordinationError("A caller session and a holder are required.")
+    arguments = json.dumps([name, directory, holder, reason])
+    _prepare(store)
+
+    with store.database_operation("roles.appoint"), store._connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute("""SELECT arguments, receipt FROM workspace_role_appointment_receipts
+            WHERE requester_session_id=? AND request_id=?""", (requester, request_id)).fetchone()
+        if existing:
+            if existing["arguments"] != arguments:
+                raise CoordinationError("This request ID belongs to a different role appointment.")
+            return json.loads(existing["receipt"])
+        supervision._session(db, requester, "Caller", None)
+        if supervision.retired(db, requester):
+            raise CoordinationError("A closed or ended caller cannot appoint a role holder.")
+        role, problem = find_role(db, name, directory)
+        if problem:
+            raise CoordinationError(problem)
+        role_id, previous = role["role_id"], role["holder_session_id"]
+        source = previous
+        if source is None:
+            vacancy = db.execute("""SELECT from_session_id FROM workspace_role_appointments WHERE role_id=?
+                ORDER BY id DESC LIMIT 1""", (role_id,)).fetchone()
+            # A former holder may already be performing these duties in another role.
+            if vacancy and vacancy["from_session_id"] and not held_role(db, vacancy["from_session_id"]):
+                source = vacancy["from_session_id"]
+        result = _appoint(store, db, role_id=role_id, holder=holder, requester_kind=SESSION,
+                          requester_session=requester, reason=reason, workspace=None)
+        now = store.clock()
+        duties = move_continuing_duties(db, source, holder, now) if source and source != holder else {}
+        appointment_id = db.execute("SELECT max(id) FROM workspace_role_appointments WHERE role_id=?",
+                                    (role_id,)).fetchone()[0]
+        for recipient in (previous, holder):
+            if recipient:
+                store._insert_message(db, sender_session_id=recipient, recipient_session_id=recipient,
+                    body=json.dumps({"event": "role_appointed", "role": role["name"], "from_session_id": previous,
+                                     "to_session_id": holder, "requester_session_id": requester, "reason": reason}),
+                    classification="informational", reply_required=False, now=now,
+                    thread_id=f"role-appointment:{appointment_id}:{recipient}")
+        receipt = {**_describe(db, db.execute("SELECT * FROM workspace_roles WHERE role_id=?", (role_id,)).fetchone()),
+                   **result, "request_id": request_id, "moved_duties": duties}
+        db.execute("""INSERT INTO workspace_role_appointment_receipts
+            (requester_session_id, request_id, appointment_id, arguments, receipt) VALUES (?, ?, ?, ?, ?)""",
+            (requester, request_id, appointment_id, arguments, json.dumps(receipt)))
+        return receipt
+
+
+def move_continuing_duties(db, source, target, now):
+    """Move live role duties without retiring the previous holder."""
+    moved = {"schedules": [], "jobs": [], "subscriptions": [], "review_watches": []}
+    parameters = {"old": source, "new": target, "now": now}
+    if supervision._exists(db, "scheduled_prompts"):
+        moved["schedules"] = [row[0] for row in db.execute("""UPDATE scheduled_prompts SET
+        creator_session_id=CASE WHEN creator_session_id=:old THEN :new ELSE creator_session_id END,
+        target_thread_id=CASE WHEN target_thread_id=:old THEN :new ELSE target_thread_id END,
+        thread_id=CASE WHEN target_thread_id=:old AND state IN ('waiting','scheduled','paused')
+                       THEN :new ELSE thread_id END,
+        version=version+1, updated_at=:now
+        WHERE (creator_session_id=:old OR target_thread_id=:old)
+          AND (state IN ('scheduled','waiting','paused') OR recurrence_status IN ('active','paused'))
+        RETURNING id""", parameters)]
+    # A job may have already exited while its subscription has not matched yet.
+    has_subscriptions = supervision._exists(db, "event_subscriptions")
+    if supervision._exists(db, "jobs"):
+        subscribed = """ OR id IN
+            (SELECT i.job_id FROM event_subscription_items i JOIN event_subscriptions s ON s.id=i.subscription_id
+             LEFT JOIN messages m ON m.id=COALESCE(i.message_id,s.message_id)
+             WHERE s.owner_session_id=:old AND i.kind='job' AND (s.state='pending' OR
+                (m.recipient_session_id=s.owner_session_id AND m.delivered_at IS NULL AND m.suppressed_at IS NULL)))
+            """ if has_subscriptions else ""
+        moved["jobs"] = [row[0] for row in db.execute(
+            "UPDATE jobs SET owner_session_id=:new WHERE owner_session_id=:old "
+            "AND (state IN ('queued','starting','running')" + subscribed + ") RETURNING id", parameters)]
+    if has_subscriptions:
+        moved["subscriptions"] = [row[0] for row in db.execute("""UPDATE event_subscriptions
+        SET owner_session_id=:new,cwd=(SELECT cwd FROM sessions WHERE session_id=:new),updated_at=:now
+        WHERE owner_session_id=:old AND state='pending' RETURNING id""", parameters)]
+    if supervision._exists(db, "sidecar_watches"):
+        # Existing sidecars cannot themselves own or be the target of an active watch.
+        moved["review_watches"] = [row[0] for row in db.execute("""UPDATE sidecar_watches SET
+        target_id=CASE WHEN target_id=:old THEN :new ELSE target_id END,
+        owner_id=CASE WHEN owner_id=:old THEN :new ELSE owner_id END,
+        last_turn_id=CASE WHEN target_id=:old THEN NULL ELSE last_turn_id END
+        WHERE (target_id=:old OR owner_id=:old) AND state NOT IN ('detached','complete')
+          AND NOT EXISTS (SELECT 1 FROM sidecar_watches WHERE sidecar_id=:new
+                          AND state NOT IN ('detached','complete')) RETURNING id""", parameters)]
+    return moved
 
 
 def delete_role(store, *, role_id, workspace=None):

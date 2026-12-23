@@ -477,14 +477,26 @@ A role is a position you name in the app, such as a lead, held by one
 conversation at a time. Choose **Assign role…** in a conversation's options to
 create or appoint a role. The new holder takes over the previous holder's
 agents: idle agents immediately and busy agents when their turn ends. A
-session holds at most one role. A holder can hand its role on or vacate it:
+session holds at most one role. An agent can appoint itself or another live
+conversation to a vacant or held role. A holder can also hand its role on or vacate it.
 
 ```bash
 agent-coord role list
 agent-coord role create --name NAME            # held by the caller
+agent-coord role appoint --role NAME [--cwd DIR] [--holder SESSION] --reason TEXT [--request-id KEY]
 agent-coord role transfer --to-session SESSION --reason TEXT
 agent-coord role release --reason TEXT
 ```
+
+`role appoint` defaults to the caller as holder. Use `--cwd` to resolve the role
+from its workspace. The appointment records the caller and reason, sends
+informational notices to both holders, and transfers continuing schedules,
+jobs, pending subscriptions, and review watches to the incoming holder.
+An active sidecar keeps watches at their current holder because a sidecar
+cannot own or be the target of a watch. The incoming conversation must first
+release its current role if another agent is appointing it. A conversation
+that appoints itself vacates its former role and keeps its existing agents.
+Reuse the same request ID and arguments to recover a committed receipt.
 
 When the user asks for a fresh conversation for a role, run:
 
@@ -503,7 +515,7 @@ bytes to recover the original receipt after an uncertain response.
 When a supervisor is closed, its open agents pass to the next holder of its
 role, or to you when there is none; busy agents follow when their turn ends.
 Agents you supervise report through the app instead of waking or reopening the
-closed conversation, and they follow the role when you appoint its next holder.
+closed conversation, and they follow the role when its next holder is appointed.
 Agents of supervisors closed before this behavior existed are not moved.
 Every move records an audit entry and sends informational notices that wake no
 one. Moves never resume, stop, or deliver queued work.
