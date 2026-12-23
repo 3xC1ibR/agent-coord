@@ -608,8 +608,13 @@ def control(record, action, *, timeout=25, **values):
         data=json.dumps({"action": action, "instance": record["instance"], **values}).encode(),
         headers={"Authorization": "Bearer " + record["control_token"], "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        result = json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            result = json.load(response)
+    except (http.client.HTTPException, ValueError) as error:
+        # A runtime that exits while it answers truncates or cuts off its reply.
+        # Callers treat an unreachable runtime as OSError, so report it the same way.
+        raise OSError("Runtime control response was incomplete.") from error
     if result.get("instance") != record["instance"] or result.get("database") != record["database"]:
         raise RuntimeError("Runtime discovery identity does not match the live instance.")
     if result.get("error"):

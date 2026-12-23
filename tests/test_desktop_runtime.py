@@ -131,6 +131,54 @@ class RuntimePreloadTests(unittest.TestCase):
             self.assertEqual(result.stdout, b"push import\nwarm\n")
 
 
+class RuntimeControlResponseTests(unittest.TestCase):
+    """A runtime that exits while answering must read as unreachable, not as a protocol error."""
+
+    def control_against(self, reply):
+        from http.server import BaseHTTPRequestHandler
+        from agent_coord.local_http import LocalHTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                reply(self)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = LocalHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        record = {"control_url": f"http://127.0.0.1:{server.server_port}/", "control_token": "fixture-token",
+                  "instance": "instance", "database": "database"}
+        return runtime.control(record, "status", timeout=2)
+
+    def test_truncated_reply_is_reported_as_unreachable(self):
+        def reply(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Length", "13000")
+            handler.end_headers()
+            handler.wfile.flush()
+
+        with self.assertRaises(OSError):
+            self.control_against(reply)
+
+    def test_malformed_reply_is_reported_as_unreachable(self):
+        def reply(handler):
+            body = b"{not json"
+            handler.send_response(200)
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        with self.assertRaises(OSError):
+            self.control_against(reply)
+
+
 class RuntimeFixtureTests(unittest.TestCase):
     def test_fake_provider_handles_interpreter_path_with_spaces(self):
         with tempfile.TemporaryDirectory(prefix="ribbon fixture ") as directory:
