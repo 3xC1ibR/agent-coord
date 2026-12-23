@@ -7,6 +7,7 @@ estimate of what the code path itself costs.
 """
 from __future__ import annotations
 
+import collections
 import http.client
 import json
 import os
@@ -91,6 +92,7 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
                 serving_threads: set[int] = set()
                 write_scopes = 0
                 statements = 0
+                statement_texts: list[str] = []
 
                 def tracked_get(request_handler):
                     # The server answers each request on a pooled worker thread, usually the same one.
@@ -111,6 +113,7 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
                     # Other threads of the fixture read the same store on their own schedule.
                     if threading.get_ident() in serving_threads:
                         statements += 1
+                        statement_texts.append(" ".join(str(sql).split())[:80])
                     return original_execute(cursor, sql, parameters)
 
                 conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -129,6 +132,7 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
 
                         durations_ms: list[float] = []
                         statements_per_open: list[int] = []
+                        texts_per_open: list[list[str]] = []
                         with self.held_writer(), patch.object(
                             self.sessions.rpc, "request", side_effect=AssertionError("Unexpected provider RPC")
                         ):
@@ -146,11 +150,13 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
                             with patch.object(store_module._StoreCursor, "execute", counted_execute):
                                 for _ in range(COUNTED_OPENS):
                                     statements = 0
+                                    statement_texts = []
                                     conn.request("GET", path)
                                     resp = conn.getresponse()
                                     resp.read()
                                     self.assertEqual(resp.status, 200)
                                     statements_per_open.append(statements)
+                                    texts_per_open.append(statement_texts)
                 finally:
                     conn.close()
 
@@ -160,9 +166,12 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
                 # hands to a new worker thread also opens that thread's connection. The
                 # steady state is the median, and nine opens in ten must stay within a refill.
                 steady = int(statistics.median(statements_per_open))
+                # Name the statements of the costliest open, so a count above the ceiling shows its cause.
+                costliest = collections.Counter(max(texts_per_open, key=len)).most_common(8)
                 self.assertLessEqual(
                     steady, STATEMENT_CEILING[mode],
-                    f"One /open executed {steady} SQL statements ({mode}); the ceiling is {STATEMENT_CEILING[mode]}",
+                    f"One /open executed {steady} SQL statements ({mode}); the ceiling is {STATEMENT_CEILING[mode]}; "
+                    f"counts per open {sorted(statements_per_open)}; most repeated statements of the costliest open {costliest}",
                 )
                 self.assertLessEqual(
                     sorted(statements_per_open)[COUNTED_OPENS * 9 // 10], STATEMENT_CEILING[mode] + 1,

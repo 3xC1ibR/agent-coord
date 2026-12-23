@@ -227,6 +227,9 @@ class DatabaseWriterTests(unittest.TestCase):
 
     def test_read_only_slow_diagnostics_refresh_when_connection_is_reused(self):
         before = self.store.database_metrics()['completed_scopes']
+        # Opening the store can record its own slow schema statement on a loaded host.
+        earlier = self.store.database_metrics()['slow_operations']
+        first_sequence = max((item['sequence'] for item in earlier), default=0) + 1
         connections = []
         for operation in ('test.first_read', 'test.second_read'):
             with self.store.database_operation(operation), self.store.reading(), self.store._connection() as db:
@@ -238,7 +241,8 @@ class DatabaseWriterTests(unittest.TestCase):
         self.assertIs(connections[0], connections[1])
         metrics = self.store.database_metrics()
         self.assertEqual(metrics['completed_scopes'], before)
-        records = [item for item in metrics['slow_operations'] if item['phase'] == 'statement.execute']
+        records = [item for item in metrics['slow_operations']
+                   if item['phase'] == 'statement.execute' and item['sequence'] >= first_sequence]
         self.assertEqual([item['operation'] for item in records], ['test.first_read', 'test.second_read'])
         self.assertTrue(all(item['read_only'] == 1 and item['scope_id'] == 0 for item in records))
 
