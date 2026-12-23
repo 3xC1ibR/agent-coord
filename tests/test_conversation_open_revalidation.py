@@ -165,11 +165,6 @@ class StampRevalidationTests(ConversationOpenRevalidationFixture):
         status, tag, body = self.open(parent)
         self.assertEqual(status, 200)
         self.assertTrue(tag and body)
-        patcher, builds = self.counting_builds()
-        with patcher:
-            self.assertEqual(self.open(parent, tag=tag)[:2], (304, tag))
-        self.assertEqual(builds, [], "an unchanged settled conversation revalidates without building")
-        self.assertGreaterEqual(validator.short_circuits, 1)
 
         def revalidates_without_a_build(description):
             # The pairing is recorded only by a build during which no write
@@ -194,6 +189,9 @@ class StampRevalidationTests(ConversationOpenRevalidationFixture):
                 if not builds:
                     return
             self.fail(f"{description}: the settled conversation kept building on every request")
+
+        revalidates_without_a_build("initial open")
+        self.assertGreaterEqual(validator.short_circuits, 1)
 
         def expect_change(description, mutate, *, requires_new_tag=True):
             nonlocal tag

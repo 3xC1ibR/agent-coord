@@ -557,6 +557,15 @@ class KimiLimitsTests(unittest.TestCase):
             import sys
             from http.server import BaseHTTPRequestHandler, HTTPServer
             from pathlib import Path
+            from socketserver import TCPServer
+
+            class LocalServer(HTTPServer):
+                def server_bind(self):
+                    # HTTPServer resolves the bound address through reverse DNS only to set
+                    # a cosmetic name. That lookup can stall past the readiness deadline on
+                    # a hosted macOS runner, so the fixture binds without it.
+                    TCPServer.server_bind(self)
+                    self.server_name, self.server_port = self.server_address[:2]
 
             assert sys.argv[1:] == ["web", "--json", "--no-open", "--host", "127.0.0.1", "--port", "0"]
 
@@ -582,7 +591,7 @@ class KimiLimitsTests(unittest.TestCase):
                 sys.exit(0)
 
             signal.signal(signal.SIGTERM, shutdown)
-            with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            with LocalServer(("127.0.0.1", 0), Handler) as server:
                 print(json.dumps({"origin": f"http://127.0.0.1:{server.server_port}",
                                   "token": "loopback-fixture"}), flush=True)
                 server.serve_forever()
