@@ -3,8 +3,8 @@
 An assignment normally starts a new conversation. An optional route names a
 workspace role instead; the assignment is then delivered as a new turn to the
 conversation that holds the role, after that conversation's current work. When
-the role cannot receive it, the ordinary new-conversation path runs and the
-receipt records why.
+the role cannot receive it, the receipt records why. An assignment with launch
+settings can fall back to a new conversation.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ ROUTING_INTERVAL_SECONDS = 2
 # A routed assignment waits this long for its holder, then starts a new conversation.
 ROUTE_WAIT_SECONDS = 2 * 60 * 60
 # Delivery outcomes recorded on the receipt of a routed assignment.
-HOLDER, FALLBACK, WAITING = "holder", "fallback", "waiting"
+HOLDER, FALLBACK, WAITING, UNAVAILABLE = "holder", "fallback", "waiting", "unavailable"
 # Outcomes of a routed assignment its source settled before delivery, without a provider turn.
 SETTLED_OUTCOMES = frozenset({"covered", "superseded"})
 # Returned by a delivery attempt that found the holder free but must first ask the source.
@@ -167,7 +167,7 @@ class ExternalWorkRuntime:
                         WHERE owner=? AND {UNDELIVERED}""", (row["owner"],)).fetchall()
                 local = []
                 for item in waiting:
-                    directory = json.loads(item["input_json"])["settings"].get("cwd")
+                    directory = (json.loads(item["input_json"])["settings"] or {}).get("cwd")
                     if not isinstance(directory, str) or matches_workspace(directory, self.sessions.cwd):
                         local.append((item["source"], item["request_id"]))
                 with self._write("recover") as db:
@@ -227,8 +227,7 @@ class ExternalWorkRuntime:
         """Let a source approve the conversation that would receive its routed assignments.
 
         The policy receives the holder's session record and raises
-        CoordinationError to refuse it; a refused assignment falls back to a new
-        conversation. Assignments submitted with a policy wait until their source
+        CoordinationError to refuse it. Assignments submitted with a policy wait until their source
         has registered one, including after a restart.
         """
         with self.lock:
@@ -252,15 +251,16 @@ class ExternalWorkRuntime:
     def submit(self, source, request_id, settings, prompt, name=None, *, request_text=None, route=None,
                holder_policy=None, quiet=False):
         key = identifier(source), identifier(request_id)
-        if not isinstance(settings, dict) or set(settings) - SETTING_NAMES:
+        holder_only = settings is None and route is not None
+        if not holder_only and (not isinstance(settings, dict) or set(settings) - SETTING_NAMES):
             raise CoordinationError("Supply a settings object with supported provider creation fields.")
-        if any(not isinstance(v, str) or not v.strip() or len(v) > 4096 for k, v in settings.items() if k != "yolo"):
+        if any(not isinstance(v, str) or not v.strip() or len(v) > 4096 for k, v in (settings or {}).items() if k != "yolo"):
             raise CoordinationError("Provider setting values must be nonempty strings.")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
             raise CoordinationError("Supply 1–100000 characters of assignment text.")
         if name is not None:
             self.sessions._text(name, "Session name", 160)
-        mode = requested_mode(settings.get("client", "codex"), settings)
+        mode = None if holder_only else requested_mode(settings.get("client", "codex"), settings)
         if not isinstance(quiet, bool):
             raise CoordinationError("Quiet must be true or false.")
         inputs = {"settings": settings, "prompt": prompt, "name": name}
@@ -274,8 +274,7 @@ class ExternalWorkRuntime:
             self.sessions._text(request_text, "Original request", 100_000)
             inputs["request_text"] = request_text
         if route is not None:
-            # An unsupported route is retained and reported, never rejected: the
-            # assignment then runs in a new conversation.
+            # Route resolution reports unsupported routes in the receipt.
             if not isinstance(route, dict) or not route or len(json.dumps(route)) > ROUTE_LIMIT:
                 raise CoordinationError("A route must be a nonempty JSON object of at most 2000 characters.")
             inputs["route"] = route
@@ -389,7 +388,7 @@ class ExternalWorkRuntime:
                     self._report(key, route, WAITING, "Waiting for the source to restore its delivery policy.")
                     return self._start_routing()
             if reason is None:
-                role, holder, reason = self._resolve(route, settings.get("cwd"))
+                role, holder, reason = self._resolve(route, (settings or {}).get("cwd"))
             if reason is None:
                 reason = self._approved(policy, holder)
             asked = False
@@ -403,6 +402,13 @@ class ExternalWorkRuntime:
                     return
                 reason = self._deliver(key, inputs, role, holder, overdue=overdue)
             if reason is not None and not asked and self._settled_by_source(key, inputs):
+                return
+            if reason is not None and settings is None:
+                report = {"route": route, "outcome": UNAVAILABLE, "reason": reason}
+                with self._write("delivery_failed") as db:
+                    db.execute(f"""UPDATE external_work SET state='failed',error=?,delivery_json=?,updated_at=?
+                        WHERE source=? AND request_id=? AND owner=? AND {UNDELIVERED}""",
+                        (reason, json.dumps(report), self.store.clock(), *key, self.owner))
                 return
             if reason is not None and self._report(key, route, FALLBACK, reason, launching=True):
                 self._launch(key, {**settings, "permission_mode": requested_mode(settings.get("client", "codex"), settings),
@@ -517,7 +523,8 @@ class ExternalWorkRuntime:
                 body = {"message": inputs["prompt"], "requestId": submission}
                 stage = "submit"
                 receipt = sessions.submissions.run(holder, body, lambda: sessions.send(
-                    holder, body, start_only=True, literal=True, input_origin="external_work"))
+                    holder, body, start_only=True, literal=True, input_origin="external_work",
+                    silent_completion=inputs.get("quiet", False)))
                 turn_id = (receipt.get("turn") or {}).get("id")
                 if not isinstance(turn_id, str) or not turn_id:
                     raise CoordinationError("The provider did not return an assignment turn ID.")

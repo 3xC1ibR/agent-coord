@@ -193,6 +193,60 @@ class StoicRoutingTests(StoicRoutingFixture):
         self.assertEqual(len(self.remote.receipts), 1)
         self.assertEqual(self.connector.status()["runs"], {"published": 1})
 
+    def test_task_reminder_uses_the_current_holder_without_launch_settings_and_finishes_silently(self):
+        holder = self.conversation()
+        role = self.role(holder)
+        successor = self.conversation()
+        self.enable()
+        # Desktop runtimes are not restricted to a single workspace.
+        self.sessions.cwd = None
+        self.offer("reminder", source="task", source_id="task-1", settings=None, notify="failures")
+        self.appoint(role, successor)
+        threads = sum(name == "thread/start" for name, _ in self.sessions.rpc.calls)
+        self.synchronize()
+        run = self.local("reminder")
+        self.assertEqual(run["thread_id"], successor)
+        self.assertEqual(run["delivery"]["outcome"], "holder")
+        self.assertEqual(self.turns(holder), [])
+        self.assertEqual(len(self.turns(successor)), 1)
+        self.assertEqual(sum(name == "thread/start" for name, _ in self.sessions.rpc.calls), threads)
+        self.complete(successor, run["turn_id"])
+        self.synchronize(1)
+        self.assertEqual(self.remote.results["reminder"]["status"], "completed")
+        with self.store.reading(), self.store._connection() as db:
+            context = db.execute("""SELECT silent_requested,silent_completed FROM turn_notification_context
+                WHERE thread_id=? AND turn_key=?""", (successor, run["turn_id"])).fetchone()
+            self.assertEqual(tuple(context), (1, 1))
+            self.assertEqual(db.execute("SELECT quiet FROM work_threads WHERE thread_id=?",
+                                        (successor,)).fetchone()[0], 0)
+        self.assertEqual(self.sessions.completions_after(0)["events"], [])
+
+    def test_unknown_or_vacant_task_role_reports_a_gap_and_starts_no_conversation(self):
+        recipient = self.conversation()
+        self.role()
+        self.enable(notice_session_id=recipient)
+        threads = sum(name == "thread/start" for name, _ in self.sessions.rpc.calls)
+        for run_id, route, expected_reason in (
+            ("vacant", ROUTE, "has no holder"),
+            ("unknown", {"role": "Unknown role"}, "does not exist"),
+        ):
+            self.offer(run_id, route=route, source="task", source_id=run_id, settings=None, notify="failures")
+            self.synchronize()
+            local = self.local(run_id)
+            self.assertEqual(local["state"], "failed")
+            self.assertIsNone(local["thread_id"])
+            self.assertIsNone(local["turn_id"])
+            self.assertEqual(local["delivery"]["outcome"], "unavailable")
+            self.assertIn(expected_reason, local["error"])
+            self.assertEqual(self.remote.results[run_id]["delivery"], local["delivery"])
+        self.assertEqual(self.turns(), [])
+        self.assertEqual(sum(name == "thread/start" for name, _ in self.sessions.rpc.calls), threads)
+        self.assertEqual({notice["role"] for notice in self.notices(recipient)}, {"outcomes", "Unknown role"})
+        self.assertTrue(all("failed execution" in notice["guidance"] for notice in self.notices(recipient)))
+        self.synchronize(3)
+        self.assertEqual(len(self.notices(recipient)), 2)
+        self.assertEqual(len(self.connector.status()["uncovered_roles"]), 2)
+
     def test_busy_holder_queues_the_run_without_consuming_execution_capacity(self):
         holder = self.conversation()
         self.role(holder)

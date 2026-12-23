@@ -16,6 +16,7 @@ import uuid
 
 from .store import CoordinationError
 from .codex_app_server import BrowserBusyError
+from .external_work import FALLBACK, UNAVAILABLE
 
 DEFAULT_ORIGIN = "https://tryblume.ai"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -25,7 +26,7 @@ COVERAGE_RETRY_SECONDS = 10 * 60
 # Stoic task reminders routed to these roles are confirmed with Stoic immediately
 # before delivery, so a reminder already handled does not consume a holder turn.
 PREFLIGHT_SOURCES = frozenset({"task"})
-PREFLIGHT_ROLES = frozenset({"Adjutant"})
+PREFLIGHT_ROLES = frozenset({"adjutant"})
 PREFLIGHT_TIMEOUT_SECONDS = 5
 PREFLIGHT_DISPOSITIONS = frozenset({"deliver", "covered", "superseded"})
 COVERAGE_GUIDANCE = ("Stoic definitions route their runs to this Ribbon Field role, but no open conversation can "
@@ -33,6 +34,8 @@ COVERAGE_GUIDANCE = ("Stoic definitions route their runs to this Ribbon Field ro
                      "definition's own settings. Tell the user; choosing the holder is their decision "
                      "(agent-coord role transfer, or the role control in Ribbon Field). This notice is sent once "
                      "for this gap. No reply is required.")
+TASK_COVERAGE_GUIDANCE = ("A Stoic task reminder could not reach its Ribbon Field role. The failed execution "
+                          "records the delivery reason. Task reminders require a role holder. No reply is required.")
 
 
 class StoicRequestError(CoordinationError):
@@ -323,9 +326,10 @@ class StoicIntegration:
                 return
             now = self.store.clock()
             for row in db.execute("SELECT * FROM stoic_route_gaps WHERE notified_at IS NULL ORDER BY first_seen_at, gap").fetchall():
+                definitions = json.loads(row["definitions_json"])
+                guidance = TASK_COVERAGE_GUIDANCE if all(item["source"] == "task" for item in definitions) else COVERAGE_GUIDANCE
                 body = json.dumps({"event": "stoic_role_uncovered", "role": row["role"], "reason": row["reason"],
-                                   "definitions": json.loads(row["definitions_json"]),
-                                   "guidance": COVERAGE_GUIDANCE}, ensure_ascii=True)
+                                   "definitions": definitions, "guidance": guidance}, ensure_ascii=True)
                 # The integration is not a session, so the notice is addressed from the recipient to itself.
                 self.store._insert_message(db, sender_session_id=recipient, recipient_session_id=recipient, body=body,
                                            classification="action_required",
@@ -340,12 +344,12 @@ class StoicIntegration:
             return {"deliverable": False, "reason": str(exc)[:500], "role_id": None,
                     "role": route.get("role") if isinstance(route, dict) else None, "thread_id": None}
 
-    def _observe_fallback(self, config, run, local):
-        """A run that fell back reveals an uncovered role before the next daily check."""
-        delivery = local.get("delivery") or {}
-        if delivery.get("outcome") != "fallback":
+    def _observe_route_gap(self, config, run, delivery):
+        """Record an uncovered role as soon as an assignment cannot reach it."""
+        if delivery["outcome"] not in {FALLBACK, UNAVAILABLE}:
             return
-        status = self._inspect(run["route"], run["settings"].get("cwd"))
+        directory = (run["settings"] or {}).get("cwd") if delivery["outcome"] == FALLBACK else None
+        status = self._inspect(run["route"], directory)
         if status["deliverable"]:
             return
         gap = self._gap_key(status)
@@ -354,7 +358,7 @@ class StoicIntegration:
                 return
         self._record_gaps({gap: {"role": str(status["role"]), "reason": status["reason"], "definitions": [{
             "source": run.get("source"), "id": run.get("source_id"), "name": run.get("name"),
-            "cwd": run["settings"].get("cwd")}]}}, complete=False)
+            "cwd": directory}]}}, complete=False)
         self._notify_gaps(config)
 
     def check_coverage(self, client, config):
@@ -417,6 +421,11 @@ class StoicIntegration:
     def _run_path(self, run_id):
         return "/api/execution/runs/" + quote(run_id, safe="")
 
+    @staticmethod
+    def _holder_only(run):
+        route = run.get("route")
+        return run.get("source") == "task" and isinstance(route, dict) and set(route) == {"role"} and isinstance(route["role"], str)
+
     def _authorize_settings(self, config, settings):
         cwd = settings.get("cwd")
         if not isinstance(cwd, str) or not Path(cwd).expanduser().is_absolute():
@@ -467,7 +476,7 @@ class StoicIntegration:
         other answer, an error or a missing endpoint delivers it as usual.
         """
         route = inputs.get("route") if isinstance(inputs, dict) else None
-        if not isinstance(route, dict) or route.get("role") not in PREFLIGHT_ROLES:
+        if not isinstance(route, dict) or str(route.get("role")).casefold() not in PREFLIGHT_ROLES:
             return None
         with self.store.reading(), self.store._connection() as db:
             row = db.execute("SELECT claim_token, run_json FROM stoic_execution_bindings WHERE run_id=?",
@@ -507,13 +516,13 @@ class StoicIntegration:
                 binding["state"] = "published"
                 self._save(run_id, state="published", error=None)
                 return
-            if not isinstance(offered.get("settings"), dict):
+            if not self._holder_only(offered) and not isinstance(offered.get("settings"), dict):
                 raise StoicRequestError("Stoic returned an invalid execution offer.")
             try:
                 # Recover an already accepted claim even if local policy has
                 # since narrowed; the pre-submit check can then report a
                 # definite not-started failure under the recovered ownership.
-                if offered.get("runner_id") != config["runner_id"]:
+                if not self._holder_only(offered) and offered.get("runner_id") != config["runner_id"]:
                     self._authorize_settings(config, offered["settings"])
             except CoordinationError as exc:
                 # A local configuration error must not consume a source
@@ -528,7 +537,7 @@ class StoicIntegration:
             run, claim_token = claimed.get("run"), claimed.get("claim_token")
             if (not isinstance(run, dict) or run.get("id") != run_id
                     or not isinstance(run.get("prompt"), str) or not run["prompt"].strip()
-                    or not isinstance(run.get("settings"), dict)
+                    or (not self._holder_only(run) and not isinstance(run.get("settings"), dict))
                     or not isinstance(claim_token, str) or not claim_token):
                 raise StoicRequestError("Stoic returned an invalid claim receipt.")
             run["submission_prompt"] = self._prompt(run)
@@ -580,7 +589,9 @@ class StoicIntegration:
                 return
             run = json.loads(binding["run_json"])
             try:
-                self._authorize_settings(config, run["settings"])
+                settings = None if self._holder_only(run) else run["settings"]
+                if settings is not None:
+                    self._authorize_settings(config, settings)
                 name = self._conversation_name(run)
                 # A route is passed only when the run names one; other runs use the unchanged call.
                 routing = ({"route": run["route"], "holder_policy": self._authorize_holder}
@@ -588,7 +599,7 @@ class StoicIntegration:
                 # Stoic's notify="failures" means the user wants to hear only
                 # about failures; RF expresses that as a quiet conversation.
                 presentation = {"quiet": True} if run.get("notify") == "failures" else {}
-                local = self.external_work.submit(source, run_id, run["settings"],
+                local = self.external_work.submit(source, run_id, settings,
                                                   run.get("submission_prompt", self._prompt(run)), name=name,
                                                   request_text=run["prompt"] if name is None else None,
                                                   **routing, **presentation)
@@ -607,7 +618,7 @@ class StoicIntegration:
         state = local["state"]
         delivery = local.get("delivery") if routed else None
         if delivery:
-            self._observe_fallback(config, json.loads(binding["run_json"]), local)
+            self._observe_route_gap(config, json.loads(binding["run_json"]), delivery)
         if state in TERMINAL_STATES:
             status = "completed" if state == "succeeded" else state
             receipt = {**auth, "receipt_id": "result:" + binding["claim_id"] + ":" + status,

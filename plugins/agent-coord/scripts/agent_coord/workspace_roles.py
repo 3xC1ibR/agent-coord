@@ -111,14 +111,16 @@ def find_role(db, name, directory):
     if supervision._exists(db, "workspace_roles"):
         rows = [row for row in db.execute("SELECT * FROM workspace_roles WHERE name = ?", (name,))
                 if _visible(row["workspace"], directory)]
-    containing = [row for row in rows if matches_workspace(directory, row["workspace"])]
+    containing = [row for row in rows if directory is not None and matches_workspace(directory, row["workspace"])]
     if containing:
         return max(containing, key=lambda row: len(Path(row["workspace"]).expanduser().resolve().parts)), None
     if len(rows) == 1:
         return rows[0], None
     if rows:
-        return None, f"Several roles named {name!r} exist beneath {directory}."
-    return None, f"Role {name!r} does not exist in the workspace of {directory}."
+        location = "in local workspaces" if directory is None else f"beneath {directory}"
+        return None, f"Several roles named {name!r} exist {location}."
+    location = "in local workspaces" if directory is None else f"in the workspace of {directory}"
+    return None, f"Role {name!r} does not exist {location}."
 
 
 def list_roles(store, workspace):

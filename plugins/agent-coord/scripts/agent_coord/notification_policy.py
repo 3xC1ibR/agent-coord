@@ -160,18 +160,19 @@ def annotate_turn_origins(*, db_reader, thread_id, thread):
 
 
 def record_context(db, thread_id, turn_id, context):
-    db.execute("""INSERT INTO turn_notification_context (thread_id, turn_key, origin, owner_thread_id)
-        VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, turn_key) DO UPDATE SET
+    db.execute("""INSERT INTO turn_notification_context (thread_id, turn_key, origin, owner_thread_id, silent_requested)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread_id, turn_key) DO UPDATE SET
         origin = CASE WHEN origin = 'user' THEN origin ELSE excluded.origin END,
-        silent_requested = CASE WHEN excluded.origin = 'user' THEN 0 ELSE silent_requested END,
+        silent_requested = CASE WHEN origin = 'user' OR excluded.origin = 'user' THEN 0
+                                ELSE MAX(silent_requested, excluded.silent_requested) END,
         owner_thread_id = CASE WHEN origin = 'user' THEN owner_thread_id ELSE excluded.owner_thread_id END""",
-        (thread_id, turn_id, context["origin"], context.get("owner_thread_id")))
+        (thread_id, turn_id, context["origin"], context.get("owner_thread_id"), context.get("silent_requested", False)))
 
 
 def record_and_snapshot_context(db, thread_id, turn_id, context):
     db.execute(
-        """INSERT INTO turn_notification_context (thread_id, turn_key, origin, owner_thread_id, checkpoint_id)
-        VALUES (?, ?, ?, ?, (
+        """INSERT INTO turn_notification_context (thread_id, turn_key, origin, owner_thread_id, silent_requested, checkpoint_id)
+        VALUES (?, ?, ?, ?, ?, (
             SELECT cp.id FROM thread_checkpoints cp JOIN turn_completions c ON c.thread_id = cp.thread_id
             WHERE cp.thread_id = ? AND cp.turn_id IS ? AND c.turn_key = ? AND cp.created_at <= c.completed_at
             ORDER BY cp.id DESC LIMIT 1
@@ -179,10 +180,12 @@ def record_and_snapshot_context(db, thread_id, turn_id, context):
         ON CONFLICT(thread_id, turn_key) DO UPDATE SET
             origin = CASE WHEN turn_notification_context.origin = 'user' THEN turn_notification_context.origin ELSE excluded.origin END,
             owner_thread_id = CASE WHEN turn_notification_context.origin = 'user' THEN turn_notification_context.owner_thread_id ELSE excluded.owner_thread_id END,
-            silent_requested = CASE WHEN excluded.origin = 'user' THEN 0 ELSE silent_requested END,
+            silent_requested = CASE WHEN turn_notification_context.origin = 'user' OR excluded.origin = 'user' THEN 0
+                                    ELSE MAX(turn_notification_context.silent_requested, excluded.silent_requested) END,
             silent_completed = CASE WHEN excluded.origin = 'user' THEN 0 ELSE silent_completed END,
             checkpoint_id = COALESCE(turn_notification_context.checkpoint_id, excluded.checkpoint_id)""",
-        (thread_id, turn_id, context["origin"], context.get("owner_thread_id"), thread_id, turn_id, turn_id),
+        (thread_id, turn_id, context["origin"], context.get("owner_thread_id"), context.get("silent_requested", False),
+         thread_id, turn_id, turn_id),
     )
 
 

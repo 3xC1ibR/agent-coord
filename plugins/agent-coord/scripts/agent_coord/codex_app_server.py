@@ -4998,7 +4998,8 @@ class BrowserSessions:
     def send(self, thread_id: str, body: dict, *, start_only: bool = False, automatic: bool = False,
              preserve_text: bool = False, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
              coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
-             admission=None, agent_user_prompt=False, input_origin: str | None = None) -> dict:
+             admission=None, agent_user_prompt=False, input_origin: str | None = None,
+             silent_completion: bool = False) -> dict:
         """Send input to a thread.
 
         ``input_origin`` names the runtime source of a literal prompt no person
@@ -5016,7 +5017,8 @@ class BrowserSessions:
                                   preserve_text=preserve_text, literal=literal, submission=submission, recovery=recovery,
                                   completed_turn_id=completed_turn_id, coordination_delivery=coordination_delivery,
                                   accepted_input=accepted_input, provenance_label=provenance_label, admission=admission,
-                                  agent_user_prompt=agent_user_prompt, input_origin=input_origin)
+                                  agent_user_prompt=agent_user_prompt, input_origin=input_origin,
+                                  silent_completion=silent_completion)
             except BrowserBusyError:
                 raise
             except Exception as exc:
@@ -5042,7 +5044,8 @@ class BrowserSessions:
     def _send(self, thread_id: str, body: dict, *, start_only: bool, automatic: bool,
               preserve_text: bool, submission: dict, literal: bool = False, recovery=None, completed_turn_id: str | None = None,
               coordination_delivery=None, accepted_input=None, provenance_label: str | None = None,
-              admission=None, agent_user_prompt=False, input_origin: str | None = None) -> dict:
+              admission=None, agent_user_prompt=False, input_origin: str | None = None,
+              silent_completion: bool = False) -> dict:
         if input_origin is not None and input_origin not in notification_policy.AUTOMATIC_ORIGINS:
             raise CoordinationError("Unsupported input origin.")
         # A new user turn must not overtake deferred completion/disconnect
@@ -5313,7 +5316,8 @@ class BrowserSessions:
             params.update(self._permission_options(record, turn=True))
             try:
                 if input_origin:
-                    context = {"origin": input_origin, "owner_thread_id": thread_id}
+                    context = {"origin": input_origin, "owner_thread_id": thread_id,
+                               "silent_requested": silent_completion}
                 elif provenance_label == SCHEDULED_PROMPT_LABEL:
                     context = {"origin": "schedule", "owner_thread_id": thread_id}
                 elif automatic or recovery:
