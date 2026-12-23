@@ -138,6 +138,30 @@ class WorkspaceRoleTests(unittest.TestCase):
         with self.assertRaisesRegex(CoordinationError, "different role appointment"):
             self.appointment_command("Field lead", "--holder", "c1", "--request-id", "cover-lead")
 
+    def test_named_appointment_is_limited_to_the_role_workspace(self):
+        alpha, beta = self.root / "alpha", self.root / "beta"
+        for directory in (alpha, beta):
+            directory.mkdir()
+        for session, directory in (("alpha-agent", alpha), ("alpha-peer", alpha), ("beta-agent", beta)):
+            self.store.register(session_id=session, client="codex", cwd=str(directory))
+            self.store.threads.ensure(session)
+        workspace_roles.create_role(self.store, workspace=str(alpha), name="Alpha lead", requester_kind="user")
+
+        def appoint(requester, holder):
+            return workspace_roles.appoint_named(self.store, name="Alpha lead", holder=holder, requester=requester,
+                                                 reason="Coverage", directory=str(alpha))
+
+        with self.assertRaisesRegex(CoordinationError, "Caller 'beta-agent' was not found in this workspace"):
+            appoint("beta-agent", "alpha-agent")
+        with self.assertRaisesRegex(CoordinationError, "Holder 'beta-agent' was not found in this workspace"):
+            appoint("alpha-peer", "beta-agent")
+        self.assertEqual(self.rows("SELECT holder_session_id FROM workspace_roles WHERE name='Alpha lead'"), [(None,)])
+        self.assertEqual(appoint("alpha-peer", "alpha-agent")["holder_session_id"], "alpha-agent")
+        # The appointed holder can manage the role from its own workspace.
+        with client_context(environment={}, directory=str(alpha), session="alpha-agent"):
+            released = run(_parser().parse_args(["role", "release", "--reason", "Done"]), store=self.store)
+        self.assertIsNone(released["holder_session_id"])
+
     def test_named_appointment_preserves_other_roles_and_rejects_retired_sessions(self):
         self.role("Reviewer", holder="next")
         self.role("Field lead", holder="lead")

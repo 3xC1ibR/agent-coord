@@ -247,7 +247,11 @@ def _duties(sessions, db, source, target, role_id, now, request):
         AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.in_reply_to=m.id)
         ON CONFLICT(message_id) DO UPDATE SET recipient=excluded.recipient RETURNING message_id""",
         {"old": source, "new": target})]
-    moved.update(workspace_roles.move_continuing_duties(db, source, target, now))
+    duties, kept = workspace_roles.move_continuing_duties(db, source, target, now, messages=False)
+    if any(kept.values()):
+        # _source settles deliveries and reviews first, and the successor copies the permissions.
+        raise CoordinationError("Continuing duties cannot move atomically.")
+    moved.update(duties)
     # Adopt ordinary open asks explicitly. Never rewrite their creator.
     db.execute("UPDATE asks SET role_id=? WHERE session_id=? AND status='open' AND role_id IS NULL",
                (role_id, source))

@@ -48,11 +48,13 @@ work. Resolution arrives in the owner's inbox. [Asks and resolution](references/
 
 To appoint a live conversation to an existing workspace role, run
 `agent-coord role appoint --role NAME --cwd DIR --holder SESSION --reason TEXT --request-id KEY`.
-The role can be vacant or held. Omit `--holder` to appoint yourself. A different
-conversation must release its current role before you can appoint it. Reuse
-the same request ID and arguments after an uncertain result. The appointment
-records the caller and reason, preserves the previous conversation, and
-hands continuing duties to the new holder.
+The role can be vacant or held. You and the holder must work in the role's
+workspace. Omit `--holder` to appoint yourself. A different conversation must
+release its current role before you can appoint it. Reuse the same request ID
+and arguments after an uncertain result. The appointment records the caller
+and reason, preserves the previous conversation, and hands that role's
+continuing duties to the new holder. Check `kept_duties` in the receipt for
+duties that stayed with the previous holder.
 
 On a scheduled prompt or automatic message turn with nothing to bring to the
 user, run `agent-coord turn silent` in your tool shell before finishing.

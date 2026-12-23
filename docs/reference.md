@@ -489,11 +489,23 @@ agent-coord role release --reason TEXT
 ```
 
 `role appoint` defaults to the caller as holder. Use `--cwd` to resolve the role
-from its workspace. The appointment records the caller and reason, sends
-informational notices to both holders, and transfers continuing schedules,
-jobs, pending subscriptions, and review watches to the incoming holder.
+from its workspace. The caller and the incoming holder must both work in the
+role's workspace. The appointment records the caller and reason, sends
+informational notices to the outgoing and incoming holders, and transfers
+that role's continuing schedules, jobs, subscriptions with their undelivered
+completion messages, and review watches. For a vacant role, only the duties
+its last holder had when the role became vacant move. Some duties stay with
+the outgoing holder and are listed under `kept_duties`:
+
+- a schedule that runs in the outgoing conversation, when the incoming
+  conversation has different permissions;
+- a subscription whose completion message is already being delivered, with
+  its jobs;
+- a review watch whose review of the outgoing holder is unfinished.
+
 An active sidecar keeps watches at their current holder because a sidecar
-cannot own or be the target of a watch. The incoming conversation must first
+cannot own or be the target of a watch. A conversation being prepared by
+`role replace` cannot be appointed. The incoming conversation must first
 release its current role if another agent is appointing it. A conversation
 that appoints itself vacates its former role and keeps its existing agents.
 Reuse the same request ID and arguments to recover a committed receipt.

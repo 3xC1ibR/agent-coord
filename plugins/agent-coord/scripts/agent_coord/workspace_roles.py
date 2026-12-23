@@ -50,6 +50,9 @@ def ensure_schema(db):
             PRIMARY KEY (requester_session_id, request_id)
         );
     """)
+    if "vacated_duties" not in {row[1] for row in db.execute("PRAGMA table_info(workspace_role_appointments)")}:
+        # The continuing duties a holder had when it left the role vacant, as JSON lists of IDs.
+        db.execute("ALTER TABLE workspace_role_appointments ADD COLUMN vacated_duties TEXT")
 
 
 def _prepare(store):
@@ -173,7 +176,14 @@ def appoint(store, *, role_id, holder, requester_kind, requester_session=None, r
 
 
 def appoint_named(store, *, name, holder, requester, reason, directory, request_id=None):
-    """Appoint a live session to a named role and commit its receipt with the change."""
+    """Appoint a live session to a named role in the caller's workspace and commit its receipt with the change.
+
+    Any live session in the role's workspace may appoint any live session in that
+    workspace. Only that role's continuing duties move: the current holder's, or
+    for a vacancy, those its last holder had when it left. A schedule moves only
+    when it would run with the same permissions, and a duty that is mid-delivery
+    or under review stays with its holder and is reported as kept.
+    """
     name = _name(name)
     directory = str(Path(directory).expanduser().resolve())
     request_id = request_id if request_id is not None else str(uuid.uuid4())
@@ -199,75 +209,202 @@ def appoint_named(store, *, name, holder, requester, reason, directory, request_
         role, problem = find_role(db, name, directory)
         if problem:
             raise CoordinationError(problem)
+        # The caller and the holder must both work in the role's workspace.
+        supervision._session(db, requester, "Caller", role["workspace"])
         role_id, previous = role["role_id"], role["holder_session_id"]
-        source = previous
+        source, only = previous, None
         if source is None:
-            vacancy = db.execute("""SELECT from_session_id FROM workspace_role_appointments WHERE role_id=?
-                ORDER BY id DESC LIMIT 1""", (role_id,)).fetchone()
+            vacancy = db.execute("""SELECT from_session_id, vacated_duties FROM workspace_role_appointments
+                WHERE role_id=? ORDER BY id DESC LIMIT 1""", (role_id,)).fetchone()
             # A former holder may already be performing these duties in another role.
             if vacancy and vacancy["from_session_id"] and not held_role(db, vacancy["from_session_id"]):
                 source = vacancy["from_session_id"]
+                only = json.loads(vacancy["vacated_duties"]) if vacancy["vacated_duties"] else _NO_DUTIES
         result = _appoint(store, db, role_id=role_id, holder=holder, requester_kind=SESSION,
-                          requester_session=requester, reason=reason, workspace=None)
+                          requester_session=requester, reason=reason, workspace=role["workspace"])
         now = store.clock()
-        duties = move_continuing_duties(db, source, holder, now) if source and source != holder else {}
+        moved, kept = (move_continuing_duties(db, source, holder, now, only=only)
+                       if source and source != holder else ({}, {}))
         appointment_id = db.execute("SELECT max(id) FROM workspace_role_appointments WHERE role_id=?",
                                     (role_id,)).fetchone()[0]
-        for recipient in (previous, holder):
+        for recipient in dict.fromkeys((previous, source, holder)):
             if recipient:
                 store._insert_message(db, sender_session_id=recipient, recipient_session_id=recipient,
                     body=json.dumps({"event": "role_appointed", "role": role["name"], "from_session_id": previous,
-                                     "to_session_id": holder, "requester_session_id": requester, "reason": reason}),
+                                     "to_session_id": holder, "duty_source_session_id": source,
+                                     "requester_session_id": requester, "reason": reason,
+                                     "moved_duties": moved, "kept_duties": kept}),
                     classification="informational", reply_required=False, now=now,
                     thread_id=f"role-appointment:{appointment_id}:{recipient}")
         receipt = {**_describe(db, db.execute("SELECT * FROM workspace_roles WHERE role_id=?", (role_id,)).fetchone()),
-                   **result, "request_id": request_id, "moved_duties": duties}
+                   **result, "request_id": request_id, "moved_duties": moved, "kept_duties": kept}
         db.execute("""INSERT INTO workspace_role_appointment_receipts
             (requester_session_id, request_id, appointment_id, arguments, receipt) VALUES (?, ?, ?, ?, ?)""",
             (requester, request_id, appointment_id, arguments, json.dumps(receipt)))
         return receipt
 
 
-def move_continuing_duties(db, source, target, now):
-    """Move live role duties without retiring the previous holder."""
-    moved = {"schedules": [], "jobs": [], "subscriptions": [], "review_watches": []}
-    parameters = {"old": source, "new": target, "now": now}
+_NO_DUTIES = {"schedules": [], "jobs": [], "subscriptions": [], "review_watches": []}
+_ACTIVE_JOB = ('queued', 'starting', 'running')
+
+
+def _execution_profile(db, thread):
+    """(client, permission mode) a self-targeted schedule would run with, or None for a non-app session."""
+    if not supervision._exists(db, "browser_sessions"):
+        return None
+    columns = {row[1] for row in db.execute("PRAGMA table_info(browser_sessions)")}
+    if not {"client", "yolo", "permission_mode"} <= columns:
+        return None
+    row = db.execute("SELECT client, yolo, permission_mode FROM browser_sessions WHERE thread_id=?",
+                     (thread,)).fetchone()
+    if row is None:
+        return None
+    from .permission_modes import selected_mode
+    return row["client"], selected_mode(dict(row))
+
+
+def _undelivered(db, owner, subscription_id):
+    """Undelivered completion messages of a subscription to its owner, with whether any delivery has begun."""
+    rows = db.execute("""SELECT m.id,
+            EXISTS (SELECT 1 FROM message_delivery_attempts WHERE message_id=m.id)
+            OR EXISTS (SELECT 1 FROM message_wake_attempts WHERE message_id=m.id) AS started
+        FROM messages m WHERE m.recipient_session_id=:owner AND m.delivered_at IS NULL AND m.suppressed_at IS NULL
+        AND m.id IN (SELECT message_id FROM event_subscriptions WHERE id=:subscription
+                     UNION SELECT message_id FROM event_subscription_items WHERE subscription_id=:subscription)
+        ORDER BY m.id""", {"owner": owner, "subscription": subscription_id}).fetchall()
+    return [row["id"] for row in rows], any(row["started"] for row in rows)
+
+
+def _review_unsettled(db, watch):
+    """A watch whose review evidence about its current target is incomplete must not be retargeted."""
+    if db.execute("SELECT 1 FROM sidecar_reviews WHERE watch_id=? AND completed_at IS NULL", (watch["id"],)).fetchone():
+        return True
+    if db.execute("""SELECT 1 FROM messages WHERE thread_id GLOB 'event:sidecar:' || ? || ':intervention:*'
+            AND delivered_at IS NULL AND suppressed_at IS NULL""", (watch["id"],)).fetchone():
+        return True
+    from .sidecars import SidecarRuntime
+    position = SidecarRuntime._completion_cursors(db, watch["target_id"], watch["cursor"] or 0,
+                                                  include_silent=bool(watch["include_silent"]))
+    return bool(position["reviewable_cursor"])
+
+
+def live_duties(db, source):
+    """IDs of the continuing duties a session owns, before permission or delivery-state exclusions."""
+    duties = {key: [] for key in _NO_DUTIES}
     if supervision._exists(db, "scheduled_prompts"):
-        moved["schedules"] = [row[0] for row in db.execute("""UPDATE scheduled_prompts SET
-        creator_session_id=CASE WHEN creator_session_id=:old THEN :new ELSE creator_session_id END,
-        target_thread_id=CASE WHEN target_thread_id=:old THEN :new ELSE target_thread_id END,
-        thread_id=CASE WHEN target_thread_id=:old AND state IN ('waiting','scheduled','paused')
-                       THEN :new ELSE thread_id END,
-        version=version+1, updated_at=:now
-        WHERE (creator_session_id=:old OR target_thread_id=:old)
-          AND (state IN ('scheduled','waiting','paused') OR recurrence_status IN ('active','paused'))
-        RETURNING id""", parameters)]
-    # A job may have already exited while its subscription has not matched yet.
-    has_subscriptions = supervision._exists(db, "event_subscriptions")
+        duties["schedules"] = [row[0] for row in db.execute("""SELECT id FROM scheduled_prompts
+            WHERE (creator_session_id=:old OR target_thread_id=:old)
+              AND (state IN ('scheduled','waiting','paused') OR recurrence_status IN ('active','paused'))
+            ORDER BY id""", {"old": source})]
+    if supervision._exists(db, "event_subscriptions"):
+        duties["subscriptions"] = [row[0] for row in db.execute("""SELECT s.id FROM event_subscriptions s
+            WHERE s.owner_session_id=:old AND (s.state='pending' OR EXISTS (SELECT 1 FROM messages m
+                WHERE m.recipient_session_id=:old AND m.delivered_at IS NULL AND m.suppressed_at IS NULL
+                AND m.id IN (SELECT s.message_id UNION SELECT message_id FROM event_subscription_items
+                             WHERE subscription_id=s.id)))
+            ORDER BY s.created_at, s.id""", {"old": source})]
     if supervision._exists(db, "jobs"):
-        subscribed = """ OR id IN
-            (SELECT i.job_id FROM event_subscription_items i JOIN event_subscriptions s ON s.id=i.subscription_id
-             LEFT JOIN messages m ON m.id=COALESCE(i.message_id,s.message_id)
-             WHERE s.owner_session_id=:old AND i.kind='job' AND (s.state='pending' OR
-                (m.recipient_session_id=s.owner_session_id AND m.delivered_at IS NULL AND m.suppressed_at IS NULL)))
-            """ if has_subscriptions else ""
-        moved["jobs"] = [row[0] for row in db.execute(
-            "UPDATE jobs SET owner_session_id=:new WHERE owner_session_id=:old "
-            "AND (state IN ('queued','starting','running')" + subscribed + ") RETURNING id", parameters)]
-    if has_subscriptions:
-        moved["subscriptions"] = [row[0] for row in db.execute("""UPDATE event_subscriptions
-        SET owner_session_id=:new,cwd=(SELECT cwd FROM sessions WHERE session_id=:new),updated_at=:now
-        WHERE owner_session_id=:old AND state='pending' RETURNING id""", parameters)]
+        watched = set()
+        if duties["subscriptions"]:
+            watched = {row[0] for row in db.execute(
+                "SELECT job_id FROM event_subscription_items WHERE kind='job' AND subscription_id IN (SELECT value FROM "
+                "json_each(?))", (json.dumps(duties["subscriptions"]),))}
+        duties["jobs"] = [row[0] for row in db.execute(
+            "SELECT id, state FROM jobs WHERE owner_session_id=? ORDER BY created_at, id", (source,))
+            if row[1] in _ACTIVE_JOB or row[0] in watched]
     if supervision._exists(db, "sidecar_watches"):
-        # Existing sidecars cannot themselves own or be the target of an active watch.
-        moved["review_watches"] = [row[0] for row in db.execute("""UPDATE sidecar_watches SET
-        target_id=CASE WHEN target_id=:old THEN :new ELSE target_id END,
-        owner_id=CASE WHEN owner_id=:old THEN :new ELSE owner_id END,
-        last_turn_id=CASE WHEN target_id=:old THEN NULL ELSE last_turn_id END
-        WHERE (target_id=:old OR owner_id=:old) AND state NOT IN ('detached','complete')
-          AND NOT EXISTS (SELECT 1 FROM sidecar_watches WHERE sidecar_id=:new
-                          AND state NOT IN ('detached','complete')) RETURNING id""", parameters)]
-    return moved
+        duties["review_watches"] = [row[0] for row in db.execute("""SELECT id FROM sidecar_watches
+            WHERE (target_id=? OR owner_id=?) AND state NOT IN ('detached','complete') ORDER BY id""",
+            (source, source))]
+    return duties
+
+
+def move_continuing_duties(db, source, target, now, *, only=None, messages=True):
+    """Move live role duties without retiring the previous holder; return (moved, kept).
+
+    only restricts the move to duties recorded when a role became vacant. A
+    self-targeted schedule moves only to a conversation with the same execution
+    permissions. A subscription moves with its jobs and undelivered completion
+    messages, and stays with all of them when a delivery has already begun.
+    A review watch with an unfinished review of its target stays. Kept duties
+    remain with the source and are reported. messages=False leaves message
+    routing to a caller that moves every pending message itself.
+    """
+    candidates = live_duties(db, source)
+    allowed = {key: set(only.get(key, [])) if only is not None else None for key in _NO_DUTIES}
+    selected = {key: [i for i in ids if allowed[key] is None or i in allowed[key]] for key, ids in candidates.items()}
+    moved = {"schedules": [], "jobs": [], "subscriptions": [], "messages": [], "review_watches": []}
+    kept = {"schedules": [], "subscriptions": [], "review_watches": []}
+    parameters = {"old": source, "new": target, "now": now}
+
+    same_permissions = (_execution_profile(db, source) is not None
+                        and _execution_profile(db, source) == _execution_profile(db, target))
+    schedules = []
+    for schedule_id in selected["schedules"]:
+        targeted = db.execute("SELECT target_thread_id=? FROM scheduled_prompts WHERE id=?",
+                              (source, schedule_id)).fetchone()[0]
+        (kept["schedules"] if targeted and not same_permissions else schedules).append(schedule_id)
+    if schedules:
+        moved["schedules"] = [row[0] for row in db.execute("""UPDATE scheduled_prompts SET
+            creator_session_id=CASE WHEN creator_session_id=:old THEN :new ELSE creator_session_id END,
+            target_thread_id=CASE WHEN target_thread_id=:old THEN :new ELSE target_thread_id END,
+            thread_id=CASE WHEN target_thread_id=:old AND state IN ('waiting','scheduled','paused')
+                           THEN :new ELSE thread_id END,
+            version=version+1, updated_at=:now
+            WHERE id IN (SELECT value FROM json_each(:ids)) RETURNING id""",
+            {**parameters, "ids": json.dumps(schedules)})]
+
+    # A subscription, the jobs it watches and its completion messages move together.
+    held_jobs, pending_messages = set(), []
+    for subscription_id in candidates["subscriptions"]:
+        message_ids, started = _undelivered(db, source, subscription_id)
+        jobs = {row[0] for row in db.execute("""SELECT job_id FROM event_subscription_items
+            WHERE subscription_id=? AND kind='job'""", (subscription_id,))}
+        if subscription_id not in selected["subscriptions"] or started:
+            held_jobs |= jobs
+            if subscription_id in selected["subscriptions"]:
+                kept["subscriptions"].append(subscription_id)
+            continue
+        moved["subscriptions"].append(subscription_id)
+        pending_messages += message_ids
+    if moved["subscriptions"]:
+        db.execute("""UPDATE event_subscriptions SET owner_session_id=:new,
+            cwd=(SELECT cwd FROM sessions WHERE session_id=:new), updated_at=:now
+            WHERE id IN (SELECT value FROM json_each(:ids))""", {**parameters, "ids": json.dumps(moved["subscriptions"])})
+    if messages and pending_messages:
+        db.execute("UPDATE messages SET recipient_session_id=? WHERE id IN (SELECT value FROM json_each(?))",
+                   (target, json.dumps(pending_messages)))
+        moved["messages"] = pending_messages
+    watched = set()
+    if moved["subscriptions"]:
+        watched = {row[0] for row in db.execute("""SELECT job_id FROM event_subscription_items WHERE kind='job'
+            AND subscription_id IN (SELECT value FROM json_each(?))""", (json.dumps(moved["subscriptions"]),))}
+    jobs = [job for job in candidates["jobs"] if job not in held_jobs and (job in watched or job in selected["jobs"])]
+    if jobs:
+        moved["jobs"] = [row[0] for row in db.execute("""UPDATE jobs SET owner_session_id=:new
+            WHERE owner_session_id=:old AND id IN (SELECT value FROM json_each(:ids)) RETURNING id""",
+            {**parameters, "ids": json.dumps(jobs)})]
+        moved["jobs"].sort(key=jobs.index)
+
+    # An active sidecar cannot itself own or be the target of a watch.
+    if selected["review_watches"] and not db.execute("""SELECT 1 FROM sidecar_watches WHERE sidecar_id=?
+            AND state NOT IN ('detached','complete')""", (target,)).fetchone():
+        watches = []
+        for watch in db.execute("SELECT * FROM sidecar_watches WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+                                (json.dumps(selected["review_watches"]),)).fetchall():
+            (kept["review_watches"] if watch["target_id"] == source and _review_unsettled(db, watch)
+             else watches).append(watch["id"])
+        if watches:
+            moved["review_watches"] = [row[0] for row in db.execute("""UPDATE sidecar_watches SET
+                target_id=CASE WHEN target_id=:old THEN :new ELSE target_id END,
+                owner_id=CASE WHEN owner_id=:old THEN :new ELSE owner_id END,
+                last_turn_id=CASE WHEN target_id=:old THEN NULL ELSE last_turn_id END
+                WHERE id IN (SELECT value FROM json_each(:ids)) RETURNING id""",
+                {**parameters, "ids": json.dumps(watches)})]
+            moved["review_watches"].sort(key=watches.index)
+    if not messages:
+        del moved["messages"]
+    return moved, kept
 
 
 def delete_role(store, *, role_id, workspace=None):
@@ -299,6 +436,10 @@ def _appoint(store, db, *, role_id, holder, requester_kind, requester_session, r
         supervision._session(db, holder, "Holder", workspace)
         if supervision.retired(db, holder):
             raise CoordinationError("A closed or ended session cannot hold a role.")
+        from . import role_succession
+        # A prepared replacement gains authority only when its succession commits.
+        if requester_kind != RUNTIME and role_succession.unavailable(db, holder):
+            raise CoordinationError("That conversation is being prepared as a role successor and cannot hold a role yet.")
     now = store.clock()
     other = db.execute("SELECT role_id FROM workspace_roles WHERE holder_session_id = ?", (holder,)).fetchone() \
         if holder is not None else None
@@ -312,9 +453,10 @@ def _appoint(store, db, *, role_id, holder, requester_kind, requester_session, r
             requester_session_id, reason, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?)""",
             (other["role_id"], holder, requester_kind, requester_session, "The holder took another role.", now))
     db.execute("UPDATE workspace_roles SET holder_session_id = ?, updated_at = ? WHERE role_id = ?", (holder, now, role_id))
+    vacated = json.dumps(live_duties(db, previous)) if holder is None and previous else None
     db.execute("""INSERT INTO workspace_role_appointments (role_id, from_session_id, to_session_id, requester_kind,
-        requester_session_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (role_id, previous, holder, requester_kind, requester_session, reason, now))
+        requester_session_id, reason, created_at, vacated_duties) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (role_id, previous, holder, requester_kind, requester_session, reason, now, vacated))
     if holder is not None:
         from .asks import deliver_held
         deliver_held(store, db, role_id=role_id)
@@ -436,8 +578,9 @@ def _succeed(store, db, session_id):
         db.execute("UPDATE workspace_roles SET holder_session_id = NULL, updated_at = ? WHERE role_id = ?",
                    (now, role["role_id"]))
         db.execute("""INSERT INTO workspace_role_appointments (role_id, from_session_id, to_session_id, requester_kind,
-            requester_session_id, reason, created_at) VALUES (?, ?, NULL, ?, NULL, ?, ?)""",
-            (role["role_id"], session_id, RUNTIME, "The holder was closed or ended.", now))
+            requester_session_id, reason, created_at, vacated_duties) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?)""",
+            (role["role_id"], session_id, RUNTIME, "The holder was closed or ended.", now,
+             json.dumps(live_duties(db, session_id))))
     agents = [(thread_id, session_id) for thread_id in supervision.supervised_threads(db, session_id)]
     if not agents and not role:
         return 0

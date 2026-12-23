@@ -1,5 +1,6 @@
 """Exercise the runtime replacement boundary with a disposable role."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -67,8 +68,135 @@ class SuccessionFixture(unittest.TestCase):
         return self.sessions.schedules.create(dict(id=str(uuid.uuid4()), message=message, run_at=self.now+60,
             timezone="America/Chicago", target_thread_id=self.source, **settings), creator_session_id=self.source)["id"]
 
+    def incoming(self, **settings):
+        """An existing conversation with the role holder's permissions unless overridden."""
+        return self.sessions.create({"name": "Incoming lead", "yolo": True, **settings})["session"]["thread_id"]
+
+    def appoint(self, holder, **options):
+        options.setdefault("requester", "peer")
+        options.setdefault("reason", "Cover the inspection")
+        return workspace_roles.appoint_named(self.store, name=self.role_name, holder=holder,
+                                             directory=str(self.root), **options)
+
+    def watch(self):
+        worker = AppControlWorker(self.sessions)
+        self.addCleanup(worker.close)
+        creation = worker.control.request("sidecar", self.source,
+            dict(target_id=self.source, purpose="Review inspection", continuous=True))
+        worker.process_once()
+        return worker.control.status(creation["request_id"])["result"]["id"]
+
+    def test_appointment_keeps_a_schedule_whose_execution_permissions_would_change(self):
+        target = self.incoming(yolo=False)
+        schedule = self.schedule("Continue the inspection")
+        receipt = self.appoint(target)
+        self.assertEqual(receipt["moved_duties"]["schedules"], [])
+        self.assertEqual(receipt["kept_duties"]["schedules"], [schedule])
+        self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", schedule), self.source)
+        self.assertEqual(self.scalar("SELECT creator_session_id FROM scheduled_prompts WHERE id=?", schedule), self.source)
+
+    def test_filling_a_vacancy_moves_only_duties_held_when_the_role_was_vacated(self):
+        role_duty = self.schedule("Continue the inspection")
+        workspace_roles.appoint(self.store, role_id=self.role, holder=None, requester_kind="session",
+                                requester_session=self.source, reason="Stepping away", workspace=str(self.root))
+        self.now += 60
+        unrelated = self.schedule("Unrelated personal reminder")
+        jobs = ManagedJobs(self.store)
+        later_job = jobs.create(self.source, [sys.executable, "-c", "import time; time.sleep(30)"])["id"]
+        self.addCleanup(lambda: jobs.cancel(self.source, later_job))
+        target = self.incoming()
+
+        receipt = self.appoint(target, reason="Restore coverage")
+
+        self.assertEqual(receipt["moved_duties"]["schedules"], [role_duty])
+        self.assertEqual(receipt["moved_duties"]["jobs"], [])
+        self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", unrelated), self.source)
+        self.assertEqual(self.scalar("SELECT owner_session_id FROM jobs WHERE id=?", later_job), self.source)
+        notice = self.scalar("""SELECT body FROM messages WHERE recipient_session_id=?
+            AND thread_id LIKE 'role-appointment:%'""", self.source)
+        self.assertEqual(json.loads(notice)["moved_duties"]["schedules"], [role_duty])
+
+    def test_a_vacancy_recorded_before_duty_snapshots_moves_no_duties(self):
+        schedule = self.schedule("Continue the inspection")
+        workspace_roles.appoint(self.store, role_id=self.role, holder=None, requester_kind="user")
+        with self.store._connection() as db:
+            db.execute("UPDATE workspace_role_appointments SET vacated_duties=NULL")
+        receipt = self.appoint(self.incoming())
+        self.assertEqual(receipt["moved_duties"]["schedules"], [])
+        self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", schedule), self.source)
+
+    def test_appointment_moves_a_finished_job_with_its_undelivered_completion(self):
+        jobs = ManagedJobs(self.store)
+        job = jobs.create(self.source, [sys.executable, "-c", "pass"])["id"]
+        events = self.sessions.event_subscriptions
+        wait = events.create(self.source, jobs=[job])["id"]
+        jobs.cancel(self.source, job)
+        events.process_once()
+        completion = self.scalar("SELECT message_id FROM event_subscriptions WHERE id=?", wait)
+        self.assertIsNotNone(completion)
+        target = self.incoming()
+
+        receipt = self.appoint(target)
+
+        self.assertEqual(receipt["moved_duties"]["jobs"], [job])
+        self.assertEqual(receipt["moved_duties"]["subscriptions"], [wait])
+        self.assertEqual(receipt["moved_duties"]["messages"], [completion])
+        self.assertEqual(self.scalar("SELECT owner_session_id FROM event_subscriptions WHERE id=?", wait), target)
+        self.assertEqual(self.scalar("SELECT recipient_session_id FROM messages WHERE id=?", completion), target)
+
+    def test_a_job_whose_completion_is_being_delivered_stays_with_its_subscription(self):
+        jobs = ManagedJobs(self.store)
+        job = jobs.create(self.source, [sys.executable, "-c", "pass"])["id"]
+        events = self.sessions.event_subscriptions
+        wait = events.create(self.source, jobs=[job])["id"]
+        jobs.cancel(self.source, job)
+        events.process_once()
+        completion = self.scalar("SELECT message_id FROM event_subscriptions WHERE id=?", wait)
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO message_wake_attempts (message_id, session_id, attempted_at, outcome)
+                VALUES (?, ?, ?, 'claimed')""", (completion, self.source, self.now))
+
+        receipt = self.appoint(self.incoming())
+
+        self.assertEqual((receipt["moved_duties"]["jobs"], receipt["moved_duties"]["subscriptions"]), ([], []))
+        self.assertEqual(receipt["kept_duties"]["subscriptions"], [wait])
+        self.assertEqual(self.scalar("SELECT owner_session_id FROM jobs WHERE id=?", job), self.source)
+        self.assertEqual(self.scalar("SELECT recipient_session_id FROM messages WHERE id=?", completion), self.source)
+
+    def test_a_staged_replacement_successor_cannot_be_appointed(self):
+        target = self.incoming()
+        with self.store._connection() as db:
+            role_succession.initialize(db)
+            db.execute("""INSERT INTO role_successions (request_id, fingerprint, role_id, predecessor, successor,
+                created_at) VALUES ('pending', 'f', ?, ?, ?, ?)""", (self.role, self.source, target, self.now))
+        with self.assertRaisesRegex(CoordinationError, "being prepared"):
+            self.appoint(target)
+        with self.assertRaisesRegex(CoordinationError, "being prepared"):
+            workspace_roles.appoint(self.store, role_id=self.role, holder=target, requester_kind="user")
+        self.assertEqual(self.scalar("SELECT holder_session_id FROM workspace_roles WHERE role_id=?", self.role),
+                         self.source)
+
+    def test_review_watch_with_an_outstanding_review_stays_with_the_reviewed_holder(self):
+        watch = self.watch()
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO sidecar_reviews (watch_id, evidence_json, created_at)
+                VALUES (?, '{}', ?)""", (watch, self.now))
+        receipt = self.appoint(self.incoming())
+        self.assertEqual(receipt["moved_duties"]["review_watches"], [])
+        self.assertEqual(receipt["kept_duties"]["review_watches"], [watch])
+        self.assertEqual(self.scalar("SELECT target_id FROM sidecar_watches WHERE id=?", watch), self.source)
+
+    def test_review_watch_with_unprocessed_completions_stays_with_the_reviewed_holder(self):
+        watch = self.watch()
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO turn_completions (thread_id, turn_key, status, completed_at)
+                VALUES (?, 'finished-turn', 'completed', ?)""", (self.source, self.now))
+        receipt = self.appoint(self.incoming())
+        self.assertEqual(receipt["kept_duties"]["review_watches"], [watch])
+        self.assertEqual(self.scalar("SELECT target_id FROM sidecar_watches WHERE id=?", watch), self.source)
+
     def test_appointment_of_existing_conversation_moves_continuing_duties(self):
-        target = self.sessions.create({"name": "Incoming lead"})["session"]["thread_id"]
+        target = self.incoming()
         child = self.sessions.create({"name": "Worker"})["session"]["thread_id"]
         workspace_roles.assign_supervisor(self.store, thread_id=child, holder=self.source)
         schedule = self.schedule("Continue the inspection")
@@ -86,8 +214,9 @@ class SuccessionFixture(unittest.TestCase):
             requester="peer", reason="Cover the inspection", directory=str(self.root))
 
         self.assertEqual(receipt["moved_thread_ids"], [child])
-        self.assertEqual(receipt["moved_duties"],
-                         {"schedules": [schedule], "jobs": [job], "subscriptions": [wait], "review_watches": [watch]})
+        self.assertEqual(receipt["moved_duties"], {"schedules": [schedule], "jobs": [job], "subscriptions": [wait],
+                                                   "messages": [], "review_watches": [watch]})
+        self.assertEqual(receipt["kept_duties"], {"schedules": [], "subscriptions": [], "review_watches": []})
         self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", schedule), target)
         self.assertEqual(self.scalar("SELECT owner_session_id FROM event_subscriptions WHERE id=?", wait), target)
         self.assertEqual(self.scalar("SELECT owner_session_id FROM jobs WHERE id=?", job), target)
@@ -96,7 +225,7 @@ class SuccessionFixture(unittest.TestCase):
         self.assertNotEqual(self.scalar("SELECT attention FROM work_threads WHERE thread_id=?", self.source), "archived")
 
     def test_appointment_to_a_vacancy_recovers_the_former_holders_schedule(self):
-        target = self.sessions.create({"name": "Incoming lead"})["session"]["thread_id"]
+        target = self.incoming()
         schedule = self.schedule("Continue the inspection")
         workspace_roles.appoint(self.store, role_id=self.role, holder=None, requester_kind="user")
 
