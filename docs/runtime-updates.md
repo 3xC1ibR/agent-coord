@@ -756,6 +756,9 @@ for inspection, the journal and the limits on `reports/` and `analysis/`.
 Runtime state lives in a private directory beside the canonical database:
 `.state.sqlite3.runtime` for a database named `state.sqlite3`. It contains retained
 payloads, authenticated discovery, ownership and schema locks, and `runtime.log`.
+When the log exceeds 16 MB, the daily retention run compresses it to
+`runtime.log.1.gz`, keeps the three newest archives and empties the log in place.
+Clients that disconnect before their reply appear as one summary line a minute.
 Do not remove that directory while work is running, expose its control token, or
 signal a PID copied from an old discovery file.
 

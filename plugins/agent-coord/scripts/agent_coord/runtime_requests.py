@@ -21,6 +21,8 @@ from .store import (AmbiguousTargetError, ConflictError, CoordinationError,
                     InboxTimeoutError, CoordinationStore, default_database_path)
 
 CLIENT_REQUEST_PROTOCOL = 1
+OWNER_PROBE_SECONDS = .25
+OWNER_PROBE_MAXIMUM_SECONDS = 1
 ENVIRONMENT_FIELDS = frozenset({
     "AGENT_COORD_CLIENT", "AGENT_COORD_SESSION_ID", "AGENT_COORD_DELEGATION_ID", "AGENT_COORD_APP_PROMPT",
     "AGENT_COORD_ZELLIJ_WAKE", "CODEX_THREAD_ID", "CLAUDE_ENV_FILE",
@@ -105,6 +107,9 @@ def connection_ownership(database, *, timeout=5):
     from . import desktop_runtime as runtime
     database = Path(database or default_database_path()).expanduser().resolve()
     deadline = time.monotonic() + timeout
+    # A busy runtime can take longer than usual to identify itself. Abandoning
+    # and repeating the request adds work to it, so each attempt waits longer.
+    attempt = OWNER_PROBE_SECONDS
     while True:
         with owner_operation(database, timeout=max(0, deadline - time.monotonic())) as owner:
             if owner:
@@ -113,9 +118,10 @@ def connection_ownership(database, *, timeout=5):
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 try:
-                    record = runtime.discover(database, timeout=min(.05, remaining))
+                    record = runtime.discover(database, timeout=min(attempt, remaining))
                 except (OSError, RuntimeError, ValueError):
                     record = None
+                attempt = min(attempt * 2, OWNER_PROBE_MAXIMUM_SECONDS)
                 if record is not None:
                     yield False
                     return

@@ -33,6 +33,7 @@ import urllib.request
 import uuid
 
 from .local_http import LocalHTTPServer
+from .runtime_log import AbandonedRequests, rotate as rotate_runtime_log
 
 PROTOCOL_VERSION = 1
 SCHEMA_VERSION = 3
@@ -1167,6 +1168,7 @@ class Runtime:
             # A launch or an update in progress defers a run; try again soon, not tomorrow.
             deferred = isinstance(report, dict) and (report.get("payloads") or {}).get("status") == "skipped"
             delay = ARTIFACT_RETENTION_RETRY_SECONDS if deferred else ARTIFACT_RETENTION_INTERVAL_SECONDS
+            self._rotate_log()
             due_at = self._retain_provider_state()
             if due_at is not None:
                 # The rollback snapshot of the update that started this coordinator
@@ -1174,6 +1176,21 @@ class Runtime:
                 delay = min(delay, max(ARTIFACT_RETENTION_RETRY_SECONDS, due_at - time.time()))
             if self.stopping.wait(delay):
                 return
+
+    def _rotate_log(self) -> None:
+        """Archive an oversized runtime log. Never raises."""
+        from . import artifact_retention
+
+        try:
+            result = rotate_runtime_log(self.directory)
+        except Exception as error:
+            artifact_retention.record_outcome(self.directory, surface="runtime", operation="runtime-log",
+                                              outcome="failed", reason=type(error).__name__ + ": " + str(error))
+            return
+        if result is not None:
+            artifact_retention.record_outcome(
+                self.directory, surface="runtime", operation="runtime-log", outcome="completed",
+                reclaimed_bytes=result["archived_bytes"] - result["archive_bytes"], context=result)
 
     def _retain_provider_state(self):
         """Remove a settled rollback snapshot and expired provider state. Never raises.
@@ -1578,9 +1595,11 @@ class Runtime:
 
         launch_metrics.start(store, self.stopping, self.payload)
         runtime = self
+        abandoned = AbandonedRequests()
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
+                action = None
                 if self.headers.get("Origin") or not secrets.compare_digest(
                         self.headers.get("Authorization", ""), "Bearer " + runtime.token):
                     self.send_error(403)
@@ -1592,15 +1611,20 @@ class Runtime:
                     body = json.loads(self.rfile.read(length))
                     if body.get("instance") != runtime.instance:
                         raise ValueError("Wrong runtime instance.")
+                    action = body.get("action")
                     result = runtime.dispatch(body)
                 except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
                     result = {"instance": runtime.instance, "database": runtime.database, "error": str(exc)}
                 data = json.dumps(result).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+                    abandoned.record(action)
 
             def log_message(self, *_):
                 pass

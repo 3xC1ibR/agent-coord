@@ -318,6 +318,58 @@ os.close(fd)
             with self.store._connection() as db:
                 db.execute("UPDATE sessions SET name='forbidden'")
 
+    def test_slow_runtime_is_recognized_without_repeated_requests(self):
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["action"])
+                time.sleep(.12)  # Longer than the former 50 ms allowance.
+                data = json.dumps(answer).encode()
+                with contextlib.suppress(OSError):
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        directory = runtime.runtime_directory(self.store.database_path)
+        descriptor = runtime.lock_file(directory / "owner.lock")
+        self.addCleanup(os.close, descriptor)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 3)
+        self.addCleanup(server.shutdown)
+        answer = {"instance": "slow", "database": str(self.store.database_path),
+                  "protocol": runtime.PROTOCOL_VERSION, "schema": runtime.SCHEMA_VERSION}
+        runtime.atomic_json(directory / "discovery.json", {
+            **answer, "control_token": "test-token", "control_url": f"http://127.0.0.1:{server.server_port}/"})
+        with requests.connection_ownership(self.store.database_path, timeout=2) as owner:
+            self.assertFalse(owner)
+        self.assertEqual(received, ["identity"])
+
+    def test_owner_probe_waits_longer_after_each_unanswered_attempt(self):
+        descriptor = runtime.lock_file(runtime.runtime_directory(self.store.database_path) / "owner.lock")
+        self.addCleanup(os.close, descriptor)
+        allowed = []
+
+        def unanswered(database, *, timeout):
+            allowed.append(timeout)
+            raise TimeoutError
+
+        with patch("agent_coord.desktop_runtime.discover", side_effect=unanswered), \
+                patch.object(requests.time, "sleep"), \
+                patch.object(requests.time, "monotonic", side_effect=lambda: sum(allowed)):
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                with requests.connection_ownership(self.store.database_path, timeout=5):
+                    self.fail("owner is still held")
+        self.assertEqual(raised.exception.sqlite_errorcode, SQLITE_BUSY)
+        self.assertEqual(allowed, [.25, .5, 1, 1, 1, 1, .25])
+
     def test_library_zero_timeout_never_probes_contended_owner(self):
         descriptor = runtime.lock_file(runtime.runtime_directory(self.store.database_path) / "owner.lock")
         try:

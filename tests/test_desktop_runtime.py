@@ -346,6 +346,21 @@ class RuntimeTests(unittest.TestCase):
             if table:
                 self.assertEqual(db.execute("SELECT count(*) FROM runtime_update_recoveries WHERE thread_id=?", (thread,)).fetchone()[0], 0)
 
+    def test_abandoned_control_request_is_counted_without_a_traceback(self):
+        self.launch(paused=True)
+        record = runtime.discover(self.database)
+        # Stopping the process guarantees that the client gives up before the reply.
+        os.kill(record["pid"], signal.SIGSTOP)
+        try:
+            for _ in range(5):
+                with self.assertRaises(OSError):
+                    runtime.control(record, "status", timeout=.1)
+        finally:
+            os.kill(record["pid"], signal.SIGCONT)
+        self.wait(lambda: "disconnected before their reply since the last report: status " in self.log())
+        self.assertEqual(runtime.control(record, "identity", timeout=5)["instance"], record["instance"])
+        self.assertNotIn("Exception occurred during processing of request", self.log())
+
     def test_loopback_startup_does_not_resolve_hostnames(self):
         (self.resources / "backend/sitecustomize.py").write_text(
             "import socket\n"
