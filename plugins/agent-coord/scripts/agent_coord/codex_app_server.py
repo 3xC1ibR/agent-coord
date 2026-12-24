@@ -872,8 +872,9 @@ class BrowserSessions:
     def release_idle_conversations(self, now=None) -> list[str]:
         """Release provider resources of idle loaded conversations beyond the warm set.
 
-        Running turns, pending input, unsaved history, queued or due inbox
-        work and active reviews keep a conversation loaded (conversation_residency).
+        Running turns, live Claude background tasks, pending input, unsaved
+        history, queued or due inbox work and active reviews keep a
+        conversation loaded (conversation_residency).
         """
         now = time.monotonic() if now is None else now
         with self.lock:
@@ -881,10 +882,13 @@ class BrowserSessions:
             for thread_id in loaded:
                 self.last_used.setdefault(thread_id, now)
             busy = {thread_id for thread_id in loaded if thread_id in self.active or thread_id in self.dirty_histories}
+            clients = {thread_id: self.loaded_clients.get(thread_id) for thread_id in loaded}
             busy.update(request["params"].get("threadId") for request in self.requests.values())
             used = {thread_id: self.last_used[thread_id] for thread_id in loaded}
         if not loaded:
             return []
+        busy.update(thread_id for thread_id in loaded
+                    if clients[thread_id] == "claude" and self.claude.background_active(thread_id))
         busy |= self._durably_busy(loaded)
         candidates = releasable([Resident(thread_id, used[thread_id], thread_id in busy) for thread_id in loaded], now)
         return [thread_id for thread_id in candidates if self._release(thread_id, used[thread_id])]
@@ -992,6 +996,9 @@ class BrowserSessions:
             try:
                 self.execution.heartbeat()
                 self.release_idle_conversations()
+                with self.admission.enter() as admitted:
+                    if admitted:
+                        self.claude.report_lost_background_work()
                 self.native_subagents.synchronize()
                 if self.database_checkpoint is not None:
                     with self.admission.enter() as admitted:

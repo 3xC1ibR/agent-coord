@@ -469,6 +469,8 @@ def busy_reasons(sessions):
             reasons.append("pending approvals or questions")
     if hasattr(sessions, "muse") and sessions.muse.background_active():
         reasons.append("Muse background workflows")
+    if hasattr(sessions, "claude") and sessions.claude.background_threads():
+        reasons.append("Claude background tasks")
     with sessions.persistence.condition:
         if sessions.persistence.pending or sessions.persistence.draining:
             reasons.append("pending provider bookkeeping")
@@ -1809,6 +1811,9 @@ class Runtime:
                 record_stop_failure(self.directory, self.database, self.instance,
                                     store.provider_transport.record["instance"], error)
                 raise
+            # Stop Work and Quit ends this work deliberately; nothing continues it.
+            from . import claude_background
+            claude_background.forget(CoordinationStore(self.database))
             clear_stopped_projection(self.database)
             atomic_json(self.directory / "stop-proof.json", {
                 "instance": self.instance, "database": self.database,

@@ -235,6 +235,40 @@ timeouts**, foreground **p95 9.692 ms**, and writer-hold **p95 4.807 ms**.
 No running installation, plugin cache, or signed release was replaced by this
 source validation.
 
+## Background tasks inside Claude Code processes
+
+An agent can end its turn while a background command or subagent still runs inside
+its Claude Code process, which wakes the agent when the task ends. The task ends
+with the process, so two rules apply:
+
+- A process with live background tasks is busy. Idle release keeps it, and
+  `busy_reasons` reports `Claude background tasks`. A coordinator replacement
+  retains the process in the provider transport, so these tasks do not defer a
+  compatible update. A command that never exits, such as a development server,
+  keeps its process until the conversation is closed or the command stops.
+- A process that ends with live background tasks is reported. Claude Code sends
+  the complete live set whenever it changes; `claude_background_work` holds it per
+  transport channel and commits with the event cursor. The residency sweep, every
+  60 seconds, turns each row whose process has ended into one `background_work_lost`
+  message to the conversation, which names every task. The row's removal and the
+  message share a transaction. The cause does not matter: a changed setting, a
+  crash, a signal and a restart take the same path.
+
+Nothing is restarted, and the user is not notified. The message follows the
+ordinary inbox rules, so a user Stop holds it until the user's next instruction.
+Closing the conversation and **Stop Work and Quit** discard the record.
+
+A process attached from a version without this record is kept until it reports its
+live set or is replaced, because the coordinator cannot tell what it runs.
+
+On December 24, 2026, two conversations lost work this way. Both processes were
+closed by the idle release sweep and not by a backend update. Thread `79279d3d`
+lost a background command at 01:24:31 CT, 61 seconds after its turn ended; the
+0.1.150 backend began serving about two minutes later. Thread `a370f26b` lost three
+subagents at 03:46:04 CT, during a coordinator run that lasted from 01:27 to 04:56 CT.
+The transport holds a completed `close` command for both processes. The regression
+tests are in `tests/test_claude_background_work.py`.
+
 ## Uninterrupted coordinator upgrades
 
 The integrated backend implements stable provider ownership for Codex and Claude.

@@ -290,6 +290,9 @@ test('subscription event cards read as outcomes with the JSON folded away', () =
   assert.equal(raw.children[1].textContent, eventBody);
   const timeout = JSON.stringify({event: 'subscription_timeout', outcomes: []});
   assert.equal(withClass(AgentMessages.card(document, sample({...event, body: timeout})), 'agent-message-preview').textContent, 'Subscription timed out');
+  const lost = JSON.stringify({event: 'background_work_lost', tasks: [{task_id: 'a1', description: 'Audit the layout'}, {task_id: 'b2'}]});
+  assert.equal(withClass(AgentMessages.card(document, sample({...event, body: lost})), 'agent-message-preview').textContent,
+    'Background work lost. Audit the layout; b2');
   const unparsed = withClass(AgentMessages.card(document, sample({...event, body: '{broken'})), 'agent-message-preview').textContent;
   assert.equal(unparsed, '{broken', 'unrecognized event text is shown as written');
 });

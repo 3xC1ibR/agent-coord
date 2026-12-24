@@ -5,7 +5,8 @@ loaded Codex conversation keeps its MCP servers inside the shared app-server.
 Nothing released them, so a long-running runtime accumulated processes: build
 17 grew from 136 processes and 1.86 GB RSS to 161 and 2.89 GB in 74 minutes.
 
-Busy conversations always stay loaded. Of the idle ones, the most recently
+Busy conversations always stay loaded. A Claude conversation is busy while its
+process runs background tasks, because they end with the process. Of the idle ones, the most recently
 used stay warm so that reopening and sending remain immediate; older ones are
 released once they have been idle for a while. Their durable state (history,
 queue and wake pauses, settings) is unaffected, and they reload on the next

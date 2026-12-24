@@ -73,6 +73,7 @@ CLAUDE_FIELDS = (
     "effective_permissions",
     "stream_messages",
     "idle_triggers",
+    "background",
 )
 
 # Frames longer than this may carry a complete command output (agent-coord-0c5i).
@@ -176,7 +177,8 @@ def is_streaming_frame(provider: str, stream: str, message: dict | None) -> bool
     if provider == "claude":
         kind = str(message.get("type") or "")
         if kind == "system":
-            return message.get("subtype") != "init" and not message.get("permissionMode")
+            # A change to the live background tasks commits with its saved record.
+            return message.get("subtype") not in {"init", "background_tasks_changed"} and not message.get("permissionMode")
         return kind in CLAUDE_STREAMING_TYPES
     if provider in ("antigravity", "kimi", "muse"):
         method = str(message.get("method") or "")

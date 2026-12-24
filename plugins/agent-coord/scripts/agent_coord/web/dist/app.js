@@ -12021,6 +12021,7 @@ else globalThis.PermissionMenu = PermissionMenu;
   const EVENTS = {
     subscription_matched: "Subscription matched",
     subscription_timeout: "Subscription timed out",
+    background_work_lost: "Background work lost",
     app_agent_stalled: "App agent stalled",
     app_agent_unattended_approval: "App agent needs approval",
     app_agent_turn_failed: "App agent turn failed"
@@ -12139,7 +12140,8 @@ else globalThis.PermissionMenu = PermissionMenu;
     const parts = [EVENTS[event.event]];
     if (named.length) parts.push(named[0] + (named.length > 1 ? " and " + (named.length - 1) + " more" : ""));
     if (states.length) parts.push(states.join(", "));
-    const summary = outcomes.find((outcome) => outcome?.checkpoint?.summary)?.checkpoint.summary;
+    const tasks = (Array.isArray(event.tasks) ? event.tasks : []).map((task) => nonEmpty(task?.description) || nonEmpty(task?.task_id)).filter(Boolean);
+    const summary = tasks.join("; ") || outcomes.find((outcome) => outcome?.checkpoint?.summary)?.checkpoint.summary;
     return { title: EVENTS[event.event], outcomes, states, line: parts.join(" · "), summary };
   }
   function timestamp(value) {
@@ -12267,6 +12269,8 @@ else globalThis.PermissionMenu = PermissionMenu;
       if (outcome.checkpoint?.summary) row.append(make(document2, "span", outcome.checkpoint.summary, "agent-message-outcome-summary"));
       nodes.push(row);
     }
+    if (event.event === "background_work_lost" && summary.summary)
+      nodes.push(make(document2, "p", summary.summary, "agent-message-outcome"));
     if (typeof event.continuation === "string" && event.continuation)
       nodes.push(make(document2, "p", event.continuation, "agent-message-meta"));
     return nodes;

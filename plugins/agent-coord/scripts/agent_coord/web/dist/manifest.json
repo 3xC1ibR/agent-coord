@@ -67,7 +67,7 @@
   "js_inputs_sha256": {
     "activity-collector.js": "01f66cc0f776642425332122d6cdfc4041088cab0ba9855e405726c39dd3220d",
     "activity.js": "b0be380c1def5c59672d3e1c3bbc3a2d2a6f1fc3403238ecc65eab2b8177475f",
-    "agent-messages.js": "d91630b3b5ddbdb6cf3325a749294ca3cb69eb899a2ac2114009a4b6ecafe206",
+    "agent-messages.js": "96004ca199c8194177e8266008516737a219e94643a250791c1db146cb63fef2",
     "agent-tree.js": "1a806cb8c6cce22ffe47afafdf15a98ae359616cb265d3c48c395160743d1e20",
     "app.js": "27a46a374395faa5f2221e67341a6a436db4a7f29e57f9727076acb27bac8cf9",
     "asks.js": "abff15510d1d90484276f342cd32246ae0ebe1e36f09872f9648c1170da460bc",
@@ -186,8 +186,8 @@
       "sha256": "14a2e04fbd19e3eeb357d62eee868515aba24fe9019802af51dd9ff266a642c7"
     },
     "dist/app.js": {
-      "bytes": 1321909,
-      "sha256": "afaa42b4e01233ab431df43ac6b97975f98585309004609650a6e12097f6ea1c"
+      "bytes": 1322281,
+      "sha256": "24680eb87434eccbe38562fa3c8e73896b04bdbb787f6b0ebe73b729ef7b5e88"
     }
   },
   "version": 1

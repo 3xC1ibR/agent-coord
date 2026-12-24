@@ -173,7 +173,7 @@ Measured on the same day, build 17:
   Nothing unloaded a conversation. `conversation_residency.py` now keeps busy
   conversations and the six most recently used idle ones; others are released
   after 10 idle minutes (checked every minute). Busy means a running or
-  starting turn, pending input, unsaved history, queued or due inbox work, an
+  starting turn, a live Claude background task, pending input, unsaved history, queued or due inbox work, an
   active review, an active delegation child, or a declared write scope.
   Releasing a Claude conversation stops its CLI and MCP servers; opening it
   stays offline, and typing in it starts Claude Code before the message is

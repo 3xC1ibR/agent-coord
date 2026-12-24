@@ -33,7 +33,7 @@ from .context import client_environment
 from .browser_persistence import BrowserPersistence
 from .claude_usage import ClaudeUsage, message_times, native_id as usage_native_id
 from .store import CoordinationError
-from . import instruction_bindings
+from . import claude_background, instruction_bindings
 from .organization import app_agent_creators
 from .permission_modes import CLAUDE_MODES, legacy_mode, validate_mode
 from .schedules import unattended_scheduled_thread
@@ -332,6 +332,9 @@ class ClaudeRPC:
         # The latest background task notification observed while idle; it
         # names the trigger of the native continuation turn that follows.
         self.idle_triggers = {}
+        # Live background tasks of each attached process. A process attached
+        # from a coordinator that did not record them has no entry.
+        self.background = {}
         self.stream_messages = {}
         transcripts = getattr(store, "transcripts", None)
         if transcripts is not None:
@@ -346,6 +349,7 @@ class ClaudeRPC:
                 db.execute("ALTER TABLE claude_sessions ADD COLUMN fork_path TEXT")
             if "native_id" not in columns:
                 db.execute("ALTER TABLE claude_sessions ADD COLUMN native_id TEXT")
+            claude_background.initialize(db)
         self.usage = ClaudeUsage(store, on_event)
 
     def _emit(self, method, thread_id, **params):
@@ -371,16 +375,80 @@ class ClaudeRPC:
         """Stop an idle conversation's Claude Code process and its MCP servers.
 
         The next turn or prewarm starts a new process that resumes the session.
-        A running turn or pending permission request keeps the process.
+        A running turn, pending permission request or live background task
+        keeps the process.
         """
         with self._connection_lock(thread_id):
             with self.lock:
-                if thread_id in self.turns or any(request[0] == thread_id for request in self.requests.values()):
+                if (thread_id in self.turns or self.background_active(thread_id)
+                        or any(request[0] == thread_id for request in self.requests.values())):
                     return False
                 connection = self.connections.pop(thread_id, None)
             if connection is not None:
                 connection.close()
         return True
+
+    def background_active(self, thread_id):
+        """Whether ending this conversation's process could lose background work."""
+        with self.lock:
+            connection = self.connections.get(thread_id)
+            if connection is None or connection.process.poll() is not None:
+                return False
+            entry = self.background.get(thread_id)
+            # Without a record, only the process knows whether it has any.
+            return entry is None or bool(entry["live"])
+
+    def background_threads(self):
+        """Conversations whose running process has reported live background tasks."""
+        with self.lock:
+            return [thread_id for thread_id, entry in self.background.items()
+                    if entry["live"] and thread_id in self.connections
+                    and self.connections[thread_id].process.poll() is None]
+
+    def report_lost_background_work(self):
+        """Wake each conversation whose process ended with live background tasks."""
+        with self.lock:
+            attached = {self.background[thread_id]["channel"]: connection.process.poll() is None
+                        for thread_id, connection in self.connections.items() if thread_id in self.background}
+        return claude_background.report_lost(self.store, attached)
+
+    def _record_background(self, thread_id, connection):
+        """Start recording one process; its channel names it across coordinators."""
+        entry = self.background[thread_id] = {
+            "channel": getattr(connection, "channel", None) or uuid.uuid4().hex, "live": {}, "stopped": {}}
+        return entry
+
+    def _track_background(self, thread_id, message):
+        connection, entry = self.connections.get(thread_id), self.background.get(thread_id)
+        # A process being closed reports its own tasks as stopped. Its saved
+        # tasks stay as they were, because that is what the close interrupts.
+        if connection is None or getattr(connection, "closed", False):
+            return
+        changed = message.get("subtype") == "background_tasks_changed"
+        if entry is None:
+            if not changed:
+                return  # Only a complete set establishes what an unrecorded process runs.
+            entry = self._record_background(thread_id, connection)
+        now = time.time()
+        if changed:
+            tasks = claude_background.live_tasks(message)
+        elif message.get("type") == "disconnected":
+            # Tasks that stopped as the process exited are part of the loss.
+            exiting = {task_id: stop["task"] for task_id, stop in entry["stopped"].items()
+                       if now - stop["at"] <= claude_background.EXIT_STOP_SECONDS}
+            tasks = {**exiting, **entry["live"]}
+        else:
+            status = message.get("status") or (message.get("patch") or {}).get("status")
+            task = entry["live"].get(message.get("task_id"))
+            if task is not None and status in claude_background.STOPPED:
+                entry["stopped"] = {task_id: stop for task_id, stop in entry["stopped"].items()
+                                    if now - stop["at"] <= claude_background.EXIT_STOP_SECONDS}
+                entry["stopped"][message["task_id"]] = {"at": now, "task": task}
+            return
+        if tasks != entry["live"]:
+            entry["live"] = tasks
+            channel = entry["channel"]
+            self.persistence.submit(lambda: claude_background.save(self.store, thread_id, channel, tasks), key=thread_id)
 
     def prewarm(self, thread_id):
         """Start Claude Code for an opened conversation before its next message.
@@ -428,7 +496,9 @@ class ClaudeRPC:
                 {**options, "threadId": thread_id, "resume": started,
                  "nativeId": row["native_id"] if row and row["native_id"] else thread_id,
                  "forkPath": row["fork_path"] if row and not started else None})
-            self.connections[thread_id] = current
+            with self.lock:
+                self._record_background(thread_id, current)
+                self.connections[thread_id] = current
             self.options[thread_id] = dict(options)
             try:
                 self._catalog(current.control("initialize"))
@@ -630,6 +700,7 @@ class ClaudeRPC:
                 connection = self.connections.pop(thread_id, None)
                 if connection:
                     connection.close()
+                self.persistence.submit(lambda: claude_background.forget(self.store, thread_id), key=thread_id)
             return {}
         if method == "turn/steer":
             with self.lock:
@@ -787,6 +858,9 @@ class ClaudeRPC:
         else:
             self.usage.capture(thread_id, message)
         kind = message.get("type")
+        if kind == "disconnected" or kind == "system" and message.get("subtype") in {
+                "background_tasks_changed", "task_notification", "task_updated"}:
+            self._track_background(thread_id, message)
         if kind == "system" and not message.get("parent_tool_use_id") and message.get("permissionMode"):
             mode = message["permissionMode"]
             self.effective_permissions[thread_id] = "default" if mode == "manual" else mode
