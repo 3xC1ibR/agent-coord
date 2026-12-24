@@ -44,7 +44,8 @@ class MessageDelivery:
             restriction = " AND m.id IN (SELECT value FROM json_each(?))"
             args.append(json.dumps(message_ids))
         with self.store.reading(), self.store._connection() as db:
-            return db.execute("""SELECT m.*, s.name AS sender_name, s.client AS sender_client
+            return db.execute("""SELECT m.*, s.name AS sender_name, s.client AS sender_client,
+                (SELECT addressee_session_id FROM message_addressees WHERE message_id = m.id) AS addressed_session_id
                 FROM messages m JOIN sessions s ON s.session_id = m.sender_session_id
                 WHERE m.recipient_session_id = ? AND m.delivered_at IS NULL
                 AND m.suppressed_at IS NULL AND m.classification IN ('action_required', 'deferred')
@@ -59,6 +60,9 @@ class MessageDelivery:
             entry = {key: row[key] for key in (
                 "id", "sender_session_id", "sender_name", "classification", "thread_id", "reply_required", "body")}
             entry['reply_required'] = bool(entry['reply_required'])
+            if row["addressed_session_id"] is not None:
+                # Sent to a former holder of this conversation's role.
+                entry["addressed_session_id"] = row["addressed_session_id"]
             if row["context_lifecycle_json"] is not None:
                 entry["context_lifecycle"] = json.loads(row["context_lifecycle_json"])
             encoded = json.dumps(entry, ensure_ascii=False)

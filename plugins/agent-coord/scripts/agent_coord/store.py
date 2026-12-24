@@ -1014,6 +1014,11 @@ class CoordinationStore:
                     boundary_id TEXT, evidence TEXT,
                     PRIMARY KEY(message_id, turn_id)
                 );
+                CREATE TABLE IF NOT EXISTS message_addressees (
+                    message_id INTEGER PRIMARY KEY REFERENCES messages(id),
+                    addressee_session_id TEXT NOT NULL,
+                    role_id TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS message_body_reads (
                     message_id INTEGER NOT NULL, start_offset INTEGER NOT NULL,
                     end_offset INTEGER NOT NULL,
@@ -1456,6 +1461,9 @@ class CoordinationStore:
         }
         if "context_lifecycle_json" in keys and row["context_lifecycle_json"] is not None:
             result["context_lifecycle"] = json.loads(row["context_lifecycle_json"])
+        if "addressed_session_id" in keys and row["addressed_session_id"] is not None:
+            # The sender addressed a former holder of the recipient's role.
+            result["addressed_session_id"] = row["addressed_session_id"]
         return result
 
     def _insert_message(
@@ -1471,7 +1479,16 @@ class CoordinationStore:
         now: float,
         in_reply_to: int | None = None,
         context_lifecycle_json: str | None = None,
+        route_former_holder: bool | None = None,
     ) -> tuple[sqlite3.Row, bool]:
+        """Insert one message.
+
+        A message to a conversation that formerly held a role goes to the
+        role's current holder and records the original addressee. By default
+        only messages that can wake a conversation are routed;
+        route_former_holder=True also routes informational messages. A former
+        holder whose role is vacant keeps the message but is never reopened or woken.
+        """
         if classification not in MESSAGE_CLASSIFICATIONS:
             raise CoordinationError(
                 f"Unknown message classification: {classification}."
@@ -1481,6 +1498,27 @@ class CoordinationStore:
         normalized_thread = thread_id.strip()
         if not normalized_thread:
             raise CoordinationError("Message thread ID must not be empty.")
+        if route_former_holder is None:
+            route_former_holder = classification in {"action_required", "deferred"}
+        addressee = None
+        former = None
+        if route_former_holder and classification != "closure":
+            from .workspace_roles import former_holder
+            former = former_holder(connection, recipient_session_id)
+        holder = former["holder_session_id"] if former else None
+        if holder and holder != sender_session_id:
+            addressee = recipient_session_id
+            if sender_session_id == recipient_session_id:
+                # A runtime notice addressed from a conversation to itself becomes the holder's own notice.
+                sender_session_id = holder
+            recipient_session_id = holder
+            first = connection.execute(
+                "SELECT sender_session_id, recipient_session_id FROM messages WHERE thread_id = ? ORDER BY id LIMIT 1",
+                (normalized_thread,)).fetchone()
+            if first is not None and {first[0], first[1]} != {sender_session_id, recipient_session_id}:
+                # The exchange belongs to the former holder; continue it as a new exchange with the holder.
+                # The suffix keeps the original prefix for event and review thread matching.
+                normalized_thread = f"{normalized_thread}:holder:{holder}"
         connection.execute(
             """
             INSERT OR IGNORE INTO message_threads (
@@ -1564,7 +1602,12 @@ class CoordinationStore:
                 context_lifecycle_json,
             ),
         )
-        if classification == "action_required" and connection.execute(
+        if addressee is not None:
+            connection.execute("INSERT INTO message_addressees (message_id, addressee_session_id, role_id) VALUES (?, ?, ?)",
+                               (int(cursor.lastrowid), addressee, former["role_id"]))
+        if classification == "action_required" and not (
+            former is not None and addressee is None
+        ) and connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'browser_sessions'"
         ).fetchone():
             # Routing new work reopens app UI placement atomically with message
@@ -3269,6 +3312,9 @@ class CoordinationStore:
                 or not bool(target["enabled"])
             ):
                 return []
+            from .workspace_roles import former_holder
+            if former_holder(connection, session_id):
+                return []  # A former role holder is never woken; new work goes to the current holder.
             for message_id in requested:
                 cursor = connection.execute(
                     """
@@ -3342,6 +3388,50 @@ class CoordinationStore:
                 )
 
     @staticmethod
+    def _message_destination(connection, sender, recipient, classification):
+        """The session a sent message reaches; refuse a wake that only a former role holder could receive."""
+        from .workspace_roles import former_holder
+        former = former_holder(connection, recipient) if classification != "closure" else None
+        if former is None:
+            return recipient
+        holder, role = former["holder_session_id"], former["name"]
+        if holder and holder != sender:
+            return holder
+        if classification == "informational":
+            return recipient  # Kept on record for the former holder; it never wakes a conversation.
+        if holder is None:
+            raise CoordinationError(
+                f"{recipient} no longer holds the {role} role, and the role is vacant. The message was not sent "
+                "and the former holder was not woken. Ask the user or a role-holding session to appoint a holder "
+                f"(agent-coord role appoint --name {json.dumps(role)}), then send to the holder, or send it "
+                "with --classification informational to leave it on record without waking anyone.")
+        raise CoordinationError(
+            f"{recipient} formerly held the {role} role, which you now hold. A former holder is not woken; "
+            "the message was not sent. Send it with --classification informational to leave it on record.")
+
+    @staticmethod
+    def _role_redirect(connection, message):
+        """Describe a message delivered to a role's current holder instead of its former holder."""
+        row = connection.execute("""SELECT a.addressee_session_id, a.role_id, r.name AS role
+            FROM message_addressees a LEFT JOIN workspace_roles r ON r.role_id = a.role_id
+            WHERE a.message_id = ?""", (message["id"],)).fetchone() if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'workspace_roles'").fetchone() else None
+        if row is None:
+            return None
+        titled = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'work_threads'").fetchone()
+
+        def named(session):
+            title = connection.execute("SELECT title FROM work_threads WHERE thread_id = ?",
+                                       (session,)).fetchone() if titled else None
+            return f"{session} ({title[0]})" if title and title[0] else session
+        role, holder = row["role"] or row["role_id"], message["recipient_session_id"]
+        return {"addressed_session_id": row["addressee_session_id"], "role_id": row["role_id"], "role": row["role"],
+                "delivered_to_session_id": holder,
+                "notice": (f"{named(row['addressee_session_id'])} no longer holds the {role} role and was not woken. "
+                           f"The message went to the role's current holder, {named(holder)}. Address the current "
+                           "holder directly; agent-coord role list shows each role's holder.")}
+
+    @staticmethod
     def _message_request(db, sender, request_id, operation, arguments):
         if request_id is None:
             return None
@@ -3388,8 +3478,10 @@ class CoordinationStore:
         # A completed request remains retryable after the original recipient goes offline.
         with self.reading(), self._connection() as db:
             previous = self._message_request(db, sender_session_id, request_id, "send", arguments)
+            redirect = self._role_redirect(db, previous) if previous is not None else None
         if previous is not None:
-            return {**self._row_to_message(previous), "idempotent": True, "request_id": request_id}
+            result = {**self._row_to_message(previous), "idempotent": True, "request_id": request_id}
+            return {**result, "role_redirect": redirect} if redirect else result
         sender = self.get_session(sender_session_id)
         recipient: dict[str, Any]
         if recipient_session_id:
@@ -3422,8 +3514,11 @@ class CoordinationStore:
             connection.execute("BEGIN IMMEDIATE")
             previous = self._message_request(connection, sender_session_id, request_id, "send", arguments)
             if previous is not None:
-                return {**self._row_to_message(previous), "idempotent": True, "request_id": request_id}
-            self._guard_message(connection, sender_session_id, recipient["session_id"], classification)
+                result = {**self._row_to_message(previous), "idempotent": True, "request_id": request_id}
+                redirect = self._role_redirect(connection, previous)
+                return {**result, "role_redirect": redirect} if redirect else result
+            destination = self._message_destination(connection, sender_session_id, recipient["session_id"], classification)
+            self._guard_message(connection, sender_session_id, destination, classification)
             row, inserted = self._insert_message(
                 connection,
                 sender_session_id=sender_session_id,
@@ -3433,8 +3528,13 @@ class CoordinationStore:
                 thread_id=normalized_thread,
                 reply_required=should_reply,
                 now=now,
+                route_former_holder=True,
             )
             self._save_message_request(connection, sender_session_id, request_id, "send", arguments, row['id'])
+            redirect = self._role_redirect(connection, row)
+            if redirect:
+                recipient = dict(connection.execute("SELECT session_id, name, bead_id FROM sessions WHERE session_id = ?",
+                                                    (row["recipient_session_id"],)).fetchone())
         result = self._row_to_message(row)
         result.update(
             {
@@ -3444,6 +3544,8 @@ class CoordinationStore:
                 "idempotent": not inserted,
             }
         )
+        if redirect:
+            result["role_redirect"] = redirect
         notice = self.recipient_wake_notice(recipient["session_id"])
         if notice:
             result["recipient_wake"] = notice
@@ -3501,7 +3603,9 @@ class CoordinationStore:
             connection.execute("BEGIN IMMEDIATE")
             previous = self._message_request(connection, sender_session_id, request_id, "reply", arguments)
             if previous is not None:
-                return {**self._row_to_message(previous), "idempotent": True, "request_id": request_id}
+                result = {**self._row_to_message(previous), "idempotent": True, "request_id": request_id}
+                redirect = self._role_redirect(connection, previous)
+                return {**result, "role_redirect": redirect} if redirect else result
             original = connection.execute(
                 "SELECT m.*, t.closed_at, s.name AS recipient_name, s.bead_id AS recipient_bead_id "
                 "FROM messages m JOIN message_threads t ON t.thread_id = m.thread_id "
@@ -3521,14 +3625,19 @@ class CoordinationStore:
             if recipient_id == original["sender_session_id"]:
                 from .role_succession import reply_destination
                 recipient_id = reply_destination(connection, message_id, recipient_id)
-            recipient = connection.execute("SELECT name, bead_id FROM sessions WHERE session_id = ?", (recipient_id,)).fetchone()
-            if recipient is None:
+            if connection.execute("SELECT 1 FROM sessions WHERE session_id = ?", (recipient_id,)).fetchone() is None:
                 raise CoordinationError(f"Session {recipient_id} is not registered.")
             # A report to a closed supervisor whose agents are passing on stays on
             # record without waking or reopening that conversation.
             classification = ("informational" if passing_from(connection, recipient_id, sender_session_id)
                               else "action_required")
-            self._guard_message(connection, sender_session_id, recipient_id, classification)
+            from .workspace_roles import former_holder
+            former = former_holder(connection, recipient_id)
+            if former and former["holder_session_id"] == sender_session_id:
+                # A holder answering its predecessor settles the request without waking it.
+                classification = "informational"
+            destination = self._message_destination(connection, sender_session_id, recipient_id, classification)
+            self._guard_message(connection, sender_session_id, destination, classification)
             # A successor was not a participant in the original exchange.
             # Keep that pair immutable; in_reply_to preserves assignment ancestry
             # while this new exchange addresses the worker and current supervisor.
@@ -3545,16 +3654,22 @@ class CoordinationStore:
                 in_reply_to=message_id,
                 context_lifecycle_json=reply_snapshot(connection, sender_session_id, message_id),
                 now=now,
+                route_former_holder=True,
             )
             self._save_message_request(connection, sender_session_id, request_id, "reply", arguments, row['id'])
             connection.execute("UPDATE messages SET delivered_at = COALESCE(delivered_at, ?) WHERE id = ?",
                                (now, message_id))
+            redirect = self._role_redirect(connection, row)
+            recipient_id = row["recipient_session_id"]
+            recipient = connection.execute("SELECT name, bead_id FROM sessions WHERE session_id = ?", (recipient_id,)).fetchone()
         result = self._row_to_message(row)
         result.update(
             recipient_name=recipient["name"],
             recipient_bead_id=recipient["bead_id"],
             idempotent=False, request_id=request_id,
         )
+        if redirect:
+            result["role_redirect"] = redirect
         notice = self.recipient_wake_notice(recipient_id)
         if notice:
             result["recipient_wake"] = notice
@@ -3626,7 +3741,9 @@ class CoordinationStore:
                     f"""
                     SELECT messages.*, sessions.name AS sender_name,
                            sessions.client AS sender_client,
-                           sessions.bead_id AS sender_bead_id
+                           sessions.bead_id AS sender_bead_id,
+                           (SELECT addressee_session_id FROM message_addressees
+                            WHERE message_id = messages.id) AS addressed_session_id
                     FROM messages
                     JOIN sessions ON sessions.session_id = messages.sender_session_id
                     WHERE {where}

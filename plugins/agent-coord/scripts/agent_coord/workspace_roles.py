@@ -53,6 +53,8 @@ def ensure_schema(db):
     if "vacated_duties" not in {row[1] for row in db.execute("PRAGMA table_info(workspace_role_appointments)")}:
         # The continuing duties a holder had when it left the role vacant, as JSON lists of IDs.
         db.execute("ALTER TABLE workspace_role_appointments ADD COLUMN vacated_duties TEXT")
+    db.execute("""CREATE INDEX IF NOT EXISTS workspace_role_appointments_from
+        ON workspace_role_appointments(from_session_id) WHERE from_session_id IS NOT NULL""")
 
 
 def _prepare(store):
@@ -101,6 +103,23 @@ def held_role(db, session_id):
         return None
     row = db.execute("SELECT role_id, name FROM workspace_roles WHERE holder_session_id = ?", (session_id,)).fetchone()
     return {"role_id": row["role_id"], "name": row["name"]} if row else None
+
+
+def former_holder(db, session_id):
+    """The role a conversation last left, when it holds none now, with that role's current holder.
+
+    Returns {"role_id", "name", "holder_session_id"} or None. A former holder is
+    a stale address for its role: wakes go to the current holder instead, and
+    holder_session_id None means the role is vacant. Read paths never create the schema.
+    """
+    if not session_id or not supervision._exists(db, "workspace_role_appointments"):
+        return None
+    row = db.execute("""SELECT a.role_id, r.name, r.holder_session_id FROM workspace_role_appointments a
+        JOIN workspace_roles r ON r.role_id = a.role_id
+        WHERE a.from_session_id = ? ORDER BY a.id DESC LIMIT 1""", (session_id,)).fetchone()
+    if row is None or held_role(db, session_id):
+        return None
+    return {"role_id": row["role_id"], "name": row["name"], "holder_session_id": row["holder_session_id"]}
 
 
 def find_role(db, name, directory):

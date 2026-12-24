@@ -100,7 +100,12 @@ class SuccessionFixture(unittest.TestCase):
         workspace_roles.appoint(self.store, role_id=self.role, holder=None, requester_kind="session",
                                 requester_session=self.source, reason="Stepping away", workspace=str(self.root))
         self.now += 60
-        unrelated = self.schedule("Unrelated personal reminder")
+        # A former holder is not a schedule destination, so its later reminder starts a new thread.
+        record = self.sessions._record(self.source)
+        unrelated = self.sessions.schedules.create(dict(id=str(uuid.uuid4()), message="Unrelated personal reminder",
+            run_at=self.now + 60, timezone="America/Chicago",
+            settings={**{key: record[key] for key in ("cwd", "client", "model", "effort")}, "yolo": bool(record["yolo"])}),
+            creator_session_id=self.source)["id"]
         jobs = ManagedJobs(self.store)
         later_job = jobs.create(self.source, [sys.executable, "-c", "import time; time.sleep(30)"])["id"]
         self.addCleanup(lambda: jobs.cancel(self.source, later_job))
@@ -110,7 +115,7 @@ class SuccessionFixture(unittest.TestCase):
 
         self.assertEqual(receipt["moved_duties"]["schedules"], [role_duty])
         self.assertEqual(receipt["moved_duties"]["jobs"], [])
-        self.assertEqual(self.scalar("SELECT target_thread_id FROM scheduled_prompts WHERE id=?", unrelated), self.source)
+        self.assertEqual(self.scalar("SELECT creator_session_id FROM scheduled_prompts WHERE id=?", unrelated), self.source)
         self.assertEqual(self.scalar("SELECT owner_session_id FROM jobs WHERE id=?", later_job), self.source)
         notice = self.scalar("""SELECT body FROM messages WHERE recipient_session_id=?
             AND thread_id LIKE 'role-appointment:%'""", self.source)
@@ -463,8 +468,10 @@ class RoleSuccessionTests(SuccessionFixture):
             answer = self.store.reply_message(sender_session_id="peer", message_id=request["id"],
                                               request_id="answer", body="Inspection evidence")
             self.assertEqual(answer["recipient_session_id"], target)
-        with self.assertRaisesRegex(CoordinationError, "current holder"):
-            self.send()
+        redirected = self.send()
+        self.assertEqual(self.scalar("SELECT recipient_session_id FROM messages WHERE id=?", redirected), target)
+        self.assertEqual(self.scalar("SELECT addressee_session_id FROM message_addressees WHERE message_id=?",
+                                     redirected), self.source)
         for _ in range(2):
             self.sessions.inbox_wake._dispatch(target)
             self.finish(target)

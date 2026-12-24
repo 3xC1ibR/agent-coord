@@ -55,6 +55,8 @@ and arguments after an uncertain result. The appointment records the caller
 and reason, preserves the previous conversation, and hands that role's
 continuing duties to the new holder. Check `kept_duties` in the receipt for
 duties that stayed with the previous holder.
+A message to a former role holder goes to the role's current holder; the
+receipt's `role_redirect` names that holder, so address it directly next time.
 
 On a scheduled prompt or automatic message turn with nothing to bring to the
 user, run `agent-coord turn silent` in your tool shell before finishing.

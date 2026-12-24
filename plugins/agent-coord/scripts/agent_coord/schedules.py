@@ -338,6 +338,7 @@ class ScheduledPrompts:
             record = self.sessions._record(target)
             if self.store.threads.get(target)["attention"] == "archived":
                 raise CoordinationError("Reopen this thread before scheduling a message.")
+            self._refuse_former_holder(target)
             if "settings" in body:
                 raise CoordinationError("Existing-thread schedules use the thread's current settings.")
             settings = {key: record[key] for key in ("cwd", "client", "model", "effort", "yolo")}
@@ -738,6 +739,7 @@ class ScheduledPrompts:
                     self.sessions._record(thread_id)
                     if self.store.threads.get(thread_id)["attention"] == "archived":
                         raise CoordinationError("The destination thread is closed. Reopen it before sending the message.")
+                    self._refuse_former_holder(thread_id)
                     reason = self._destination_busy(item, thread_id)
                     # A visibly busy destination needs no full history read
                     # every second; reconcile periodically to correct state
@@ -810,6 +812,17 @@ class ScheduledPrompts:
             if isinstance(exc, DispatchStopped) and self._release(item, "waiting" if target else "scheduled"):
                 return
             self._set_state(item["id"], "failed", str(exc), run_at=item["run_at"], owner=self.owner)
+
+    def _refuse_former_holder(self, thread_id):
+        """A scheduled prompt never wakes a conversation that formerly held a role."""
+        from .workspace_roles import former_holder
+        with self.store.reading(), self.store._connection() as db:
+            former = former_holder(db, thread_id)
+        if former:
+            holder = former["holder_session_id"]
+            current = f"its current holder is {holder}" if holder else "the role is vacant"
+            raise CoordinationError(f"This thread no longer holds the {former['name']} role, so a scheduled prompt "
+                                    f"will not wake it; {current}. Schedule the message for the role's current holder.")
 
     def _admit(self, item):
         """Confirm at the provider boundary that this worker may still send."""

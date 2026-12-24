@@ -510,6 +510,19 @@ release its current role if another agent is appointing it. A conversation
 that appoints itself vacates its former role and keeps its existing agents.
 Reuse the same request ID and arguments to recover a committed receipt.
 
+A conversation that formerly held a role and holds none now is a stale address
+for that role. Messages, replies and runtime notices addressed to it go to the
+role's current holder. The sender's receipt carries `role_redirect` with a
+notice naming the holder, the delivery record keeps the original addressee in
+`message_addressees`, and the holder's inbox shows it as
+`addressed_session_id`. A message that could wake a former holder of a vacant
+role is refused with an error that says how to appoint a holder; an
+informational message stays on record without waking it. The current holder
+cannot wake its predecessor; its reply to a predecessor's request is recorded
+as informational. Automatic inbox and terminal wakes never start a former
+holder, and a scheduled prompt cannot target one. Input the user types into
+the old conversation still goes to that conversation.
+
 When the user asks for a fresh conversation for a role, run:
 
 ```bash

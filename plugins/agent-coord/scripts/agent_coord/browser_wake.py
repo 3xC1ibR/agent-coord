@@ -539,7 +539,12 @@ class BrowserInboxWake:
             LEFT JOIN browser_inbox_wake w ON w.thread_id = b.thread_id
             WHERE b.thread_id = ?""", (thread_id,)).fetchone()
         from .role_succession import unavailable
+        from .workspace_roles import former_holder
         if not row or row["paused"] or (row["dispatching"] and not submitting) or unavailable(db, thread_id):
+            return False
+        if former_holder(db, thread_id):
+            # Work for a role goes to its current holder. A message the former holder
+            # kept, such as one sent while the role was vacant, never wakes or reopens it.
             return False
         if row["turn_active"] and not (reconciling and self._orphaned_turn(db, thread_id)):
             return False
