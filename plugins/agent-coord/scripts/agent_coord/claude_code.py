@@ -36,11 +36,12 @@ from .store import CoordinationError
 from . import instruction_bindings
 from .organization import app_agent_creators
 from .permission_modes import CLAUDE_MODES, legacy_mode, validate_mode
+from .schedules import unattended_scheduled_thread
 
 DANGEROUS_REMOVAL = re.compile(r"Dangerous \w+ operation ")
 UNATTENDED_REFUSAL = (
     "Ribbon Field refused this command automatically, and no part of it ran. Claude Code requires a "
-    "person's approval for it even with full access, and nobody attends this delegated conversation. "
+    "person's approval for it even with full access, and nobody attends this conversation. "
     "Claude Code's reason: {reason}. Run the other parts of the command separately. If the removal belongs "
     "to your assignment, first resolve the target in its own command, check the printed path, and pass that "
     "literal path. If the target is your working directory or contains it, change to a directory outside it "
@@ -975,10 +976,11 @@ class ClaudeRPC:
     def _refuses_unattended(self, thread_id, request):
         """Whether to refuse a retained confirmation that nobody will answer.
 
-        Claude never auto-allows these commands, and a delegated agent has no
-        person at its approval controls, so waiting only stalls the turn. Ask
-        rules, hooks, questions and conversations without a creating agent
-        keep their pending request, as does one whose creator cannot be read.
+        Claude never auto-allows these commands. A thread created by another
+        agent, or by a schedule and never addressed by a person, has nobody at
+        its approval controls, so waiting only stalls the turn. Ask rules,
+        hooks, questions and other conversations keep their pending request,
+        as does one whose origin cannot be read.
         """
         mode = self.effective_permissions.get(thread_id) or self.options.get(thread_id, {}).get("permission_mode")
         reason, category = request.get("decision_reason"), request.get("decision_reason_type")
@@ -990,9 +992,10 @@ class ClaudeRPC:
             return False
         try:
             with self.store.reading(), self.store._connection() as db:
-                return thread_id in app_agent_creators(db, thread_id)
+                return (thread_id in app_agent_creators(db, thread_id)
+                        or unattended_scheduled_thread(db, thread_id))
         except (sqlite3.Error, CoordinationError):
-            logging.getLogger(__name__).exception("Cannot read the creator of Claude thread %s", thread_id)
+            logging.getLogger(__name__).exception("Cannot read the origin of Claude thread %s", thread_id)
             return False
 
     def _permission(self, thread_id, message):

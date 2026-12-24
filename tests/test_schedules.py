@@ -774,14 +774,80 @@ class ScheduledPromptTests(unittest.TestCase):
         restarted.schedules.process_once()
         self.assertEqual(len(self.starts(restarted)), 1)
 
-    def test_recurring_uncertain_delivery_stays_for_review_without_repetition(self):
-        with patch.object(self.sessions, "send", side_effect=CoordinationError("Reply lost")):
+    def test_recurring_uncertain_delivery_keeps_that_run_for_review_and_continues(self):
+        with patch.object(self.sessions, "send", side_effect=CoordinationError("Reply lost")) as send:
             item = self.launch(recurrence={"frequency": "interval", "minutes": 1})
-        self.now += 600
+            first_run = self.now
+            self.schedules.process_once()
+            self.assertEqual(send.call_count, 1)  # The uncertain run is never repeated.
+        item = self.item(item)
+        self.assertEqual((item["state"], item["run_at"], item["error"]), ("scheduled", first_run + 60, None))
+        self.assertEqual((item["last_run"]["state"], item["last_run"]["run_at"]), ("review", first_run))
+        self.assertIn("will not be sent again", item["last_run"]["error"])
+        self.now = item["run_at"]
+        self.schedules.process_once()
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.item(item)["state"], "running")
+
+    def assert_reviewed_and_continuing(self, item):
+        """The uncertain run stays for review, and only a later run is scheduled."""
+        current = self.item(item)
+        self.assertEqual((current["last_run"]["state"], current["last_run"]["run_at"]), ("review", item["run_at"]))
+        self.assertEqual((current["state"], current["recurrence_status"]), ("scheduled", "active"))
+        self.assertGreater(current["run_at"], self.now)
+
+    def restart_during_run(self, item):
+        """Replace the runtime while the run's turn is unfinished, as an update does."""
+        saved_threads = copy.deepcopy(self.sessions.rpc.threads)
+        self.sessions.close()
+        restarted = self.runtime()
+        self.sessions, self.schedules = restarted, restarted.schedules
+        restarted.rpc.threads = saved_threads
+        with patch.object(self.sessions, "_read_thread", side_effect=CoordinationError("History unavailable")):
+            restarted.schedules.process_once()
+        return self.item(item)
+
+    def test_runtime_update_during_a_recurring_run_does_not_stop_the_recurrence(self):
+        # 2026-12-24: an hourly schedule stopped for good when an update interrupted one run.
+        item = self.launch(recurrence={"frequency": "interval", "minutes": 60})
+        first_run, thread_id, turn_id = item["run_at"], item["thread_id"], item["turn_id"]
+        self.now += 50 * 60
+        item = self.restart_during_run(item)
+        self.assertEqual((item["state"], item["recurrence_status"], item["run_at"]),
+                         ("scheduled", "active", first_run + 3600))
+        self.assertEqual((item["last_run"]["state"], item["last_run"]["thread_id"]), ("review", thread_id))
+        self.assertFalse(self.starts())
+        # A late result settles the reviewed run without disturbing the next one.
+        for other, expected in (("another-turn", "review"), (turn_id, "completed")):
+            self.schedules.event("turn/completed", {"threadId": thread_id, "turn": {"id": other, "status": "completed"}})
+            self.assertEqual(self.item(item)["last_run"]["state"], expected)
+            self.assertEqual(self.item(item)["state"], "scheduled")
+        self.now = item["run_at"]
+        self.schedules.process_once()
+        self.assertEqual(len(self.starts()), 1)
+        self.assertNotEqual(self.item(item)["thread_id"], thread_id)
+
+    def test_runtime_update_keeps_a_paused_or_cancelled_recurrence_stopped(self):
+        for action, status in (("pause", "paused"), ("cancel", "cancelled")):
+            with self.subTest(action=action):
+                item = self.launch(recurrence={"frequency": "interval", "minutes": 60})
+                item = self.schedules.change(item["id"], {"action": action, "version": item["version"]})
+                self.now += 600
+                item = self.restart_during_run(item)
+                self.assertEqual((item["state"], item["recurrence_status"]), (status, status))
+                self.assertEqual(item["last_run"]["state"], "review")
+        self.now += 7200
+        self.schedules.process_once()
+        self.assertFalse(self.starts())
+
+    def test_recurrence_that_stopped_for_review_long_ago_is_not_revived(self):
+        item = self.launch(recurrence={"frequency": "interval", "minutes": 60})
+        with self.store._connection() as db:
+            db.execute("UPDATE scheduled_prompts SET state = 'review', updated_at = ? WHERE id = ?", (self.now, item["id"]))
+        self.now += 28 * 86400
         self.schedules.process_once()
         self.assertEqual(self.item(item)["state"], "review")
-        self.assertEqual(self.item(item)["last_run"]["state"], "review")
-        self.assertFalse(self.starts())
+        self.assertEqual(len(self.starts()), 1)
 
     def test_recurring_failed_turn_records_failure_and_continues_at_next_time(self):
         item = self.launch(recurrence={"frequency": "daily"})
@@ -1057,8 +1123,9 @@ class ScheduledPromptTests(unittest.TestCase):
         restarted = self.runtime()
         restarted.schedules.process_once()
         recovered = self.item(item)
-        self.assertEqual(recovered["state"], "review")
-        self.assertEqual(recovered["recurrence_status"], "active")
+        self.assertEqual((recovered["last_run"]["state"], recovered["last_run"]["run_at"]), ("review", item["run_at"]))
+        self.assertEqual((recovered["state"], recovered["recurrence_status"]), ("scheduled", "active"))
+        self.assertGreater(recovered["run_at"], self.now)
         restarted.schedules.process_once()
         self.assertFalse(self.starts(restarted))
 
@@ -1116,9 +1183,9 @@ class ScheduledPromptTests(unittest.TestCase):
             self.assertEqual(self.item(item)["state"], "review")
             release.set()
             pending.result(5)
-        self.assertEqual(self.item(item)["state"], "review")
+        self.assert_reviewed_and_continuing(item)
         other.schedules.process_once()
-        self.assertEqual(self.item(item)["state"], "review")
+        self.assert_reviewed_and_continuing(item)
 
     def test_uncertain_send_is_not_settled_by_an_unrelated_turn_bound_meanwhile(self):
         thread_id = self.existing_thread()
@@ -1135,11 +1202,9 @@ class ScheduledPromptTests(unittest.TestCase):
             raise CoordinationError("Reply lost")
         with patch.object(self.sessions, "send", unrelated_turn_then_lost_reply):
             self.schedules.process_once()
-        settled = self.item(item)
-        self.assertEqual(settled["state"], "review")
-        self.assertEqual(settled["recurrence_status"], "active")
+        self.assert_reviewed_and_continuing(item)
         self.schedules.process_once()
-        self.assertEqual(self.item(item)["state"], "review")
+        self.assert_reviewed_and_continuing(item)
 
     def test_clean_shutdown_after_claim_leaves_unsent_prompts_for_the_next_runtime(self):
         thread_id = self.existing_thread()
@@ -1303,7 +1368,7 @@ class ScheduledPromptTests(unittest.TestCase):
                     self.assertEqual(self.item(item)["state"], "review")
                     release.set()
                     pending.result(5)
-                self.assertEqual(self.item(item)["state"], "review")
+                self.assert_reviewed_and_continuing(item)
                 self.assertFalse(self.starts())
                 self.schedules.change(item["id"], {"action": "cancel", "version": self.item(item)["version"]})
                 other.close()
@@ -1319,13 +1384,13 @@ class ScheduledPromptTests(unittest.TestCase):
             raise CoordinationError("Reply lost")
         with patch.object(self.sessions, "send", unrelated_start_then_lost_reply):
             self.schedules.process_once()
-        self.assertEqual(self.item(item)["state"], "review")
+        self.assertEqual(self.item(item)["last_run"]["state"], "review")
         self.sessions._event({"method": "turn/completed", "params": {"threadId": thread_id, "turn": {**turn, "status": "completed"}}})
         self.assertTrue(self.sessions.persistence.flush(key=thread_id))
         self.schedules.process_once()
         settled = self.item(item)
-        self.assertEqual(settled["state"], "review")
-        self.assertIsNone(settled["turn_id"])
+        self.assertEqual((settled["state"], settled["last_run"]["state"]), ("scheduled", "review"))
+        self.assertIsNone(settled["last_run"]["turn_id"])
 
     def test_stop_after_new_thread_creation_releases_and_never_reuses_that_thread(self):
         item = self.schedules.create(self.body())

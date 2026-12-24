@@ -6,7 +6,8 @@ destination conversation stays busy. It still starts once, up to its starting
 deadline after ``run_at`` and, for a recurrence with selected days or active
 hours, only inside that window. Beyond either limit it becomes ``missed``
 without being sent. A delivery that may have started is never sent again; it
-becomes ``review``.
+becomes ``review``. A recurrence keeps that run for review and continues at its
+next time, which is a separate prompt.
 """
 from __future__ import annotations
 
@@ -40,6 +41,7 @@ LEGACY_OVERDUE_ERROR = ("This prompt was held for more than 1 hour when Ribbon F
 # While a destination is visibly busy, reconcile its full history at most this
 # often. A turn ending through its normal event is noticed within one second.
 WAITING_RECONCILE_SECONDS = 30
+TURN_FAILED = "The scheduled turn failed or was interrupted. Open its thread for details."
 WAITING_RUNNING = "A turn is running in this conversation. This prompt is sent after it finishes."
 WAITING_QUEUED = "Queued messages in this conversation are sent first."
 WAITING_QUEUE_PAUSED = ("A queued message in this conversation is paused for review. "
@@ -69,6 +71,20 @@ def _duration(seconds):
     value, unit = ((seconds // 3600, "hour") if seconds % 3600 == 0 else
                    (seconds // 60, "minute") if seconds % 60 == 0 else (seconds, "second"))
     return f"{value} {unit}" + ("s" if value != 1 else "")
+
+
+def unattended_scheduled_thread(db, thread_id):
+    """Whether a schedule created this thread and no person has sent it a message.
+
+    A schedule that addresses an existing conversation did not create it. Every
+    accepted message from a person, including steering, records a ``user`` origin.
+    """
+    return bool(db.execute("""SELECT 1 WHERE (
+            EXISTS (SELECT 1 FROM scheduled_prompts WHERE thread_id = :thread AND target_thread_id IS NULL)
+            OR EXISTS (SELECT 1 FROM scheduled_prompt_runs r JOIN scheduled_prompts s ON s.id = r.schedule_id
+                WHERE r.thread_id = :thread AND s.target_thread_id IS NULL))
+        AND NOT EXISTS (SELECT 1 FROM turn_notification_context WHERE thread_id = :thread AND origin = 'user')""",
+        {"thread": thread_id}).fetchone())
 
 
 class ScheduledPrompts:
@@ -494,14 +510,21 @@ class ScheduledPrompts:
                 turn_id = excluded.turn_id, finished_at = excluded.finished_at""", (schedule_id,))
 
     def _advance_recurring(self):
+        """Record settled runs and move each recurrence to its next time.
+
+        An uncertain run is kept for review in the run history. A review older
+        than the default starting deadline predates this rule: its recurrence
+        stopped long ago and only a person should restart it.
+        """
+        settled = """FROM scheduled_prompts WHERE recurrence_json IS NOT NULL
+            AND (state IN ('completed', 'failed', 'missed') OR (state = 'review' AND updated_at >= ?))"""
+        recent = (self.store.clock() - DEFAULT_STARTING_DEADLINE_SECONDS,)
         with self.store.reading(), self.store._connection() as db:
-            if not db.execute("""SELECT 1 FROM scheduled_prompts WHERE recurrence_json IS NOT NULL
-                    AND state IN ('completed', 'failed', 'missed') LIMIT 1""").fetchone():
+            if not db.execute("SELECT 1 " + settled + " LIMIT 1", recent).fetchone():
                 return
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            rows = db.execute("""SELECT * FROM scheduled_prompts WHERE recurrence_json IS NOT NULL
-                AND state IN ('completed', 'failed', 'missed')""").fetchall()
+            rows = db.execute("SELECT * " + settled, recent).fetchall()
             for row in rows:
                 if not matches_workspace(row["cwd"], self.sessions.cwd):
                     continue
@@ -536,17 +559,33 @@ class ScheduledPrompts:
                 AND state IN ('starting', 'running', 'review')
                 AND (turn_id = ? OR (state = 'starting' AND turn_id IS NULL AND ?))""",
                 (thread_id, turn["id"], method == "turn/started")).fetchone()
-            if not row or (row["turn_id"] is not None and row["turn_id"] != turn["id"]):
+            if not row:
+                settled = method == "turn/completed" and self._settle_reviewed_run(db, thread_id, turn)
+            elif row["turn_id"] is not None and row["turn_id"] != turn["id"]:
                 return
-            state = "running" if method == "turn/started" else "completed" if turn.get("status") == "completed" else "failed"
-            error = None if state != "failed" else "The scheduled turn failed or was interrupted. Open its thread for details."
-            if row["state"] == "review" and method == "turn/started":
-                state, error = "review", row["error"]
-            db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, turn_id = ?,
-                version = version + 1, updated_at = ? WHERE id = ? AND version = ?""",
-                (state, error, turn["id"], self.store.clock(), row["id"], row["version"]))
-            self._record_run(db, row["id"])
-        self._changed()
+            else:
+                settled = self._apply_turn_event(db, row, method, turn)
+        if settled:
+            self._changed()
+
+    def _apply_turn_event(self, db, row, method, turn):
+        state = "running" if method == "turn/started" else "completed" if turn.get("status") == "completed" else "failed"
+        error = None if state != "failed" else TURN_FAILED
+        if row["state"] == "review" and method == "turn/started":
+            state, error = "review", row["error"]
+        db.execute("""UPDATE scheduled_prompts SET state = ?, error = ?, turn_id = ?,
+            version = version + 1, updated_at = ? WHERE id = ? AND version = ?""",
+            (state, error, turn["id"], self.store.clock(), row["id"], row["version"]))
+        self._record_run(db, row["id"])
+        return True
+
+    def _settle_reviewed_run(self, db, thread_id, turn):
+        """Record the outcome of an uncertain run whose recurrence has moved on."""
+        completed = turn.get("status") == "completed"
+        return bool(db.execute("""UPDATE scheduled_prompt_runs SET state = ?, error = ?, finished_at = ?
+            WHERE thread_id = ? AND turn_id = ? AND state = 'review'""",
+            ("completed" if completed else "failed", None if completed else TURN_FAILED,
+             self.store.clock(), thread_id, turn["id"])).rowcount)
 
     def _recover(self, row):
         # Read history without resuming or sending. An unknown outcome stays for
@@ -558,7 +597,7 @@ class ScheduledPrompts:
                 turn = next((t for t in history.get("turns", []) if t["id"] == row["turn_id"]), None)
                 if turn and turn.get("status") in {"completed", "failed", "interrupted"}:
                     state = "completed" if turn["status"] == "completed" else "failed"
-                    error = None if state == "completed" else "The scheduled turn failed or was interrupted. Open its thread for details."
+                    error = None if state == "completed" else TURN_FAILED
             except Exception:
                 pass  # Unavailable history is not evidence that sending is safe.
         # Taking ownership stops a delayed original worker from sending or

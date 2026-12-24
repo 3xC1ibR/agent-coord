@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 import unittest.mock
+import uuid
 from pathlib import Path
 
 from test_browser_providers import claude_factory
@@ -145,6 +146,56 @@ class ClaudePermissionTests(unittest.TestCase):
               self.assertLogs("agent_coord.claude_code", "ERROR")):
             request = self.request(thread)
         self.assert_pending(thread, request)
+
+    def start_scheduled(self, *, target=None, recurrence=None):
+        """Run a due schedule and return the conversation its turn started in."""
+        schedules, now = self.sessions.schedules, self.store.clock()
+        body = {"id": str(uuid.uuid4()), "message": "Run the hourly review", "run_at": now + 60, "timezone": "UTC",
+                **({"recurrence": recurrence} if recurrence else {}),
+                **({"target_thread_id": target} if target else
+                   {"settings": {"client": "claude", "cwd": str(self.root), "model": "sonnet", "effort": "high", "yolo": True}})}
+        item = schedules.create(body)
+        with unittest.mock.patch.object(self.store, "clock", lambda: now + 60):
+            schedules.process_once()
+        self.assertTrue(self.sessions.persistence.flush())
+        row = next(entry for entry in schedules.list() if entry["id"] == item["id"])
+        self.assertEqual(row["state"], "running", row["error"])
+        self.emit(row["thread_id"], {"type": "system", "subtype": "init"})
+        return row["thread_id"]
+
+    def assert_refused(self, thread):
+        with self.assertLogs("agent_coord.claude_code", "WARNING"):
+            self.request(thread)
+        self.assertEqual(self.sessions.pending_requests(thread), [])
+        answer = self.sessions.claude.connections[thread].writes[-1]["response"]["response"]
+        self.assertEqual(answer["behavior"], "deny")
+
+    def test_scheduled_yolo_thread_is_refused_instead_of_waiting_for_nobody(self):
+        # 2026-12-24 04:06: an hourly run waited on this request until an update ended it.
+        for recurrence in (None, {"frequency": "interval", "minutes": 60}):
+            with self.subTest(recurrence=recurrence):
+                self.assert_refused(self.start_scheduled(recurrence=recurrence))
+
+    def test_scheduled_thread_stays_unattended_after_its_recurrence_moves_on(self):
+        thread = self.start_scheduled(recurrence={"frequency": "interval", "minutes": 60})
+        with self.store._connection() as db:
+            db.execute("UPDATE scheduled_prompts SET state = 'completed' WHERE thread_id = ?", (thread,))
+        self.sessions.schedules._advance_recurring()
+        with self.store.reading(), self.store._connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM scheduled_prompts WHERE thread_id = ?", (thread,)).fetchone())
+        self.assert_refused(thread)
+
+    def test_person_who_messages_a_scheduled_thread_keeps_its_approvals(self):
+        thread = self.start_scheduled()
+        self.sessions.send(thread, {"message": "Wait, I am looking at this"})  # Steers the scheduled turn.
+        self.assert_pending(thread, self.request(thread))
+
+    def test_schedule_in_a_persons_conversation_keeps_its_approvals(self):
+        thread = self.start(yolo=True)
+        self.emit(thread, {"type": "result", "subtype": "success", "is_error": False, "result": "Done"})
+        self.assertTrue(self.sessions.persistence.flush())
+        self.assertEqual(self.start_scheduled(target=thread), thread)
+        self.assert_pending(thread, self.request(thread))
 
     def test_default_keeps_native_rm_approval_and_explains_why(self):
         thread = self.start()

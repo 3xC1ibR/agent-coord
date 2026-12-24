@@ -1175,8 +1175,9 @@ future deliveries while allowing a run already starting or running to finish.
 **Resume** continues at the next future occurrence without replaying downtime.
 Edit a paused job to adjust its prompt, schedule, or settings while keeping it
 paused. Result cards retain the latest run outcome and its thread; each finished
-occurrence is recorded durably. An uncertain delivery remains **Needs review**
-and stops automatic recurrence.
+occurrence is recorded durably. A run whose outcome is uncertain, for example
+because a runtime update interrupted it, is never repeated. It stays **Needs
+review** as the last run, and the recurrence continues at its next time.
 
 Open **Scheduled prompts** in the sidebar to edit or cancel a pending run and
 open its result thread. For new-thread schedules, the saved model and reasoning
@@ -1289,8 +1290,8 @@ and asks for restricted tool actions; it is not Codex's workspace sandbox.
 YOLO explicitly selects Claude's bypass-permissions mode. Claude still asks a
 person before some commands in that mode, such as `rm -rf "$(command)"` or a
 removal of its own working directory. A conversation you started shows the
-request. An agent created by another agent has nobody to answer it, so Ribbon
-Field refuses the command, gives the agent Claude's reason and a safe way to
+request. An agent created by another agent, or by a schedule in a new thread you
+have not messaged, has nobody to answer it, so Ribbon Field refuses the command, gives the agent Claude's reason and a safe way to
 proceed, and logs the refusal. Ask rules, hooks and questions still wait for you.
 Model and effort
 choices come from the installed Claude CLI. Claude retains its native transcript

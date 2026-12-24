@@ -27,8 +27,9 @@ first `run_at` must lie inside the window. Calendar schedules keep their local t
 monthly runs use the last day in shorter months. Recurring runs never overlap,
 start a delayed run at most once and only inside their window, skip other missed
 occurrences, and can be managed through the agent surfaces below or Scheduled
-prompts. An uncertain send stops the recurrence for review. A send that is refused
-before the provider accepts it fails that run and the recurrence continues; a
+prompts. An uncertain run, such as one interrupted by a runtime update, is never
+repeated: `last_run.state` is `review` and the recurrence continues at its next
+time. A send that is refused before the provider accepts it fails that run; a
 conversation that became busy keeps the schedule waiting. Attachments are not
 supported.
 
