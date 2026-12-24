@@ -11,12 +11,12 @@ import threading
 import unittest
 import uuid
 import zipfile
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from test_codex_app_server import FakeCodex, BrowserSessions, CoordinationStore, CoordinationError
-from agent_coord.antigravity import AntigravityConnection, AntigravityRPC, AUTH_PREFIX
+from agent_coord.antigravity import AntigravityConnection, AntigravityRPC, AUTH_PREFIX, _runs_commands
 from agent_coord.antigravity_setup import VERSION, install_runtime, provider_directory, resolve_runtime
 from agent_coord.antigravity_skills import prepare_skills
 from agent_coord.acp import ACPError
@@ -142,6 +142,66 @@ class AntigravityTests(unittest.TestCase):
         self.assertFalse(self.sessions.rpc.calls)
         with self.assertRaises(CoordinationError):
             self.create(model="gemini-test", effort="high")
+
+    def test_idle_release_stops_the_process_and_the_next_message_resumes_the_session(self):
+        thread = self.create()
+        provider = self.sessions.antigravity
+        connection = self.start(thread)
+        self.complete(thread)
+        self.assertTrue(self.sessions.persistence.flush(key=thread))
+        native = provider.native[thread]
+        for _ in range(6):
+            self.assertTrue(self.sessions.persistence.flush(key=self.create()))
+        with self.sessions.lock:
+            self.sessions.last_used[thread] = 0.0
+        self.assertEqual(self.sessions.release_idle_conversations(now=10_000.0), [thread])
+        self.assertTrue(connection.closed)
+        self.assertNotIn(thread, provider.connections)
+        with self.store._connection() as db:
+            row = db.execute("SELECT native_id, channel FROM antigravity_sessions WHERE thread_id=?", (thread,)).fetchone()
+        self.assertEqual(tuple(row), (native, None))
+        resumed = self.start(thread)
+        self.assertIsNot(resumed, connection)
+        self.assertEqual([params["sessionId"] for method, params in resumed.calls if method == "session/resume"], [native])
+        self.assertFalse([method for method, _ in resumed.calls if method == "session/new"])
+        self.complete(thread)
+        self.assertEqual(len(self.sessions.read(thread)["thread"]["turns"]), 2)
+
+    def test_idle_release_waits_for_a_turn_and_its_requests(self):
+        thread = self.create()
+        provider = self.sessions.antigravity
+        connection = self.start(thread)
+        self.assertFalse(provider.release(thread), "a running turn keeps its process")
+        self.complete(thread)
+        provider.requests["request"] = (thread, "id", {})
+        self.assertFalse(provider.release(thread))
+        provider.requests.clear()
+        with ThreadPoolExecutor(1) as other, provider._prompt_lock(thread):
+            self.assertFalse(other.submit(provider.release, thread).result(timeout=5))
+        self.assertFalse(connection.closed)
+        self.assertTrue(provider.release(thread))
+        self.assertTrue(connection.closed)
+
+    def test_idle_release_keeps_a_process_that_would_lose_work(self):
+        thread = self.create()
+        provider = self.sessions.antigravity
+        connection = provider.connections[thread]
+        connection.pid = 4242
+        for table, reason in (({4242: (1, 0.0, False), 4243: (4242, 0.0, False)}, "a command still runs"),
+                              (None, "the process table is unreadable")):
+            with patch("agent_coord.antigravity.read_process_table", return_value=table):
+                self.assertFalse(provider.release(thread), reason)
+        with patch("agent_coord.antigravity.read_process_table", return_value={4242: (1, 0.0, False)}):
+            scratch = self.root / "scratch"
+            (scratch / "work").mkdir(parents=True)
+            connection.temporary = Mock()
+            connection.temporary.name = str(scratch)
+            (scratch / "work" / "notes.txt").write_text("result")
+            self.assertFalse(provider.release(thread), "closing would delete the agent's file")
+            self.assertFalse(connection.closed)
+            (scratch / "work" / "notes.txt").write_text("")
+            self.assertTrue(provider.release(thread), "an empty lock file holds nothing")
+        self.assertTrue(connection.closed)
 
     def test_stoic_sync_observes_raw_prompt_and_completed_reply(self):
         from test_conversation_sync import token
@@ -1086,6 +1146,26 @@ child.wait()
         connection.close()
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
+
+    def test_a_command_that_outlives_its_turn_is_found_in_the_process_table(self):
+        source = '''import json, subprocess, sys
+child = None
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["method"] == "start":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"], start_new_session=True)
+    elif child is not None:
+        child.terminate()
+        child.wait()
+    print(json.dumps({"id": message["id"], "result": {}}), flush=True)
+'''
+        connection = self.connection(source)
+        connection.request("ready", {})
+        self.assertFalse(_runs_commands(connection))
+        connection.request("start", {})
+        self.assertTrue(_runs_commands(connection))
+        connection.request("stop", {})
+        self.assertFalse(_runs_commands(connection))
 
     def test_delayed_session_close_after_handover_preserves_channel_and_scratch(self):
         from types import SimpleNamespace

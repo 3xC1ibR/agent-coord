@@ -1,7 +1,8 @@
 """Bound the provider resources that idle loaded conversations hold.
 
 A loaded Claude Code conversation keeps a CLI process and its MCP servers; a
-loaded Codex conversation keeps its MCP servers inside the shared app-server.
+loaded Antigravity conversation keeps an agy process of about 150 MB; a loaded
+Codex conversation keeps its MCP servers inside the shared app-server.
 Nothing released them, so a long-running runtime accumulated processes: build
 17 grew from 136 processes and 1.86 GB RSS to 161 and 2.89 GB in 74 minutes.
 

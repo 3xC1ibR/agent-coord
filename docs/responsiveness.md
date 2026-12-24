@@ -177,7 +177,11 @@ Measured on the same day, build 17:
   active review, an active delegation child, or a declared write scope.
   Releasing a Claude conversation stops its CLI and MCP servers; opening it
   stays offline, and typing in it starts Claude Code before the message is
-  sent. Releasing a Codex conversation unsubscribes it: an isolated Codex
+  sent. Releasing an Antigravity conversation stops its agy process in the same
+  way, unless a command still runs under it or its scratch directory holds a
+  non-empty file; until December 24 the sweep marked these conversations as
+  saved but left their processes running, about 20 of them for up to 8 days.
+  Releasing a Codex conversation unsubscribes it: an isolated Codex
   0.165 app-server closed an unsubscribed idle thread and its MCP servers
   after about 30 minutes (`thread/closed`; one probe, so not a guaranteed
   deadline). A persisted conversation reopened with its history intact after

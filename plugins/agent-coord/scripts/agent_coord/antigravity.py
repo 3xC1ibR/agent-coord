@@ -45,6 +45,7 @@ from .antigravity_setup import (
     supports_steering,
 )
 from . import antigravity_checkpoints, antigravity_compaction_settings
+from .claude_progress import read_process_table, tool_cpu_times
 from .antigravity_skills import SkillContext, prepare_skills, refresh_notice
 from .provider_retention import RETIREMENT_FIELDS, retired_native, retired_session_notice
 from .native_prompt import NativePromptState
@@ -393,6 +394,32 @@ def steerable(connection):
     fails the second prompt ("Concurrent ...") instead, so it never steers."""
     name = str(getattr(connection, "agent_name", None) or "").strip().lower()
     return name == CLI_AGENT and supports_steering(getattr(connection, "agent_version", None))
+
+
+def _runs_commands(connection):
+    """Whether a command may still run under this process.
+
+    agy ends its commands when it closes. An unreadable process table does not
+    show that none is running. The standalone server always runs its harness as
+    a child, so it is never reported free of commands.
+    """
+    pid = getattr(connection.process, "pid", None)
+    if pid is None:
+        return False
+    commands = tool_cpu_times(read_process_table({pid}), pid)
+    return commands is None or bool(commands)
+
+
+def _holds_scratch_files(connection):
+    """Whether the agent left a non-empty file in the process's TMPDIR."""
+    scratch = getattr(connection, "temporary", None)
+    if scratch is None:
+        return False
+    try:
+        return any(os.lstat(os.path.join(directory, name)).st_size
+                   for directory, _, names in os.walk(scratch.name) for name in names)
+    except OSError:
+        return True
 
 
 def _saved_state(row):
@@ -1110,6 +1137,34 @@ class AntigravityRPC:
                 return False
             self._connection(thread_id, options)
             return True
+
+    def release(self, thread_id):
+        """Stop an idle conversation's Antigravity process.
+
+        The next turn or prewarm starts a new process that resumes the native
+        session. A starting or running turn, a pending request, a command that
+        outlived its turn, or a file in the process's scratch directory, which
+        closing removes, keeps the process.
+        """
+        prompt = self._prompt_lock(thread_id)
+        if not prompt.acquire(blocking=False):
+            return False  # A turn or prewarm is starting; the next sweep retries.
+        try:
+            with self.lock:
+                if thread_id in self.turns or any(value[0] == thread_id for value in self.requests.values()):
+                    return False
+                connection = self.connections.get(thread_id)
+            if connection is None:
+                return True
+            if connection.process.poll() is None and (_runs_commands(connection) or _holds_scratch_files(connection)):
+                return False
+            with self.lock:
+                self.connections.pop(thread_id, None)
+            connection.close()
+            self._persist_session_state(thread_id)
+            return True
+        finally:
+            prompt.release()
 
     def _runtime_option(self):
         """Select the fallback runtime explicitly only while it is in effect."""
