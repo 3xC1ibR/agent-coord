@@ -766,7 +766,9 @@ The recommendation guides the orchestrator; it does not close or reset a
 conversation. The chat's right-hand panel shows the recommendation and reuse
 advice. See the [reporting contract](../plugins/agent-coord/skills/agent-coordination/SKILL.md#context-lifecycle-for-app-agents)
 and [reuse guidance](../plugins/agent-coord/skills/orchestrate/SKILL.md).
-Automatic creation subscriptions can be disabled with `--no-subscribe`; the
+By default the creator is resumed once, when the assignment finishes or needs
+attention (`--subscribe-terminal`). `--subscribe` instead resumes it when the
+first turn ends, finished or not. Automatic creation subscriptions can be disabled with `--no-subscribe`; the
 completed creation receipt reports `result.subscribe` and
 `result.subscription_id`. An updated app backend is required to deliver these
 events; refreshing plugins alone does not replace an already running backend.
@@ -2459,7 +2461,7 @@ agent-coord job start --wake-self \
   gh run watch <run-id> --repo <owner/repo> --exit-status
 # Watch an assignment across conversation turns.
 agent-coord subscribe --terminal-session <worker-session-id>
-agent-coord thread create --subscribe-terminal --name "Worker" "Complete the assignment."
+agent-coord thread create --name "Worker" "Complete the assignment."  # the default
 
 ```
 An assignment subscription reports the first of these at or after its creation:

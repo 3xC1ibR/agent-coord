@@ -281,9 +281,9 @@ def _parser() -> argparse.ArgumentParser:
                               help="Create the thread quiet: notify and request attention only for failures, stalls and requests that need the user.")
     creation_subscription = create_agent.add_mutually_exclusive_group()
     creation_subscription.add_argument("--subscribe-terminal", action="store_true",
-                                       help="Resume the creator when the assignment finishes or needs attention.")
+                                       help="Resume the creator when the assignment finishes or needs attention (default for agent assignments).")
     creation_subscription.add_argument("--subscribe", action=argparse.BooleanOptionalAction, default=None,
-                              help="Resume the creator when the initial request's turn ends (enabled for agent assignments).")
+                              help="Resume the creator when the initial request's turn ends, finished or not; --no-subscribe reports nothing.")
     instructions = create_agent.add_mutually_exclusive_group()
     instructions.add_argument("--system-instructions", metavar="TEXT",
                               help="Fixed system instructions for this thread. Text given here is visible in the "
@@ -1162,7 +1162,7 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
                                    quiet=arguments.quiet)
                     if arguments.user_prompt:
                         operation = "create-user-thread"
-                    if arguments.subscribe_terminal:
+                    if arguments.subscribe_terminal or arguments.subscribe is None and not arguments.user_prompt:
                         payload["subscribe_terminal"] = True
                     if arguments.subscribe is not None:
                         payload["subscribe"] = arguments.subscribe

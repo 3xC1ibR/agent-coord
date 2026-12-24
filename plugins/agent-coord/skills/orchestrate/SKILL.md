@@ -194,12 +194,12 @@ source assumptions before relying on retained context.
 
 ## Keep results and decisions flowing
 
-App-agent creation automatically subscribes you to completion of the created
-agent's initial assignment turn. Its completion event carries the saved
-checkpoint and a matching context lifecycle envelope when available. Use
+App-agent creation automatically subscribes you to the created agent's
+assignment. One event reports that it finished, failed, stalled, went idle, was
+stopped or opened a blocking ask. Ordinary turn endings do not wake you. The
+event carries the saved checkpoint and a matching context lifecycle envelope when available. Use
 `thread create --mode orchestration` without adding a result-reply obligation
-solely to collect that outcome. A turn ending is evidence to review, not proof
-that the assignment or overall objective is complete.
+solely to collect that outcome.
 Use `--no-subscribe` only when that automatic completion delivery is unwanted;
 the creation receipt confirms `result.subscribe` and `result.subscription_id`.
 

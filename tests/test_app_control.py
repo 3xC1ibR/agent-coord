@@ -391,12 +391,12 @@ class AppControlTests(unittest.TestCase):
         self.assertFalse(initial[0]["reply_required"])
         self.assertIn("Answer the user directly", initial[0]["body"])
 
-    def test_default_subscription_returns_result_without_worker_reply_for_both_providers(self):
+    def test_turn_subscription_returns_result_without_worker_reply_for_both_providers(self):
         for client in ("codex", "claude"):
             with self.subTest(client=client):
                 creator = self.sessions.create(dict(client=client, name="Creator"))["session"]["thread_id"]
                 queued = self.cli("create", "--from-session", creator, "--client", client,
-                                  "--name", "Worker", "--mode", "orchestration", "--wait", "0", "Do the work.", session_id=creator)
+                                  "--name", "Worker", "--mode", "orchestration", "--subscribe", "--wait", "0", "Do the work.", session_id=creator)
                 self.worker.process_once()
                 receipt = self.control.status(queued["request_id"])["result"]
                 child = receipt["session_id"]
@@ -455,16 +455,17 @@ class AppControlTests(unittest.TestCase):
                 self.request(subscribe=value)
         args = ("create", "--name", "Worker", "--request-id", "subscription-retry", "--wait", "0")
         self.cli(*args, "Work")
-        self.cli(*args, "--subscribe", "Work")
+        self.cli(*args, "--subscribe-terminal", "Work")
+        self.cli(*args, "--subscribe", "Work", expected=2)
         self.cli(*args, "--no-subscribe", "Work", expected=2)
         self.worker.process_once()
         result = self.control.status("subscription-retry")["result"]
-        self.assertTrue(result["subscribe"])
-        self.cli(*args, "--subscribe", "Work")
+        self.assertTrue(result["subscribe_terminal"])
+        self.cli(*args, "Work")
         self.assertEqual(len(self.sessions.event_subscriptions.list("dispatcher")), 1)
 
-    def test_terminal_creation_and_cli_watch_wait_for_finished_checkpoint(self):
-        args = ("create", "--name", "Worker", "--subscribe-terminal", "--wait", "0",
+    def test_default_creation_and_cli_watch_wait_for_finished_checkpoint(self):
+        args = ("create", "--name", "Worker", "--wait", "0",
                 "--request-id", "terminal-creation", "Complete the assignment.")
         queued = self.cli(*args)
         self.cli(*args)

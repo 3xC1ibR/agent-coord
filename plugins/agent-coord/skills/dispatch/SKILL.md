@@ -60,8 +60,9 @@ Use actionable messages for assignments. Default to
 `--no-reply-required` when the dispatcher does not need a response.
 This removes the reply obligation, not the request to do the work.
 
-Creation also subscribes you to the created agent's initial assignment turn
-completion without imposing a result-reply obligation. Handle completion events
+Creation also subscribes you to the created agent's assignment: you are resumed
+once, when it saves a finished checkpoint, fails, stalls, goes idle, is stopped or
+opens a blocking ask. Ordinary turn endings do not wake you. Handle these events
 without conversational acknowledgements. Consume a matching context lifecycle
 envelope when one is available. App agents save advice at substantial milestones
 or actual handoffs when recovery information is useful, including substantive
