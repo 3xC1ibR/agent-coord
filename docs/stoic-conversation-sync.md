@@ -8,7 +8,8 @@ Start a user prompt with `use Stoic`, `please use Stoic`, `/stoic`, `$stoic`,
 or `/stoic on`. The opt-in prompt and subsequent completed turns are included.
 Earlier history is excluded. `/stoic off`, `$stoic off`, or `stop using Stoic`
 disables sync and discards all queued turns. An upload already in flight may
-finish. Automatic coordination messages cannot enable or disable sync.
+finish. Automatic coordination messages cannot enable or disable sync. A prompt
+that starts with an off command ends sync even when automatic text follows it.
 
 Provide an agent credential through `STOIC_API_TOKEN`, `STOIC_API_TOKEN_FILE`,
 or `~/.config/stoic/codex-token` (mode 0600), in that order. The adapter verifies
@@ -31,10 +32,14 @@ Uploads run outside provider and database locks, and failed uploads remain
 queued for the next completed turn. No polling daemon is used. An off command
 does not wait for an in-flight network request.
 
-Uploads declare their provenance. Every turn carries
-`"provenance": {"client": "ribbon_field"}`; a coordination delivery also carries
-`"author": "agent"` and `"origin": "coordination_delivery"`, so Stoic keeps it out
-of the person's semantic memory. Prompts that Ribbon Field submits on behalf of
+Uploads declare their provenance: every turn carries
+`"provenance": {"client": "ribbon_field"}`. Input that no person typed is never
+queued or uploaded, even in an opted-in thread. That covers any turn with a
+runtime origin (deliveries, schedules, external work, compaction, prompts from
+`thread create`) and any prompt that carries an automatic label, a coordination
+wake, a task notification or a Stoic execution envelope. Automatic turns that an
+earlier version queued are dropped before the next upload.
+Prompts that Ribbon Field submits on behalf of
 software end with a label line: scheduled prompts with
 `[Automatic Agent Coord scheduled prompt — not a human message]`, and messages a
 supervising agent submits through session control with

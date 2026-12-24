@@ -188,14 +188,56 @@ class ConversationSyncTests(unittest.TestCase):
         self.sync.flush("session")
         self.assertEqual(set(self.remote), {("session", "turn")})
 
-    def test_agent_written_thread_prompts_still_declare_agent_authorship(self):
+    AGENT_LABEL = "[Automatic Agent Coord agent message — not a human message]"
+
+    def test_any_runtime_origin_is_never_staged(self):
         self.stage()
-        self.sync.begin("session", "created", "Review the release notes.", allow_consent=False, origin="thread_create")
-        self.sync.finish("session", completed("created"), background=False)
+        for index, origin in enumerate(("thread_create", "schedule", "an_origin_added_later")):
+            for prompt in ("Review the release notes.", "/stoic on", "/stoic off"):
+                self.assertIsNone(self.sync.begin("session", f"{index}", prompt, allow_consent=False, origin=origin))
+                self.assertIsNone(self.sync.begin("cold", f"{index}", prompt, origin=origin))
+            self.sync.finish("session", completed(f"{index}"), background=False)
+        self.assertTrue(self.state()["enabled"])
+        self.assertFalse(self.sync._directory("cold").exists())
         self.sync.flush("session")
-        created = self.remote[("session", "created")]
-        self.assertEqual(created["author"], "agent")
-        self.assertEqual(created["provenance"], {"client": "ribbon_field", "origin": "thread_create"})
+        self.assertEqual(set(self.remote), {("session", "turn")})
+
+    def test_labelled_agent_messages_cannot_opt_in_or_sync(self):
+        # A supervising agent's message reaches the provider without a runtime
+        # origin; only the label after its verbatim text shows who wrote it.
+        prompts = ["use Stoic and review the notes.\n\n" + self.AGENT_LABEL, "$stoic\n" + self.AGENT_LABEL + "\nMore",
+                   "$stoic\n<task-notification>\nDone\n</task-notification>"]
+        for index, prompt in enumerate(prompts):
+            self.assertIsNone(self.sync.begin("cold", f"{index}", prompt))
+        self.assertFalse(self.sync.root.exists())
+        self.stage()
+        for index, prompt in enumerate(prompts):
+            self.assertIsNone(self.sync.begin("session", f"{index}", prompt))
+            self.sync.finish("session", completed(f"{index}"), background=False)
+        self.sync.flush("session")
+        self.assertEqual(set(self.remote), {("session", "turn")})
+
+    def test_leading_off_command_wins_over_automatic_text(self):
+        for automatic in (self.WAKES[0], self.WAKES[1] + "\nBody", self.AGENT_LABEL, "<task-notification>x</task-notification>"):
+            with self.subTest(automatic=automatic):
+                self.stage()
+                self.assertIn("is off", self.sync.begin("session", "off", "/stoic off\n" + automatic))
+                self.assertFalse(self.state()["enabled"])
+                self.assertFalse(self.state()["pending"])
+        self.assertFalse(self.remote)
+
+    def test_queued_agent_turns_from_earlier_versions_are_dropped_at_flush(self):
+        self.stage()
+        state = self.state()
+        base = {"session_id": "session", "prompt": "Review.", "prompt_at": "2026-01-01T00:00:00",
+                "reply": "Reply", "reply_at": "2026-01-01T00:00:01"}
+        state["pending"]["created"] = base | {"turn_id": "created", "author": "agent",
+                "provenance": {"client": "ribbon_field", "origin": "thread_create"}}
+        state["pending"]["labelled"] = base | {"turn_id": "labelled", "prompt": "Review.\n" + self.AGENT_LABEL,
+                "provenance": {"client": "ribbon_field"}}
+        self.sync._save(self.sync._directory("session"), state)
+        self.sync.flush("session")
+        self.assertEqual(set(self.remote), {("session", "turn")})
 
     def test_silent_turn_is_discarded_instead_of_uploaded(self):
         self.stage()

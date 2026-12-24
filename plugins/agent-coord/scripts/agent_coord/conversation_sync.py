@@ -28,14 +28,13 @@ ENABLE_PROMPT = re.compile(
 DISABLE_PROMPT = re.compile(
     r"^\s*(?:(?:<command-name>)?[/$]stoic(?:</command-name>)?\s+off\b|stop\s+using\s+stoic\b)", re.I)
 DEFERRED = "Stoic conversation sync is deferred; check its local sync state."
-# Runtime origins of input no person typed. Their turns never reach Stoic: the
-# user's own words feed KES, and machine wakes would only add noise to it.
-MACHINE_ORIGINS = frozenset({
-    "external_work", "coordination_delivery", "coordination", "dispatch", "schedule", "compaction", "inbox_wake",
-})
 STOIC_EXECUTION_PREFIX = "Stoic execution context (immutable occurrence):"
-AUTOMATIC_PROMPT_PREFIX = "[Automatic Agent Coord "
-SCHEDULED_PROMPT_LABEL = "[Automatic Agent Coord scheduled prompt — not a human message]"
+# Software writes these prompts; the rule matches Stoic's hooks. The runtime can
+# place its label on the first, last or an interior line. A scheduled prompt or
+# a supervising agent's message carries it after the verbatim text.
+MACHINE_PREFIXES = (STOIC_EXECUTION_PREFIX, "This session is being continued from a previous conversation")
+AUTOMATIC_LABEL = re.compile(r"\[Automatic Agent Coord\b[^\]\n]*\]|not a human message\]", re.I)
+MACHINE_ELEMENT = re.compile(r"^[ \t]*<(?:task-notification|subagent_notification|turn_aborted)\b", re.M)
 WAKE_PROMPTS = frozenset({
     "Check and handle your unread agent-coord messages.",
     "Automatic agent-message delivery. Handle the coordination messages supplied with this turn. "
@@ -65,13 +64,22 @@ MACHINE_WAKE = re.compile(
 
 
 def machine_prompt(prompt, origin=None):
-    """True for a runtime-generated prompt: its origin or its own envelope says no person typed it."""
-    if origin in MACHINE_ORIGINS:
+    """True for a runtime-generated prompt: its origin or its own envelope says no person typed it.
+
+    Any runtime origin counts, including one added later, so an unrecognized
+    source is withheld rather than uploaded.
+    """
+    if origin:
         return True
     text = (prompt or "").strip()
-    return (text.startswith((STOIC_EXECUTION_PREFIX, AUTOMATIC_PROMPT_PREFIX))
-            or text.endswith(SCHEDULED_PROMPT_LABEL) or text in WAKE_PROMPTS
-            or bool(MACHINE_WAKE.search(text)))
+    return (text.startswith(MACHINE_PREFIXES) or text in WAKE_PROMPTS
+            or any(pattern.search(text) for pattern in (MACHINE_WAKE, AUTOMATIC_LABEL, MACHINE_ELEMENT)))
+
+
+def _machine_turn(data):
+    """True for a queued turn that an earlier version staged from input no person typed."""
+    return (data.get("author") == "agent" or bool((data.get("provenance") or {}).get("origin"))
+            or machine_prompt(data.get("prompt")))
 
 
 def _now():
@@ -156,16 +164,16 @@ class ConversationSync:
         """Observe only the submitted user text, never injected instructions.
 
         ``origin`` names the runtime source of a prompt no person typed, such
-        as ``coordination_delivery``. The upload then declares agent authorship,
-        so Stoic keeps the turn out of the person's semantic memory. Machine
-        wakes (deliveries, schedules, external work, compaction) are never staged.
+        as ``coordination_delivery`` or ``thread_create``. Such a prompt is never
+        staged and never changes consent. Neither does a prompt that carries
+        automatic text, except that a leading off command always ends sync.
         """
-        if machine_prompt(prompt, origin):
+        disable = allow_consent and not origin and DISABLE_PROMPT.match(prompt)
+        if machine_prompt(prompt, origin) and not disable:
             return None
         try:
             directory = self._directory(session_id)
             enable = allow_consent and ENABLE_PROMPT.match(prompt)
-            disable = allow_consent and DISABLE_PROMPT.match(prompt)
             if not directory.exists() and not (enable or disable):
                 return None
             with self._locked(directory):
@@ -186,8 +194,6 @@ class ConversationSync:
                 if state.get("enabled") and prompt.strip():
                     turn = {"session_id": session_id, "turn_id": turn_id, "prompt": prompt,
                             "prompt_at": _now(), "provenance": {"client": "ribbon_field"}}
-                    if origin:
-                        turn.update(author="agent", provenance={"client": "ribbon_field", "origin": origin})
                     state["pending"].setdefault(turn_id, turn)
                     self._save(directory, state)
                 return notice
@@ -242,11 +248,11 @@ class ConversationSync:
                     state = self._read(directory)
                     if not state.get("enabled") or not state.get("pending"):
                         return
-                    # Turns an earlier version staged from a wake are dropped, never sent.
-                    wakes = [key for key, p in state["pending"].items() if machine_prompt(p.get("prompt"))]
-                    for key in wakes:
+                    # Automatic turns an earlier version staged are dropped, never sent.
+                    machine = [key for key, p in state["pending"].items() if _machine_turn(p)]
+                    for key in machine:
                         state["pending"].pop(key)
-                    if wakes:
+                    if machine:
                         self._save(directory, state)
                     if not token or _account(token) != state.get("account"):
                         state["last_error"] = "credential_missing_or_account_changed"
