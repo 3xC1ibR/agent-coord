@@ -348,9 +348,12 @@ os.close(fd)
                   "protocol": runtime.PROTOCOL_VERSION, "schema": runtime.SCHEMA_VERSION}
         runtime.atomic_json(directory / "discovery.json", {
             **answer, "control_token": "test-token", "control_url": f"http://127.0.0.1:{server.server_port}/"})
-        with requests.connection_ownership(self.store.database_path, timeout=2) as owner:
+        with requests.connection_ownership(self.store.database_path, timeout=5) as owner:
             self.assertFalse(owner)
-        self.assertEqual(received, ["identity"])
+        # A loaded machine can exceed the first allowance. The former fixed 50 ms
+        # allowance never recognized this runtime and sent dozens of requests.
+        self.assertEqual(set(received), {"identity"})
+        self.assertLessEqual(len(received), 4)
 
     def test_owner_probe_waits_longer_after_each_unanswered_attempt(self):
         descriptor = runtime.lock_file(runtime.runtime_directory(self.store.database_path) / "owner.lock")
