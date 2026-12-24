@@ -108,6 +108,29 @@ pipe-write deadlines mark incomplete delivery as uncertain and refuse later
 frames on that channel without terminating the provider. Physical SQLite files
 may retain their allocated high-water size after logical event pruning.
 
+### Launch environments in earlier journals
+
+Owners started before commit `9d7cf957` stored each provider's complete launch
+environment, including exported credentials. The owner process survives compatible
+updates, so an owner that is already running keeps writing raw specifications until
+an explicit Stop or a restart of the Mac ends it. Blanking a closed channel's
+specification also leaves the former value in free database pages.
+
+[`redact_transport_journals.py`](../scripts/redact_transport_journals.py) rewrites the
+journals of retired owners. It reports by default and changes them with `--apply`:
+
+```bash
+python3 scripts/redact_transport_journals.py
+python3 scripts/redact_transport_journals.py --apply
+```
+
+It replaces each specification with its digest, writes a new file that contains no
+former page content, and compares channels, receipts with their row identities, events,
+bounds and ownership with the original before replacing it. It runs while Ribbon Field
+is in use, because it never writes to the current owner's journal. After that owner
+has been stopped and replaced, run it again to include that journal. Copies in backups
+are not changed; rotate credentials that were exported while such an owner ran.
+
 ## Verification
 
 The existing [`runtime_live_acceptance.py`](../scripts/runtime_live_acceptance.py)
