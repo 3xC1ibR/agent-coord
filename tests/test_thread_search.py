@@ -3,19 +3,21 @@ from __future__ import annotations
 import inspect
 import json
 import random
+import shutil
 import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 
-from agent_coord import thread_search
+from agent_coord import thread_search, transcript_store
 from agent_coord.cli import _parser, run
 from agent_coord.navigation import NavigationStore
 from agent_coord.store import CoordinationError, CoordinationStore, _StoreConnection
@@ -434,8 +436,8 @@ class SearchExecutionTests(unittest.TestCase):
     def test_a_match_whose_saved_turn_is_unavailable_links_to_the_conversation(self):
         self.save("kept", [("t", [self.message("a", "assistant", "amber lantern")])])
         for failure in ({"side_effect": OSError("unreadable")}, {"return_value": {}},
-                        {"return_value": {0: {"id": "replaced", "items": []}}}):
-            with self.subTest(**failure), patch.object(self.store.transcripts, "read_turns_compact", **failure):
+                        {"return_value": {"kept": {0: (("replaced", "a", "assistant", None, "amber lantern"),)}}}):
+            with self.subTest(**failure), patch.object(self.store.transcripts, "read_turn_messages", **failure):
                 [result] = search_threads(self.store, "amber lantern", source="messages")["items"]
                 [match] = result["matches"]
                 self.assertIsNone(match["item_id"])
@@ -445,11 +447,63 @@ class SearchExecutionTests(unittest.TestCase):
 
     def test_only_displayed_matches_read_their_saved_turns(self):
         self.save("many", [(f"t{index}", [self.message("a", "assistant", f"amber lantern {index}")]) for index in range(40)])
-        with patch.object(self.store.transcripts, "read_turns_compact",
-                          wraps=self.store.transcripts.read_turns_compact) as read:
+        with patch.object(self.store.transcripts, "read_turn_messages",
+                          wraps=self.store.transcripts.read_turn_messages) as read:
             [result] = search_threads(self.store, "amber lantern", source="messages")["items"]
         self.assertEqual((len(result["matches"]), result["message_count"]), (3, 40))
-        self.assertEqual([len(call.args[1]) for call in read.call_args_list], [3])
+        self.assertEqual([{thread: len(turns) for thread, turns in call.args[0].items()} for call in read.call_args_list],
+                         [{"many": 3}])
+
+    @contextmanager
+    def counting_reads(self):
+        """Count the database queries and record files used to read saved messages."""
+        transcripts, opened = self.store.transcripts, transcript_store.transcript_compression.open_reader
+        with patch.object(transcripts, "_turn_locations", wraps=transcripts._turn_locations) as queries, \
+                patch.object(transcript_store.transcript_compression, "open_reader", wraps=opened) as files:
+            yield lambda: (queries.call_count, files.call_count)
+
+    def test_a_result_page_reads_saved_messages_with_a_fixed_number_of_queries(self):
+        for index in range(12):
+            self.save(f"page-{index}", [("t", [self.message("a", "assistant", f"amber lantern {index}")])])
+        with self.counting_reads() as counts:
+            first = search_threads(self.store, "amber lantern", source="messages", limit=12)
+            self.assertEqual(counts(), (2, 12))
+            # The same turns, for the same or another query, are read from memory.
+            self.assertEqual(search_threads(self.store, "amber lantern", source="messages", limit=12), first)
+            search_threads(self.store, "lantern", source="messages", limit=12)
+            self.assertEqual(counts(), (4, 12))
+        self.assertEqual({match["item_id"] for item in first["items"] for match in item["matches"]}, {"a"})
+
+    def test_a_changed_turn_is_read_again(self):
+        self.save("edited", [("t", [self.message("first", "assistant", "amber lantern")])])
+        search_threads(self.store, "amber lantern", source="messages")
+        self.save("edited", [("t", [self.message("other", "assistant", "amber lantern")])])
+        [result] = search_threads(self.store, "amber lantern", source="messages")["items"]
+        self.assertEqual([match["item_id"] for match in result["matches"]], ["other"])
+
+    def test_one_unreadable_conversation_does_not_affect_the_other_links(self):
+        for thread in ("readable", "damaged", "removed"):
+            self.save(thread, [("t", [self.message("a", "assistant", "amber lantern")])])
+        directory = self.store.transcripts.directory_for
+        directory("damaged").joinpath("turns.compact.jsonl").write_bytes(b"not a record")
+        shutil.rmtree(directory("removed"))
+        found = {item["thread_id"]: item["matches"][0]["item_id"]
+                 for item in search_threads(self.store, "amber lantern", source="messages")["items"]}
+        self.assertEqual(found, {"readable": "a", "damaged": None, "removed": None})
+
+    def test_messages_kept_in_memory_stay_within_their_limit(self):
+        cache = transcript_store._TurnMessageCache()
+        message = lambda size: (("t", "a", "assistant", None, "x" * size),)
+        with patch.object(cache, "LIMIT_CHARACTERS", 8000):
+            for index in range(100):
+                cache.put(index, message(500))
+                cache.get(0)
+            cache.put("large", message(1001))
+            cache.put(99, message(500))
+        self.assertEqual((len(cache._entries), cache._characters), (10, 7560))
+        self.assertIsNotNone(cache.get(0))
+        self.assertIsNone(cache.get(50))
+        self.assertIsNone(cache.get("large"))
 
     def test_unicode_casefold_short_terms_my_messages_and_pagination(self):
         self.seed(40)

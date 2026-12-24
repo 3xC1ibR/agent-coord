@@ -169,14 +169,14 @@ def _snippet(value: str | None, terms: list[str], limit: int, phrase: str | None
     return ("…" if start else "") + value[start : start + limit] + ("…" if len(value) > start + limit else "")
 
 
-def _matching_message(turn: dict, match: dict, terms: list[str], phrase: str) -> tuple | None:
-    """The message in a saved turn that best explains an indexed match.
+def _matching_message(messages: tuple, match: dict, terms: list[str], phrase: str) -> tuple | None:
+    """The message among a saved turn's messages that best explains an indexed match.
 
     The index joins a turn's messages by role, so its keywords can be spread over several
     messages; the one holding the most keywords then represents the match.
     """
     best = None
-    for message in turn_messages(turn, match["turn_seq"]):
+    for message in messages:
         if message[0] != match["turn_id"] or message[2] != match["role"]:
             continue
         folded = _normalize(message[4])
@@ -186,26 +186,31 @@ def _matching_message(turn: dict, match: dict, terms: list[str], phrase: str) ->
     return best[1] if best else None
 
 
-def _locate_messages(store, thread_id: str, matches: list[dict], terms: list[str], phrase: str) -> list[dict]:
-    """Give indexed matches the identity, time and text of the saved message they came from.
+def _locate_messages(store, matches: dict[str, list[dict]], terms: list[str], phrase: str) -> dict[str, list[dict]]:
+    """Give each conversation's indexed matches the identity, time and text of their saved messages.
 
     The index holds one entry for each turn and role. A match whose saved turn cannot be
     read keeps its place without an item, and its link opens the conversation.
     """
-    wanted = [match["turn_seq"] for match in matches if not match.get("item_id")]
+    wanted = {thread_id: sorted({match["turn_seq"] for match in found if not match.get("item_id")})
+              for thread_id, found in matches.items()}
+    wanted = {thread_id: positions for thread_id, positions in wanted.items() if positions}
     if not wanted:
         return matches
     try:
-        turns = store.transcripts.read_turns_compact(thread_id, wanted)
+        turns = store.transcripts.read_turn_messages(wanted)
     except (OSError, ValueError, sqlite3.Error):
         turns = {}
-    located = []
-    for match in matches:
-        turn = turns.get(match["turn_seq"]) if not match.get("item_id") else None
-        message = _matching_message(turn, match, terms, phrase) if turn else None
-        if message is not None:
-            match = {**match, "item_id": message[1], "timestamp": message[3], "excerpt": message[4]}
-        located.append(match)
+    located = {}
+    for thread_id, found in matches.items():
+        saved = turns.get(thread_id, {})
+        located[thread_id] = entries = []
+        for match in found:
+            messages = () if match.get("item_id") else saved.get(match["turn_seq"], ())
+            message = _matching_message(messages, match, terms, phrase)
+            if message is not None:
+                match = {**match, "item_id": message[1], "timestamp": message[3], "excerpt": message[4]}
+            entries.append(match)
     return located
 
 
@@ -975,6 +980,10 @@ def search_threads(
     }
 
     database = hashlib.sha256(str(store.database_path.resolve()).encode()).hexdigest()[:24]
+    displayed = _locate_messages(store, {
+        tid: [match for _, _, match in sorted(ranked_matches, key=lambda entry: entry[:2], reverse=True)[:3]]
+        for _, tid, _, ranked_matches in page
+    }, terms, phrase)
     items = []
     for (score, last_work_at, _), tid, context_matched, ranked_matches in page:
         row = scope_by_id[tid]
@@ -1010,8 +1019,7 @@ def search_threads(
             }
         thread_url = _thread_url(database, tid)
         matches_out = []
-        best = [match for _, _, match in sorted(ranked_matches, key=lambda entry: entry[:2], reverse=True)[:3]]
-        for match in _locate_messages(store, tid, best, terms, phrase):
+        for match in displayed[tid]:
             turn_id, item_id = match["turn_id"], match.get("item_id")
             matches_out.append(
                 {

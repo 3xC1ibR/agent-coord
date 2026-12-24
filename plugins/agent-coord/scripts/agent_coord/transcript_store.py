@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from collections import deque
+from collections import OrderedDict, deque
 import fcntl
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ from typing import Any
 
 from . import transcript_compression
 from . import transcript_generations as generations
-from .history_window import RECENT_TURNS, abridge_turn
+from .history_window import RECENT_TURNS, abridge_turn, turn_messages
 from .output_retention import (EVIDENCE_CHUNK_CHARACTERS, OUTPUT_DIRECTORY, RECEIVED_DIGEST_FIELD, RETAINED_FIELDS,
                                RETENTION_FIELD, REVISION_FIELD, OutputAccumulator, OutputFile, apply_display, is_display, mark_stored, output_path, oversized, promote_checkpoint,
                                published_path, retain_item, retain_turn, stale_output_refresh, store_complete_output)
@@ -613,6 +614,37 @@ def read_generation_rows(directory, rows, kind):
             yield from _pread_ranges(source, batch)
 
 
+class _TurnMessageCache:
+    """Recently read turn messages, bounded by the number of characters they hold."""
+
+    LIMIT_CHARACTERS = 4 << 20
+    ENTRY_CHARACTERS = 256  # Allowance for the identifiers and containers of each turn.
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple, tuple[int, tuple]] = OrderedDict()
+        self._characters = 0
+
+    def get(self, key: tuple) -> tuple | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            self._entries.move_to_end(key)
+            return entry[1]
+
+    def put(self, key: tuple, messages: tuple) -> None:
+        size = self.ENTRY_CHARACTERS + sum(len(message[4]) for message in messages)
+        if size > self.LIMIT_CHARACTERS // 8:
+            return
+        with self._lock:
+            replaced = self._entries.pop(key, None)
+            self._entries[key] = (size, messages)
+            self._characters += size - (replaced[0] if replaced else 0)
+            while self._characters > self.LIMIT_CHARACTERS:
+                self._characters -= self._entries.popitem(last=False)[1][0]
+
+
 def _chain_first(first, rest):
     yield first
     yield from rest
@@ -1148,6 +1180,7 @@ class TranscriptStore:
         # Thread -> committed content revision and per-sequence locations/stamps.
         self._index_cache: dict[str, tuple[int, list[tuple]]] = {}
         self._meta_cache: dict[str, Any] = {}
+        self._turn_messages = _TurnMessageCache()
         self.write_generation = 0
         self._schema_ready = False
         self._format_admitted = False
@@ -3314,19 +3347,55 @@ class TranscriptStore:
         raw = next(read_generation_rows(directory, [row], "full"))
         return json.loads(raw.decode("utf-8", "surrogatepass"))
 
-    def read_turns_compact(self, thread_id: str, turn_seqs: list[int]) -> dict[int, dict]:
-        """The saved compact copies of the turns at these positions; an absent turn is omitted."""
-        directory = self.directory_for(thread_id)
-        with generations.reading_directory(directory) as present:
-            if not present:
-                return {}
-            with self.store.reading(), self.store._connection() as db:
-                rows = db.execute(
-                    """SELECT * FROM thread_turns
-                       WHERE thread_id = ? AND turn_seq IN (SELECT value FROM json_each(?))
-                       ORDER BY turn_seq""", (thread_id, json.dumps(turn_seqs))).fetchall()
-            return {row["turn_seq"]: json.loads(raw.decode("utf-8", "surrogatepass"))
-                    for row, raw in zip(rows, read_generation_rows(directory, rows, "compact"))}
+    def read_turn_messages(self, wanted: dict[str, list[int]]) -> dict[str, dict[int, tuple]]:
+        """The prose messages of the saved turns at these positions in each conversation.
+
+        One query covers every conversation. An absent turn, or a conversation whose record
+        cannot be read, is omitted without affecting the others. Messages are kept in memory
+        under the content revision they were read at, so a repeated search opens no files.
+        """
+        found: dict[str, dict[int, tuple]] = {}
+        missing: dict[str, list[int]] = {}
+        for row in self._turn_locations(wanted):
+            thread_id, seq = row["thread_id"], row["turn_seq"]
+            messages = self._turn_messages.get((thread_id, row["revision"], seq))
+            if messages is None:
+                missing.setdefault(thread_id, []).append(seq)
+            else:
+                found.setdefault(thread_id, {})[seq] = messages
+        if not missing:
+            return found
+        with contextlib.ExitStack() as leases:
+            directories = {}
+            for thread_id in missing:
+                # Each lease precedes the query below, so collection cannot remove a generation it returns.
+                with contextlib.suppress(OSError):
+                    directory = self.directory_for(thread_id)
+                    if leases.enter_context(generations.reading_directory(directory)):
+                        directories[thread_id] = directory
+            rows = self._turn_locations({thread_id: missing[thread_id] for thread_id in directories})
+            for thread_id, group in itertools.groupby(rows, key=lambda row: row["thread_id"]):
+                records = list(group)
+                with contextlib.suppress(OSError, ValueError):
+                    for row, raw in zip(records, read_generation_rows(directories[thread_id], records, "compact")):
+                        turn = json.loads(raw.decode("utf-8", "surrogatepass"))
+                        messages = tuple(message[:5] for message in turn_messages(turn, row["turn_seq"]))
+                        found.setdefault(thread_id, {})[row["turn_seq"]] = messages
+                        self._turn_messages.put((thread_id, row["revision"], row["turn_seq"]), messages)
+        return found
+
+    def _turn_locations(self, wanted: dict[str, list[int]]) -> list:
+        positions = [[thread_id, seq] for thread_id, seqs in wanted.items() for seq in seqs]
+        if not positions:
+            return []
+        with self.store.reading(), self.store._connection() as db:
+            return db.execute(
+                """SELECT t.thread_id, t.turn_seq, t.file_generation, t.compact_offset, t.compact_length,
+                          COALESCE(h.revision, 0) AS revision
+                   FROM json_each(?) AS w CROSS JOIN thread_turns AS t
+                   LEFT JOIN transcript_heads AS h ON h.thread_id = t.thread_id
+                   WHERE t.thread_id = json_extract(w.value, '$[0]') AND t.turn_seq = json_extract(w.value, '$[1]')
+                   ORDER BY t.thread_id, t.turn_seq""", (json.dumps(positions),)).fetchall()
 
     def read_turn_full(self, thread_id: str, turn_id: str, *, _journal=None) -> dict | None:
         directory = self.directory_for(thread_id)
