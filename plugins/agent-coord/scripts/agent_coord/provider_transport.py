@@ -123,6 +123,16 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def content_digest(value):
+    """Identify journaled content without retaining it.
+
+    A launch specification carries the complete provider environment, including
+    any credentials exported by the user's shell. Journals are backed up and
+    read during diagnosis, so they hold only this digest.
+    """
+    return "sha256:" + hashlib.sha256(encode(value).encode()).hexdigest()
+
+
 def storage_exhausted(error):
     """Whether SQLite failed because the volume ran out of space."""
     name = getattr(error, "sqlite_errorname", None)  # Python 3.11+
@@ -581,7 +591,7 @@ class Owner:
         identity, channel, operation, value = (body[k] for k in ("command_id", "channel", "operation", "value"))
         if not isinstance(identity, str) or not 1 <= len(identity) <= 256:
             raise TransportError("Invalid transport command identity.")
-        encoded = "sha256:" + hashlib.sha256(encode(value).encode()).hexdigest()
+        encoded = content_digest(value)
         with self.journal.lock:
             self.journal.fence(body.get("epoch"), body.get("coordinator"))
             row = self.journal.db.execute("SELECT * FROM commands WHERE command_id=?", (identity,)).fetchone()
@@ -623,9 +633,9 @@ class Owner:
             refusal = ProviderCommandRejected if operation == "write" else TransportError
             raise refusal("Provider transport stopped before command delivery.")
         if operation == "open":
-            specification = encode(value)
-            if len(specification.encode()) > MAX_SPECIFICATION_BYTES:
+            if len(encode(value).encode()) > MAX_SPECIFICATION_BYTES:
                 raise TransportError("Provider process specification exceeds its capacity.")
+            specification = content_digest(value)
             self._reap_finished()
             with self.journal.lock:
                 row = self.journal.db.execute("SELECT * FROM channels WHERE channel=?", (channel,)).fetchone()

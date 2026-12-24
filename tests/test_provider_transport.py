@@ -107,6 +107,27 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.owner.processes["provider"].pid, pid)
         self.assertIsNone(self.owner.processes["provider"].poll())
 
+    def test_launch_environment_is_never_written_to_the_journal(self):
+        credential = "launch-credential-" + os.urandom(16).hex()
+        options = {"args": [sys.executable, "-u", "-c",
+                            "import os, sys\nprint(len(os.environ['PROVIDER_API_KEY']), flush=True)\nsys.stdin.read()"],
+                   "env": {**os.environ, "PROVIDER_API_KEY": credential}}
+        opened = self.command("open", "open", options)
+        self.assertEqual(opened["outcome"], "written")
+        deadline = time.monotonic() + 5
+        while not self.owner.journal.events(0) and time.monotonic() < deadline:
+            time.sleep(.01)
+        # The provider still receives the variable; only its journal copy is withheld.
+        self.assertEqual(self.owner.journal.events(0)[0]["data"].strip(), str(len(credential)))
+        attached = self.command("attach", "open", options)
+        self.assertEqual(attached["result"], {"pid": opened["result"]["pid"], "attached": True})
+        changed = {**options, "env": {**options["env"], "PROVIDER_API_KEY": "different"}}
+        self.assertEqual(self.command("attach-changed", "open", changed)["outcome"], "uncertain")
+        files = [path for path in Path(self.directory.name).rglob("*") if path.is_file()]
+        self.assertTrue(any(path.name.startswith("transport.sqlite3") for path in files))
+        for path in files:
+            self.assertNotIn(credential.encode(), path.read_bytes(), path.name)
+
     def test_waiting_event_read_wakes_on_append_and_rechecks_ownership(self):
         request = {"action": "events", "after": 0, "wait": True, **self.claim}
         entered = threading.Event()
