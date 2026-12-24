@@ -33,8 +33,8 @@ reads the Ribbon Field transcript; no transcript record is removed here.
 Transcripts are compressed, not removed. A record file of a conversation
 (``turns.full*.jsonl`` and ``turns.compact*.jsonl``) that no save touched for
 ``TRANSCRIPT_COMPRESSION_DAYS`` is replaced by a losslessly compressed file of
-the same name and size (``transcript_compression``). Readers and the offset
-index are unchanged; a save restores the plain file first. A directory whose
+the same name and modification time (``transcript_compression``). The offset
+index is unchanged and readers address the same logical bytes; a save restores the plain file first. A directory whose
 lease is held, a file being written and a file that changed while it was read
 wait for the next run.
 

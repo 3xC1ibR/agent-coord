@@ -12,8 +12,10 @@ is a sequence of independent chunks with an index:
     trailer  u64 index offset, u64 logical size, u32 chunk count,
              u32 CRC-32 of the index, 8-byte end magic
 
-The file keeps its name and its logical size, so every offset in the index
-stays valid and listing, linking and removal are unchanged. A reader never
+The file keeps its name and modification time, and every offset in the SQLite
+index keeps addressing the logical bytes, so listing, linking and removal are
+unchanged. Its size on disk is that of the container: the logical size is
+``open_reader(path).size``, and code must not take it from ``stat``. A reader never
 sees a difference: ``open_reader`` returns an object with ``pread`` for both
 forms and ``open_stream`` returns an ordinary seekable binary file. The
 standard library has no random-access zstd before Python 3.14, so zlib is used.

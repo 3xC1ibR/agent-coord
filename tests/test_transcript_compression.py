@@ -77,7 +77,7 @@ class ContainerTests(unittest.TestCase):
         result = compression.compress_file(path)
         self.assertEqual(result["logical_bytes"], size)
         self.assertLess(result["allocated_after"], result["allocated_before"])
-        self.assertEqual(os.stat(path).st_size, os.stat(path).st_size)
+        self.assertLess(os.stat(path).st_size, size)  # The size on disk is the container's.
         self.assertEqual(os.stat(path).st_mtime_ns, modified)
         self.assertTrue(compression.is_compressed(path))
         with compression.open_reader(path) as source:

@@ -471,9 +471,10 @@ snapshot publication expire after a day.
 `turns.full.<n>.jsonl`, `turns.compact.<n>.jsonl` under
 `transcripts/<xx>/<thread>/`) make up about nine tenths of the bytes of the
 transcripts directory. A record file that no save touched for 7 days is replaced
-by a losslessly compressed file of the same name, logical size, modification
-time and offsets, so the SQLite offset index, listing, linking and removal are
-unchanged. `agent-coord diagnostics retention --apply --only transcripts`
+by a losslessly compressed file of the same name and modification time. Its
+offsets address the same logical bytes, so the SQLite offset index, listing,
+linking and removal are unchanged; its size on disk is that of the container,
+and the logical size is `open_reader(path).size`. `agent-coord diagnostics retention --apply --only transcripts`
 compresses every such file once; the coordinator also does it on the retention
 schedule, at most two minutes per run. Nothing else changes in a transcript
 directory: `meta*.json`, `in_progress.*.json` (one block each, nothing to
