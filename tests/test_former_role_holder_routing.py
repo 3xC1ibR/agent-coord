@@ -189,6 +189,27 @@ class FormerRoleHolderRoutingTests(unittest.TestCase):
         self.sessions.send(self.source, {"message": "What did you decide yesterday?"})
         self.assertIn("What did you decide yesterday?", str(self.turns(self.source)))
 
+    def test_an_open_conversation_that_kept_working_after_its_handover_is_addressed_directly(self):
+        # A deputy that created a role only to appoint someone else keeps receiving its own work.
+        self.appoint(self.holder, reason="Hand the new role to its standing holder")
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO turn_completions (thread_id, turn_key, status, completed_at)
+                VALUES (?, 'later-work', 'completed', ?)""",
+                (self.source, self.now + workspace_roles.HANDOVER_GRACE_SECONDS + 60))
+        sent = self.store.send_message(sender_session_id="peer", recipient_session_id=self.source,
+                                       body="Continue the deputy work", reply_required=False)
+        self.assertEqual(sent["recipient_session_id"], self.source)
+        self.assertNotIn("role_redirect", sent)
+
+    def test_a_handover_turn_does_not_keep_a_former_holder_addressable(self):
+        self.appoint(self.holder, reason="Move the role")
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO turn_completions (thread_id, turn_key, status, completed_at)
+                VALUES (?, 'handover', 'completed', ?)""", (self.source, self.now + 300))
+        sent = self.store.send_message(sender_session_id="peer", recipient_session_id=self.source,
+                                       body="Status?", reply_required=False)
+        self.assertEqual(sent["recipient_session_id"], self.holder)
+
     def test_a_conversation_that_holds_a_role_again_is_addressed_directly(self):
         self.appoint(self.holder, reason="Move the role")
         workspace_roles.appoint_named(self.store, name=self.role_name, holder=self.source, requester="peer",

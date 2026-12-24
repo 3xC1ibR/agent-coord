@@ -105,21 +105,40 @@ def held_role(db, session_id):
     return {"role_id": row["role_id"], "name": row["name"]} if row else None
 
 
-def former_holder(db, session_id):
-    """The role a conversation last left, when it holds none now, with that role's current holder.
+# A holder usually finishes its handover within minutes of leaving its role.
+HANDOVER_GRACE_SECONDS = 3600
 
-    Returns {"role_id", "name", "holder_session_id"} or None. A former holder is
-    a stale address for its role: wakes go to the current holder instead, and
-    holder_session_id None means the role is vacant. Read paths never create the schema.
+
+def former_holder(db, session_id):
+    """The role a retired conversation last left, with that role's current holder, or None.
+
+    Returns {"role_id", "name", "holder_session_id"}; holder_session_id None
+    means the role is vacant. Such a conversation is a stale address for its
+    role: wakes go to the current holder instead. A conversation that holds a
+    role, or that has kept working after its handover while still open (for
+    example one that created a role only to appoint someone else), is
+    addressed directly. Read paths never create the schema.
     """
     if not session_id or not supervision._exists(db, "workspace_role_appointments"):
         return None
-    row = db.execute("""SELECT a.role_id, r.name, r.holder_session_id FROM workspace_role_appointments a
+    row = db.execute("""SELECT a.role_id, a.created_at, r.name, r.holder_session_id FROM workspace_role_appointments a
         JOIN workspace_roles r ON r.role_id = a.role_id
         WHERE a.from_session_id = ? ORDER BY a.id DESC LIMIT 1""", (session_id,)).fetchone()
     if row is None or held_role(db, session_id):
         return None
+    if not supervision.retired(db, session_id) and _active_since(db, session_id, row["created_at"] + HANDOVER_GRACE_SECONDS):
+        return None
     return {"role_id": row["role_id"], "name": row["name"], "holder_session_id": row["holder_session_id"]}
+
+
+def _active_since(db, session_id, after):
+    """Whether an open conversation completed a turn, or a live terminal session was seen, after a time."""
+    if supervision.is_browser_session(db, session_id):
+        latest = db.execute("SELECT completed_at FROM turn_completions WHERE thread_id = ? ORDER BY id DESC LIMIT 1",
+                            (session_id,)).fetchone() if supervision._exists(db, "turn_completions") else None
+        return bool(latest) and latest[0] > after
+    seen = db.execute("SELECT last_seen_at FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    return bool(seen) and seen["last_seen_at"] is not None and seen["last_seen_at"] > after
 
 
 def find_role(db, name, directory):

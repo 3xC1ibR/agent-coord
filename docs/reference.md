@@ -511,7 +511,10 @@ that appoints itself vacates its former role and keeps its existing agents.
 Reuse the same request ID and arguments to recover a committed receipt.
 
 A conversation that formerly held a role and holds none now is a stale address
-for that role. Messages, replies and runtime notices addressed to it go to the
+for that role once it is closed, or while it has completed no turn more than an
+hour after leaving the role. An open conversation that kept working after its
+handover, such as one that created a role only to appoint someone else, is
+still addressed directly. Messages, replies and runtime notices addressed to it go to the
 role's current holder. The sender's receipt carries `role_redirect` with a
 notice naming the holder, the delivery record keeps the original addressee in
 `message_addressees`, and the holder's inbox shows it as
