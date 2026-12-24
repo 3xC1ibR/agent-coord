@@ -181,10 +181,14 @@ Measured on the same day, build 17:
   way, unless a command still runs under it or its scratch directory holds a
   non-empty file; until December 24 the sweep marked these conversations as
   saved but left their processes running, about 20 of them for up to 8 days.
-  Releasing a Codex conversation unsubscribes it: an isolated Codex
-  0.165 app-server closed an unsubscribed idle thread and its MCP servers
-  after about 30 minutes (`thread/closed`; one probe, so not a guaranteed
-  deadline). A persisted conversation reopened with its history intact after
+  Releasing a Codex conversation unsubscribes it: Codex then closes the idle
+  thread and its MCP servers after a grace period (`thread/closed`), about 30
+  minutes in one isolated probe of 0.165 and 1 minute in one of 0.177.4, so not
+  a guaranteed deadline. Its subagents are threads of the same app-server that
+  Codex subscribes the app to; they are unsubscribed once their root is released
+  and no member of the family works, and subscribed again when the root resumes.
+  Until December 24 they were never released: a 9-day app-server held 60 threads,
+  56 of them finished subagents, and 3.7 GB. A persisted conversation reopened with its history intact after
   unsubscribe and immediate resume, and after a cold app-server restart. A
   released conversation shows as saved, as after a runtime restart, and
   resumes on open or send. Eligibility is checked again under the
@@ -196,8 +200,7 @@ Measured on the same day, build 17:
   of its last use or of becoming eligible (10-minute idle period and a
   1-minute sweep). A released Claude conversation's CLI and MCP servers stop
   at release. A released Codex conversation stays loaded in the app-server
-  until Codex closes it; that took about 30 minutes in the one probe, and the
-  app does not enforce a deadline. Active work and per-server MCP memory are
+  until Codex closes it, as above; the app does not enforce a deadline. Active work and per-server MCP memory are
   not limited.
 - **Requests per window.** One live build-17 window made 131 requests/min on
   the overview and 188 with a conversation open (about 146 MB/min of thread

@@ -41,6 +41,7 @@ class FakeCodex:
         self.fast_turn = False
         self.no_history = False
         self.empty_rollout_reads = {}
+        self.provider_loaded = []  # Threads the app-server holds; subagents are not conversations here.
         self.closed = False
 
     def request(self, method, params=None):
@@ -52,6 +53,8 @@ class FakeCodex:
                 {"model": "available-model", "isDefault": True, "serviceTiers": [{"id": "priority"}, {"id": "ultrafast"}], "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]},
                 {"model": "other-model", "defaultReasoningEffort": "low", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]},
             ]}
+        if method == "thread/loaded/list":
+            return {"data": list(self.provider_loaded)}
         if method == "thread/start":
             thread_id = "thread-" + str(len(self.threads) + 1)
             self.threads[thread_id] = {"id": thread_id, "cwd": params["cwd"], "turns": []}
@@ -311,6 +314,75 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertIn(threads[0], self.sessions.loaded)
         self.sessions.send(threads[1], {"message": "Continue"})
         self.assertIn(threads[1], self.sessions.active)
+
+    def subagent(self, name, root, parent=None, status="idle"):
+        rpc = self.sessions.rpc
+        rpc.threads[name] = {"id": name, "cwd": "/workspace", "turns": [], "sessionId": root,
+                             "parentThreadId": parent or root, "status": {"type": status}}
+        rpc.provider_loaded.append(name)
+
+    def subagent_calls(self, method):
+        return [params["threadId"] for name, params in self.sessions.rpc.calls if name == method]
+
+    def test_finished_subagents_are_released_once_after_their_root(self):
+        threads = self.idle_conversations(7)
+        root, warm = threads[0], threads[-1]
+        self.subagent("finished", root)
+        self.subagent("nested", root, parent="finished")
+        self.subagent("failed", root, status="systemError")
+        self.subagent("warm-child", warm)
+        self.assertEqual(self.sessions.release_finished_subagents(), [], "the root is still held")
+        self.assertEqual(self.sessions.release_idle_conversations(now=10_000.0), [root])
+        self.assertEqual(self.sessions.release_finished_subagents(), ["finished", "nested", "failed"])
+        self.assertNotIn("warm-child", self.subagent_calls("thread/unsubscribe"))
+        self.sessions.rpc.calls.clear()
+        self.assertEqual(self.sessions.release_finished_subagents(), [])
+        self.assertEqual(self.subagent_calls("thread/unsubscribe"), [], "one request each while Codex closes them")
+        self.sessions.rpc.provider_loaded.remove("finished")
+        self.sessions.release_finished_subagents()
+        self.assertEqual(self.sessions.released_subagents, {"nested", "failed"}, "closed threads are forgotten")
+
+    def test_a_working_subagent_keeps_its_whole_family(self):
+        self.subagent("finished", "released-root")
+        self.subagent("working", "released-root", status="active")
+        self.assertEqual(self.sessions.release_finished_subagents(), [])
+        self.sessions.rpc.threads["working"]["status"] = {"type": "idle"}
+        self.assertEqual(self.sessions.release_finished_subagents(), ["finished", "working"])
+
+    def test_resuming_a_root_follows_its_released_subagents_again(self):
+        root = self.idle_conversations(7)[0]
+        self.subagent("child", root)
+        self.subagent("stranger", "another-root")
+        self.sessions.release_idle_conversations(now=10_000.0)
+        self.assertEqual(self.sessions.release_finished_subagents(), ["child", "stranger"])
+        self.sessions.rpc.calls.clear()
+        self.sessions.send(root, {"message": "Give the subagent more work"})
+        order = [(name, params.get("threadId")) for name, params in self.sessions.rpc.calls
+                 if name in {"thread/resume", "turn/start"}]
+        self.assertEqual(order, [("thread/resume", root), ("thread/resume", "child"), ("turn/start", root)])
+        self.assertEqual(self.sessions.released_subagents, {"stranger"})
+
+    def test_a_resuming_root_and_an_unstarted_provider_are_left_alone(self):
+        self.subagent("child", "root")
+        with patch.object(self.sessions, "_thread_lock") as lock:
+            lock.return_value.acquire.return_value = False
+            self.assertEqual(self.sessions.release_finished_subagents(), [])
+        self.sessions.rpc.ready = False
+        self.sessions.rpc.calls.clear()
+        self.assertEqual(self.sessions.release_finished_subagents(), [])
+        self.assertEqual(self.sessions.rpc.calls, [])
+
+    def test_a_subagent_that_cannot_be_followed_does_not_block_its_root(self):
+        root = self.idle_conversations(7)[0]
+        self.sessions.release_idle_conversations(now=10_000.0)
+        request = self.sessions.rpc.request
+        def unavailable(method, params=None):
+            if method == "thread/loaded/list":
+                raise CoordinationError("Unavailable.")
+            return request(method, params)
+        with patch.object(self.sessions.rpc, "request", side_effect=unavailable), self.assertLogs(level="WARNING"):
+            self.sessions.send(root, {"message": "Continue"})
+        self.assertIn(root, self.sessions.active)
 
     def test_recently_used_conversations_wait_for_the_idle_period(self):
         threads = self.idle_conversations(8)

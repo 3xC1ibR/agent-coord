@@ -28,7 +28,7 @@ from .store import CoordinationError, CoordinationStore, _json_scopes
 from .browser_queue import BrowserMessageQueue
 from .thread_inventory import WAKE_PAUSES, has_table, wake_acknowledged, wake_attention_key, wake_fields
 from .inventory_projection import entity_tag, list_card
-from .conversation_residency import Resident, releasable
+from .conversation_residency import Resident, releasable, released_families
 from .history_window import RECENT_TURNS, defer_completed_turn_work, recent_view
 from .history_persistence import (HistoryPersistence, SavedHistoryWindows, ensure_schema as ensure_history_schema,
                                   read_history)
@@ -467,6 +467,7 @@ class BrowserSessions:
         from .conversation_open_validator import ConversationOpenValidator
         self.open_validator = ConversationOpenValidator(self)
         self.last_used: dict[str, float] = {}
+        self.released_subagents: set[str] = set()  # Unsubscribed; Codex closes them after its grace period.
         self.residency_stopped = threading.Event()
         self.residency_worker = None
         self.database_checkpoint = None
@@ -916,7 +917,7 @@ class BrowserSessions:
                     return False
             elif client == "codex":
                 # Codex closes an unsubscribed idle thread and its MCP servers
-                # after a grace period (about 30 minutes for 0.165 in an
+                # after a grace period (1 minute for 0.177.4 in an
                 # isolated probe); see docs/responsiveness.md.
                 provider.request("thread/unsubscribe", {"threadId": thread_id})
             with self.lock:
@@ -934,6 +935,68 @@ class BrowserSessions:
             return False
         finally:
             lock.release()
+
+    def _loaded_codex_threads(self, identities=None) -> list[dict]:
+        """Describe threads the running Codex app-server holds (default: all), without their turns."""
+        threads = []
+        if identities is None:
+            identities = self.rpc.request("thread/loaded/list", {}).get("data") or []
+        for identity in identities:
+            try:
+                threads.append(self.rpc.request("thread/read", {"threadId": identity, "includeTurns": False})["thread"])
+            except CoordinationError:
+                continue  # Closed since it was listed.
+        return threads
+
+    def release_finished_subagents(self) -> list[str]:
+        """Unsubscribe from the finished subagents of Codex conversations already released.
+
+        Codex subscribes this client to each subagent it starts and closes only
+        unsubscribed threads. Releasing the root alone therefore kept every
+        subagent, with its history and MCP servers, until the app-server stopped.
+        """
+        if not getattr(self.rpc, "ready", True):
+            return []  # Not started: nothing is loaded, and a sweep must not start it.
+        listed = self.rpc.request("thread/loaded/list", {}).get("data") or []
+        with self.lock:
+            self.released_subagents.intersection_update(listed)
+            unexamined = set(listed) - self.released_subagents - self.loaded
+        if not unexamined:
+            return []
+        released = []
+        for root, members in released_families(self._loaded_codex_threads(listed), self.loaded).items():
+            lock = self._thread_lock(root)
+            if not lock.acquire(blocking=False):
+                continue  # The root is being resumed; the next sweep decides again.
+            try:
+                # Resuming takes this lock. Without its root or a working member, an
+                # idle family gets no work, so the members read again here stay idle.
+                current = self._loaded_codex_threads(members)
+                for identity in released_families(current, self.loaded).get(root, []):
+                    if identity not in self.released_subagents:
+                        self.rpc.request("thread/unsubscribe", {"threadId": identity})
+                        with self.lock:
+                            self.released_subagents.add(identity)
+                        released.append(identity)
+            finally:
+                lock.release()
+        return released
+
+    def _restore_subagents(self, root: str) -> None:
+        """Subscribe again to a resumed conversation's subagents that Codex still holds.
+
+        Codex keeps an unsubscribed thread for a while. If its root gives it more
+        work then, its events and approval requests would reach no client. The
+        app-server is asked, because it can outlive the runtime that released them.
+        """
+        try:
+            for thread in self._loaded_codex_threads():
+                if thread.get("sessionId") == root and thread.get("parentThreadId") and thread["id"] != root:
+                    self.rpc.request("thread/resume", {"threadId": thread["id"], "excludeTurns": True})
+                    with self.lock:
+                        self.released_subagents.discard(thread["id"])
+        except Exception:
+            logging.getLogger(__name__).warning("Could not follow the subagents of %s again", root, exc_info=True)
 
     def prewarm(self, thread_id: str) -> dict:
         """Start an idle conversation's provider process while its user composes.
@@ -996,6 +1059,7 @@ class BrowserSessions:
             try:
                 self.execution.heartbeat()
                 self.release_idle_conversations()
+                self.release_finished_subagents()
                 with self.admission.enter() as admitted:
                     if admitted:
                         self.claude.report_lost_background_work()
@@ -4131,6 +4195,8 @@ class BrowserSessions:
                 db.execute("UPDATE browser_sessions SET archived = 0 WHERE thread_id = ?", (thread_id,))
         if thread_id not in self.loaded:
             result = self._resume_provider_thread(self._rpc(thread_id), thread_id, record)
+            if record["client"] == "codex":
+                self._restore_subagents(thread_id)
             self._capture_settings(thread_id, result)
             self.store.register(session_id=thread_id, client=record["client"], cwd=record["cwd"], name=record["name"])
             with self.lock:
