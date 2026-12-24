@@ -10,6 +10,7 @@ from contextlib import suppress
 import gzip
 import os
 from pathlib import Path
+import socket
 import sys
 import threading
 import time
@@ -46,6 +47,18 @@ class AbandonedRequests:
         with suppress(OSError):
             self._write(time.strftime("%Y-%m-%dT%H:%M:%S%z")
                         + " Control clients disconnected before their reply since the last report: " + summary)
+
+
+def client_left(connection) -> bool:
+    """Whether the client closed its connection, asked without consuming input or waiting.
+
+    A short reply does not tell: the system accepts all of it before it learns
+    that nobody receives it, so writing fails only for some of these clients.
+    """
+    try:
+        return connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False
 
 
 def _archive(directory: Path, number: int) -> Path:

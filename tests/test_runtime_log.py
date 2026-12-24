@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,18 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 
 from agent_coord import runtime_log
+
+
+class ClientLeftTests(unittest.TestCase):
+    def test_only_a_closed_client_has_left_and_its_input_is_kept(self):
+        client, server = socket.socketpair()
+        with server:
+            with client:
+                self.assertFalse(runtime_log.client_left(server))
+                client.sendall(b"next")
+                self.assertFalse(runtime_log.client_left(server))
+                self.assertEqual(server.recv(4), b"next")
+            self.assertTrue(runtime_log.client_left(server))
 
 
 class AbandonedRequestsTests(unittest.TestCase):

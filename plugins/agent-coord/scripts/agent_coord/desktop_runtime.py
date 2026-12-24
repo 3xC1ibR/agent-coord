@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 
 from .local_http import LocalHTTPServer
-from .runtime_log import AbandonedRequests, rotate as rotate_runtime_log
+from .runtime_log import AbandonedRequests, client_left, rotate as rotate_runtime_log
 
 PROTOCOL_VERSION = 1
 SCHEMA_VERSION = 3
@@ -1617,6 +1617,8 @@ class Runtime:
                     result = {"instance": runtime.instance, "database": runtime.database, "error": str(exc)}
                 data = json.dumps(result).encode()
                 try:
+                    if client_left(self.connection):
+                        raise BrokenPipeError
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
