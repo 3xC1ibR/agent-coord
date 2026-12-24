@@ -1286,7 +1286,13 @@ protocol, with one process per conversation and no extra runtime dependencies.
 Text, thinking, tool activity, approvals, questions, and attached images appear
 in the same chat UI. Claude's normal permission mode honors its configured rules
 and asks for restricted tool actions; it is not Codex's workspace sandbox.
-YOLO explicitly selects Claude's bypass-permissions mode. Model and effort
+YOLO explicitly selects Claude's bypass-permissions mode. Claude still asks a
+person before some commands in that mode, such as `rm -rf "$(command)"` or a
+removal of its own working directory. A conversation you started shows the
+request. An agent created by another agent has nobody to answer it, so Ribbon
+Field refuses the command, gives the agent Claude's reason and a safe way to
+proceed, and logs the refusal. Ask rules, hooks and questions still wait for you.
+Model and effort
 choices come from the installed Claude CLI. Claude retains its native transcript
 for resume; Agent Coord retains the display history across restarts. While Claude
 is working, **Enter** queues a follow-up. **Stop** ends that conversation's process

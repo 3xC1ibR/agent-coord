@@ -14,7 +14,9 @@ import copy
 import json
 import logging
 import os
+import re
 import shutil
+import sqlite3
 import stat
 import tempfile
 import subprocess
@@ -32,7 +34,18 @@ from .browser_persistence import BrowserPersistence
 from .claude_usage import ClaudeUsage, message_times, native_id as usage_native_id
 from .store import CoordinationError
 from . import instruction_bindings
+from .organization import app_agent_creators
 from .permission_modes import CLAUDE_MODES, legacy_mode, validate_mode
+
+DANGEROUS_REMOVAL = re.compile(r"Dangerous \w+ operation ")
+UNATTENDED_REFUSAL = (
+    "Ribbon Field refused this command automatically, and no part of it ran. Claude Code requires a "
+    "person's approval for it even with full access, and nobody attends this delegated conversation. "
+    "Claude Code's reason: {reason}. Run the other parts of the command separately. If the removal belongs "
+    "to your assignment, first resolve the target in its own command, check the printed path, and pass that "
+    "literal path. If the target is your working directory or contains it, change to a directory outside it "
+    "in a separate command first. If the removal is still refused, leave the target in place and report it. "
+    "Do not remove it by other means.")
 
 
 @lru_cache(maxsize=16)
@@ -959,6 +972,29 @@ class ClaudeRPC:
         self.stream_messages.pop(thread_id, None)
         self._emit("turn/completed", thread_id, turn=copy.deepcopy(turn))
 
+    def _refuses_unattended(self, thread_id, request):
+        """Whether to refuse a retained confirmation that nobody will answer.
+
+        Claude never auto-allows these commands, and a delegated agent has no
+        person at its approval controls, so waiting only stalls the turn. Ask
+        rules, hooks, questions and conversations without a creating agent
+        keep their pending request, as does one whose creator cannot be read.
+        """
+        mode = self.effective_permissions.get(thread_id) or self.options.get(thread_id, {}).get("permission_mode")
+        reason, category = request.get("decision_reason"), request.get("decision_reason_type")
+        if mode != "bypassPermissions" or request.get("tool_name") != "Bash" or not reason:
+            return False
+        # A compound command wraps the reason of one part, which can be a rule.
+        if category != "safetyCheck" and not (
+                category == "subcommandResults" and DANGEROUS_REMOVAL.match(reason)):
+            return False
+        try:
+            with self.store.reading(), self.store._connection() as db:
+                return thread_id in app_agent_creators(db, thread_id)
+        except (sqlite3.Error, CoordinationError):
+            logging.getLogger(__name__).exception("Cannot read the creator of Claude thread %s", thread_id)
+            return False
+
     def _permission(self, thread_id, message):
         request, request_id = message["request"], message["request_id"]
         connection = self.connections.get(thread_id)
@@ -971,6 +1007,15 @@ class ClaudeRPC:
         # Claude retains some native confirmations even in bypassPermissions.
         # Show its explanation instead of only the tool's action description.
         reason = request.get("decision_reason")
+        if self._refuses_unattended(thread_id, request):
+            logging.getLogger(__name__).warning(
+                "Refused an unattended Claude safety confirmation: thread=%s tool_use=%s reason=%s",
+                thread_id, request.get("tool_use_id"), reason)
+            connection.write({"type": "control_response", "response": {
+                "subtype": "success", "request_id": request_id, "response": {
+                    "behavior": "deny", "interrupt": False,
+                    "message": UNATTENDED_REFUSAL.format(reason=str(reason).rstrip("."))}}})
+            return
         key = f"claude:{thread_id}:{request_id}"
         self.requests[key] = (thread_id, request_id, request)
         params = {"threadId": thread_id, "turnId": self.turns.get(thread_id, {}).get("id")}

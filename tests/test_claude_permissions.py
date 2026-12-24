@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from test_browser_providers import claude_factory
 from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex
+from agent_coord.app_control import AppControl  # After the fixtures add the source path.
 
 
 # Wire shape captured from Claude Code 2.1.312 with bypassPermissions enabled.
@@ -21,6 +24,15 @@ RM_REQUEST = {
     "decision_reason": "Dangerous rm operation on statically-unresolvable target: command substitution output",
     "decision_reason_type": "safetyCheck", "classifier_approvable": False,
     "tool_use_id": "tool-rm", "suppress_always_allow_rule": True,
+}
+# Captured from 2.1.345 and 2.1.358: the target was the session's own directory.
+WORKING_DIRECTORY_REQUEST = {
+    **RM_REQUEST,
+    "input": {"command": "cd /private && ls -d web; rm -rf /private/scratch/work /private/scratch/absent.sh",
+              "description": "Remove the scratch directory"},
+    "description": "Remove the scratch directory",
+    "decision_reason": "Dangerous rm operation on working directory or its ancestor: /private/scratch/work",
+    "decision_reason_type": "subcommandResults",
 }
 
 
@@ -70,6 +82,69 @@ class ClaudePermissionTests(unittest.TestCase):
         self.assertEqual(response["behavior"], "deny")
         self.assertEqual(self.sessions.pending_requests(thread), [])
         self.assertEqual(len(self.sessions.claude.connections[thread].writes), 2)  # Prompt and reply only.
+
+    def delegate(self, thread, status="completed"):
+        """Record that another agent created this conversation."""
+        AppControl(self.store)
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO app_control_requests
+                (request_id, operation, sender_session_id, cwd, thread_id, payload_json, status, created_at, updated_at)
+                VALUES (?, 'create', 'supervisor', ?, ?, '{}', ?, 1, 1)""",
+                ("create-" + thread, str(self.root), thread, status))
+
+    def test_delegated_yolo_agent_is_refused_instead_of_waiting_for_nobody(self):
+        # 2026-12-24: two delegated agents each waited ten minutes on these frames.
+        for status in ("completed", "running"):
+            thread = self.start(yolo=True)
+            self.delegate(thread, status)
+            for native in (RM_REQUEST, WORKING_DIRECTORY_REQUEST):
+                with self.subTest(status=status, reason=native["decision_reason"]):
+                    writes = self.sessions.claude.connections[thread].writes
+                    before = len(writes)
+                    with self.assertLogs("agent_coord.claude_code", "WARNING") as logged:
+                        self.request(thread, **native)
+                    self.assertEqual(self.sessions.pending_requests(thread), [])
+                    self.assertEqual(self.sessions.claude.requests, {})
+                    self.assertEqual(len(writes), before + 1)
+                    answer = writes[-1]["response"]
+                    self.assertEqual((writes[-1]["type"], answer["request_id"]), ("control_response", "permission-rm"))
+                    self.assertEqual(answer["response"]["behavior"], "deny")
+                    self.assertFalse(answer["response"]["interrupt"])
+                    self.assertIn(native["decision_reason"], answer["response"]["message"])
+                    self.assertIn(native["decision_reason"], logged.output[0])
+                    self.assertTrue(self.sessions.read(thread)["running"])
+
+    def test_delegated_agent_keeps_requests_that_a_person_configured_or_must_answer(self):
+        thread = self.start(yolo=True)
+        self.delegate(thread)
+        for overrides in (
+            {"decision_reason_type": "rule"},
+            {"decision_reason_type": "hook"},
+            {"decision_reason_type": None},
+            {"decision_reason": None},
+            {"decision_reason_type": "subcommandResults", "decision_reason": "Permission rule Bash(git push:*) asks"},
+            {"tool_name": "Write"},
+            {"tool_name": "mcp__external__delete"},
+            {"tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Which account?"}]}},
+        ):
+            with self.subTest(overrides=overrides):
+                self.request(thread, **overrides)
+                self.assertEqual(len(self.sessions.pending_requests(thread)), 1)
+                self.emit(thread, {"type": "control_cancel_request", "request_id": "permission-rm"})
+
+    def test_delegated_agent_without_full_access_still_asks(self):
+        thread = self.start()
+        self.delegate(thread)
+        self.assert_pending(thread, self.request(thread))
+
+    def test_unreadable_creator_keeps_the_approval_pending(self):
+        thread = self.start(yolo=True)
+        self.delegate(thread)
+        with (unittest.mock.patch("agent_coord.claude_code.app_agent_creators",
+                                  side_effect=sqlite3.OperationalError("database is locked")),
+              self.assertLogs("agent_coord.claude_code", "ERROR")):
+            request = self.request(thread)
+        self.assert_pending(thread, request)
 
     def test_default_keeps_native_rm_approval_and_explains_why(self):
         thread = self.start()
