@@ -28,7 +28,15 @@ The thread's ``antigravity_sessions`` row is marked retired in the same write
 that re-checks those conditions, before any file is removed. Reopening a
 retired thread starts a new native session whose first prompt says the earlier
 provider history was retired and names ``agent-coord activity history``, which
-reads the Ribbon Field transcript; transcripts are never touched here.
+reads the Ribbon Field transcript; no transcript record is removed here.
+
+Transcripts are compressed, not removed. A record file of a conversation
+(``turns.full*.jsonl`` and ``turns.compact*.jsonl``) that no save touched for
+``TRANSCRIPT_COMPRESSION_DAYS`` is replaced by a losslessly compressed file of
+the same name and size (``transcript_compression``). Readers and the offset
+index are unchanged; a save restores the plain file first. A directory whose
+lease is held, a file being written and a file that changed while it was read
+wait for the next run.
 
 A skill snapshot or catalog is removed only when it was not created or used for
 ``SKILL_SNAPSHOT_RETENTION_DAYS`` and no retained conversation's recorded skill
@@ -58,6 +66,9 @@ from .antigravity_setup import provider_directory
 ARCHIVED_SESSION_RETENTION_DAYS = 14
 UNMAPPED_SESSION_RETENTION_DAYS = 7
 SKILL_SNAPSHOT_RETENTION_DAYS = 7
+TRANSCRIPT_COMPRESSION_DAYS = 7
+# The scheduled run stops after this long and continues at its next run.
+AUTOMATIC_TRANSCRIPT_SECONDS = 120
 LEFTOVER_RETENTION_SECONDS = 86400
 SECONDS_PER_DAY = artifact_retention.SECONDS_PER_DAY
 DISCARD_PREFIX = artifact_retention.DISCARD_PREFIX
@@ -576,9 +587,61 @@ def prune_skills(store, runtime_directory, *, surface="runtime", now=None, open_
         return finish("failed", type(error).__name__ + ": " + str(error))
 
 
+# -- Transcripts -------------------------------------------------------------------
+
+
+def _transcript_summary(report) -> dict:
+    keys = ("complete", "directories", "candidate_files", "candidate_bytes", "files", "logical_bytes",
+            "allocated_before", "allocated_after", "deferred_directories", "skipped")
+    summary = {key: report[key] for key in keys}
+    if report.get("reason"):
+        summary["reason"] = report["reason"]
+    summary["ratio"] = (round(report["logical_bytes"] / max(1, report["allocated_after"]), 2)
+                        if report["files"] else None)
+    return summary
+
+
+def plan_transcripts(store, *, now=None) -> dict:
+    """Measure the record files compression would consider. Reads only."""
+    report = store.transcripts.compress_idle_generations(
+        now=now, minimum_age=TRANSCRIPT_COMPRESSION_DAYS * SECONDS_PER_DAY, apply=False)
+    return {"status": "planned", "reason": report.get("reason"), "candidate_files": report["candidate_files"],
+            "candidate_bytes": report["candidate_bytes"], "reclaimable_bytes": 0,
+            "cutoff_days": TRANSCRIPT_COMPRESSION_DAYS}
+
+
+def compress_transcripts(store, runtime_directory, *, surface="runtime", now=None, deadline=None) -> dict:
+    """Compress idle transcript record files. Idempotent; never raises."""
+    now = time.time() if now is None else now
+    result = {"status": "skipped", "reason": None, "removed": [], "reclaimed_bytes": 0, "failures": []}
+    try:
+        report = store.transcripts.compress_idle_generations(
+            now=now, minimum_age=TRANSCRIPT_COMPRESSION_DAYS * SECONDS_PER_DAY, deadline=deadline)
+        result["reclaimed_bytes"] = report["reclaimed_bytes"]
+        result["failures"] = report["failures"]
+        result["summary"] = _transcript_summary(report)
+        status = "failed" if report["failures"] else "completed"
+        reason = ("Some files could not be compressed." if report["failures"]
+                  else report.get("reason") or (None if report["complete"] else "Stopped at the time limit."))
+        if report.get("reason") and not report["failures"]:
+            status = "skipped"
+        result.update(status=status, reason=reason)
+        context = dict(result["summary"], **({"failures": report["failures"][:JOURNAL_NAMES_LIMIT]}
+                                             if report["failures"] else {}))
+        if report["files"] or report["failures"] or status == "skipped":
+            artifact_retention.record_outcome(runtime_directory, surface=surface, operation="transcripts",
+                                              outcome=status, reason=reason, removed=[],
+                                              reclaimed_bytes=result["reclaimed_bytes"], context=context, now=now)
+    except Exception as error:  # Retention must never fail its caller.
+        result.update(status="failed", reason=type(error).__name__ + ": " + str(error))
+        artifact_retention.record_outcome(runtime_directory, surface=surface, operation="transcripts",
+                                          outcome="failed", reason=result["reason"], now=now)
+    return result
+
+
 # -- Entry points ------------------------------------------------------------------
 
-TARGETS = ("antigravity-sessions", "antigravity-skills")
+TARGETS = ("antigravity-sessions", "antigravity-skills", "transcripts")
 
 
 def inspect(store) -> dict:
@@ -586,11 +649,12 @@ def inspect(store) -> dict:
     sessions = plan_sessions(store)
     sessions.pop("_entries", None)
     skills = plan_skills(store)
-    return {"antigravity-sessions": sessions, "antigravity-skills": skills,
+    transcripts = plan_transcripts(store)
+    return {"antigravity-sessions": sessions, "antigravity-skills": skills, "transcripts": transcripts,
             "reclaimable_bytes": sessions["reclaimable_bytes"] + skills["reclaimable_bytes"]}
 
 
-def enforce(store, runtime_directory, *, targets=None, surface="command", now=None) -> dict:
+def enforce(store, runtime_directory, *, targets=None, surface="command", now=None, deadline=None) -> dict:
     """Apply provider retention once under the shared retention lock."""
     selected = set(targets) if targets else set(TARGETS)
     report = {"reclaimed_bytes": 0}
@@ -611,6 +675,10 @@ def enforce(store, runtime_directory, *, targets=None, surface="command", now=No
         if "antigravity-skills" in selected:
             report["antigravity-skills"] = prune_skills(store, runtime_directory, surface=surface, now=now)
             report["reclaimed_bytes"] += report["antigravity-skills"]["reclaimed_bytes"]
+        if "transcripts" in selected:
+            report["transcripts"] = compress_transcripts(store, runtime_directory, surface=surface, now=now,
+                                                         deadline=deadline)
+            report["reclaimed_bytes"] += report["transcripts"]["reclaimed_bytes"]
     finally:
         os.close(guard)
     return report
@@ -620,7 +688,8 @@ def run_automatic(store, database) -> dict | None:
     """The runtime's scheduled run. Never raises."""
     runtime_directory = artifact_retention.runtime_directory_path(database)
     try:
-        return enforce(store, runtime_directory, surface="runtime")
+        return enforce(store, runtime_directory, surface="runtime",
+                       deadline=time.monotonic() + AUTOMATIC_TRANSCRIPT_SECONDS)
     except Exception as error:
         artifact_retention.record_outcome(runtime_directory, surface="runtime", operation="provider-retention",
                                           outcome="failed", reason=type(error).__name__ + ": " + str(error))

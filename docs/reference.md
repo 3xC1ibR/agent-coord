@@ -390,8 +390,9 @@ validation runs write evidence into `reports/` and `analysis/`, and every
 Antigravity conversation and skill change adds native sessions and skill
 snapshots under `providers/antigravity/profile/antigravity-acp/`. Retention
 reaches those locations and nothing else. It never enumerates the database, its
-WAL or SHM file, credentials, transcripts, prompts or jobs, and a policy cannot
-name another directory.
+WAL or SHM file, credentials, prompts or jobs, and a policy cannot name
+another directory. The only transcript files it touches are record files it
+compresses (see below); no transcript record is removed.
 
 ```bash
 agent-coord diagnostics retention                    # inspect; changes nothing
@@ -452,7 +453,7 @@ retired thread starts a new Antigravity session. Its first prompt carries the
 coordination bootstrap and says that the earlier provider history and `brain/`
 files were removed, and that `agent-coord activity history --thread-id <id>`
 reads the earlier conversation from the Ribbon Field transcript, which
-retention never touches.
+retention never removes.
 
 **Antigravity skill snapshots.** Each conversation receives a catalog
 (`skill-snapshots/catalog-<digest>.txt`) naming immutable skill snapshots
@@ -464,6 +465,47 @@ has a running turn, or changed within 7 days. A running turn without a recorded
 context defers this class. A resumed conversation whose recorded skill paths no
 longer exist receives the current ones in its next prompt. Crash leftovers of
 snapshot publication expire after a day.
+
+**Transcript compression.** The record files of a conversation
+(`turns.full.jsonl`, `turns.compact.jsonl` and their compacted generations
+`turns.full.<n>.jsonl`, `turns.compact.<n>.jsonl` under
+`transcripts/<xx>/<thread>/`) make up about nine tenths of the bytes of the
+transcripts directory. A record file that no save touched for 7 days is replaced
+by a losslessly compressed file of the same name, logical size, modification
+time and offsets, so the SQLite offset index, listing, linking and removal are
+unchanged. `agent-coord diagnostics retention --apply --only transcripts`
+compresses every such file once; the coordinator also does it on the retention
+schedule, at most two minutes per run. Nothing else changes in a transcript
+directory: `meta*.json`, `in_progress.*.json` (one block each, nothing to
+recover), the live and transport journals, the kept journals and the
+`outputs/*.txt` files (each is verified by size and digest through its open
+descriptor) stay as they are.
+
+The format (`transcript_compression.py`) is independent zlib chunks of 256 KiB
+with a trailing index, so a record is read by decompressing only the chunks it
+covers (about 1 ms): header (`RFZCHNK1`, version 1, chunk size), chunks, index
+of u64 offset and u32 length per chunk (length 0 is a chunk of zero bytes, a
+sparse hole), and a trailer (index offset, logical size, chunk count, CRC-32 of
+the index, `RFZCEND1`). The standard library has no random-access zstd before
+Python 3.14, and a dependency would have to ship with every runtime. A
+compressed file is read only (mode 0400) so code that opens it for appending
+fails instead of corrupting it.
+
+Every reader opens record files with `transcript_compression.open_reader`
+(`TranscriptStore` and `dispatch_snapshot` do, through `read_generation_rows`).
+A reader outside this repository must implement the layout above (about forty
+lines of standard-library code) or import `transcript_compression.read_range`;
+a plain `seek` and `read` of a compressed file returns container bytes.
+A save restores the plain file before appending, and compaction skips a
+compressed generation, so a conversation that becomes active again keeps
+working and is compressed again after 7 more idle days.
+
+A directory is compressed only while its exclusive lease is free (no save, no
+reader holding the shared lease), a file only while no writer holds its lock,
+and nothing is compressed while a backend update can still be rolled back,
+because the runtime it would return to cannot read compressed files. A file is
+left plain when compression would not free a block or when it changed while it
+was read. Each chunk is decompressed and compared before it is kept.
 
 The coordinator applies the update snapshot and Antigravity rules at start and
 on the payload schedule, whatever the `automatic` policy says.

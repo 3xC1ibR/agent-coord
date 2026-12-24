@@ -36,6 +36,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from . import transcript_compression
 from . import transcript_generations as generations
 from .history_window import RECENT_TURNS, abridge_turn
 from .output_retention import (EVIDENCE_CHUNK_CHARACTERS, OUTPUT_DIRECTORY, RECEIVED_DIGEST_FIELD, RETAINED_FIELDS,
@@ -83,6 +84,8 @@ JOURNAL_SKIP_BYTES = 1 << 16
 JOURNAL_DECODE_BYTES = 1 << 20
 # Attempts a reader makes to read rows and journal of one journal file (see read_window).
 LIVE_READ_ATTEMPTS = 3
+# A record file no save touched for this long is compressed by retention.
+IDLE_COMPRESSION_SECONDS = 7 * 86400
 
 
 class SavedHistory(dict):
@@ -543,7 +546,14 @@ def _quick_turn_stamp(value):
     return value
 
 
-def _pread_exact(fd: int, length: int, offset: int) -> bytes:
+_COMPRESSIBLE_RECORD_FILE = re.compile(r"turns\.(?:full|compact)(?:\.[1-9][0-9]*)?\.jsonl")
+
+
+def _pread_exact(source, length: int, offset: int) -> bytes:
+    """Read ``length`` bytes at ``offset`` from a descriptor or an ``open_reader`` source."""
+    if not isinstance(source, int):
+        return source.pread(length, offset)
+    fd = source
     chunks = []
     remaining = length
     position = offset
@@ -591,16 +601,16 @@ def read_generation_rows(directory, rows, kind):
     """Coalesce adjacent ranges within a generation and bound decoded batch size."""
     from itertools import groupby
     for generation, group in groupby(rows, key=lambda row: row["file_generation"] if "file_generation" in row.keys() else 0):
-        with open(generations.record_path(directory, kind, generation), "rb") as source:
+        with transcript_compression.open_reader(generations.record_path(directory, kind, generation)) as source:
             batch, size = [], 0
             for row in group:
                 length = row[kind + "_length"]
                 batch.append((row[kind + "_offset"], length))
                 size += length
                 if size >= _FULL_READ_BATCH_BYTES:
-                    yield from _pread_ranges(source.fileno(), batch)
+                    yield from _pread_ranges(source, batch)
                     batch, size = [], 0
-            yield from _pread_ranges(source.fileno(), batch)
+            yield from _pread_ranges(source, batch)
 
 
 def _chain_first(first, rest):
@@ -2856,8 +2866,8 @@ class TranscriptStore:
                         candidate = _encode_line(turn)
                         if len(candidate) == entry[5]:
                             path = generations.record_path(directory, "full", entry[6])
-                            with path.open("rb") as source:
-                                if _pread_exact(source.fileno(), entry[5], entry[4]) == candidate:
+                            with transcript_compression.open_reader(path) as source:
+                                if _pread_exact(source, entry[5], entry[4]) == candidate:
                                     new_entries[seq] = (*entry[:7], stamp)
                                     continue
             changed_sequences.append(seq)
@@ -2892,6 +2902,9 @@ class TranscriptStore:
                 else:
                     generation = 0
                     if full is None:
+                        # A compressed file is restored before records are appended to it.
+                        for name in ("turns.full.jsonl", "turns.compact.jsonl"):
+                            transcript_compression.ensure_plain(directory / name)
                         full = files.enter_context(open(directory / "turns.full.jsonl", "ab",
                                                         opener=generations.private_file))
                         fcntl.flock(full.fileno(), fcntl.LOCK_EX)
@@ -3535,6 +3548,8 @@ class TranscriptStore:
                 members = list(group)
                 full_path = generations.record_path(directory, "full", old)
                 compact_path = generations.record_path(directory, "compact", old)
+                if transcript_compression.is_compressed(full_path) or transcript_compression.is_compressed(compact_path):
+                    continue  # Idle and compressed; a write restores the plain file before records change.
                 allocated = sum(p.stat().st_blocks * 512 for p in (full_path, compact_path))
                 block_size = os.statvfs(directory).f_frsize
                 dead = allocated - generations.minimum_allocation(members, block_size)
@@ -3601,6 +3616,95 @@ class TranscriptStore:
                             WHERE thread_id=? AND turn_seq=? AND file_generation=? AND full_offset=? AND full_length=?
                             AND compact_offset=? AND compact_length=?""", updates[start:start + 64])
         return self._collect_generations(thread_id)
+
+    def compress_idle_generations(self, *, now=None, minimum_age=IDLE_COMPRESSION_SECONDS, deadline=None,
+                                  apply=True) -> dict:
+        """Compress the record files no save touched for ``minimum_age`` seconds (see transcript_compression).
+
+        A thread directory is compressed only while its exclusive lease is free, so no save or
+        reader holds it; a busy directory waits for the next run. Writers restore a compressed
+        file before appending, so a conversation that becomes active again keeps working.
+        ``apply=False`` only measures what a run would consider. ``deadline`` is a
+        ``time.monotonic()`` value after which the run stops with ``complete`` false.
+        """
+        now = time.time() if now is None else now
+        cutoff = now - minimum_age
+        report = {"complete": True, "directories": 0, "candidate_files": 0, "candidate_bytes": 0, "files": 0,
+                  "logical_bytes": 0, "allocated_before": 0, "allocated_after": 0, "reclaimed_bytes": 0,
+                  "deferred_directories": 0, "skipped": {}, "failures": []}
+        if not self.root.is_dir():
+            return report
+        from . import runtime_update
+        from .desktop_runtime import runtime_directory
+        update = runtime_update.read(runtime_directory(self.database_path))
+        if update and update.get("backup") and update["phase"] not in runtime_update.TERMINAL:
+            # The runtime the update would roll back to cannot read compressed files.
+            report.update(complete=False, reason="A runtime update can still be rolled back.")
+            return report
+
+        def skip(reason):
+            report["skipped"][reason] = report["skipped"].get(reason, 0) + 1
+
+        for directory in sorted(self.root.glob("*/*")):
+            if directory.name.startswith("_") or not directory.is_dir():
+                continue
+            if deadline is not None and time.monotonic() > deadline:
+                report["complete"] = False
+                break
+            candidates = []
+            for path in sorted(directory.iterdir()):
+                if not _COMPRESSIBLE_RECORD_FILE.fullmatch(path.name):
+                    continue
+                try:
+                    status = path.stat()
+                except OSError:
+                    continue
+                if status.st_mtime >= cutoff or not status.st_size:
+                    continue
+                if transcript_compression.is_compressed(path):
+                    continue
+                candidates.append((path, status))
+            if not candidates:
+                continue
+            report["directories"] += 1
+            report["candidate_files"] += len(candidates)
+            report["candidate_bytes"] += sum(status.st_blocks * 512 for _, status in candidates)
+            if not apply:
+                continue
+            try:
+                lease = generations.DirectoryLease(directory, exclusive=True)
+            except BlockingIOError:
+                report["deferred_directories"] += 1
+                continue
+            except OSError as error:
+                report["failures"].append({"directory": directory.name, "error": str(error)})
+                continue
+            try:
+                for path, status in candidates:
+                    if deadline is not None and time.monotonic() > deadline:
+                        report["complete"] = False
+                        break
+                    try:
+                        # Leave a file a save touched since it was listed.
+                        if path.stat().st_mtime >= cutoff:
+                            skip("written again")
+                            continue
+                        result = transcript_compression.compress_file(path)
+                    except transcript_compression.Skipped as reason:
+                        skip(str(reason))
+                        continue
+                    except OSError as error:
+                        report["failures"].append({"file": f"{directory.name}/{path.name}", "error": str(error)})
+                        continue
+                    report["files"] += 1
+                    report["logical_bytes"] += result["logical_bytes"]
+                    report["allocated_before"] += result["allocated_before"]
+                    report["allocated_after"] += result["allocated_after"]
+                transcript_compression.remove_abandoned_staging(directory, older_than=now - 3600)
+            finally:
+                lease.close()
+        report["reclaimed_bytes"] = report["allocated_before"] - report["allocated_after"]
+        return report
 
     def maintenance_threads(self):
         """Include crash debris from a first save which never published rows."""
