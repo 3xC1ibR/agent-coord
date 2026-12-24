@@ -379,6 +379,78 @@ class SearchExecutionTests(unittest.TestCase):
         indexed_result = search_threads(self.store, "ephemeral live token", source="messages")
         self.assertEqual([r["thread_id"] for r in indexed_result["items"]], ["stream"])
 
+    @staticmethod
+    def message(identity, role, text, at=None):
+        item = {"id": identity, "type": "agentMessage", "text": text} if role == "assistant" else {
+            "id": identity, "type": "userMessage", "content": [{"type": "text", "text": text}]}
+        return {**item, **({"timelineAt": at} if at is not None else {})}
+
+    def save(self, thread, turns):
+        self.store.register(session_id=thread, client="codex", cwd=str(self.root), name="Saved")
+        history = {"id": thread, "turns": [
+            {"id": identity, "status": "completed", "startedAt": self.now, "items": items} for identity, items in turns]}
+        self.store.transcripts.save_turns(thread, history)
+        self.assertTrue(self.store.search_store.flush())
+
+    def test_every_message_link_names_a_message_in_the_saved_conversation(self):
+        self.seed(30)
+        checked = 0
+        for query in ("radio alarm", "radio", "strasse", "file k", "x"):
+            for options in ({"source": "messages"}, {"my_messages": True}):
+                for result in search_threads(self.store, query, limit=50, **options)["items"]:
+                    history = self.store.transcripts.read_full_history(result["thread_id"])
+                    saved = {(record[0], record[1]): record for record in thread_search.messages(history)}
+                    for match in result["matches"]:
+                        with self.subTest(query=query, thread=result["thread_id"], item=match["item_id"]):
+                            record = saved[match["turn_id"], match["item_id"]]
+                            self.assertEqual((match["role"], match["timestamp"]), (record[2], record[3]))
+                            route = NavigationStore(self.store).resolve(match["url"])["route"]
+                            self.assertEqual(route, {"kind": "thread", "id": result["thread_id"],
+                                                     "turn": match["turn_id"], "item": match["item_id"]})
+                            checked += 1
+        self.assertGreater(checked, 50)
+
+    def test_a_match_in_a_long_turn_selects_the_message_that_holds_it(self):
+        filler = [(f"turn-id-{index}", [self.message(f"q{index}", "user", "unrelated request")]) for index in range(12)]
+        self.save("long", [*filler, ("target", [
+            self.message("first", "user", "Prepare the launcher", 100),
+            self.message("reply", "assistant", "The amber lantern is ready", 110),
+            self.message("steer", "user", "Now describe the amber lantern in detail", 120),
+            self.message("partial", "assistant", "An amber glow", 130),
+        ])])
+        [result] = search_threads(self.store, "amber lantern", source="messages")["items"]
+        self.assertEqual({(m["role"], m["item_id"], m["timestamp"]) for m in result["matches"]},
+                         {("user", "steer", 120), ("assistant", "reply", 110)})
+        excerpts = {m["role"]: m["excerpt"] for m in result["matches"]}
+        self.assertEqual(excerpts["user"], "Now describe the amber lantern in detail")
+        self.assertEqual(result["message_count"], 2)
+
+    def test_keywords_spread_over_several_messages_still_link_to_one_of_them(self):
+        self.save("spread", [("t", [self.message("a", "assistant", "amber only"),
+                                    self.message("b", "assistant", "lantern with a brass handle")])])
+        [result] = search_threads(self.store, "amber lantern brass", source="messages")["items"]
+        self.assertEqual([m["item_id"] for m in result["matches"]], ["b"])
+
+    def test_a_match_whose_saved_turn_is_unavailable_links_to_the_conversation(self):
+        self.save("kept", [("t", [self.message("a", "assistant", "amber lantern")])])
+        for failure in ({"side_effect": OSError("unreadable")}, {"return_value": {}},
+                        {"return_value": {0: {"id": "replaced", "items": []}}}):
+            with self.subTest(**failure), patch.object(self.store.transcripts, "read_turns_compact", **failure):
+                [result] = search_threads(self.store, "amber lantern", source="messages")["items"]
+                [match] = result["matches"]
+                self.assertIsNone(match["item_id"])
+                self.assertEqual(match["url"], result["url"])
+                self.assertEqual(match["excerpt"], "amber lantern")
+                self.assertEqual(result["message_count"], 1)
+
+    def test_only_displayed_matches_read_their_saved_turns(self):
+        self.save("many", [(f"t{index}", [self.message("a", "assistant", f"amber lantern {index}")]) for index in range(40)])
+        with patch.object(self.store.transcripts, "read_turns_compact",
+                          wraps=self.store.transcripts.read_turns_compact) as read:
+            [result] = search_threads(self.store, "amber lantern", source="messages")["items"]
+        self.assertEqual((len(result["matches"]), result["message_count"]), (3, 40))
+        self.assertEqual([len(call.args[1]) for call in read.call_args_list], [3])
+
     def test_unicode_casefold_short_terms_my_messages_and_pagination(self):
         self.seed(40)
         for query in ("radio alarm", "alarm radio", "radio", "strasse", "straße file", "file k", "x", "zzz"):

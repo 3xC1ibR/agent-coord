@@ -3314,6 +3314,20 @@ class TranscriptStore:
         raw = next(read_generation_rows(directory, [row], "full"))
         return json.loads(raw.decode("utf-8", "surrogatepass"))
 
+    def read_turns_compact(self, thread_id: str, turn_seqs: list[int]) -> dict[int, dict]:
+        """The saved compact copies of the turns at these positions; an absent turn is omitted."""
+        directory = self.directory_for(thread_id)
+        with generations.reading_directory(directory) as present:
+            if not present:
+                return {}
+            with self.store.reading(), self.store._connection() as db:
+                rows = db.execute(
+                    """SELECT * FROM thread_turns
+                       WHERE thread_id = ? AND turn_seq IN (SELECT value FROM json_each(?))
+                       ORDER BY turn_seq""", (thread_id, json.dumps(turn_seqs))).fetchall()
+            return {row["turn_seq"]: json.loads(raw.decode("utf-8", "surrogatepass"))
+                    for row, raw in zip(rows, read_generation_rows(directory, rows, "compact"))}
+
     def read_turn_full(self, thread_id: str, turn_id: str, *, _journal=None) -> dict | None:
         directory = self.directory_for(thread_id)
         with generations.reading_directory(directory) as present:

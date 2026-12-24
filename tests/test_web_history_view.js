@@ -86,3 +86,28 @@ test("a search result missing from the complete history still reports it", async
   await assert.rejects(c.openSearchTarget(route), /no longer available/);
   assert.equal(c.reads.length, 0);
 });
+
+function timeline(items) {
+  const messages = items.map(([searchTurn, searchItem]) => ({dataset: {searchTurn, searchItem}, focused: 0,
+    classList: {toggle() {}}, scrollIntoView() {}, focus() { this.focused += 1; }}));
+  const c = {state: {selected: "one"}, $: () => ({scrollTop: 0, querySelectorAll: () => messages})};
+  vm.createContext(c);
+  vm.runInContext(slice("function focusSearchMessage(", "// A search result can point"), c);
+  const open = (turn, item) => { messages.forEach(m => { m.focused = 0; });
+    const found = c.focusSearchMessage({thread: "one", turn, item});
+    return [found, messages.filter(m => m.focused).map(m => m.dataset.searchItem)]; };
+  return open;
+}
+
+test("a message link focuses exactly the message it names", () => {
+  const open = timeline([["t1", "a"], ["t2", "a"], ["t2", "b"], ["t2", "turn-7"]]);
+  assert.deepEqual(open("t2", "b"), [true, ["b"]]);
+  assert.deepEqual(open("t2", "turn-7"), [true, ["turn-7"]]);
+});
+
+test("a link saved with only a turn position opens that turn; an unknown message or turn is still missing", () => {
+  const open = timeline([["t1", "a"], ["t2", "b"], ["t2", "c"]]);
+  assert.deepEqual(open("t2", "turn-12"), [true, ["b"]]);
+  assert.deepEqual(open("t2", "gone"), [false, []]);
+  assert.deepEqual(open("t9", "turn-12"), [false, []]);
+});

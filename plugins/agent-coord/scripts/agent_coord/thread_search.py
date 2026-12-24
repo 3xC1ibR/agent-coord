@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sqlite3
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -166,6 +167,46 @@ def _snippet(value: str | None, terms: list[str], limit: int, phrase: str | None
     if end - position <= limit:
         start = max(start, end - limit)
     return ("…" if start else "") + value[start : start + limit] + ("…" if len(value) > start + limit else "")
+
+
+def _matching_message(turn: dict, match: dict, terms: list[str], phrase: str) -> tuple | None:
+    """The message in a saved turn that best explains an indexed match.
+
+    The index joins a turn's messages by role, so its keywords can be spread over several
+    messages; the one holding the most keywords then represents the match.
+    """
+    best = None
+    for message in turn_messages(turn, match["turn_seq"]):
+        if message[0] != match["turn_id"] or message[2] != match["role"]:
+            continue
+        folded = _normalize(message[4])
+        rank = (sum(term in folded for term in terms), _relevance_folded(folded, terms, phrase))
+        if rank[0] and (best is None or rank > best[0]):
+            best = (rank, message)
+    return best[1] if best else None
+
+
+def _locate_messages(store, thread_id: str, matches: list[dict], terms: list[str], phrase: str) -> list[dict]:
+    """Give indexed matches the identity, time and text of the saved message they came from.
+
+    The index holds one entry for each turn and role. A match whose saved turn cannot be
+    read keeps its place without an item, and its link opens the conversation.
+    """
+    wanted = [match["turn_seq"] for match in matches if not match.get("item_id")]
+    if not wanted:
+        return matches
+    try:
+        turns = store.transcripts.read_turns_compact(thread_id, wanted)
+    except (OSError, ValueError, sqlite3.Error):
+        turns = {}
+    located = []
+    for match in matches:
+        turn = turns.get(match["turn_seq"]) if not match.get("item_id") else None
+        message = _matching_message(turn, match, terms, phrase) if turn else None
+        if message is not None:
+            match = {**match, "item_id": message[1], "timestamp": message[3], "excerpt": message[4]}
+        located.append(match)
+    return located
 
 
 def _number(column: str) -> str:
@@ -969,9 +1010,9 @@ def search_threads(
             }
         thread_url = _thread_url(database, tid)
         matches_out = []
-        for _, _, match in sorted(ranked_matches, key=lambda entry: entry[:2], reverse=True)[:3]:
-            turn_id = match["turn_id"]
-            item_id = match.get("item_id") or f"turn-{match['turn_seq']}"
+        best = [match for _, _, match in sorted(ranked_matches, key=lambda entry: entry[:2], reverse=True)[:3]]
+        for match in _locate_messages(store, tid, best, terms, phrase):
+            turn_id, item_id = match["turn_id"], match.get("item_id")
             matches_out.append(
                 {
                     "turn_id": turn_id,
@@ -979,7 +1020,7 @@ def search_threads(
                     "role": match["role"],
                     "timestamp": match["timestamp"],
                     "excerpt": _snippet(match["excerpt"], terms, 320, phrase),
-                    "url": thread_url + "&" + urlencode({"turn": turn_id, "item": item_id}),
+                    "url": thread_url + ("&" + urlencode({"turn": turn_id, "item": item_id}) if item_id else ""),
                 }
             )
         item["matches"] = matches_out

@@ -3627,7 +3627,10 @@ function focusSearchMessage(target) {
   if (target.thread !== state.selected) return false;
   state.searchTarget = target;
   const messages = [...$("timeline").querySelectorAll("[data-search-item]")];
-  const found = messages.find(el => el.dataset.searchTurn === target.turn && el.dataset.searchItem === target.item);
+  // Links saved from earlier searches name only a turn position ("turn-12").
+  const wholeTurn = /^turn-\d+$/.test(target.item);
+  const found = messages.find(el => el.dataset.searchTurn === target.turn && el.dataset.searchItem === target.item) ||
+    (wholeTurn && messages.find(el => el.dataset.searchTurn === target.turn));
   if (!found) return false;
   for (const el of messages) el.classList.toggle("search-target", el === found);
   found.scrollIntoView({block: "center"}); found.focus({preventScroll: true});
