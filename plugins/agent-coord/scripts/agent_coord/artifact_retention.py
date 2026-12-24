@@ -9,7 +9,9 @@ Two classes of files under the state directory otherwise grow without limit:
 
 Deletion is confined by construction to those locations. Databases, their WAL
 and SHM files, the update backup, credentials, transcripts and provider data
-are never enumerated. Every decision fails closed: when a record is unreadable,
+are never enumerated here; ``runtime_update.discard_settled_backup`` owns the
+update backup and ``provider_retention`` owns Antigravity provider state, both
+journaled through ``record_outcome``. Every decision fails closed: when a record is unreadable,
 the process table or the open-file table is unavailable, or a backend update
 is in progress, nothing is removed and the reason is written to the retention
 journal.

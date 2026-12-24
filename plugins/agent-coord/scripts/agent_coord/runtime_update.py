@@ -194,6 +194,71 @@ def restore(database, directory, update):
     return write(directory, update, phase="rolled-back")
 
 
+# Only an update in a RESTORABLE phase reads its snapshot. After a commit or a
+# completed rollback nothing does; a failed or cancelled update can still reach
+# a restore on its exit path, so its snapshot is kept until the next update.
+BACKUP_SETTLED_PHASES = frozenset({"committed", "rolled-back"})
+BACKUP_RETENTION_SECONDS = 3600
+BACKUP_FILES = ("update-backup.sqlite3", "update-backup.sqlite3-wal", "update-backup.sqlite3-shm",
+                "update-backup.json")
+
+
+def discard_settled_backup(directory, *, now=None, dry_run=False) -> dict:
+    """Remove the rollback snapshot of an update settled for BACKUP_RETENTION_SECONDS.
+
+    The snapshot is an APFS clone of the database, so its cost grows as the
+    database diverges from it. It is removed only when the update record and
+    the snapshot name the same settled update, checked again immediately
+    before each file is removed.
+    """
+    from .desktop_runtime import read_json
+
+    directory = Path(directory)
+    now = time.time() if now is None else now
+    result = {"status": "retained", "reason": None, "removed": [], "reclaimed_bytes": 0}
+    present = [name for name in BACKUP_FILES if (directory / name).exists()]
+    if not present:
+        result.update(status="absent", reason="No rollback snapshot exists.")
+        return result
+
+    def settled():
+        update = read(directory)
+        metadata_path = directory / "update-backup.json"
+        metadata = read_json(metadata_path) if metadata_path.exists() else None
+        if not update or update.get("phase") not in BACKUP_SETTLED_PHASES:
+            return "The update that owns the snapshot has not settled."
+        if not metadata or metadata.get("id") != update.get("id"):
+            return "The snapshot does not belong to the settled update."
+        if now - float(update.get("updated_at") or now) < BACKUP_RETENTION_SECONDS:
+            result["due_at"] = float(update.get("updated_at") or now) + BACKUP_RETENTION_SECONDS
+            return "The update settled less than an hour ago."
+        return None
+
+    reason = settled()
+    if reason:
+        result["reason"] = reason
+        return result
+    if dry_run:
+        result.update(status="removable", removable=present,
+                      reclaimable_bytes=sum((directory / name).stat().st_blocks * 512 for name in present))
+        return result
+    # The metadata goes last, so an interruption leaves a snapshot it still identifies.
+    for name in sorted(present, key=lambda item: item == "update-backup.json"):
+        if name != "update-backup.json" and settled():
+            result["reason"] = "A new update began; removal stopped."
+            return result
+        path = directory / name
+        try:
+            size = path.stat().st_blocks * 512
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        result["removed"].append(name)
+        result["reclaimed_bytes"] += size
+    result["status"] = "removed"
+    return result
+
+
 def recover(database, directory, selected):
     """Bootstrap recovery runs only after acquiring the database owner lock."""
     update = read(directory)

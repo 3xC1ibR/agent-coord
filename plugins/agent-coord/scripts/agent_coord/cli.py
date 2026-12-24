@@ -627,13 +627,18 @@ def _parser() -> argparse.ArgumentParser:
                         help="With --ack, the severity this fingerprint keeps on later occurrences.")
 
     retention = diagnostic_commands.add_parser(
-        "retention", help="Inspect or apply bounded retention of superseded runtime payloads and diagnostic artifacts.",
+        "retention", help="Inspect or apply bounded retention of runtime payloads, the update snapshot, "
+                          "diagnostic artifacts and Antigravity provider state.",
         description="Without --apply this reports what would be removed and changes nothing. Retention reaches "
-                    "only superseded runtime payloads and the reports and analysis directories beside the database. "
-                    "A payload named by a runtime record or a live process, and any entry modified within seven "
-                    "days or in use by a live process, is always kept.")
+                    "only superseded runtime payloads, the rollback snapshot of a settled update, the reports and "
+                    "analysis directories beside the database, and Antigravity's native sessions and skill "
+                    "snapshots. A payload named by a runtime record or a live process, and any entry modified "
+                    "within seven days or in use by a live process, is always kept. An Antigravity session is "
+                    "removed only after its thread stayed archived for 14 days; reopening the thread starts a new "
+                    "session. Transcripts are never removed.")
     retention.add_argument("--apply", action="store_true", help="Remove what the inspection lists as removable.")
-    retention.add_argument("--only", action="append", choices=["payloads", "reports", "analysis"],
+    retention.add_argument("--only", action="append", choices=["payloads", "reports", "analysis", "update-backup",
+                                                               "antigravity-sessions", "antigravity-skills"],
                            help="Limit --apply to one class; repeat for several.")
     retention.add_argument("--automatic", choices=["on", "off"],
                            help="Let the runtime enforce the reports and analysis limits daily. "
@@ -835,9 +840,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _artifact_retention(arguments: argparse.Namespace) -> Any:
-    """Filesystem maintenance beside the database; it never opens the database."""
-    from . import artifact_retention
-    from .store import default_database_path
+    """Filesystem maintenance beside the database. Only Antigravity retention opens an existing database."""
+    from . import artifact_retention, provider_retention, runtime_update
+    from .store import CoordinationStore, default_database_path
 
     database = Path(arguments.db).expanduser() if arguments.db else default_database_path()
     if arguments.only and not arguments.apply:
@@ -851,9 +856,45 @@ def _artifact_retention(arguments: argparse.Namespace) -> Any:
             runtime_directory = artifact_retention.runtime_directory_path(database)
             return {"journal_path": str(artifact_retention.journal_path(runtime_directory)),
                     "entries": artifact_retention.read_journal(runtime_directory)}
+        targets = set(arguments.only or ())
+        artifact_targets = targets & {"payloads", *artifact_retention.DIRECTORY_DEFAULTS}
+        provider_targets = targets & set(provider_retention.TARGETS)
+        everything = not targets
+        runtime_directory = artifact_retention.runtime_directory_path(database)
+
+        def provider(operation):
+            # Antigravity retention reads thread state; it never creates a database.
+            if not database.exists():
+                return {"status": "absent", "reason": "No database exists.", "reclaimed_bytes": 0,
+                        "reclaimable_bytes": 0}
+            try:
+                return operation(CoordinationStore(database))
+            except CoordinationError as error:
+                return {"status": "unavailable", "reason": str(error), "reclaimed_bytes": 0, "reclaimable_bytes": 0}
+
         if arguments.apply:
-            return artifact_retention.enforce(database, targets=arguments.only, surface="command")
-        return artifact_retention.inspect(database)
+            report = (artifact_retention.enforce(database, targets=artifact_targets, surface="command")
+                      if everything or artifact_targets else {"reclaimed_bytes": 0})
+            if everything or "update-backup" in targets:
+                outcome = runtime_update.discard_settled_backup(runtime_directory)
+                if outcome["status"] != "absent":
+                    artifact_retention.record_outcome(
+                        runtime_directory, surface="command", operation="update-backup",
+                        outcome="completed" if outcome["status"] == "removed" else "skipped",
+                        reason=outcome["reason"], removed=outcome["removed"], reclaimed_bytes=outcome["reclaimed_bytes"])
+                report["update_backup"] = outcome
+                report["reclaimed_bytes"] += outcome["reclaimed_bytes"]
+            if everything or provider_targets:
+                report["provider"] = provider(lambda store: provider_retention.enforce(
+                    store, runtime_directory, targets=provider_targets or None, surface="command"))
+                report["reclaimed_bytes"] += report["provider"]["reclaimed_bytes"]
+            return report
+        report = artifact_retention.inspect(database)
+        report["update_backup"] = runtime_update.discard_settled_backup(runtime_directory, dry_run=True)
+        report["provider"] = provider(provider_retention.inspect)
+        report["reclaimable_bytes"] += (report["update_backup"].get("reclaimable_bytes", 0)
+                                        + report["provider"]["reclaimable_bytes"])
+        return report
     except artifact_retention.RetentionPolicyError as error:
         raise CoordinationError(str(error)) from error
 

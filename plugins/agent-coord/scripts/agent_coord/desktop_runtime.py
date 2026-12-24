@@ -1164,9 +1164,39 @@ class Runtime:
                 self.database, active_payload=self.payload, extra_protected=protected)
             # A launch or an update in progress defers a run; try again soon, not tomorrow.
             deferred = isinstance(report, dict) and (report.get("payloads") or {}).get("status") == "skipped"
-            if self.stopping.wait(ARTIFACT_RETENTION_RETRY_SECONDS if deferred
-                                  else ARTIFACT_RETENTION_INTERVAL_SECONDS):
+            delay = ARTIFACT_RETENTION_RETRY_SECONDS if deferred else ARTIFACT_RETENTION_INTERVAL_SECONDS
+            due_at = self._retain_provider_state()
+            if due_at is not None:
+                # The rollback snapshot of the update that started this coordinator
+                # becomes removable an hour after it settled; run again then.
+                delay = min(delay, max(ARTIFACT_RETENTION_RETRY_SECONDS, due_at - time.time()))
+            if self.stopping.wait(delay):
                 return
+
+    def _retain_provider_state(self):
+        """Remove a settled rollback snapshot and expired provider state. Never raises.
+
+        Returns when the retained rollback snapshot becomes removable, if it is
+        retained only because its update settled recently.
+        """
+        from . import artifact_retention, provider_retention, runtime_update
+
+        due_at = None
+        try:
+            outcome = runtime_update.discard_settled_backup(self.directory)
+            due_at = outcome.get("due_at")
+            if outcome["status"] != "absent":
+                artifact_retention.record_outcome(
+                    self.directory, surface="runtime", operation="update-backup",
+                    outcome="completed" if outcome["status"] == "removed" else "skipped", reason=outcome["reason"],
+                    removed=outcome["removed"], reclaimed_bytes=outcome["reclaimed_bytes"])
+        except Exception as error:
+            artifact_retention.record_outcome(self.directory, surface="runtime", operation="update-backup",
+                                              outcome="failed", reason=type(error).__name__ + ": " + str(error))
+        server = self.server
+        if server is not None:
+            provider_retention.run_automatic(server.browser_sessions.store, self.database)
+        return due_at
 
     def hold_for_review(self):
         self.error = "Backend updated; work remains paused because shutdown was incomplete. Inspect running tools before resuming."

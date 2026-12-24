@@ -382,13 +382,16 @@ failure never changes a response. Authenticated `GET /api/browser/diagnostics/er
 
 ### Artifact retention
 
-Two kinds of files beside the database otherwise grow without limit: the
+Several kinds of files beside the database otherwise grow without limit: the
 runtime keeps one copy of the backend for every version it activates
-(`.state.sqlite3.runtime/payloads/<digest>`), and agents and validation runs
-write evidence into `reports/` and `analysis/`. Retention reaches those
-locations and nothing else. It never enumerates a database, a WAL or SHM file,
-the update backup, credentials, transcripts, provider data, prompts or jobs,
-and a policy cannot name another directory.
+(`.state.sqlite3.runtime/payloads/<digest>`), each backend update leaves a
+rollback snapshot of the database (`update-backup.sqlite3`), agents and
+validation runs write evidence into `reports/` and `analysis/`, and every
+Antigravity conversation and skill change adds native sessions and skill
+snapshots under `providers/antigravity/profile/antigravity-acp/`. Retention
+reaches those locations and nothing else. It never enumerates the database, its
+WAL or SHM file, credentials, transcripts, prompts or jobs, and a policy cannot
+name another directory.
 
 ```bash
 agent-coord diagnostics retention                    # inspect; changes nothing
@@ -398,10 +401,14 @@ agent-coord diagnostics retention --automatic on     # enforce reports/analysis 
 agent-coord diagnostics retention --journal          # recorded outcomes and failures
 ```
 
-The command prints JSON, runs in the calling process and does not open the
-database. Without `--apply` it writes nothing; each payload and each entry is
-listed with its size, its decision and the reasons it is retained, and
-`reclaimable_bytes` is the total an `--apply` would free.
+The command prints JSON and runs in the calling process. Only the Antigravity
+classes read thread state from an existing database; the command never creates
+one. Without `--apply` it writes nothing; each payload and each entry is listed
+with its size, its decision and the reasons it is retained, and
+`reclaimable_bytes` is the total an `--apply` would free (apparent sizes; APFS
+clones can share blocks, so measure reclaimed space with `diskutil apfs list`).
+`--only` also accepts `update-backup`, `antigravity-sessions` and
+`antigravity-skills`.
 
 **Runtime payloads.** The serving coordinator prunes payloads after every
 committed backend activation, at start and once a day. A payload is always
@@ -419,6 +426,47 @@ retained when any of these holds:
 Nothing is removed while a backend update is in progress, while a launch holds
 `launch.lock`, when a runtime record cannot be parsed, when no record
 identifies an active payload, or when the process table cannot be read.
+
+**Update rollback snapshot.** Only an update in the `prepared`, `trial` or
+`rolling-back` phase restores its snapshot. The snapshot, its WAL and SHM files
+and `update-backup.json` are removed once the update record and the snapshot
+name the same update, that update is `committed` or `rolled-back`, and it
+settled at least an hour ago. A `failed` update keeps its snapshot until the
+next update replaces it. The serving coordinator runs again an hour after the
+update that started it settled.
+
+**Antigravity sessions.** A native session is `conversations/<id>.db` (with its
+`-wal`, `-shm` and `.meta` files) and the working area `brain/<id>/`: the
+agent's scratch files, uploads and logs. It is removed only when its thread is
+archived, has no running turn, and neither the thread nor the session's files
+changed for 14 days, or when no thread maps to it (catalog probes, removed
+threads, orphaned subagents) and its files have not changed for 7 days. A
+session is always retained while a process holds its files or working area
+open, and while it is the subagent of a retained session. The `-shm` file and
+an empty `-wal`, which any reader of the database renews, do not count as
+activity.
+
+Retention marks the thread's session retired, in the same write that checks the
+thread is still archived and idle, before it removes any file. Reopening a
+retired thread starts a new Antigravity session. Its first prompt carries the
+coordination bootstrap and says that the earlier provider history and `brain/`
+files were removed, and that `agent-coord activity history --thread-id <id>`
+reads the earlier conversation from the Ribbon Field transcript, which
+retention never touches.
+
+**Antigravity skill snapshots.** Each conversation receives a catalog
+(`skill-snapshots/catalog-<digest>.txt`) naming immutable skill snapshots
+(`skill-snapshots/<digest>/`), and records that context with its session. Every
+use renews an entry's modification time. A snapshot or catalog is removed when
+it was not used for 7 days and no retained conversation's recorded context or
+retained catalog names it; a retained conversation's thread is not archived,
+has a running turn, or changed within 7 days. A running turn without a recorded
+context defers this class. A resumed conversation whose recorded skill paths no
+longer exist receives the current ones in its next prompt. Crash leftovers of
+snapshot publication expire after a day.
+
+The coordinator applies the update snapshot and Antigravity rules at start and
+on the payload schedule, whatever the `automatic` policy says.
 
 **Reports and analysis.** Each top-level entry is one run and is kept or
 removed whole. An entry is never removed when any file in it was modified

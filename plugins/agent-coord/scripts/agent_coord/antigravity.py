@@ -45,7 +45,8 @@ from .antigravity_setup import (
     supports_steering,
 )
 from . import antigravity_checkpoints, antigravity_compaction_settings
-from .antigravity_skills import prepare_skills
+from .antigravity_skills import SkillContext, prepare_skills, refresh_notice
+from .provider_retention import RETIREMENT_FIELDS, retired_native, retired_session_notice
 from .native_prompt import NativePromptState
 from .context import client_environment, cli_path, coordination_bootstrap
 from . import instruction_bindings
@@ -394,6 +395,15 @@ def steerable(connection):
     return name == CLI_AGENT and supports_steering(getattr(connection, "agent_version", None))
 
 
+def _saved_state(row):
+    """The saved options of an antigravity_sessions row; empty when absent or unreadable."""
+    try:
+        value = json.loads(row["options_json"]) if row is not None and row["options_json"] else {}
+    except (ValueError, TypeError, IndexError, KeyError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 class AntigravityRPC:
     def __init__(self, store, on_event, *, connection_factory=AntigravityConnection):
         self.store, self.on_event, self.connection_factory = store, on_event, connection_factory
@@ -415,6 +425,9 @@ class AntigravityRPC:
         self.last_activity = {}
         self.prompt_locks = {}
         self.skill_contexts = {}
+        # Threads whose native session storage retention retired, mapped to the
+        # retirement time; their next turn starts a new native session.
+        self.retired_sessions = {}
         self.active_request_ids = {}
         # Latest context occupancy per thread, and automatic compaction state:
         # attempted (until the next ordinary turn starts), before (occupancy
@@ -480,6 +493,10 @@ class AntigravityRPC:
                 "_scratch_dir": scratch_dir,
                 "_runtime": connection.runtime_state() if hasattr(connection, "runtime_state") else None,
             }
+            skills = self.skill_contexts.get(thread_id)
+            if skills is not None:
+                # Retention keeps the snapshots a retained conversation was given.
+                options_data["_skill_context"] = skills.record()
             observed_compaction = self._observed_compaction(thread_id)
             if observed_compaction is not None:
                 # Only an advertised capability is saved; the version fallback is recomputed.
@@ -580,6 +597,9 @@ class AntigravityRPC:
         scratch_dir = saved_options.pop("_scratch_dir", None)
         runtime_state = saved_options.pop("_runtime", None)
         saved_compaction = saved_options.pop("_supports_compaction", None)
+        saved_skills = SkillContext.from_record(saved_options.pop("_skill_context", None))
+        for key in RETIREMENT_FIELDS:
+            saved_options.pop(key, None)
         if not saved_options and browser_row is not None:
             mode = browser_row["permission_mode"] or legacy_mode("antigravity", bool(browser_row["yolo"]))
             saved_options = {
@@ -621,6 +641,8 @@ class AntigravityRPC:
             self.native[thread_id] = native_id
             if saved_options:
                 self.options[thread_id] = dict(saved_options)
+            if saved_skills is not None:
+                self.skill_contexts.setdefault(thread_id, saved_skills)
             if resolved_model is not None:
                 self.resolved_models[thread_id] = resolved_model
             if effective_permission is not None:
@@ -933,7 +955,18 @@ class AntigravityRPC:
         if current:
             return current
         with self.store._connection() as db:
-            row = db.execute("SELECT native_id, native_session_id FROM antigravity_sessions WHERE thread_id = ?", (thread_id,)).fetchone()
+            row = db.execute("SELECT native_id, native_session_id, options_json FROM antigravity_sessions WHERE thread_id = ?",
+                             (thread_id,)).fetchone()
+        saved_state = _saved_state(row)
+        saved_skills = SkillContext.from_record(saved_state.get("_skill_context"))
+        if saved_skills is not None:
+            self.skill_contexts.setdefault(thread_id, saved_skills)
+        retired = retired_native(row, saved_state)
+        if retired is not None:
+            # Storage retention removed this native session after the thread
+            # stayed archived. Start a new one; the first turn explains why.
+            self.retired_sessions[thread_id] = retired
+            row = None
         connection = None
 
         def on_message(message):
@@ -1210,14 +1243,25 @@ class AntigravityRPC:
             changes = None if compact else self.store.threads.observe_context(thread_id, initial=initial)
             if initial:
                 skills = self.skill_contexts.get(thread_id)
-                if skills is None:
+                if skills is None or not skills.available:
                     skills = self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
                 prompt.append({"type": "text", "text": coordination_bootstrap(
                     self.store, thread_id, skill_path=skills.coordination_skill, provider_guidance=skills.guidance,
                     # A bound thread already carries the static prefix in its system prompt.
                     include_thread_instructions=self.bound_append(thread_id) is None)})
-            elif changes:
-                prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
+                retired = self.retired_sessions.get(thread_id)
+                if retired is not None:
+                    prompt.append({"type": "text", "text": retired_session_notice(thread_id, retired)})
+            else:
+                if changes:
+                    prompt.append({"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
+                if not compact:
+                    skills = self.skill_contexts.get(thread_id)
+                    if skills is None or not skills.available:
+                        # The conversation's skill paths were never recorded or
+                        # retention removed them; give it the current ones.
+                        skills = self.skill_contexts[thread_id] = prepare_skills(self.store, options["cwd"])
+                        prompt.append({"type": "text", "text": refresh_notice(skills)})
             prompt.extend(self._prompt_parts(params["input"]))
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
                 {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}

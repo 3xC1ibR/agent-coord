@@ -3,11 +3,17 @@
 Snapshots contain real files, including skill resources, rather than links out
 of Antigravity's workspace. Immutable directories preserve the resources used
 by other conversations when an installed skill changes.
+
+Each use of an existing snapshot or catalog renews its modification time, so
+``provider_retention`` can tell recently used snapshots from abandoned ones. A
+conversation records the context it was given; when retention has removed it,
+the next turn receives the current catalog instead (see ``refresh_notice``).
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import textwrap
 import tempfile
@@ -32,6 +38,45 @@ class SkillContext:
             "A background run_command blocks turn completion and wakeups until it exits. "
             "Resolve it before finishing. Use manage_task to stop a hung command and verify its outcome."
         )
+
+    @property
+    def available(self):
+        return self.coordination_skill.is_file() and self.catalog.is_file()
+
+    def record(self):
+        return {"coordination_skill": str(self.coordination_skill), "catalog": str(self.catalog)}
+
+    @classmethod
+    def from_record(cls, value):
+        """The context a conversation saved, or None for a missing or malformed record."""
+        if not isinstance(value, dict):
+            return None
+        skill, catalog = value.get("coordination_skill"), value.get("catalog")
+        if not isinstance(skill, str) or not isinstance(catalog, str) or not skill or not catalog:
+            return None
+        return cls(Path(skill), Path(catalog))
+
+
+def refresh_notice(context):
+    """Tell a resumed conversation where its skills are now; earlier paths may no longer exist."""
+    return (f"Skill paths changed. Read the coordination skill at {context.coordination_skill} "
+            "instead of any earlier skill path. " + context.guidance)
+
+
+def _mark_used(path):
+    """Renew the modification time that retention reads as the last use.
+
+    False means the entry is gone (retention removed it), so the caller
+    publishes it again. Retention restores an entry renewed while it was being
+    discarded, so a True result always names an entry that remains.
+    """
+    try:
+        os.utime(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return os.path.lexists(path)
 
 
 def _metadata(path):
@@ -84,7 +129,7 @@ def _snapshot(source, destination):
         digest.update(header)
         digest.update(content)
     target = destination / digest.hexdigest()
-    if not target.is_dir():
+    if not (target.is_dir() and _mark_used(target)):
         destination.mkdir(parents=True, exist_ok=True, mode=0o700)
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=destination) as temporary:
             staging = Path(temporary) / "skills"
@@ -137,7 +182,7 @@ def prepare_skills(store, cwd, *, home=None, bundled=None):
         lines.extend([f"Directory: {root.relative_to(destination)}", *entries])
     contents = "\n".join(lines).encode("utf-8")
     catalog = destination / f"catalog-{hashlib.sha256(contents).hexdigest()}.txt"
-    if not catalog.is_file():
+    if not (catalog.is_file() and _mark_used(catalog)):
         with tempfile.TemporaryDirectory(dir=destination) as temporary:
             staged = Path(temporary) / "catalog.txt"
             staged.write_bytes(contents)

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 import zipfile
 from concurrent.futures import Future
 from pathlib import Path
@@ -45,7 +46,8 @@ class FakeACP:
     def request(self, method, params, **kwargs):
         self.calls.append((method, params))
         if method in {"session/new", "session/resume", "session/load"}:
-            return {"sessionId": params.get("sessionId", "native-" + str(len(self.calls))), "configOptions": CONFIG}
+            # Native IDs are unique across processes, as agy's are.
+            return {"sessionId": params.get("sessionId", "native-" + uuid.uuid4().hex[:12]), "configOptions": CONFIG}
         return {}
 
     def submit(self, method, params):
@@ -258,6 +260,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(before[0]["items"][2]["text"], "Hello back")
         self.assertEqual(before[0]["items"][3]["result"], "contents")
         native = self.sessions.antigravity.native[thread]
+        skills = self.sessions.antigravity.skill_contexts[thread]
         self.sessions.close()
         self.sessions = self.make_sessions()
         self.assertEqual(self.sessions.read(thread)["thread"]["turns"], before)
@@ -265,10 +268,75 @@ class AntigravityTests(unittest.TestCase):
         connection = self.start(thread)
         resume = next(p for m, p in connection.calls if m == "session/resume")
         self.assertEqual(resume["sessionId"], native)
+        # The recorded skill paths still exist, so the resumed prompt is unchanged.
         self.assertEqual(connection.calls[-1][1]["prompt"], [{"type": "text", "text": "Hello"}])
-        self.assertNotIn(thread, self.sessions.antigravity.skill_contexts)
+        self.assertEqual(self.sessions.antigravity.skill_contexts[thread], skills)
         selections = [p for m, p in connection.calls if m == "session/set_config_option"]
         self.assertIn({"sessionId": native, "configId": "model", "value": "gemini-test"}, selections)
+
+    def test_a_resumed_conversation_whose_skill_paths_were_removed_receives_the_current_ones(self):
+        thread = self.create(model="gemini-test")
+        self.start(thread)
+        self.complete(thread)
+        removed = self.sessions.antigravity.skill_contexts[thread]
+        import shutil
+        shutil.rmtree(removed.coordination_skill.parent.parent)
+        removed.catalog.unlink()
+        self.sessions.close()
+        self.sessions = self.make_sessions()
+        connection = self.start(thread)
+        prompt = connection.calls[-1][1]["prompt"]
+        current = self.sessions.antigravity.skill_contexts[thread]
+        self.assertTrue(current.available)
+        self.assertEqual(len(prompt), 2)
+        self.assertIn(str(current.coordination_skill), prompt[0]["text"])
+        self.assertIn(current.catalog.name, prompt[0]["text"])
+        self.assertEqual(prompt[-1], {"type": "text", "text": "Hello"})
+        self.complete(thread)
+        # The refreshed context is recorded, so the next turn needs no notice.
+        self.sessions.send(thread, {"message": "Again"})
+        self.assertEqual(connection.calls[-1][1]["prompt"], [{"type": "text", "text": "Again"}])
+        with self.store.reading(), self.store._connection() as db:
+            saved = json.loads(db.execute("SELECT options_json FROM antigravity_sessions WHERE thread_id = ?",
+                                          (thread,)).fetchone()[0])
+        self.assertEqual(saved["_skill_context"], current.record())
+
+    def test_a_retired_native_session_restarts_with_the_bootstrap_and_a_history_notice(self):
+        from agent_coord import provider_retention
+        thread = self.create(model="gemini-test")
+        self.start(thread)
+        self.complete(thread)
+        retired = self.sessions.antigravity.native[thread]
+        self.sessions.close()
+        with self.store._connection() as db:
+            state = json.loads(db.execute("SELECT options_json FROM antigravity_sessions WHERE thread_id = ?",
+                                          (thread,)).fetchone()[0])
+            state.update({provider_retention.RETIRED_NATIVE_FIELD: retired, provider_retention.RETIRED_AT_FIELD: 1.0})
+            db.execute("UPDATE antigravity_sessions SET options_json = ? WHERE thread_id = ?", (json.dumps(state), thread))
+        self.sessions = self.make_sessions()
+        connection = self.start(thread)
+        methods = [m for m, _ in connection.calls]
+        self.assertIn("session/new", methods)
+        self.assertNotIn("session/resume", methods)
+        replacement = self.sessions.antigravity.native[thread]
+        self.assertNotEqual(replacement, retired)
+        prompt = connection.calls[-1][1]["prompt"]
+        self.assertIn(thread, prompt[0]["text"])
+        self.assertIn("agent-coord activity history --thread-id " + thread, prompt[1]["text"])
+        self.assertEqual(prompt[-1], {"type": "text", "text": "Hello"})
+        self.complete(thread)
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT * FROM antigravity_sessions WHERE thread_id = ?", (thread,)).fetchone()
+        saved = json.loads(row["options_json"])
+        self.assertEqual(row["native_session_id"], replacement)
+        self.assertNotIn(provider_retention.RETIRED_NATIVE_FIELD, saved)
+        # After a restart the replacement session resumes normally.
+        self.sessions.close()
+        self.sessions = self.make_sessions()
+        connection = self.start(thread)
+        resume = next(p for m, p in connection.calls if m == "session/resume")
+        self.assertEqual(resume["sessionId"], replacement)
+        self.assertEqual(connection.calls[-1][1]["prompt"], [{"type": "text", "text": "Hello"}])
 
     def test_prewarm_after_restart_moves_agy_start_off_the_send_path(self):
         thread = self.create(model="gemini-test")
