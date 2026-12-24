@@ -1674,6 +1674,120 @@ class ProjectionTests(unittest.TestCase):
             self.assertIsNone(self.projection.delivery_error)
             transport.assert_not_called()
 
+    def launch_with_credential(self, channel="claude:credential"):
+        """Open a provider whose environment holds a credential; return the credential."""
+        credential = "launch-credential-" + os.urandom(16).hex()
+        environment = {"PATH": "/usr/bin", "PROVIDER_API_KEY": credential}
+        self.projection.open(channel, ["claude"], environment, self.temporary.name, lambda _: None,
+                             provider="claude", thread_id=self.identity)
+        return credential
+
+    def assert_not_saved(self, credential):
+        files = [path for path in Path(self.temporary.name).rglob("*") if path.is_file()]
+        self.assertIn("state.sqlite3-wal", {path.name for path in files})
+        for path in files:
+            self.assertNotIn(credential.encode(), path.read_bytes(), path.name)
+
+    def test_launch_environment_is_never_saved_before_during_or_after_delivery(self):
+        delivered = []
+
+        def deliver(action, **values):
+            if action == "command":
+                credential = values["value"]["env"]["PROVIDER_API_KEY"]
+                delivered.append(credential)
+                with self.store.reading(), self.store._connection() as db:
+                    row = db.execute("SELECT outcome,value_json FROM coordinator_commands WHERE command_id=?",
+                                     (values["command_id"],)).fetchone()
+                self.assertEqual(row["outcome"], "pending")
+                self.assertRegex(json.loads(row["value_json"])["specification"], "^sha256:[0-9a-f]{64}$")
+                self.assert_not_saved(credential)
+            return {"outcome": "written", "result": {"pid": 456, "attached": False}}
+
+        with patch.object(self.client, "call", side_effect=deliver):
+            credential = self.launch_with_credential()
+        self.assertEqual(delivered, [credential])
+        self.assert_not_saved(credential)
+        self.assertEqual(self.projection._launches, {})
+
+    def test_uncertain_launch_keeps_its_evidence_without_its_environment(self):
+        receipt = {"outcome": "uncertain", "result": {"error": "Provider exited during launch"}}
+        with patch.object(self.client, "call", return_value=receipt), self.assertRaises(TransportError):
+            self.launch_with_credential()
+        with self.store.reading(), self.store._connection() as db:
+            row = db.execute("SELECT outcome,value_json,result_json FROM coordinator_commands").fetchone()
+        self.assertEqual(tuple(row), ("uncertain", "{}", json.dumps(receipt["result"])))
+        self.assertEqual(self.projection._launches, {})
+
+    def test_lost_launch_acknowledgement_is_redelivered_with_the_original_environment(self):
+        delivered = []
+
+        def owner(action, **values):
+            if action == "outcome":
+                return {"outcome": "absent"}
+            delivered.append(values)
+            if len(delivered) == 1:
+                raise TransportError("The acknowledgement was lost.")
+            return {"outcome": "written", "result": {"pid": 456, "attached": False}}
+
+        with patch.object(self.client, "call", side_effect=owner):
+            with self.assertRaises(TransportError):
+                self.launch_with_credential()
+            self.projection.recover_commands()
+        self.assertEqual(len(delivered), 2)
+        self.assertEqual(delivered[0], delivered[1])
+        self.assert_not_saved(delivered[0]["value"]["env"]["PROVIDER_API_KEY"])
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual(db.execute("SELECT pid FROM coordinator_channels WHERE channel='claude:credential'")
+                             .fetchone()[0], 456)
+        self.assertIsNone(self.projection.delivery_error)
+
+    def test_restart_discards_an_unaccepted_launch_and_allows_a_new_one(self):
+        self.projection.checkpoint()
+        with patch.object(self.client, "call", side_effect=TransportError("The coordinator ended.")):
+            with self.assertRaises(TransportError):
+                self.launch_with_credential()
+        with patch.object(self.client, "call", return_value={"outcome": "absent"}) as transport:
+            restored = CoordinatorProjection(self.sessions, self.client)
+            restored.load()
+            transport.assert_called_once_with("outcome", command_id="open:claude:credential")
+        self.assertNotIn("claude:credential", restored.channels)
+        self.assertIsNone(restored.delivery_error)
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT outcome,value_json FROM coordinator_commands").fetchone()),
+                             ("rejected", "{}"))
+        self.projection = restored
+        opened = {"outcome": "written", "result": {"pid": 789, "attached": False}}
+        with patch.object(self.client, "call", return_value=opened):
+            self.launch_with_credential("claude:replacement")
+        self.assertEqual(restored.channels["claude:replacement"]["process"].pid, 789)
+
+    def test_launch_saved_by_an_earlier_version_is_recovered_and_then_cleared(self):
+        self.projection.checkpoint()
+        value = {"args": ["claude"], "env": {"PROVIDER_API_KEY": "earlier-credential"}, "cwd": None}
+        with self.store._connection() as db:
+            for channel, outcome in (("claude:pending", "pending"), ("claude:uncertain", "uncertain")):
+                db.execute("INSERT INTO coordinator_commands VALUES (?,?,'open',?,?,NULL)",
+                           ("open:" + channel, channel, json.dumps(value), outcome))
+            db.execute("INSERT INTO coordinator_channels VALUES ('claude:pending','claude',?,'main',NULL,0)",
+                       (self.identity,))
+        delivered = []
+
+        def owner(action, **values):
+            if action == "outcome":
+                return {"outcome": "absent"}
+            delivered.append((values["channel"], values["value"]))
+            return {"outcome": "written", "result": {"pid": 456, "attached": False}}
+
+        with patch.object(self.client, "call", side_effect=owner):
+            restored = self.store.provider_projection = CoordinatorProjection(self.sessions, self.client)
+            restored.load()
+        self.assertEqual(delivered, [("claude:pending", value)])
+        self.assertEqual(restored.channels["claude:pending"]["process"].pid, 456)
+        with self.store.reading(), self.store._connection() as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT outcome,value_json FROM coordinator_commands ORDER BY rowid")],
+                [("written", "{}"), ("uncertain", "{}")])
+
     def test_restart_recovers_rejected_open_without_replay_or_inert_channel(self):
         self.projection.checkpoint()
         channel = "claude:rejected-launch"
@@ -1794,6 +1908,9 @@ class ProjectionTests(unittest.TestCase):
         self.sessions.queue.enqueue(self.identity, {"message": "Review before sending"})
         with self.store._connection() as db:
             db.execute("INSERT INTO coordinator_commands VALUES ('uncertain-command','codex','write','{}','uncertain',NULL)")
+            # A launch intent as an earlier version saved it.
+            db.execute("INSERT INTO coordinator_commands VALUES ('open:codex','codex','open',?,'pending',NULL)",
+                       (json.dumps({"env": {"PROVIDER_API_KEY": "earlier-credential"}}),))
         archive = Path(self.temporary.name) / "retained-evidence"
         archive.mkdir()
         for _ in range(2):
@@ -1801,6 +1918,9 @@ class ProjectionTests(unittest.TestCase):
         with closing(sqlite3.connect(archive / "coordinator.sqlite3")) as evidence:
             self.assertEqual(evidence.execute("SELECT outcome FROM coordinator_commands").fetchone()[0], "uncertain")
             self.assertEqual(evidence.execute("SELECT cursor FROM coordinator_projection").fetchone()[0], 1)
+            self.assertEqual(tuple(evidence.execute(
+                "SELECT outcome,value_json FROM coordinator_commands WHERE operation='open'").fetchone()), ("pending", "{}"))
+        self.assertNotIn(b"earlier-credential", (archive / "coordinator.sqlite3").read_bytes())
         with self.store.reading(), self.store._connection() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM coordinator_projection").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT status FROM turn_completions WHERE thread_id=?", (self.identity,)).fetchone()[0], "interrupted")

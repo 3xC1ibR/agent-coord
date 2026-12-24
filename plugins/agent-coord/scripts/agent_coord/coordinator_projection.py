@@ -31,7 +31,7 @@ from .browser_persistence import capture_writes
 from .attention import completed_summary, save_summary
 from .history_persistence import saved_turn_status
 from .output_retention import frame_outputs
-from .provider_transport import ProviderCommandRejected, ProviderLaunchRejected, TransportError
+from .provider_transport import ProviderCommandRejected, ProviderLaunchRejected, TransportError, content_digest
 from .store import CoordinationError
 from .transcript_store import JournalBusy, transcript_head
 
@@ -222,6 +222,9 @@ class CoordinatorProjection:
         # afterwards must keep reconciliation scheduled for the next pass.
         self._delivery_failure_lock = threading.Lock()
         self._delivery_failures = 0
+        # Launch specifications awaiting an outcome. They carry the user's
+        # exported credentials, so only their digests are saved.
+        self._launches: dict[str, dict] = {}
         self.unloaded_observation = None
         self.restored_completions = deque()
         self.in_event = threading.local()
@@ -251,6 +254,9 @@ class CoordinatorProjection:
                 channel TEXT PRIMARY KEY, provider TEXT NOT NULL, thread_id TEXT,
                 role TEXT NOT NULL, pid INTEGER, closed INTEGER NOT NULL DEFAULT 0)"""
             )
+            # Earlier versions kept the launch environment of an uncertain open.
+            db.execute("""UPDATE coordinator_commands SET value_json='{}'
+                WHERE operation='open' AND outcome != 'pending' AND value_json != '{}'""")
 
     def owns_provider(self, provider: str, thread_id: str | None = None) -> bool:
         """Return True if a live transport channel is attached for provider (/ thread_id)."""
@@ -720,17 +726,22 @@ class CoordinatorProjection:
         )
         with self.projection_lock:
             completions, encoded = self._encode_checkpoint()
-            value_json = json.dumps(value)
-            with self.store.database_operation("coordinator.open"), self.store._connection() as db:
-                self._save(db, encoded, self.cursor)
-                db.execute(
-                    "INSERT INTO coordinator_channels(channel,provider,thread_id,role) VALUES (?,?,?,?)",
-                    (channel, provider, thread_id, role),
-                )
-                db.execute(
-                    "INSERT INTO coordinator_commands VALUES (?,?,?,?, 'pending',NULL)",
-                    (identity, channel, "open", value_json),
-                )
+            value_json = json.dumps({"specification": content_digest(value)})
+            self._launches[identity] = value
+            try:
+                with self.store.database_operation("coordinator.open"), self.store._connection() as db:
+                    self._save(db, encoded, self.cursor)
+                    db.execute(
+                        "INSERT INTO coordinator_channels(channel,provider,thread_id,role) VALUES (?,?,?,?)",
+                        (channel, provider, thread_id, role),
+                    )
+                    db.execute(
+                        "INSERT INTO coordinator_commands VALUES (?,?,?,?, 'pending',NULL)",
+                        (identity, channel, "open", value_json),
+                    )
+            except BaseException:
+                self._launches.pop(identity, None)
+                raise
             self._finish_checkpoint(completions, self.cursor)
         result = self.deliver(identity, channel, "open", value)
         return self.attach(
@@ -1189,13 +1200,16 @@ class CoordinatorProjection:
         with self.store.database_operation("coordinator.command_outcome"), self.store._connection() as db:
             db.execute(
                 """UPDATE coordinator_commands SET outcome=?, result_json=?,
-                value_json=CASE WHEN ? IN ('written','rejected') THEN '{}' ELSE value_json END WHERE command_id=?""",
+                value_json=CASE WHEN operation='open' OR ? IN ('written','rejected') THEN '{}' ELSE value_json END
+                WHERE command_id=?""",
                 (state, result_json, state, identity),
             )
             if operation == "open" and state == "written":
                 db.execute("UPDATE coordinator_channels SET pid=? WHERE channel=?", (detail["pid"], channel))
             elif operation == "open" and state == "rejected":
                 db.execute("DELETE FROM coordinator_channels WHERE channel=? AND pid IS NULL", (channel,))
+        if operation == "open":
+            self._launches.pop(identity, None)
         return state, detail
 
     def _recover_answer(self, row):
@@ -1254,12 +1268,25 @@ class CoordinatorProjection:
                         unstarted_channels=unstarted_channels,
                     )
                 continue
+            # Read the launch before its receipt: a concurrent delivery that
+            # settles in between has a retained receipt and is not absent.
+            launch = self._launches.get(row["command_id"])
             outcome = self.client.call("outcome", command_id=row["command_id"])
             if outcome["outcome"] == "absent":
+                value = json.loads(row["value_json"])
+                if row["operation"] == "open" and "env" not in value:
+                    if launch is None:
+                        # The coordinator that held this environment ended before
+                        # the transport accepted the launch, and its fence is
+                        # superseded. No process exists. The next request for the
+                        # conversation launches one with a current environment.
+                        self._record_outcome(row["command_id"], row["channel"], "open", {
+                            "outcome": "rejected",
+                            "result": {"error": "The provider launch was not accepted before the coordinator ended."}})
+                        continue
+                    value = launch
                 try:
-                    self.deliver(
-                        row["command_id"], row["channel"], row["operation"], json.loads(row["value_json"])
-                    )
+                    self.deliver(row["command_id"], row["channel"], row["operation"], value)
                 except ProviderCommandRejected:
                     pass
                 continue

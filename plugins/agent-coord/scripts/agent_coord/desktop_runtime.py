@@ -1898,7 +1898,11 @@ def interrupt_stopped_projection(database, archive, reason):
                         if schema is None:
                             continue
                         evidence.execute(schema[0])
-                        rows = db.execute("SELECT * FROM " + name)
+                        # A launch intent saved by an earlier version holds its environment.
+                        rows = db.execute("SELECT * FROM " + name if name != "coordinator_commands" else
+                                          """SELECT command_id, channel, operation,
+                                             CASE WHEN operation='open' THEN '{}' ELSE value_json END,
+                                             outcome, result_json FROM coordinator_commands""")
                         evidence.executemany("INSERT INTO " + name + " VALUES (" + ",".join("?" for _ in rows.description) + ")", rows)
             os.replace(temporary, saved)
         finally:

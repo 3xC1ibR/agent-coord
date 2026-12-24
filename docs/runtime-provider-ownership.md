@@ -46,6 +46,26 @@ a confirmed Stop starts with a fresh cursor while retaining old command
 evidence. A cancelled trial closes its commit pipe before waiting for the
 candidate to exit, so the candidate can release its discovery record normally.
 
+A provider's launch environment contains the credentials exported by the user's
+shell. The coordinator keeps it in memory and saves only a digest of the launch
+specification before delivery. If delivery fails while that coordinator runs, it
+sends the original launch again under the same identity. If the coordinator ends
+before the transport accepts a launch, its replacement records the launch as
+rejected; the conversation's next request starts a provider with the current
+environment. Coordinators before this change saved the environment until the
+launch settled, and SQLite retains deleted content in free pages and page slack.
+After Stop Work and Quit, and before reopening Ribbon Field, remove it with
+[`compact_coordination_database.py`](../scripts/compact_coordination_database.py):
+
+```bash
+python3 scripts/compact_coordination_database.py
+python3 scripts/compact_coordination_database.py --apply
+```
+
+It reports by default, refuses while a runtime or provider is running, verifies the
+rebuilt copy before writing it back, and removes a settled update's rollback
+snapshot. A 1 GB database took 40 seconds and needs 3.5 GB of free space.
+
 An unavailable transport endpoint alone does not prove that its providers have
 stopped. Recovery requires exclusive ownership and proof that the record belongs
 to an earlier boot, or that the owner never opened a provider. Ambiguous

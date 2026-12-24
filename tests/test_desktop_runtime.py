@@ -917,6 +917,52 @@ def install_session_admission(sessions):
         self.assertEqual(len([call for call in self.calls() if call.get("method") == "turn/start"]), 1)
         self.assertNotIn("ResourceWarning", self.log())
 
+    def test_launch_environment_never_reaches_disk_across_update_and_restart(self):
+        import hashlib
+        credential = "launch-credential-" + os.urandom(16).hex()
+        self.env["PROVIDER_API_KEY"] = credential
+        provider = self.root / "bin/codex"
+        body = provider.read_text()
+        marker = "root = pathlib.Path(os.environ['RIBBON_FAKE_ROOT'])\n"
+        self.assertIn(marker, body)
+        provider.write_text(body.replace(marker, marker + "import hashlib\n"
+            "with (root / 'received').open('a') as f:\n"
+            "    f.write(hashlib.sha256(os.environ['PROVIDER_API_KEY'].encode()).hexdigest() + '\\n')\n"))
+        received = lambda: (self.root / "received").read_text().split()
+
+        def assert_not_saved():
+            directory = runtime.runtime_directory(self.database)
+            files = [path for path in self.root.rglob("*") if path.is_file()]
+            names = {path.name for path in files}
+            self.assertTrue({"state.sqlite3", "state.sqlite3-wal", "transport.sqlite3", "runtime.log"} <= names, names)
+            for path in files:
+                try:
+                    content = path.read_bytes()
+                except FileNotFoundError:
+                    continue  # A temporary file was renamed after the listing.
+                self.assertNotIn(credential.encode(), content, str(path.relative_to(self.root)))
+            return directory
+
+        first, record, thread, staged, candidate = self.prepare_requested_update(message="held-work")
+        assert_not_saved()
+        original = (self.root / "provider.pid").read_text()
+        runtime.control(record, "activate-update", request_id="credential-update", payload=staged["pending"])
+        current = self.wait_update("committed")
+        self.assertNotEqual(current["pid"], first["pid"])
+        self.assertEqual((self.root / "provider.pid").read_text(), original)
+        directory = assert_not_saved()
+        self.assertTrue((directory / "update-backup.sqlite3").exists())
+        (self.root / "release-held-work").touch()
+        self.wait(lambda: not self.api(current["url"], f"api/browser/sessions/{thread}")["running"])
+        runtime.control(runtime.discover(self.database), "stop")
+        self.wait(lambda: runtime.owner_available(directory), timeout=25)
+        runtime.stop_retained_transport(self.database)
+        restarted = self.launch(candidate)
+        self.api(restarted["url"], f"api/browser/sessions/{thread}/messages", {"message": "after restart"})
+        self.wait(lambda: len(received()) >= 2, timeout=20)
+        self.assertEqual(set(received()), {hashlib.sha256(credential.encode()).hexdigest()})
+        assert_not_saved()
+
     def test_stop_during_trial_rolls_back_without_restarting(self):
         first, record, thread, staged, candidate = self.prepare_requested_update(corrupt="cancel")
         runtime.control(record, "activate-update", request_id="cancel-update", payload=staged["pending"])
