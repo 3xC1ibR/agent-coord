@@ -11,6 +11,7 @@ import collections
 import http.client
 import json
 import os
+import sqlite3
 import statistics
 import sys
 import threading
@@ -34,7 +35,15 @@ import test_conversation_open as conversation_open
 # 2026-12-16: 81 and 75 after the composite open built one work_thread record,
 # read the family relations from a stamped snapshot and recorded its entity-tag
 # stamp as one combined statement (conversation_open_validator).
-STATEMENT_CEILING = {"resident": 85, "saved": 80}
+# 2026-12-24: one ceiling per writer state. An open that finds no write scope open
+# in its process also reads the validator's stamp, ten statements; an open that
+# finds one skips it. The 81 above was counted without a write scope and the 75
+# with one, so the test failed whenever a background worker's timing differed.
+# Counts are 81/85 and 71/75 on Python 3.12, and three higher on Python 3.13.
+STATEMENT_CEILING = {
+    "settled": {"resident": 85, "saved": 90},
+    "writing": {"resident": 75, "saved": 80},
+}
 # The fastest request needs enough repetitions to include one the host did not delay.
 TIMED_OPENS = 100
 COUNTED_OPENS = 35
@@ -43,6 +52,31 @@ COUNTED_OPENS = 35
 class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
     # Latency is measured here, so no other test worker may share the host.
     requires_exclusive_execution = True
+
+    @contextmanager
+    def settled_writer(self):
+        """Another process holds the database lock, and this process has no write scope open.
+
+        A background worker that writes on its own schedule would otherwise be admitted
+        and wait for that lock with its scope open, for as long as five seconds. Every
+        write of this process reserves the shared writer, so it is refused there.
+        """
+        writer = self.store._writer
+        reserve = writer.reserve
+
+        def refuse_new_scopes(*args, **options):
+            if writer.owner == threading.get_ident():
+                return reserve(*args, **options)
+            raise sqlite3.OperationalError("database is locked")
+
+        with patch.object(writer, "reserve", refuse_new_scopes):
+            with writer.condition:
+                self.assertTrue(
+                    writer.condition.wait_for(lambda: writer.owner is None and not writer.queue, timeout=10),
+                    f"A write scope stayed open: {writer.active_operation}",
+                )
+            with self.held_writer():
+                yield
 
     def test_benchmark_100_turn_conversation_open_under_5ms_with_zero_write_scopes(self) -> None:
         thread_id = self.sessions.create({"name": "Hundred-turn benchmark"})["session"]["thread_id"]
@@ -116,6 +150,23 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
                         statement_texts.append(" ".join(str(sql).split())[:80])
                     return original_execute(cursor, sql, parameters)
 
+                def count_opens() -> tuple[list[int], list[list[str]], int]:
+                    """Statements and their texts per open, and how many opens skipped the stamp."""
+                    nonlocal statements, statement_texts
+                    counts, texts = [], []
+                    skipped = self.sessions.open_validator.ineligible
+                    with patch.object(store_module._StoreCursor, "execute", counted_execute):
+                        for _ in range(COUNTED_OPENS):
+                            statements = 0
+                            statement_texts = []
+                            conn.request("GET", path)
+                            resp = conn.getresponse()
+                            resp.read()
+                            self.assertEqual(resp.status, 200)
+                            counts.append(statements)
+                            texts.append(statement_texts)
+                    return counts, texts, self.sessions.open_validator.ineligible - skipped
+
                 conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
                 try:
                     with patch.object(handler, "do_GET", tracked_get), patch.object(
@@ -131,52 +182,51 @@ class ConversationOpenBenchmarkTests(conversation_open.ConversationOpenFixture):
                         self.assertEqual(warm_body["thread"]["earlierTurns"], 100 - RECENT_TURNS)
 
                         durations_ms: list[float] = []
-                        statements_per_open: list[int] = []
-                        texts_per_open: list[list[str]] = []
-                        with self.held_writer(), patch.object(
+                        with patch.object(
                             self.sessions.rpc, "request", side_effect=AssertionError("Unexpected provider RPC")
                         ):
-                            write_scopes = 0
-                            for _ in range(TIMED_OPENS):
-                                started = time.perf_counter()
-                                conn.request("GET", path)
-                                resp = conn.getresponse()
-                                raw = resp.read()
-                                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                                self.assertEqual(resp.status, 200)
-                                self.assertGreater(len(raw), 100)
-                                durations_ms.append(elapsed_ms)
-                            # Counted separately, so that counting does not add to the measured latency.
-                            with patch.object(store_module._StoreCursor, "execute", counted_execute):
-                                for _ in range(COUNTED_OPENS):
-                                    statements = 0
-                                    statement_texts = []
+                            with self.settled_writer():
+                                write_scopes = 0
+                                for _ in range(TIMED_OPENS):
+                                    started = time.perf_counter()
                                     conn.request("GET", path)
                                     resp = conn.getresponse()
-                                    resp.read()
+                                    raw = resp.read()
+                                    elapsed_ms = (time.perf_counter() - started) * 1000.0
                                     self.assertEqual(resp.status, 200)
-                                    statements_per_open.append(statements)
-                                    texts_per_open.append(statement_texts)
+                                    self.assertGreater(len(raw), 100)
+                                    durations_ms.append(elapsed_ms)
+                                # Counted separately, so that counting does not add to the measured latency.
+                                counted = {"settled": count_opens()}
+                            # A write scope of this process, held by this thread for the whole count.
+                            with original_conn():
+                                counted["writing"] = count_opens()
                 finally:
                     conn.close()
 
                 self.assertEqual(write_scopes, 0, "Expected 0 SQLite write scopes during /open")
-                # A background worker occasionally invalidates a cached inventory, and the
-                # next open refills it with one more statement; a request that the server
-                # hands to a new worker thread also opens that thread's connection. The
-                # steady state is the median, and nine opens in ten must stay within a refill.
-                steady = int(statistics.median(statements_per_open))
-                # Name the statements of the costliest open, so a count above the ceiling shows its cause.
-                costliest = collections.Counter(max(texts_per_open, key=len)).most_common(8)
-                self.assertLessEqual(
-                    steady, STATEMENT_CEILING[mode],
-                    f"One /open executed {steady} SQL statements ({mode}); the ceiling is {STATEMENT_CEILING[mode]}; "
-                    f"counts per open {sorted(statements_per_open)}; most repeated statements of the costliest open {costliest}",
-                )
-                self.assertLessEqual(
-                    sorted(statements_per_open)[COUNTED_OPENS * 9 // 10], STATEMENT_CEILING[mode] + 1,
-                    f"Statements per /open ({mode}) vary beyond a cache refill: {sorted(set(statements_per_open))}",
-                )
+                for state, (statements_per_open, texts_per_open, skipped) in counted.items():
+                    ceiling = STATEMENT_CEILING[state][mode]
+                    self.assertEqual(
+                        skipped, 0 if state == "settled" else COUNTED_OPENS,
+                        f"Opens that skipped the validator's stamp ({mode}, {state})",
+                    )
+                    # A request that the server hands to a new worker thread also opens that
+                    # thread's connection. The steady state is the median, and nine opens in
+                    # ten must stay within one statement of the ceiling.
+                    steady = int(statistics.median(statements_per_open))
+                    # Name the statements of the costliest open, so a count above the ceiling shows its cause.
+                    costliest = collections.Counter(max(texts_per_open, key=len)).most_common(8)
+                    self.assertLessEqual(
+                        steady, ceiling,
+                        f"One /open executed {steady} SQL statements ({mode}, {state}); the ceiling is {ceiling}; "
+                        f"counts per open {sorted(statements_per_open)}; most repeated statements of the costliest open {costliest}",
+                    )
+                    self.assertLessEqual(
+                        sorted(statements_per_open)[COUNTED_OPENS * 9 // 10], ceiling + 1,
+                        f"Statements per /open ({mode}, {state}) vary beyond a cache refill: "
+                        f"{sorted(set(statements_per_open))}",
+                    )
                 fastest_ms = min(durations_ms)
                 budget_ms = 15.0 if os.environ.get("CI") else 5.0
                 self.assertLess(
