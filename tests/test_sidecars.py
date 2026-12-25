@@ -103,6 +103,41 @@ class SidecarTests(unittest.TestCase):
         restarted.process_once()
         self.assertEqual(self.watches.get(watch["id"])["reviews"], 2)
 
+    def test_an_idle_poll_never_reserves_the_writer(self):
+        watch = self.attach()
+        self.report(watch, self.review(watch), verdict="watching")
+        self.runtime.process_once()
+        before = self.store.database_metrics()["completed_scopes"]
+        self.runtime.process_once()
+        self.assertEqual(self.store.database_metrics()["completed_scopes"], before)
+
+        finished = threading.Event()
+        poll = threading.Thread(target=lambda: (self.runtime.process_once(), finished.set()))
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            poll.start()
+            completed_during_write = finished.wait(4)
+        poll.join(10)
+        self.assertTrue(completed_during_write, "The poll waited for an unrelated write.")
+
+        # New work is still found and reviewed.
+        self.finish_target("More work")
+        self.runtime.process_once()
+        self.assertEqual(self.watches.get(watch["id"])["reviews"], 2)
+
+    def test_poll_finds_reviews_by_index_and_existing_databases_gain_it(self):
+        with self.store._connection() as db:
+            db.execute("DROP INDEX sidecar_reviews_watch")
+        Sidecars(self.store)
+        with self.store.reading(), self.store._connection() as db:
+            for query in (
+                "SELECT 1 FROM sidecar_reviews WHERE watch_id=? AND completed_at IS NULL",
+                """SELECT 1 FROM sidecar_reviews r JOIN messages m ON m.id=r.message_id
+                   WHERE r.watch_id=? AND m.recipient_session_id='sidecar' LIMIT 1""",
+            ):
+                plan = " / ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + query, ("watch",)))
+                self.assertIn("COVERING INDEX sidecar_reviews_watch", plan)
+
     def test_notify_authority_and_message_budget_cannot_be_bypassed_by_send(self):
         watch = self.attach(max_interventions=1)
         review = self.review(watch)

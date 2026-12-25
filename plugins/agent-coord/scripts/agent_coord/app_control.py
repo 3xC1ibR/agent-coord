@@ -20,6 +20,13 @@ QUEUED_STATES = {"queued_create-user-thread", "queued_resume", "queued_interrupt
 TERMINAL = {"completed", "failed", "uncertain", "cancelled"}
 SETTINGS = ("cwd", "model", "effort", "yolo")
 
+# The partial index app_control_catalog_requests serves this statement. Its
+# operation list must match the index, or SQLite reads every finished request.
+EXPIRED_CATALOG_REQUESTS_SQL = """DELETE FROM app_control_requests
+    WHERE operation IN ('models', 'provider-limits')
+      AND status IN ('completed', 'failed', 'cancelled')
+      AND updated_at < ? AND request_id != ?"""
+
 
 class AppControl:
     def __init__(self, store):
@@ -28,7 +35,7 @@ class AppControl:
             if db.execute("""SELECT COUNT(*) FROM sqlite_master WHERE name IN
                 ('app_control_requests','app_control_runtimes','app_control_pending','app_control_creator_metadata',
                  'app_control_sender_requests','app_control_thread_requests',
-                 'app_control_sidecar_requests')""").fetchone()[0] == 7:
+                 'app_control_sidecar_requests','app_control_catalog_requests')""").fetchone()[0] == 8:
                 return
         with store._connection() as db:
             db.executescript(f"""
@@ -43,6 +50,8 @@ class AppControl:
                     id TEXT PRIMARY KEY, heartbeat REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS app_control_pending ON app_control_requests(status, updated_at);
+                CREATE INDEX IF NOT EXISTS app_control_catalog_requests ON app_control_requests(status, updated_at)
+                    WHERE operation IN ('models', 'provider-limits');
                 CREATE INDEX IF NOT EXISTS app_control_sidecar_requests ON app_control_requests(
                     json_extract(payload_json, '$.target_id'), request_id)
                     WHERE operation = 'sidecar' AND status NOT IN ('completed', 'cancelled');
@@ -409,14 +418,7 @@ class AppControl:
             if row and status in {"failed", "uncertain"}:
                 notify_creation_failure(self.store, db, row)
             if row and row["operation"] in {"models", "provider-limits"}:
-                db.execute(
-                    """DELETE FROM app_control_requests
-                       WHERE operation IN ('models', 'provider-limits')
-                         AND status IN ('completed', 'failed', 'cancelled')
-                         AND updated_at < ?
-                         AND request_id != ?""",
-                    (now - 3600.0, request_id),
-                )
+                db.execute(EXPIRED_CATALOG_REQUESTS_SQL, (now - 3600.0, request_id))
             if row and status == 'completed':
                 if row['operation'] == 'create' and json.loads(row['payload_json']).get('interactive'):
                     # Commit binding and creation together. The inbox wake cannot

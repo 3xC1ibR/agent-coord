@@ -49,6 +49,10 @@ CORRECTIONS_SCHEMA = """
     CREATE INDEX IF NOT EXISTS sidecar_corrections_watch ON sidecar_corrections(watch_id, state);
     CREATE INDEX IF NOT EXISTS sidecar_corrections_message ON sidecar_corrections(message_id);
 """
+# The scheduler asks every second whether a watch has an open review. Without
+# this index each answer reads every saved review, evidence included.
+REVIEWS_INDEX = """CREATE INDEX IF NOT EXISTS sidecar_reviews_watch
+    ON sidecar_reviews(watch_id, completed_at, message_id)"""
 HELD_CORRECTIONS_PER_REVIEW = 3
 HELD_FOR_ACTIVITY = "The target's activity changed or it was paused before delivery."
 HELD_FOR_BACKLOG = "More turns awaited review."
@@ -244,6 +248,8 @@ class Sidecars:
                     db.execute(f"ALTER TABLE sidecar_watches ADD COLUMN {column_name} {column_definition}")
             if not exists(db, "sidecar_corrections"):
                 db.executescript(CORRECTIONS_SCHEMA)
+            if not exists(db, "sidecar_reviews_watch"):
+                db.execute(REVIEWS_INDEX)
 
     @staticmethod
     def text(value, label, limit=4000):
@@ -880,7 +886,9 @@ class SidecarRuntime:
         return watch["last_review_at"] is None or self.store.clock() - watch["last_review_at"] >= 10
 
     def process_once(self):
-        with self.store._connection() as db:
+        # This runs every second and usually finds nothing to do, so it must not
+        # reserve the writer until a review is due.
+        with self.store.reading(), self.store._connection() as db:
             watches = [dict(r) for r in db.execute("SELECT * FROM sidecar_watches WHERE state='active'")]
         for watch in watches:
             if self.stopped.is_set() or self.sessions.closed:
@@ -890,7 +898,8 @@ class SidecarRuntime:
             # Check the cheap durable cursor before copying any conversation text.
             # Recheck its boundary under the write lock: a racing completion must
             # never be consumed with evidence captured before that completion.
-            with self.store._connection() as db:
+            with self.store.reading(), self.store._connection() as db:
+                db.execute("BEGIN")  # One snapshot for all of the checks below.
                 observed = self._completion_cursors(
                     db, watch["target_id"], watch["cursor"], include_silent=bool(watch.get("include_silent"))
                 )
@@ -951,7 +960,8 @@ class SidecarRuntime:
             if want_rotation:
                 if watch["last_review_at"] is not None and now_pre - watch["last_review_at"] < 10:
                     continue
-                with self.store._connection() as db:
+                with self.store.reading(), self.store._connection() as db:
+                    db.execute("BEGIN")
                     target_pre = self.watches._app(db, watch["target_id"])
                     sidecar_pre = self.watches._app(db, old_sidecar_id)
                     if target_pre["cwd"] == watch["cwd"] and sidecar_pre["cwd"] == watch["cwd"]:
