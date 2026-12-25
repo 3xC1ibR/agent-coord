@@ -355,20 +355,23 @@ class EventSubscriptions:
             result["assignment_message_id"] = message_id
         return result
 
+    @staticmethod
+    def _delivery_turn(db, item):
+        """The turn that received a watched message, while the item has not saved it."""
+        if item["kind"] != "message" or item["turn_id"]:
+            return None
+        message = db.execute("""SELECT COALESCE(recipient_turn_id, wake_turn_id) AS turn_id
+            FROM messages WHERE id = ? AND recipient_session_id = ?""",
+            (item["assignment_message_id"], item["session_id"])).fetchone()
+        return message["turn_id"] if message and message["turn_id"] else None
+
     def _outcome(self, db, owner, item, deadline, created_at, now):
         if item["kind"] == "assignment":
             return self._assignment_outcome(db, item, created_at, deadline, now)
         if item["kind"] in {"turn", "message"}:
-            turn_id = item["turn_id"]
-            if item["kind"] == "message" and not turn_id:
-                message = db.execute("""SELECT COALESCE(recipient_turn_id, wake_turn_id) AS turn_id
-                    FROM messages WHERE id = ? AND recipient_session_id = ?""",
-                    (item["assignment_message_id"], item["session_id"])).fetchone()
-                if not message or not message["turn_id"]:
-                    return None
-                turn_id = message["turn_id"]
-                db.execute("UPDATE event_subscription_items SET turn_id = ? WHERE subscription_id = ? AND id = ?",
-                           (turn_id, item["subscription_id"], item["id"]))
+            turn_id = item["turn_id"] or self._delivery_turn(db, item)
+            if not turn_id:
+                return None
             row = db.execute("""SELECT id, status, completed_at FROM turn_completions
                               WHERE thread_id = ? AND turn_key = ?""", (item["session_id"], turn_id)).fetchone()
             if row is None or (deadline is not None and row["completed_at"] > deadline):
@@ -434,36 +437,69 @@ class EventSubscriptions:
             reply_required=False, now=now)
         return message["id"]
 
+    def _pending(self, db):
+        return [row for row in db.execute("""SELECT s.*, t.attention FROM event_subscriptions s
+            JOIN work_threads t ON t.thread_id = s.owner_session_id WHERE s.state = 'pending'
+            ORDER BY s.created_at, s.id""") if matches_workspace(row["cwd"], self.cwd)]
+
+    @staticmethod
+    def _items(db, subscription_id):
+        return db.execute("SELECT * FROM event_subscription_items WHERE subscription_id = ? ORDER BY id",
+                          (subscription_id,)).fetchall()
+
+    def _is_due(self, db, sub, now):
+        """Whether processing this subscription would record or deliver anything."""
+        items = self._items(db, sub["id"])
+        for item in items:
+            if item["state"] == "pending" and (self._delivery_turn(db, item) or self._outcome(
+                    db, sub["owner_session_id"], item, sub["deadline"], sub["created_at"], now) is not None):
+                return True
+        if sub["attention"] == "archived":
+            return False
+        if sub["deadline"] is not None and now >= sub["deadline"]:
+            return True
+        # Matches saved while the owner was archived are delivered once it reopens.
+        matched = [item for item in items if item["outcome_json"] is not None]
+        if len(matched) == len(items):
+            return True
+        return (sub["mode"] == "any" and bool(matched)
+                or sub["mode"] == "each" and any(item["message_id"] is None for item in matched))
+
     def process_once(self):
-        # Ensure job schema outside the write transaction; a job worker owns the
-        # job lifecycle. Read jobs on the same connection while matching to avoid
-        # nested write transactions in the public API's stale-job recovery.
-        with self.store._connection() as db:
-            jobs = db.execute("""SELECT DISTINCT s.cwd, s.owner_session_id, i.job_id
+        # This runs every second and usually finds nothing to record, so it must
+        # not reserve the process-wide writer until a subscription is due.
+        with self.store.reading(), self.store._connection() as db:
+            watched = db.execute("""SELECT DISTINCT s.cwd, s.owner_session_id, i.job_id
                 FROM event_subscription_items i JOIN event_subscriptions s ON s.id = i.subscription_id
                 WHERE s.state = 'pending' AND i.state = 'pending' AND i.kind = 'job'""").fetchall()
-        for job in jobs:
-            if matches_workspace(job["cwd"], self.cwd):
-                try:
-                    self._jobs().get(job["owner_session_id"], job["job_id"])
-                except CoordinationError:
-                    # A removed/inaccessible job must not prevent other events
-                    # or subscription timeouts from progressing.
-                    logging.getLogger(__name__).warning("Watched command job is unavailable: %s", job["job_id"])
+        watched = [(job["owner_session_id"], job["job_id"]) for job in watched if matches_workspace(job["cwd"], self.cwd)]
+        if watched:
+            # Recover stale jobs before matching, outside the transaction below.
+            # A removed job must not prevent other events or timeouts from progressing.
+            for job_id in self._jobs().reconcile(watched):
+                logging.getLogger(__name__).warning("Watched command job is unavailable: %s", job_id)
+        with self.store.reading(), self.store._connection() as db:
+            db.execute("BEGIN")  # One snapshot for all of the checks below.
+            now = self.store.clock()
+            due = {sub["id"] for sub in self._pending(db) if self._is_due(db, sub, now)}
+        if not due:
+            return []
         emitted = []
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             now = self.store.clock()
-            subscriptions = db.execute("""SELECT s.*, t.attention FROM event_subscriptions s
-                JOIN work_threads t ON t.thread_id = s.owner_session_id WHERE s.state = 'pending'
-                ORDER BY s.created_at, s.id""").fetchall()
-            for sub in subscriptions:
-                if not matches_workspace(sub["cwd"], self.cwd):
+            # Match again under the writer: another process may have delivered or
+            # cancelled a subscription since the snapshot.
+            for sub in self._pending(db):
+                if sub["id"] not in due:
                     continue
-                items = db.execute("SELECT * FROM event_subscription_items WHERE subscription_id = ? ORDER BY id", (sub["id"],)).fetchall()
+                items = self._items(db, sub["id"])
                 for item in items:
                     if item["state"] != "pending":
                         continue
+                    if turn_id := self._delivery_turn(db, item):
+                        db.execute("UPDATE event_subscription_items SET turn_id = ? WHERE subscription_id = ? AND id = ?",
+                                   (turn_id, sub["id"], item["id"]))
                     outcome = self._outcome(db, sub["owner_session_id"], item, sub["deadline"], sub["created_at"], now)
                     if outcome is not None:
                         db.execute("""UPDATE event_subscription_items SET state = 'matched', outcome_json = ?

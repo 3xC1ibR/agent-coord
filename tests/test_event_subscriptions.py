@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -582,6 +583,107 @@ class EventSubscriptionsTests(unittest.TestCase):
             db.execute("UPDATE jobs SET state = 'completed', finished_at = ? WHERE id = 'late-job'", (self.now,))
         self.events.process_once()
         self.assertEqual(self.events.get("owner", subscription["id"])["state"], "timed_out")
+
+    def running_job(self, job_id):
+        self.job(job_id)
+        with self.store._connection() as db:
+            db.execute("""UPDATE jobs SET state = 'running', supervisor_pid = ?, launched_at = ?, heartbeat_at = ?
+                          WHERE id = ?""", (os.getpid(), self.now, self.now, job_id))
+
+    def writer_scopes(self):
+        return self.store.database_metrics()["completed_scopes"]
+
+    def test_an_idle_poll_never_reserves_the_writer(self):
+        message = self.store.send_message(sender_session_id="owner", recipient_session_id="b",
+                                          body="Not delivered yet", reply_required=False)
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.events.create_for_message(db, db.execute("SELECT * FROM messages WHERE id = ?", (message["id"],)).fetchone())
+        for name in ("one", "two"):
+            self.running_job(name)
+        self.events.create("owner", sessions=["a"], jobs=["one", "two"], timeout=60)
+        self.events.create("owner", sessions=["a"], jobs=["one"], mode="any")
+        self.events.create("owner", sessions=["a"], jobs=["one"], mode="each")
+        # An archived owner's saved match waits without repeated writes.
+        self.events.create("other", sessions=["b"])
+        self.store.threads.update("other", attention="archived")
+        self.finish("b")
+        self.assertEqual(self.events.process_once(), [])
+        before = self.writer_scopes()
+        self.assertEqual(self.events.process_once(), [])
+        self.assertEqual(self.writer_scopes(), before)
+
+        finished = threading.Event()
+        poll = threading.Thread(target=lambda: (self.events.process_once(), finished.set()))
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            poll.start()
+            completed_during_write = finished.wait(4)
+        poll.join(10)
+        self.assertTrue(completed_during_write, "The poll waited for an unrelated write.")
+
+        self.finish("a")
+        self.assertEqual(len(self.events.process_once()), 2)  # The any and each subscriptions.
+
+    def test_an_each_subscription_is_idle_again_after_a_partial_delivery(self):
+        self.events.create("owner", sessions=["a", "b"], mode="each")
+        self.finish("a")
+        self.assertEqual(len(self.events.process_once()), 1)
+        before = self.writer_scopes()
+        self.assertEqual(self.events.process_once(), [])
+        self.assertEqual(self.writer_scopes(), before)
+        self.finish("b")
+        self.assertEqual(len(self.events.process_once()), 1)
+
+    def test_a_delivered_message_saves_its_turn_before_that_turn_ends(self):
+        message = self.store.send_message(sender_session_id="owner", recipient_session_id="a",
+                                          body="Do the assignment", reply_required=False)
+        with self.store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            subscription_id = self.events.create_for_message(
+                db, db.execute("SELECT * FROM messages WHERE id = ?", (message["id"],)).fetchone())
+            db.execute("UPDATE messages SET wake_turn_id = 'a2' WHERE id = ?", (message["id"],))
+        self.assertEqual(self.events.process_once(), [])
+        self.assertEqual(self.events.get("owner", subscription_id)["items"][0]["turn_id"], "a2")
+        before = self.writer_scopes()
+        self.events.process_once()
+        self.assertEqual(self.writer_scopes(), before)
+
+    def test_a_poll_recovers_a_job_whose_supervisor_exited(self):
+        self.running_job("abandoned")
+        subscription = self.events.create("owner", jobs=["abandoned"])
+        self.assertEqual(self.events.process_once(), [])
+        with patch("agent_coord.jobs._pid_is_running", return_value=False):
+            self.assertEqual(len(self.events.process_once()), 1)
+        result = self.events.get("owner", subscription["id"])
+        self.assertEqual((result["state"], result["items"][0]["outcome"]["state"]), ("fired", "unknown"))
+
+    def test_a_subscription_cancelled_after_the_check_is_not_delivered(self):
+        subscription = self.events.create("owner", sessions=["a"])
+        self.finish("a")
+        is_due = self.events._is_due
+
+        def cancel_after_check(db, sub, now):
+            due = is_due(db, sub, now)
+            worker = threading.Thread(target=self.events.cancel, args=("owner", subscription["id"]))
+            worker.start()
+            worker.join(10)
+            return due
+
+        with patch.object(self.events, "_is_due", side_effect=cancel_after_check):
+            self.assertEqual(self.events.process_once(), [])
+        self.assertEqual(self.messages(), [])
+        self.assertEqual(self.events.get("owner", subscription["id"])["state"], "cancelled")
+
+    def test_a_missing_job_does_not_stop_other_subscriptions(self):
+        self.job("removed")
+        self.events.create("owner", jobs=["removed"])
+        self.events.create("owner", sessions=["a"])
+        with self.store._connection() as db:
+            db.execute("DELETE FROM jobs WHERE id = 'removed'")
+        self.finish("a")
+        with self.assertLogs("agent_coord.event_subscriptions", "WARNING"):
+            self.assertEqual(len(self.events.process_once()), 1)
 
 
 if __name__ == "__main__":
