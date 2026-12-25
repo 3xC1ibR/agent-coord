@@ -5,6 +5,7 @@ import gzip
 import json
 import re
 import sys
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -367,23 +368,49 @@ class StampRevalidationTests(ConversationOpenRevalidationFixture):
             known = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         statements: list[str] = []
         original_connect = self.store._connect
+        caller_thread = threading.get_ident()
 
         def traced_connect():
             connection = original_connect()
-            connection.set_trace_callback(lambda sql: statements.append(" ".join(sql.split())))
+            connection.set_trace_callback(
+                lambda sql: statements.append(" ".join(sql.split()))
+                if threading.get_ident() == caller_thread else None
+            )
             return connection
 
         def tables_of(block):
             return {name for statement in block for name in TABLE_PATTERN.findall(statement) if name in known}
 
         self.store.close_idle_connections()
+        # Quiesce background writer daemons so open_validator.stamp() never hits an unrelated active write scope.
+        for worker in (
+            self.server.thread_control,
+            self.server.app_control,
+            self.sessions.schedules,
+            self.sessions.reviews,
+            self.sessions.sidecars,
+            self.sessions.event_subscriptions,
+        ):
+            worker.close()
+        self.assertTrue(self.sessions.persistence.flush(timeout=3))
         # Warm the family snapshot and the resident history so the trace holds the warm build only.
         self.request(f"/api/browser/conversations/{parent}/open?view=recent")
+        original_open = self.sessions.open_conversation
+
+        def open_with_concurrent_snooze_wake(*args, **kwargs):
+            result = original_open(*args, **kwargs)
+            worker_tick = threading.Thread(target=self.store.threads.wake_snoozes, daemon=True)
+            worker_tick.start()
+            worker_tick.join(timeout=2)
+            self.assertFalse(worker_tick.is_alive())
+            return result
+
         with patch.object(self.store, "_connect", traced_connect):
             self.store.close_idle_connections()
             statements.clear()
-            with self.store.reading():
-                self.sessions.open_conversation(parent, recent=True)
+            with patch.object(self.sessions, "open_conversation", open_with_concurrent_snooze_wake):
+                with self.store.reading():
+                    self.sessions.open_conversation(parent, recent=True)
             build_statements = list(statements)
             statements.clear()
             with self.store.reading():
@@ -398,15 +425,96 @@ class StampRevalidationTests(ConversationOpenRevalidationFixture):
         missing = tables_of(build_statements) - covered
         self.assertEqual(missing, set(), f"the stamp does not read: {sorted(missing)}")
 
+    def test_active_family_member_quiet_seconds_tick_preserves_settled_parent_short_circuit(self) -> None:
+        parent, child = self.settled_conversation()
+        for worker in (
+            self.server.thread_control,
+            self.server.app_control,
+            self.sessions.schedules,
+            self.sessions.reviews,
+            self.sessions.sidecars,
+            self.sessions.event_subscriptions,
+        ):
+            worker.close()
+        self.assertTrue(self.sessions.persistence.flush(timeout=3))
+        pinned_store_clock = self.store.clock()
+        clock_now = [1000.0]
+        with patch.object(self.store, "clock", return_value=pinned_store_clock), patch.object(
+            self.sessions.watchdog, "clock", side_effect=lambda: clock_now[0]
+        ):
+            started = self.sessions.send(child, {"message": "Execute long child task."}, start_only=True)
+            child_turn_id = started["turn"]["id"]
+            self.assertIn(child, self.sessions.active)
+            self.assertEqual(self.sessions.watchdog.snapshot(child)["quiet_seconds"], 0)
+            self.assertTrue(self.sessions.persistence.flush(timeout=3))
+
+            _, schedules_catalog = self.request("/api/browser/schedules")
+            schedules_rev = schedules_catalog["revision"]
+            status, tag, body = self.open(
+                parent,
+                headers={"X-Agent-Coord-Schedules-Revision": "defer"},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(tag and body)
+
+            # Pair the concrete schedules_rev variant once at t = 1000.0.
+            st, new_tag, _ = self.open(
+                parent,
+                tag=tag,
+                headers={"X-Agent-Coord-Schedules-Revision": schedules_rev},
+            )
+            self.assertEqual((st, new_tag), (304, tag))
+
+            # Advance monotonic watchdog time across integer seconds with no new child output or state transition.
+            clock_now[0] = 1007.4
+            self.assertEqual(self.sessions.watchdog.snapshot(child)["quiet_seconds"], 7)
+            short_circuits_before = self.sessions.open_validator.short_circuits
+            patcher, builds = self.counting_builds()
+            with patcher:
+                st, new_tag, _ = self.open(
+                    parent,
+                    tag=tag,
+                    headers={"X-Agent-Coord-Schedules-Revision": schedules_rev},
+                )
+            self.assertEqual((st, new_tag), (304, tag), "child quiet_seconds tick must not invalidate parent 304")
+            self.assertEqual(builds, [], "child quiet_seconds tick must short-circuit without rebuilding parent")
+            self.assertEqual(self.sessions.open_validator.short_circuits, short_circuits_before + 1)
+
+            # Meaningful child turn_health transitions (such as tool activity) must still invalidate and rebuild.
+            self.sessions.watchdog.observe(
+                "item/started",
+                {
+                    "threadId": child,
+                    "turnId": child_turn_id,
+                    "item": {"id": "cmd-1", "type": "commandExecution", "status": "inProgress"},
+                },
+            )
+            patcher, builds = self.counting_builds()
+            with patcher:
+                st, updated_tag, updated_body = self.open(
+                    parent,
+                    tag=tag,
+                    headers={"X-Agent-Coord-Schedules-Revision": schedules_rev},
+                )
+            self.assertEqual(builds, [parent])
+            self.assertEqual(st, 200)
+            self.assertNotEqual(updated_tag, tag)
+            child_card = next(item for item in json.loads(updated_body)["agent_tree"]["data"] if item["thread_id"] == child)
+            self.assertIs(child_card["turn_health"]["tool_active"], True)
+
 
     def test_family_snapshot_reads_no_stamp_until_a_write_scope_is_admitted(self) -> None:
         parent, _ = self.settled_conversation()
         statements: list[str] = []
         original_connect = self.store._connect
+        caller_thread = threading.get_ident()
 
         def traced_connect():
             connection = original_connect()
-            connection.set_trace_callback(lambda sql: statements.append(" ".join(sql.split())))
+            connection.set_trace_callback(
+                lambda sql: statements.append(" ".join(sql.split()))
+                if threading.get_ident() == caller_thread else None
+            )
             return connection
 
         self.store.close_idle_connections()

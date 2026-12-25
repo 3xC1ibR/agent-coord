@@ -47,6 +47,25 @@ class InventoryProjectionTests(unittest.TestCase):
         card = list_card({"thread_id": "bare", "original_request": None, "checkpoint": None})
         self.assertEqual(card, {"thread_id": "bare", "original_request": None, "checkpoint": None, "link_count": 0})
 
+    def test_card_omits_monotonic_quiet_seconds_from_turn_health(self):
+        health = {
+            "turn_id": "turn-1",
+            "provider_output_at": 1700000000.0,
+            "background_commands": 0,
+            "tool_active": True,
+            "job_active": False,
+            "state": "healthy",
+            "quiet_seconds": 14,
+            "detail": None,
+            "classification": None,
+        }
+        original = self.thread(turn_health=dict(health))
+        card = list_card(original)
+        self.assertNotIn("quiet_seconds", card["turn_health"])
+        self.assertEqual(card["turn_health"]["turn_id"], "turn-1")
+        self.assertIs(card["turn_health"]["tool_active"], True)
+        self.assertEqual(original["turn_health"]["quiet_seconds"], 14, "source turn_health must not be mutated")
+
     def test_entity_tag_is_a_quoted_content_validator(self):
         self.assertEqual(entity_tag(b"one"), entity_tag(b"one"))
         self.assertNotEqual(entity_tag(b"one"), entity_tag(b"two"))

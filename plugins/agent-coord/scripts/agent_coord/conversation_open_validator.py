@@ -216,7 +216,16 @@ class ConversationOpenValidator:
             loaded = sorted(members & set(sessions.loaded))
             revision = sessions.turn_revisions.get(thread_id, 0)
             watchdog = getattr(sessions, "watchdog", None)
-            health = tuple((member, repr(watchdog.snapshot(member))) for member in sorted(members)) if watchdog else ()
+            if watchdog:
+                def _stamped_health(member: str):
+                    snapshot = watchdog.snapshot(member)
+                    if snapshot is None or member == thread_id:
+                        return snapshot
+                    return {key: value for key, value in snapshot.items() if key != "quiet_seconds"}
+
+                health = tuple((member, repr(_stamped_health(member))) for member in sorted(members))
+            else:
+                health = ()
             client_catalogs = tuple(sorted((client, _digest(catalog)) for client, catalog in sessions.model_catalogs.items()))
             permission_catalogs = tuple(sorted((repr(key), _digest(value))
                                                for key, value in sessions.permission_catalogs.items()))

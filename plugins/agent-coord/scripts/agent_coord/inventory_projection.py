@@ -24,6 +24,9 @@ def list_card(thread: dict) -> dict:
     checkpoint = card.get("checkpoint")
     if isinstance(checkpoint, dict) and "context_lifecycle" in checkpoint:
         card["checkpoint"] = {key: value for key, value in checkpoint.items() if key != "context_lifecycle"}
+    health = card.get("turn_health")
+    if isinstance(health, dict) and "quiet_seconds" in health:
+        card["turn_health"] = {key: value for key, value in health.items() if key != "quiet_seconds"}
     return card
 
 

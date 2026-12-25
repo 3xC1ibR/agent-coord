@@ -311,6 +311,10 @@ class ConversationOpenTests(ConversationOpenFixture):
         self.assertIs(opened["thread"]["historyUnavailable"], True)
 
     def test_recent_open_bounds_turn_work_messages_closed_family_and_schedules_with_lossless_hydration(self) -> None:
+        # This test stages an undelivered action_required message on parent to verify
+        # unabridged awaiting-reply hydration and 304 revalidation; prevent background
+        # inbox wake from claiming that message and starting a turn mid-test.
+        self.sessions.inbox_wake.close()
         parent = self.sessions.create({"name": "Standing coordinator"})["session"]["thread_id"]
         control_worker = AppControlWorker(self.sessions)
         self.addCleanup(control_worker.close)
@@ -412,6 +416,10 @@ class ConversationOpenTests(ConversationOpenFixture):
         self.assertIsNone(recent["schedules"])
         self.assertEqual(recent["schedulesRevision"], schedules_rev)
         self.assertEqual([s["id"] for s in recent["threadSchedules"]], [thread_schedule["id"]])
+
+        # Outlast one 0.5 s inbox-wake polling interval so revalidation cannot pass by racing ahead of it.
+        import time
+        time.sleep(0.55)
 
         # Revalidating with the concrete schedules revision must produce the exact same ETag (304).
         req_revalidate = urllib.request.Request(
