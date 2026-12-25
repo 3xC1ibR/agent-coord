@@ -636,10 +636,12 @@ def _parser() -> argparse.ArgumentParser:
                     "live process, and any entry modified within seven days or in use by a live process, is always kept. An Antigravity session is "
                     "removed only after its thread stayed archived for 14 days; reopening the thread starts a new "
                     "session. Transcripts are never removed; a record file no save touched for seven days is "
-                    "compressed losslessly and read as before.")
+                    "compressed losslessly and read as before. A submission receipt completed over a day ago "
+                    "keeps its message and turn identity but not its input images or echoed turn items.")
     retention.add_argument("--apply", action="store_true", help="Remove what the inspection lists as removable.")
     retention.add_argument("--only", action="append", choices=["payloads", "reports", "analysis", "update-backup",
-                                                               "antigravity-sessions", "antigravity-skills", "transcripts"],
+                                                               "antigravity-sessions", "antigravity-skills",
+                                                               "submission-receipts", "transcripts"],
                            help="Limit --apply to one class; repeat for several.")
     retention.add_argument("--automatic", choices=["on", "off"],
                            help="Let the runtime enforce the reports and analysis limits daily. "

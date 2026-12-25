@@ -389,7 +389,8 @@ rollback snapshot of the database (`update-backup.sqlite3`), agents and
 validation runs write evidence into `reports/` and `analysis/`, and every
 Antigravity conversation and skill change adds native sessions and skill
 snapshots under `providers/antigravity/profile/antigravity-acp/`. Retention
-reaches those locations and nothing else. It never enumerates the database, its
+reaches those locations and, inside the database, aged submission receipts (see
+below). It never enumerates the database file, its
 WAL or SHM file, credentials, prompts or jobs, and a policy cannot name
 another directory. The only transcript files it touches are record files it
 compresses (see below); no transcript record is removed.
@@ -408,8 +409,8 @@ one. Without `--apply` it writes nothing; each payload and each entry is listed
 with its size, its decision and the reasons it is retained, and
 `reclaimable_bytes` is the total an `--apply` would free (apparent sizes; APFS
 clones can share blocks, so measure reclaimed space with `diskutil apfs list`).
-`--only` also accepts `update-backup`, `antigravity-sessions` and
-`antigravity-skills`.
+`--only` also accepts `update-backup`, `antigravity-sessions`,
+`antigravity-skills`, `submission-receipts` and `transcripts`.
 
 **Runtime payloads.** The serving coordinator prunes payloads after every
 committed backend activation, at start and once a day. A payload is always
@@ -465,6 +466,15 @@ has a running turn, or changed within 7 days. A running turn without a recorded
 context defers this class. A resumed conversation whose recorded skill paths no
 longer exist receives the current ones in its next prompt. Crash leftovers of
 snapshot publication expire after a day.
+
+**Submission receipts.** Every send stores a receipt so that a retry cannot
+submit twice. It includes the input images and the provider's echo of the turn,
+which can reach 20 MB for one message. A day after a receipt completed, both are
+released. The message text, payload hash, turn identity and accepted message
+remain, so a later retry is still recognized and is not sent again. Receipts in
+any other state are untouched. The daily run spends at most one minute on this;
+`--apply --only submission-receipts` completes it at once. SQLite reuses the
+freed pages, so the database stops growing but its file does not shrink.
 
 **Transcript compression.** The record files of a conversation
 (`turns.full.jsonl`, `turns.compact.jsonl` and their compacted generations

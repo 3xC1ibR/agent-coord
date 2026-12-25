@@ -45,6 +45,10 @@ thread is not archived, has a running turn, or changed within that window. A
 running turn without a recorded skill context defers snapshot retention. A
 resumed conversation whose skill paths are gone is told the current ones.
 
+A completed submission receipt keeps its input images and the provider's echo of the
+turn for one day, then only the evidence of acceptance (``submission_receipts``).
+The space returns to the database for reuse; the database file does not shrink.
+
 Every decision fails closed: an unreadable database, process table or open-file
 table, or an entry that cannot be measured, removes nothing. Outcomes are written
 to the shared retention journal (``artifact_retention``).
@@ -60,7 +64,7 @@ import subprocess
 import time
 import uuid
 
-from . import artifact_retention
+from . import artifact_retention, submission_receipts
 from .antigravity_setup import provider_directory
 
 ARCHIVED_SESSION_RETENTION_DAYS = 14
@@ -69,6 +73,7 @@ SKILL_SNAPSHOT_RETENTION_DAYS = 7
 TRANSCRIPT_COMPRESSION_DAYS = 7
 # The scheduled run stops after this long and continues at its next run.
 AUTOMATIC_TRANSCRIPT_SECONDS = 120
+AUTOMATIC_RECEIPT_SECONDS = 60
 LEFTOVER_RETENTION_SECONDS = 86400
 SECONDS_PER_DAY = artifact_retention.SECONDS_PER_DAY
 DISCARD_PREFIX = artifact_retention.DISCARD_PREFIX
@@ -639,9 +644,40 @@ def compress_transcripts(store, runtime_directory, *, surface="runtime", now=Non
     return result
 
 
+# -- Submission receipts -----------------------------------------------------------
+
+
+def plan_receipts(store, *, now=None) -> dict:
+    """Measure the receipt content a run would release. Reads only."""
+    report = submission_receipts.release_aged_content(store, now=now, apply=False)
+    return {"status": "planned", "candidates": report["candidates"], "releasable_bytes": report["released_bytes"],
+            "unreadable": report["unreadable"], "reclaimable_bytes": 0}
+
+
+def release_receipts(store, runtime_directory, *, surface="runtime", now=None, deadline=None) -> dict:
+    """Release aged receipt content inside the database. Idempotent; never raises."""
+    now = time.time() if now is None else now
+    result = {"status": "completed", "reason": None, "removed": [], "reclaimed_bytes": 0, "failures": []}
+    try:
+        summary = submission_receipts.release_aged_content(store, now=now, deadline=deadline)
+        result["summary"] = summary
+        if summary["unreadable"]:
+            result.update(status="failed", reason="Some receipts could not be read.")
+        elif not summary["complete"]:
+            result["reason"] = "Stopped at the time limit."
+        if summary["receipts"] or summary["unreadable"]:
+            artifact_retention.record_outcome(runtime_directory, surface=surface, operation="submission-receipts",
+                                              outcome=result["status"], reason=result["reason"], context=summary, now=now)
+    except Exception as error:  # Retention must never fail its caller.
+        result.update(status="failed", reason=type(error).__name__ + ": " + str(error))
+        artifact_retention.record_outcome(runtime_directory, surface=surface, operation="submission-receipts",
+                                          outcome="failed", reason=result["reason"], now=now)
+    return result
+
+
 # -- Entry points ------------------------------------------------------------------
 
-TARGETS = ("antigravity-sessions", "antigravity-skills", "transcripts")
+TARGETS = ("antigravity-sessions", "antigravity-skills", "submission-receipts", "transcripts")
 
 
 def inspect(store) -> dict:
@@ -651,10 +687,12 @@ def inspect(store) -> dict:
     skills = plan_skills(store)
     transcripts = plan_transcripts(store)
     return {"antigravity-sessions": sessions, "antigravity-skills": skills, "transcripts": transcripts,
+            "submission-receipts": plan_receipts(store),
             "reclaimable_bytes": sessions["reclaimable_bytes"] + skills["reclaimable_bytes"]}
 
 
-def enforce(store, runtime_directory, *, targets=None, surface="command", now=None, deadline=None) -> dict:
+def enforce(store, runtime_directory, *, targets=None, surface="command", now=None, deadline=None,
+            receipt_deadline=None) -> dict:
     """Apply provider retention once under the shared retention lock."""
     selected = set(targets) if targets else set(TARGETS)
     report = {"reclaimed_bytes": 0}
@@ -675,6 +713,9 @@ def enforce(store, runtime_directory, *, targets=None, surface="command", now=No
         if "antigravity-skills" in selected:
             report["antigravity-skills"] = prune_skills(store, runtime_directory, surface=surface, now=now)
             report["reclaimed_bytes"] += report["antigravity-skills"]["reclaimed_bytes"]
+        if "submission-receipts" in selected:
+            report["submission-receipts"] = release_receipts(store, runtime_directory, surface=surface, now=now,
+                                                             deadline=receipt_deadline)
         if "transcripts" in selected:
             report["transcripts"] = compress_transcripts(store, runtime_directory, surface=surface, now=now,
                                                          deadline=deadline)
@@ -688,8 +729,10 @@ def run_automatic(store, database) -> dict | None:
     """The runtime's scheduled run. Never raises."""
     runtime_directory = artifact_retention.runtime_directory_path(database)
     try:
+        started = time.monotonic()
         return enforce(store, runtime_directory, surface="runtime",
-                       deadline=time.monotonic() + AUTOMATIC_TRANSCRIPT_SECONDS)
+                       receipt_deadline=started + AUTOMATIC_RECEIPT_SECONDS,
+                       deadline=started + AUTOMATIC_RECEIPT_SECONDS + AUTOMATIC_TRANSCRIPT_SECONDS)
     except Exception as error:
         artifact_retention.record_outcome(runtime_directory, surface="runtime", operation="provider-retention",
                                           outcome="failed", reason=type(error).__name__ + ": " + str(error))
