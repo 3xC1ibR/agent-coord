@@ -27,6 +27,12 @@ _NOTICES = {
         "server is overloaded", "the model is overloaded", "overloaded",
     ),
 }
+# Complete banners, compared whole. Their words are ordinary enough that an
+# agent could open a reply with them, so nothing may precede or follow.
+_WHOLE_NOTICES = {
+    # Antigravity: plan quota used and AI credits cannot cover the request.
+    "⚠ your ai credits balance is too low to continue.": "ProviderQuotaExceeded",
+}
 # Error types of a structured API error printed in place of an answer.
 _STRUCTURED = {
     "rate_limit_error": "ProviderQuotaExceeded", "insufficient_quota": "ProviderQuotaExceeded",
@@ -51,8 +57,15 @@ def _content(text):
     return _PREFIX.sub("", text.strip()).casefold()
 
 
+def _banner(text):
+    return " ".join(text.replace("\ufe0f", "").split()).casefold()
+
+
 def notice_prefix(text):
     """Whether streamed text might still turn out to be a provider notice."""
+    banner = _banner(text)
+    if any(notice.startswith(banner) for notice in _WHOLE_NOTICES):
+        return True
     content = _content(text)
     if len(content) > NOTICE_LIMIT:
         return False
@@ -65,6 +78,8 @@ def provider_notice(text):
     """Return the diagnostic category of ``text``, or None for an answer."""
     if not isinstance(text, str):
         return None
+    if kind := _WHOLE_NOTICES.get(_banner(text)):
+        return kind
     content = _content(text)
     if not content or len(content) > NOTICE_LIMIT:
         return None

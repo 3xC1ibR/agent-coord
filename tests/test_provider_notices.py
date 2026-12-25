@@ -20,6 +20,8 @@ class ProviderNoticeTests(unittest.TestCase):
             "Usage Limit Reached\nYou have reached your current quota for this period.": "ProviderQuotaExceeded",
             "You've hit your limit · resets 3pm (America/Los_Angeles)": "ProviderQuotaExceeded",
             "You've hit your usage limit. Upgrade to Pro or try again at 3:15 PM.": "ProviderQuotaExceeded",
+            "\n⚠ Your AI credits balance is too low to continue.\n": "ProviderQuotaExceeded",
+            "⚠️ Your AI credits balance is too low to continue.": "ProviderQuotaExceeded",
             "API Error: 429 Too Many Requests": "ProviderQuotaExceeded",
             "API Error: Rate limit reached": "ProviderQuotaExceeded",
             "Credit balance is too low": "ProviderQuotaExceeded",
@@ -47,6 +49,10 @@ class ProviderNoticeTests(unittest.TestCase):
             "Overloaded operators are defined in the second module.",
             "The quota was reached yesterday. Individual quota reached.",
             '{"status": "ok", "type": "report"}',
+            "Your AI credits balance is too low to continue.",
+            "⚠ Your AI credits balance is too low to continue. Please add credits before the 08:00 run.",
+            "The run stopped with: ⚠ Your AI credits balance is too low to continue.",
+            "Antigravity printed \"⚠ Your AI credits balance is too low to continue.\" and did no work.",
             "Usage limit reached. Please see the details below.\n" + "The analysis follows. " * 40,
             "",
         ):
@@ -57,9 +63,11 @@ class ProviderNoticeTests(unittest.TestCase):
                            NOTICE_LIMIT)
 
     def test_streamed_prefix_withholds_judgment_until_the_text_diverges(self):
-        diagnostic = "⚠ Individual quota reached. Please upgrade your subscription."
-        for length in range(1, len(diagnostic) + 1):
-            self.assertTrue(notice_prefix(diagnostic[:length]), diagnostic[:length])
+        for diagnostic in ("⚠ Individual quota reached. Please upgrade your subscription.",
+                           "\n⚠ Your AI credits balance is too low to continue.\n"):
+            for length in range(1, len(diagnostic) + 1):
+                self.assertTrue(notice_prefix(diagnostic[:length]), diagnostic[:length])
+        self.assertFalse(notice_prefix("⚠ Your AI credits balance is too low to continue. I added a retry."))
         self.assertFalse(notice_prefix("I updated the interface."))
         self.assertFalse(notice_prefix("Understood."))
 

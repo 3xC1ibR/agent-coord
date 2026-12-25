@@ -732,6 +732,40 @@ class AntigravityTests(unittest.TestCase):
                 self.assertEqual(self.sessions.antigravity.native[thread], native)
                 self.assertIn("session/resume", [m for m, _ in resumed.calls])
 
+    def test_exhausted_ai_credits_fail_the_external_run(self):
+        # Production 2026-12-25: agy 1.6.4 answered an upstream 429
+        # (INSUFFICIENT_G1_CREDITS_BALANCE) with these two frames. The scheduled
+        # run was recorded as completed, so its failure notice never fired.
+        notice = "\n⚠ Your AI credits balance is too low to continue.\n"
+        for name, tools in (("before-work", False), ("after-tools", True)):
+            with self.subTest(name=name):
+                row = self.sessions.external_work.submit("stoic", name, {"client": "antigravity"}, "Prepare the brief.")
+                thread = row["thread_id"]
+                connection = self.sessions.antigravity.connections[thread]
+                if tools:
+                    self.update(thread, sessionUpdate="agent_message_chunk", messageId="step-1",
+                                content={"type": "text", "text": "Reading the schedule."})
+                    self.update(thread, sessionUpdate="tool_call", toolCallId="tool", status="completed", rawOutput="saved")
+                self.update(thread, sessionUpdate="agent_message_chunk", messageId="step-3",
+                            content={"type": "text", "text": notice})
+                connection.future.set_result({"stopReason": "end_turn"})
+                self.assertTrue(self.sessions.persistence.flush(key=thread))
+                turn = self.sessions.read(thread)["thread"]["turns"][-1]
+                self.assertEqual((turn["status"], turn.get("error")), ("failed", {"message": notice.strip()}))
+                outcome = self.sessions.external_work.get("stoic", name)
+                self.assertEqual((outcome["state"], outcome["error"], outcome["result"]), ("failed", notice.strip(), None))
+
+    def test_reply_that_discusses_exhausted_ai_credits_completes(self):
+        for name, text in (("quoted", 'The 08:00 run printed "⚠ Your AI credits balance is too low to continue." and stopped.'),
+                           ("followed", "⚠ Your AI credits balance is too low to continue. That is the text the 08:00 run saved.")):
+            with self.subTest(name=name):
+                row = self.sessions.external_work.submit("stoic", name, {"client": "antigravity"}, "Explain the stop.")
+                thread = row["thread_id"]
+                self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
+                self.sessions.antigravity.connections[thread].future.set_result({"stopReason": "end_turn"})
+                self.assertTrue(self.sessions.persistence.flush(key=thread))
+                self.assertEqual(self.sessions.external_work.get("stoic", name)["state"], "succeeded")
+
     def test_upstream_execution_error_after_tools_fails_and_next_send_resumes_fresh_process(self):
         # Production 2026-12-02: an upstream 502 ended the inner agent after 28
         # tools. ACP 1.3.0 reported it as assistant text with end_turn; reusing
@@ -878,13 +912,18 @@ class AntigravityDeliveryTests(unittest.TestCase):
         self.assertFalse(connection.writes)
 
     def test_individual_quota_notice_fails_wake_without_consuming_inbox(self):
+        self.assert_notice_keeps_inbox("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. "
+                                       "Resets in 2 hours, 14 minutes.")
+
+    def test_exhausted_ai_credits_fail_wake_without_consuming_inbox(self):
+        self.assert_notice_keeps_inbox("⚠ Your AI credits balance is too low to continue.")
+
+    def assert_notice_keeps_inbox(self, diagnostic):
         thread = self.create()
         cursor = self.store.threads.completion_cursor()
         message = self.send_correction(thread)
         self.deliver(thread)
         connection = self.sessions.antigravity.connections[thread]
-        diagnostic = ("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. "
-                      "Resets in 2 hours, 14 minutes.")
         for chunk in (diagnostic[:4], diagnostic[4:21], diagnostic[21:]):
             self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": chunk})
         self.update(thread, sessionUpdate="agent_thought_chunk", content={"type": "text", "text": "Provider state"})
