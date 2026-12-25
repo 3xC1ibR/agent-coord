@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from test_codex_app_server import BrowserSessions, CoordinationStore, FakeCodex, PLUGIN_SCRIPTS
 from test_browser_providers import claude_factory
-from agent_coord.app_control import AppControl, AppControlWorker
+from agent_coord.app_control import AppControl, AppControlWorker, EXPIRED_CATALOG_REQUESTS_SQL
 from agent_coord.event_subscriptions import EventSubscriptions
 from agent_coord.hook import handle
 from agent_coord.message_timeline import message_timeline, message_cursor, message_changes
@@ -51,6 +51,22 @@ class AppControlTests(unittest.TestCase):
         result = self.control.status(request["request_id"])
         self.assertEqual(result["status"], "completed", result)
         return result["thread_id"]
+
+    def test_catalog_cleanup_reads_only_catalog_requests_and_existing_databases_gain_its_index(self):
+        with self.store._connection() as db:
+            db.execute("DROP INDEX app_control_catalog_requests")
+            db.executemany("""INSERT INTO app_control_requests
+                (request_id, operation, sender_session_id, cwd, payload_json, status, created_at, updated_at)
+                VALUES (?, ?, 'dispatcher', '/', '{}', 'completed', 1, 1)""",
+                [("old-create", "create"), ("old-models", "models"), ("kept-models", "models")])
+        AppControl(self.store)
+        with self.store._connection() as db:
+            plan = " / ".join(row[3] for row in db.execute(
+                "EXPLAIN QUERY PLAN " + EXPIRED_CATALOG_REQUESTS_SQL, (2, "kept-models")))
+            self.assertIn("app_control_catalog_requests", plan)
+            db.execute(EXPIRED_CATALOG_REQUESTS_SQL, (2, "kept-models"))
+            remaining = {row[0] for row in db.execute("SELECT request_id FROM app_control_requests")}
+        self.assertEqual(remaining, {"old-create", "kept-models"})
 
     def cli(self, *arguments, session_id="dispatcher", expected=0, stdin=None):
         return self.coord_cli("thread", *arguments, session_id=session_id, expected=expected, stdin=stdin)
