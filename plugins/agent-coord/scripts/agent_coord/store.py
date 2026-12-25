@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .connection_use import ConnectionUse, close_unless_in_use
 from .database_writer import SLOW_DATABASE_THRESHOLD_MS
 from .sqlite_compatibility import clear_authorizer
 
@@ -447,12 +448,20 @@ class _IdleConnection:
     """One thread's reusable store connection, closed with the thread or store."""
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.use = ConnectionUse()
+        self.lock = self.use.lock
         self.connection: _StoreConnection | None = None
         self.factory: Callable[[], Any] = lambda: None
         self.file_identity: tuple[int, int] | None = None
-        self.in_use = False
         self.closer: weakref.finalize | None = None
+
+    @property
+    def in_use(self) -> bool:
+        return self.use.active
+
+    @in_use.setter
+    def in_use(self, active: bool) -> None:
+        self.use.active = active
 
     def _keep_locked(self, connection: _StoreConnection, factory: Any, file_identity: tuple[int, int]) -> None:
         self._discard_locked()
@@ -461,8 +470,9 @@ class _IdleConnection:
         self.connection = connection
         self.file_identity = file_identity
         # Unlike __del__, this runs before garbage collection can finalize the
-        # connection along with the store's reference cycle, and at exit.
-        self.closer = weakref.finalize(self, connection.close)
+        # connection along with the store's reference cycle, and at exit. A
+        # daemon thread can still be reading then, so only idle ones close.
+        self.closer = weakref.finalize(self, close_unless_in_use, connection, self.use)
 
     def keep(self, connection: _StoreConnection, factory: Any, file_identity: tuple[int, int]) -> None:
         with self.lock:
@@ -470,7 +480,9 @@ class _IdleConnection:
 
     def _discard_locked(self) -> None:
         if self.closer is not None:
-            self.closer()
+            self.closer.detach()
+        if self.connection is not None:
+            self.connection.close()
         self.connection, self.closer = None, None
         self.file_identity = None
         self.factory = lambda: None

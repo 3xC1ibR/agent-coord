@@ -18,6 +18,7 @@ import threading
 import weakref
 from typing import Any
 
+from .connection_use import ConnectionUse, close_unless_in_use
 from .history_window import messages, routing_history, turn_messages
 
 MAX_EXCERPT_CHARACTERS = 320
@@ -72,16 +73,40 @@ class _ReadConnectionHolder:
     def __init__(self, connection: sqlite3.Connection, file_identity: tuple[int, int]) -> None:
         self.connection = connection
         self.file_identity = file_identity
-        self.closer = weakref.finalize(self, connection.close)
+        self.use = ConnectionUse()
+        self.retired = False
+        self.closer = weakref.finalize(self, close_unless_in_use, connection, self.use)
+
+    @contextmanager
+    def using(self):
+        """Mark the connection as in use, and close it afterwards if it was discarded meanwhile."""
+        with self.use.lock:
+            if self.connection is None:
+                raise sqlite3.ProgrammingError("The search store closed this connection.")
+            nested, self.use.active = self.use.active, True
+        try:
+            yield self.connection
+        finally:
+            with self.use.lock:
+                self.use.active = nested
+                if self.retired and not nested:
+                    self._close_locked()
 
     def discard(self) -> None:
-        if self.closer is not None:
-            self.closer()
-            self.closer = None
-        self.connection = None
+        """Close the connection, or have the thread that is using it close it when done."""
+        with self.use.lock:
+            self.retired = True
+            if not self.use.active:
+                self._close_locked()
+
+    def _close_locked(self) -> None:
+        self.closer.detach()
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
 
 
-def _close_readers(holders: list[_ReadConnectionHolder], lock: threading.Lock) -> None:
+def _close_readers(holders: weakref.WeakSet[_ReadConnectionHolder], lock: threading.Lock) -> None:
     with lock:
         snapshot = list(holders)
         holders.clear()
@@ -93,7 +118,7 @@ def _shutdown_worker(
     stop_event: threading.Event,
     work_queue: queue.SimpleQueue,
     worker_ref: list,
-    reader_holders: list[_ReadConnectionHolder],
+    reader_holders: weakref.WeakSet[_ReadConnectionHolder],
     reader_lock: threading.Lock,
 ) -> None:
     stop_event.set()
@@ -117,7 +142,8 @@ class SearchStore:
         self._worker_holder: list[threading.Thread | None] = [None]
         self._read_local = threading.local()
         self._reader_lock = threading.Lock()
-        self._reader_holders: list[_ReadConnectionHolder] = []
+        # Weak, so a connection closes with the thread that opened it.
+        self._reader_holders: weakref.WeakSet[_ReadConnectionHolder] = weakref.WeakSet()
         self._indexed_turns = 0
         self._indexed_metadata = 0
         self._deleted_threads = 0
@@ -417,7 +443,7 @@ class SearchStore:
         st = self.path.stat()
         identity = (st.st_dev, st.st_ino)
         holder: _ReadConnectionHolder | None = getattr(self._read_local, "holder", None)
-        if holder is not None and (holder.connection is None or holder.file_identity != identity):
+        if holder is not None and (holder.retired or holder.file_identity != identity):
             holder.discard()
             holder = None
             self._read_local.holder = None
@@ -433,13 +459,14 @@ class SearchStore:
             conn.execute("PRAGMA busy_timeout = 2000")
             holder = _ReadConnectionHolder(conn, identity)
             with self._reader_lock:
-                self._reader_holders.append(holder)
+                self._reader_holders.add(holder)
             self._read_local.holder = holder
-        try:
-            yield holder.connection
-        finally:
-            if holder.connection is not None and holder.connection.in_transaction:
-                holder.connection.rollback()
+        with holder.using() as connection:
+            try:
+                yield connection
+            finally:
+                if connection.in_transaction:
+                    connection.rollback()
 
     # ------------------------------------------------------------------
     # Read-only FTS5 query API
