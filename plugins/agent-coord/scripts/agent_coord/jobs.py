@@ -405,6 +405,24 @@ class ManagedJobs:
             row = self._owned_row(db, session_id, job_id)
         return self._record(self._reconcile(row))
 
+    def reconcile(self, watched) -> list[str]:
+        """Recover stale jobs among (owner, job ID) pairs; return the IDs not found.
+
+        A poll calls this every second, so it reserves the writer only for a
+        job that must change state.
+        """
+        missing, rows = [], []
+        with self.store.reading(), self.store._connection() as db:
+            for session_id, job_id in watched:
+                row = self._row(db, job_id)
+                if row is None or row["owner_session_id"] != session_id:
+                    missing.append(job_id)
+                else:
+                    rows.append(row)
+        for row in rows:
+            self._reconcile(row)
+        return missing
+
     def list(self, session_id: str) -> list[dict[str, Any]]:
         self._require_session(session_id)
         with self.store._connection() as db:
