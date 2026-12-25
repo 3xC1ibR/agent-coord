@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+import signal
 import subprocess
 import sys
 import tempfile
@@ -302,9 +303,21 @@ class TransportTests(unittest.TestCase):
         finally:
             replacement.journal.close()
 
+    @staticmethod
+    def terminate_fixture_group(group):
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # A killed descendant stays a zombie until launchd reaps it, and
+            # macOS returns EPERM for a group containing only zombies. A live
+            # member is still an error.
+            if Owner._group_has_live_members(group):
+                raise
+
     def assert_descendant_shutdown(self, *, leader_exits):
         import os
-        import signal
         marker = Path(self.directory.name) / "descendant-ready"
         descendant = ("import signal,time; from pathlib import Path; "
                       "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
@@ -337,10 +350,7 @@ class TransportTests(unittest.TestCase):
                              "Descendant retained a provider pipe after explicit close")
         finally:
             # Test-owned process group only; also clean up a failed old implementation.
-            try:
-                os.killpg(result["result"]["pid"], signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            self.terminate_fixture_group(result["result"]["pid"])
             for reader in self.owner.readers:
                 reader.join(timeout=3)
 
