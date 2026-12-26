@@ -25,7 +25,7 @@
     "styles.css": "845136fe647c95f5fe27fbe876becfe905d64c36a440a4c0568f82cd8c304084",
     "theme.css": "22ed5b90db70714d6434d1f752d6bb1fa7978e76a430f0de9fdda4293e7acc7d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
-    "thread-mentions.css": "d2e3abbafb010ee65cd221c88f965ecda048ebe0241f556b5261e41c55fdbe26",
+    "thread-mentions.css": "89ccf2e5df17fbe77d6c1e71fccc47637b62fbd23a2022dba354360870d4edda",
     "thread-panes.css": "c942c8a14cc703077bf819299cc285bcc0ed009aa51f07517c005077e7b07deb",
     "thread-tabs.css": "dc25922bf095a9a0feba04b361e254639aafde185225abdf66ac27f9039f18ff",
     "tokens.css": "d61a59d0ee144e1915275899315123350ec8e013c989005fc617f861868fc610",
@@ -182,8 +182,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 509362,
-      "sha256": "e052d7343594232579ae3b8e1da904005bf0ee77773741f44a14292ca98f206c"
+      "bytes": 509690,
+      "sha256": "a91cacca491debfa034588f892eb53e7b0dae0e50c7e2c00504dc652d1da0879"
     },
     "dist/app.js": {
       "bytes": 1363118,
