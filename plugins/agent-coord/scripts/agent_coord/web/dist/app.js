@@ -5007,9 +5007,13 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     const start = Math.max(0, Math.min(difference - 6, letters.length - limit));
     return (start ? "…" : "") + letters.slice(start, start + limit).join("") + (start + limit < letters.length ? "…" : "");
   }
-  function guardRemoval(area, button) {
+  function guardRemoval(document2, area, button) {
     const visible = () => {
       const bounds = area.getBoundingClientRect(), rect = button.getBoundingClientRect();
+      if (area.id === "image-attachments") {
+        const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+        return document2.activeElement === button && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom && button.contains(document2.elementFromPoint(x, y));
+      }
       return rect.top < bounds.bottom && rect.bottom > bounds.top && rect.left < bounds.right && rect.right > bounds.left;
     };
     let pressed = null;
@@ -5166,7 +5170,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       remove.onclick = () => {
         if (!remove.disabled) this.remove(id, item);
       };
-      guardRemoval(area, remove);
+      guardRemoval(this.document, area, remove);
       card.append(loading, caption, remove);
       return { item, card, caption, remove, url: null };
     }

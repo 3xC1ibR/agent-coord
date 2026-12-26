@@ -29,9 +29,16 @@
 
   // Enter normally clicks on keydown. Commit both keys on release so a
   // held key cannot follow focus or activate a row scrolled out of view.
-  function guardRemoval(area, button) {
+  function guardRemoval(document, area, button) {
     const visible = () => {
       const bounds = area.getBoundingClientRect(), rect = button.getBoundingClientRect();
+      if (area.id === "image-attachments") {
+        // A sliver of the target can remain visible after manual scrolling.
+        const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+        return document.activeElement === button &&
+          x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
+          button.contains(document.elementFromPoint(x, y));
+      }
       return rect.top < bounds.bottom && rect.bottom > bounds.top &&
         rect.left < bounds.right && rect.right > bounds.left;
     };
@@ -184,7 +191,7 @@
       remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove " + item.name);
       remove.onclick = () => { if (!remove.disabled) this.remove(id, item); };
-      guardRemoval(area, remove);
+      guardRemoval(this.document, area, remove);
       card.append(loading, caption, remove);
       return {item, card, caption, remove, url: null};
     }

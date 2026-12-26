@@ -84,7 +84,7 @@
     "folders.js": "085d63e9954c430d29f463b5c36073fc455dc8e603a59100761ee55723a9cab5",
     "frontend-refresh.js": "3b6c42a9f6c7552607792f630906f672a9f567f005e92ef9d01fab5a9426534d",
     "html-preview.js": "a2e246bc3772471f8f05c0a9c057958173f54d9e976a226041069cc0ac039769",
-    "image-attachments.js": "08b2c10a8bd5203876339d9581575ac209b53a29953fedec50fe07780113a654",
+    "image-attachments.js": "1f718c60967928af3e5e5fdd43e08fc79a0792fd2af3809a703a972461d4d21c",
     "jev.js": "28a5354e6f1b8dd3e140d67dd48f01e73c272d63674c608645f850b94de6069b",
     "markdown.js": "5a1fe605222df9a0cd0252a2a0aabef72f8eb084d7ef2c5c64f7d5c7e14115e9",
     "mobile-chat.js": "5991c270c80ce3e9e907865c42e95c42b5a1951bcb9ce79cfcd5322fe2d11422",
@@ -186,8 +186,8 @@
       "sha256": "503451bda137d8aaa234d18de92d138e48e89615f27b6c08599d27bd785dd765"
     },
     "dist/app.js": {
-      "bytes": 1354654,
-      "sha256": "a68cbec0aeda64fd4dfa67b3f9def3c38bf2d64fec2af8fb9607a7729c10c3e4"
+      "bytes": 1354999,
+      "sha256": "eaf775d66efa779fb9ebbb98f2728ee9642119d0b13b372e8c2c2418ef9a91d4"
     }
   },
   "version": 1

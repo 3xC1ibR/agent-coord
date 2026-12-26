@@ -334,10 +334,14 @@ test("removal requires one visible press through release and accepts assistive c
     await c.attachments.add([file()]);
     c.attachments.render();
     const button = area.childNodes[0].childNodes[2];
-    let visible = false;
+    area.id = "image-attachments";
+    c.document.activeElement = button;
+    let visible = false, covered = false;
+    c.document.elementFromPoint = (x, y) => !covered && x === 22 && y === 22 ? button : area;
     area.getBoundingClientRect = () => ({top: 0, bottom: 80, left: 0, right: 200});
     button.getBoundingClientRect = () => ({top: visible ? 0 : -60, bottom: visible ? 44 : -16, left: 0, right: 44});
-    button.click = () => button.onclick();
+    let clicks = 0;
+    button.click = () => { clicks++; button.onclick(); };
     const event = {key, preventDefault() {}};
     button.onkeydown(event);
     visible = true;
@@ -348,11 +352,31 @@ test("removal requires one visible press through release and accepts assistive c
     button.onkeyup(event);
     assert.equal(c.attachments.items().length, 1);
     visible = true;
+    for (const [start, end] of [[-43, -43], [-43, 0], [0, -43]]) {
+      let top = start;
+      button.getBoundingClientRect = () => ({top, bottom: top + 44, left: 0, right: 44});
+      button.onkeydown(event);
+      top = end;
+      button.onkeyup(event);
+      assert.equal(c.attachments.items().length, 1, "one visible pixel cannot authorize removal");
+    }
+    button.getBoundingClientRect = () => ({top: 0, bottom: 44, left: 0, right: 44});
+    button.onkeydown(event);
+    covered = true;
+    button.onkeyup(event);
+    covered = false;
+    button.onkeydown(event);
+    c.document.activeElement = area;
+    button.onkeyup(event);
+    assert.equal(c.attachments.items().length, 1, "covered or unfocused release must cancel");
+    c.document.activeElement = button;
     button.onkeydown(event);
     button.onkeydown({...event, repeat: true});
     assert.equal(c.attachments.items().length, 1);
     button.onkeyup(event);
     assert.equal(c.attachments.items().length, 0);
+    assert.equal(clicks, 1);
+    c.document.activeElement = null;
     await c.attachments.add([file()]);
     c.attachments.render();
     area.childNodes[0].childNodes[2].onclick({detail: 0});
