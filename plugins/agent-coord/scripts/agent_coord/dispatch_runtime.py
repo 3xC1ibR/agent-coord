@@ -219,21 +219,34 @@ class DispatchRuntime:
                     {"thread_id": m[0], "message": m[1].split("User request:\n", 1)[-1], "timestamp": m[2]} for m in reversed(messages)]
         return sorted(result, key=lambda r: r["timestamp"])[-20:]
 
+    @staticmethod
+    def _expired(db):
+        return db.execute("SELECT id,state FROM dispatch_requests WHERE state IN ('routing','creating') AND lease_until<?",
+                          (time.time(),)).fetchall()
+
+    def _next(self, db):
+        """The oldest pending request of this workspace that no earlier request holds back."""
+        rows = db.execute("""SELECT r.* FROM dispatch_requests r WHERE state='pending' AND NOT EXISTS
+            (SELECT 1 FROM dispatch_requests p WHERE p.dispatcher_id=r.dispatcher_id AND p.id<r.id
+             AND p.state IN ('pending','routing','creating','uncertain')
+             AND (p.state!='uncertain' OR r.dispatcher_id NOT LIKE 'send-work:%')) ORDER BY id""").fetchall()
+        return next((r for r in rows if matches_workspace(r["cwd"], self.sessions.cwd)), None)
+
     def process_once(self):
         if self.stopped or self.sessions.closed:
             return False
+        # An idle poll must not reserve the process-wide writer.
+        with self.store.reading(), self.store._connection() as db:
+            if not self._expired(db) and self._next(db) is None:
+                return False
         with self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             # Expired planning is safe to retry. Creation may already have reached
             # the provider, even if its reply was never saved.
-            for stale in db.execute("SELECT id,state FROM dispatch_requests WHERE state IN ('routing','creating') AND lease_until<?", (time.time(),)).fetchall():
+            for stale in self._expired(db):
                 self.transition(db, stale["id"], "pending" if stale["state"] == "routing" else "uncertain",
                                 error=None if stale["state"] == "routing" else "Creation may have succeeded. Inspect the destination before continuing.")
-            rows = db.execute("""SELECT r.* FROM dispatch_requests r WHERE state='pending' AND NOT EXISTS
-                (SELECT 1 FROM dispatch_requests p WHERE p.dispatcher_id=r.dispatcher_id AND p.id<r.id
-                 AND p.state IN ('pending','routing','creating','uncertain')
-                 AND (p.state!='uncertain' OR r.dispatcher_id NOT LIKE 'send-work:%')) ORDER BY id""").fetchall()
-            row = next((r for r in rows if matches_workspace(r["cwd"], self.sessions.cwd)), None)
+            row = self._next(db)
             if not row:
                 return False
             self.transition(db, row["id"], "routing", owner=self.owner, lease_until=time.time() + 120)

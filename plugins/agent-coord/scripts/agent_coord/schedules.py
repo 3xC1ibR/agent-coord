@@ -30,6 +30,9 @@ from .thread_mentions import thread_mentions
 from .workspaces import matches_workspace
 
 RUNTIME_LEASE_SECONDS = 120
+# An idle runtime renews its lease this often. Claiming a prompt also renews it,
+# so a slow start still has the whole lease.
+RUNTIME_LEASE_RENEWAL_SECONDS = 30
 # A known unsent prompt may start this late. Covers an overnight sleep or a long
 # busy turn while keeping day-old prompts from arriving unexpectedly.
 DEFAULT_STARTING_DEADLINE_SECONDS = 12 * 3600
@@ -604,12 +607,22 @@ class ScheduledPrompts:
         # recording another outcome for this occurrence.
         self._set_state(row["id"], state, error, run_at=row["run_at"], version=row["version"], new_owner=self.owner)
 
+    def _renew_lease(self, db, now):
+        db.execute("INSERT OR REPLACE INTO schedule_runtimes VALUES (?, ?)", (self.owner, now))
+
     def process_once(self):
         if self.stopped.is_set() or self.sessions.closed:
             return
         now = self.store.clock()
-        with self.store._connection() as db:
-            db.execute("INSERT OR REPLACE INTO schedule_runtimes VALUES (?, ?)", (self.owner, now))
+        # This runs every second and usually finds nothing to do, so it reserves
+        # the process-wide writer only to renew the lease or change a prompt.
+        with self.store.reading(), self.store._connection() as db:
+            lease = db.execute("SELECT heartbeat FROM schedule_runtimes WHERE id = ?", (self.owner,)).fetchone()
+        # A heartbeat ahead of the clock was saved before the clock was set back.
+        if lease is None or not 0 <= now - lease["heartbeat"] < RUNTIME_LEASE_RENEWAL_SECONDS:
+            with self.store._connection() as db:
+                self._renew_lease(db, now)
+        with self.store.reading(), self.store._connection() as db:
             abandoned = db.execute("""SELECT s.* FROM scheduled_prompts s LEFT JOIN schedule_runtimes r ON r.id = s.owner
                 WHERE s.state IN ('waiting', 'starting', 'running') AND s.owner != ?
                 AND (r.heartbeat IS NULL OR r.heartbeat < ?)""", (self.owner, now - RUNTIME_LEASE_SECONDS)).fetchall()
@@ -642,6 +655,8 @@ class ScheduledPrompts:
                     version = version + 1, updated_at = ? WHERE id = ? AND state = 'scheduled' AND version = ?""",
                     ("missed" if missed else "waiting" if item["target_thread_id"] else "starting", missed,
                      self.owner, now, item["id"], item["version"])).rowcount
+                if claimed:
+                    self._renew_lease(db, now)
                 if claimed and missed:
                     self._record_run(db, item["id"])
             if not claimed:
@@ -693,6 +708,8 @@ class ScheduledPrompts:
 
     def _note_waiting(self, item, reason):
         """Record why a waiting prompt has not started, without changing its version."""
+        if item["waiting_reason"] == reason:
+            return  # Already recorded; a waiting prompt is checked every second.
         with self.store._connection() as db:
             changed = db.execute("""UPDATE scheduled_prompts SET waiting_reason = ? WHERE id = ? AND state = 'waiting'
                 AND owner = ? AND waiting_reason IS NOT ?""", (reason, item["id"], self.owner, reason)).rowcount
@@ -799,11 +816,14 @@ class ScheduledPrompts:
                     # notification could attach itself to the new schedule.
                     self.sessions._await_persistence(thread_id)
                     with self.store._connection() as db:
+                        db.execute("BEGIN IMMEDIATE")
                         claimed = db.execute("""UPDATE scheduled_prompts SET state = 'starting', version = version + 1,
                             updated_at = ? WHERE id = ? AND state = 'waiting' AND owner = ? AND version = ?
                             AND NOT EXISTS (SELECT 1 FROM scheduled_prompts WHERE thread_id = ?
                                 AND state IN ('starting', 'running'))""",
                             (self.store.clock(), item["id"], self.owner, item["version"], thread_id)).rowcount
+                        if claimed:
+                            self._renew_lease(db, self.store.clock())
                     if not claimed:
                         with self.store.reading(), self.store._connection() as db:
                             other = db.execute("""SELECT 1 FROM scheduled_prompts WHERE thread_id = ? AND id != ?

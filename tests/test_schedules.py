@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import shutil
@@ -72,6 +73,74 @@ class ScheduledPromptTests(unittest.TestCase):
         turn["status"] = status
         self.sessions._event({"method": "turn/completed", "params": {"threadId": thread_id, "turn": turn}})
         self.assertTrue(self.sessions.persistence.flush(key=thread_id))
+
+    @contextmanager
+    def writer_reservations(self):
+        """Collect this thread's reservations of the process-wide database writer."""
+        reserve, thread, made = self.store._writer.reserve, threading.get_ident(), []
+
+        def observed(*args, **kwargs):
+            if threading.get_ident() == thread:
+                made.append(kwargs.get("operation"))
+            return reserve(*args, **kwargs)
+
+        with patch.object(self.store._writer, "reserve", observed):
+            yield made
+
+    def heartbeat(self):
+        with self.store.reading(), self.store._connection() as db:
+            return db.execute("SELECT heartbeat FROM schedule_runtimes WHERE id = ?", (self.schedules.owner,)).fetchone()[0]
+
+    def test_an_idle_poll_reserves_the_writer_only_to_renew_its_lease(self):
+        self.schedules.create(self.body(run_at=self.now + 3600))
+        with self.writer_reservations() as made:
+            for _ in range(61):
+                self.schedules.process_once()
+                self.assertLess(self.now - self.heartbeat(), 30)
+                self.now += 1
+        self.assertEqual(len(made), 3)
+
+    def test_an_idle_poll_does_not_wait_for_another_write(self):
+        self.schedules.process_once()
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with self.store._writer.reserve(object(), operation="test.writer"):
+                workers.submit(self.schedules.process_once).result(timeout=2)
+
+    def test_a_clock_set_back_renews_the_lease(self):
+        self.schedules.process_once()
+        self.now -= 3600
+        self.schedules.process_once()
+        self.assertEqual(self.heartbeat(), self.now)
+
+    def test_claiming_a_prompt_starts_a_whole_lease(self):
+        thread_id = self.existing_thread()
+        for body in (self.body(run_at=self.now + 20), self.target_body(thread_id, run_at=self.now + 60)):
+            with self.subTest(existing_thread="target_thread_id" in body):
+                self.now = body["run_at"] - 20
+                item = self.schedules.create(body)
+                self.schedules.process_once()
+                self.now = item["run_at"]
+                self.assertGreater(self.now, self.heartbeat())
+                self.schedules.process_once()
+                self.assertEqual(self.item(item)["state"], "running")
+                self.assertEqual(self.heartbeat(), self.now)
+
+    def test_a_prompt_that_keeps_waiting_does_not_write_its_reason_again(self):
+        thread_id = self.existing_thread()
+        self.sessions.send(thread_id, {"message": "Current work"})
+        item = self.schedules.create(self.target_body(thread_id))
+        self.now = item["run_at"]
+        self.schedules.process_once()
+        waiting = self.item(item)
+        self.assertEqual(waiting["state"], "waiting")
+        self.assertTrue(waiting["waiting_reason"])
+        with self.writer_reservations() as made:
+            for _ in range(5):
+                self.schedules.process_once()
+        self.assertEqual(made, [])
+        self.complete_turn(thread_id)
+        self.schedules.process_once()
+        self.assertEqual(self.item(item)["state"], "running")
 
     def test_existing_thread_receives_verbatim_message_with_current_settings(self):
         thread_id = self.existing_thread()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -24,6 +25,10 @@ class ReviewTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        # An installed Kimi would otherwise supply its own list of models.
+        environment = patch.dict(os.environ, {'KIMI_CODE_HOME': str(self.root / 'kimi')})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.store = CoordinationStore(self.root / 'state.sqlite3')
         self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex,
             claude_factory=claude_factory,
@@ -79,6 +84,14 @@ class ReviewTests(unittest.TestCase):
             self.sessions.reviews.process_once()
             self.sessions.inbox_wake.process_once()
         self.assertEqual(self.run_state(), run)
+
+    def test_an_idle_poll_does_not_wait_for_writer(self):
+        self.start()
+        self.stage('A careful comparison.')
+        self.assertEqual(self.stage(self.report())['state'], 'complete')
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with self.store._writer.reserve(object(), operation='test.writer'):
+                workers.submit(self.sessions.reviews.process_once).result(timeout=2)
 
     def test_review_projection_does_not_wait_for_writer(self):
         run = self.start()

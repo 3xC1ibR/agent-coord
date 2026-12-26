@@ -415,10 +415,12 @@ class ReviewRuntime:
     def process_once(self):
         if self.stopped.is_set() or self.sessions.closed:
             return
-        with self.store._connection() as db:
+        # This runs twice a second and usually finds no review in progress, so it
+        # must not reserve the process-wide writer to look for one.
+        with self.store.reading(), self.store._connection() as db:
             ids = [r[0] for r in db.execute("SELECT id FROM review_runs WHERE state IN ('active','creating')")]
         for run_id in ids:
-            with self.store._connection() as db:
+            with self.store.reading(), self.store._connection() as db:
                 run = self._get(db, run_id)
             if not matches_workspace(run["cwd"], self.sessions.cwd):
                 continue
