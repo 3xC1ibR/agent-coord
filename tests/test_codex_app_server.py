@@ -459,6 +459,28 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual((session["write_scope"], session["presence"]), (["src/lapsed.py"], "online"),
                          "the next turn renews the scope")
 
+    def test_a_message_that_cannot_wake_does_not_keep_a_conversation_loaded(self):
+        threads = self.idle_conversations(10)
+        failed_wake, failed_delivery, due = threads[:3]
+        self.store.register(session_id="sender", client="codex", cwd=str(self.root))
+        messages = {thread_id: self.store.send_message(sender_session_id="sender", recipient_session_id=thread_id,
+                                                       body="Please look")["id"]
+                    for thread_id in (failed_wake, failed_delivery, due)}
+        with self.store._connection() as db:
+            db.execute("""INSERT INTO message_wake_attempts (message_id, session_id, attempted_at, outcome)
+                VALUES (?, ?, 1, 'failed')""", (messages[failed_wake], failed_wake))
+            db.execute("""INSERT INTO message_delivery_attempts (message_id, turn_id, attempted_at, error, full_body)
+                VALUES (?, 'hook:earlier', 1, 'Turn ended before delivery confirmation', 1)""", (messages[failed_delivery],))
+
+        released = self.sessions.release_idle_conversations(now=10_000.0)
+
+        self.assertIn(failed_wake, released)
+        self.assertIn(failed_delivery, released)
+        self.assertNotIn(due, released, "the inbox wake is about to use this one")
+        with self.store._connection() as db:
+            undelivered = {row[0] for row in db.execute("SELECT id FROM messages WHERE delivered_at IS NULL")}
+        self.assertTrue(set(map(int, messages.values())) <= undelivered, "release keeps every message")
+
     def test_release_rechecks_use_and_new_work_after_selection(self):
         threads = self.idle_conversations(10)
         reopened, queued_later, scoped_later = threads[0], threads[1], threads[2]

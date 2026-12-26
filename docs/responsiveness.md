@@ -179,6 +179,8 @@ Measured on the same day, build 17:
   its files, so it does not keep the process either; the next turn renews it. Until
   December 26 an uncleared scope kept a finished conversation loaded indefinitely;
   on one computer, 11 of 18 idle Claude Code processes belonged to such conversations.
+  An undelivered message counts as due only until its first wake or delivery attempt,
+  because the inbox wake never repeats one; it then waits for the next turn.
   Releasing a Claude conversation stops its CLI and MCP servers; opening it
   stays offline, and typing in it starts Claude Code before the message is
   sent. Releasing an Antigravity conversation stops its agy process in the same

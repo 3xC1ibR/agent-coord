@@ -865,9 +865,13 @@ class BrowserSessions:
                 conditions.append("EXISTS (SELECT 1 FROM message_wake_attempts a WHERE a.session_id = t.value AND a.outcome = 'claimed')")
             waking = ("NOT EXISTS (SELECT 1 FROM browser_inbox_wake w WHERE w.thread_id = t.value AND w.paused = 1)"
                       if has_table(db, "browser_inbox_wake") else "1")
+            # The inbox wake never claims a message again after a wake or delivery
+            # attempt. One left undelivered waits for the next turn, not for a process.
+            untried = "".join(f" AND NOT EXISTS (SELECT 1 FROM {table} a WHERE a.message_id = m.id)"
+                              for table in ("message_wake_attempts", "message_delivery_attempts") if has_table(db, table))
             conditions.append("EXISTS (SELECT 1 FROM messages m WHERE m.recipient_session_id = t.value "
                               "AND m.delivered_at IS NULL AND m.classification = 'action_required' "
-                              "AND m.suppressed_at IS NULL AND " + waking + ")")
+                              "AND m.suppressed_at IS NULL AND " + waking + untried + ")")
             if has_table(db, "review_runs"):
                 conditions.append("EXISTS (SELECT 1 FROM review_runs r WHERE (r.owner_id = t.value OR r.critic_id = t.value) "
                                   "AND r.state IN ('active', 'creating'))")
