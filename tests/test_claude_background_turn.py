@@ -40,6 +40,12 @@ class ClaudeBackgroundTurnTests(unittest.TestCase):
     def emit(self, message):
         self.connection.callback(message)
 
+    def wait_until_saved(self):
+        """Wait for every write, also one that a running write submits; flush covers only earlier ones."""
+        persistence = self.sessions.persistence
+        with persistence.condition:
+            self.assertTrue(persistence.condition.wait_for(lambda: not persistence.queues, timeout=5))
+
     def wake(self):
         """The native frame sequence Claude Code emits when a background task ends."""
         self.emit(notification())
@@ -161,7 +167,7 @@ class ClaudeBackgroundTurnTests(unittest.TestCase):
             transcripts.append_live(stale, {"stream": "stdout", "data": json.dumps(payload)})
         self.sessions.histories.pop(stale, None)
         self.sessions._read_snapshot(stale)
-        self.assertTrue(self.sessions.persistence.flush())
+        self.wait_until_saved()  # The background load submits the save.
         transcripts.drain_live(stale)  # Retired by the journal writer.
         live = transcripts.directory_for(stale) / "live.jsonl"
         self.assertFalse(live.exists())
