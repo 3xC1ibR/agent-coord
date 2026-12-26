@@ -80,6 +80,14 @@ class ReviewTests(unittest.TestCase):
             self.sessions.inbox_wake.process_once()
         self.assertEqual(self.run_state(), run)
 
+    def test_an_idle_poll_does_not_wait_for_writer(self):
+        self.start()
+        self.stage('A careful comparison.')
+        self.assertEqual(self.stage(self.report())['state'], 'complete')
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with self.store._writer.reserve(object(), operation='test.writer'):
+                workers.submit(self.sessions.reviews.process_once).result(timeout=2)
+
     def test_review_projection_does_not_wait_for_writer(self):
         run = self.start()
         self.assertTrue(self.sessions.persistence.flush())

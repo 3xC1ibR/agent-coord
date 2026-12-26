@@ -59,6 +59,32 @@ class DispatchRuntimeTests(unittest.TestCase):
         turn["status"] = "completed"
         self.sessions._event({"method": "turn/completed", "params": {"threadId": target, "turn": copy.deepcopy(turn)}})
 
+    @contextmanager
+    def writer_reservations(self):
+        """Collect this thread's reservations of the process-wide database writer."""
+        reserve, thread, made = self.store._writer.reserve, threading.get_ident(), []
+
+        def observed(*args, **kwargs):
+            if threading.get_ident() == thread:
+                made.append(kwargs.get("operation"))
+            return reserve(*args, **kwargs)
+
+        with patch.object(self.store._writer, "reserve", observed):
+            yield made
+
+    def test_an_idle_poll_does_not_reserve_the_writer(self):
+        first = self.submit()
+        self.submit(key="two")
+        with self.writer_reservations() as made:
+            self.runtime.update(first, "uncertain", error="Creation may have succeeded.")
+            self.assertTrue(made)
+            made.clear()
+            # The second request waits for a person to settle the first.
+            self.assertFalse(self.runtime.process_once())
+            self.assertEqual(made, [])
+        self.runtime.resolve(self.dispatcher, {"id": first, "action": "dismiss"})
+        self.plan()
+
     def test_opt_in_snapshot_and_normal_conversations(self):
         self.assertTrue(self.sessions.work_thread(self.dispatcher)["dispatcher"])
         self.assertTrue(next(t for t in read_snapshot(self.store.database_path)["threads"] if t["thread_id"] == self.dispatcher)["dispatcher"])
