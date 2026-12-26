@@ -24,6 +24,9 @@ class ThreadInventoryTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        environment = patch.dict("os.environ", {"KIMI_CODE_HOME": str(self.root / "kimi")})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.now = 1000.0
         self.store = CoordinationStore(self.root / "state.sqlite3", clock=lambda: self.now)
         # Exercise the real inventory/status methods without starting providers
