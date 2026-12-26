@@ -432,3 +432,38 @@ test("permission summary distinguishes an unavailable request from a known nativ
   assert.deepEqual(lines("manual", "review"), [["Requested for next message", "Manual"], ["Current native mode", "Review"]]);
   assert.deepEqual(lines("manual", "custom"), [["Requested for next message", "Manual"], ["Current native mode", "custom"]]);
 });
+
+test("permission menu clears the draft toolbar while retaining the More anchor", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  const viewport = {offsetLeft: 20, offsetTop: 30, width: 340, height: 570, addEventListener() {}};
+  const view = {visualViewport: viewport, addEventListener() {},
+    getComputedStyle: () => ({getPropertyValue: key => key === "--chat-menu-edge" ? "12px" : "8px"})};
+  const menu = new PermissionMenu({document: {addEventListener() {}}, view});
+  const divider = {top: 527, height: 53};
+  const trigger = {
+    getBoundingClientRect: () => ({top: 536, bottom: 580, right: 295}),
+    closest: selector => selector === ".session-draft .composer-toolbar" ? {getBoundingClientRect: () => divider} : null,
+  };
+  let rowReads = 0;
+  const row = {classList: {toggle() {}}, get offsetHeight() { rowReads++; return 60; }};
+  const panelWidth = 240;
+  const style = {setProperty() {}};
+  menu.trigger = trigger;
+  menu.panel = {
+    style, classList: {toggle() {}}, querySelector: () => null, querySelectorAll: () => [row], contains: () => false,
+    clientWidth: panelWidth, scrollHeight: 500, get clientHeight() { return parseFloat(style.maxHeight); },
+    getBoundingClientRect: () => ({width: panelWidth, height: Math.min(500, parseFloat(style.maxHeight))}),
+  };
+  menu.position();
+  assert.equal(menu.trigger, trigger);
+  assert.equal(style.left, "55px");
+  assert.equal(style.top, "42px");
+  assert.equal(parseFloat(style.top) + parseFloat(style.maxHeight), divider.top - 8);
+  viewport.offsetLeft += 5;
+  menu.position();
+  assert.equal(rowReads, 1, "horizontal movement does not remeasure every choice");
+  divider.height = 0; // A display:contents wrapper supplies no layout box.
+  menu.position();
+  assert.equal(parseFloat(style.top) + parseFloat(style.maxHeight), 536 - 8);
+  assert.equal(rowReads, 2, "available height changes invalidate row measurements");
+});

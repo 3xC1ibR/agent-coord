@@ -25,7 +25,7 @@ class PermissionMenu {
     const trigger = this.anchor?.() || this.trigger;
     this.anchor = null;
     this.spacePress = null;
-    this.panel?.remove(); this.panel = null; this.request = null;
+    this.panel?.remove(); this.panel = null; this.request = null; this.rowLayout = null;
     this.trigger?.setAttribute("aria-expanded", "false"); this.trigger = null;
     if (focus && trigger?.isConnected) trigger.focus({preventScroll: true});
   }
@@ -211,13 +211,18 @@ class PermissionMenu {
       }
     }
     const panel = this.panel, rect = this.trigger.getBoundingClientRect();
-    const above = rect.top - top - gap - edge, below = top + height - edge - rect.bottom - gap;
+    // More sits below the draft toolbar divider. Keep the trigger for
+    // horizontal alignment and focus, but clear the entire toolbar above it.
+    const toolbar = this.trigger.closest(".session-draft .composer-toolbar")?.getBoundingClientRect();
+    const upperEdge = toolbar?.height ? toolbar.top : rect.top;
+    const above = upperEdge - top - gap - edge, below = top + height - edge - rect.bottom - gap;
+    panel.classList.toggle("permission-above-toolbar", Boolean(toolbar?.height && above >= below));
     const limit = Math.max(0, Math.min(height - edge * 2, Math.max(above, below)));
     panel.style.maxWidth = Math.max(0, width - edge * 2) + "px";
     panel.style.maxHeight = limit + "px";
     const size = panel.getBoundingClientRect();
     panel.style.left = Math.max(left + edge, Math.min(rect.right - size.width, left + width - size.width - edge)) + "px";
-    const y = above >= below ? rect.top - size.height - gap : rect.bottom + gap;
+    const y = above >= below ? upperEdge - size.height - gap : rect.bottom + gap;
     panel.style.top = Math.max(top + edge, Math.min(y, top + height - size.height - edge)) + "px";
     // Let exceptionally long summaries scroll away instead of obscuring choices.
     const summary = panel.querySelector(".permission-summary");
@@ -230,9 +235,15 @@ class PermissionMenu {
     // from its name. Keep a short name in reach while reading that row.
     const available = panel.clientHeight - parseFloat(panel.style.scrollPaddingTop);
     panel.style.setProperty("--permission-heading-offset", panel.style.scrollPaddingTop);
-    for (const row of panel.querySelectorAll(".permission-option:enabled")) {
-      row.classList.toggle("permission-oversized", row.offsetHeight > available &&
-        row.querySelector(".permission-option-label").offsetHeight < available / 2);
+    // Moving the viewport without changing the list geometry needs no row reads.
+    const previous = this.rowLayout;
+    const {clientWidth, scrollHeight} = panel;
+    if (!previous || previous.available !== available || previous.clientWidth !== clientWidth || previous.scrollHeight !== scrollHeight) {
+      this.rowLayout = {available, clientWidth, scrollHeight};
+      for (const row of panel.querySelectorAll(".permission-option:enabled")) {
+        row.classList.toggle("permission-oversized", row.offsetHeight > available &&
+          row.querySelector(".permission-option-label").offsetHeight < available / 2);
+      }
     }
     if (panel.contains(this.doc.activeElement)) this.reveal(this.doc.activeElement);
   }

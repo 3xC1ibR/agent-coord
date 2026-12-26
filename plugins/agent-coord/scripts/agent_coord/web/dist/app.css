@@ -5957,6 +5957,9 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   }
 }
 @media (max-height: 640px) {
+  .permission-above-toolbar .permission-summary {
+    padding-block: var(--space-2);
+  }
   .permission-menu .model-option {
     padding-block: calc(var(--space-2) - var(--space-0-5));
   }
