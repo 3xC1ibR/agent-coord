@@ -14725,13 +14725,9 @@ body.html-preview-page {
     row-gap: 0;
   }
 }
-#thread-mentions .mention-file .mention-detail {
-  color: var(--ink);
-  font-weight: 500;
-}
-#thread-mentions .mention-root {
-  color: var(--mention-secondary);
-  font-weight: 400;
+#thread-mentions .mention-suffix {
+  color: color-mix(in srgb, var(--muted) 40%, var(--ink));
+  font-weight: 600;
 }
 #thread-mentions[data-shared-workspace] .mention-root {
   display: none;
@@ -14746,12 +14742,21 @@ body.html-preview-page {
   stroke-linecap: round;
   fill: none;
 }
-#thread-mentions .mention-name {
+#thread-mentions .mention-file .mention-name {
   grid-area: 1 / 2;
+}
+#thread-mentions .mention-name {
   font-weight: 600;
 }
+#thread-mentions .mention-title {
+  grid-area: 1 / 2 / 2 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  align-items: baseline;
+  column-gap: var(--space-3);
+}
 #thread-mentions .mention-placement {
-  grid-area: 1 / 3;
+  color: var(--mention-secondary);
   font-size: var(--text-md);
   font-weight: 600;
 }
@@ -14761,8 +14766,6 @@ body.html-preview-page {
 #thread-mentions .mention-identifier {
   grid-area: 2 / 3;
   font-variant-numeric: tabular-nums;
-}
-#thread-mentions :is(.mention-placement, .mention-identifier) {
   text-align: right;
 }
 #thread-mentions :is(.mention-detail, .mention-identifier) {

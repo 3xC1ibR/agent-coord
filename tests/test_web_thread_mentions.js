@@ -241,8 +241,7 @@ test('conversation file options show the exact workspace and preserve relative p
  h.mentions.conversation=true;
  const doc=h.input.ownerDocument;
  doc.createElementNS=(_,tag)=>doc.createElement(tag);
- const create=doc.createElement;
- doc.createElement=tag=>Object.assign(create(tag),{prepend(node){this.children.unshift(node);}});
+ const text=node=>typeof node==='string'?node:node.textContent+node.children.map(text).join('');
  h.mentions.catalog=[];
  h.mentions.files=[
    {kind:'file',root:'/work/project',path:'report.csv'},
@@ -255,11 +254,34 @@ test('conversation file options show the exact workspace and preserve relative p
    const file=h.mentions.files[index];
    assert.equal(option.getAttribute('aria-label'),'File '+file.path+' · '+file.root);
    const detail=option.children.find(child=>child.className==='mention-detail');
-   return (detail.children[0]?.textContent||'')+detail.textContent;
+   return text(detail);
  });
  assert.deepEqual(locations,['/work/project','/work/project/north/','/archive/north/','/south/']);
  h.menu.children[2].onclick();
  const [ref]=h.mentions.snapshot();
  assert.equal(ref.root,'/archive/');
  assert.equal(ref.path,'north/report.csv');
+});
+
+test('file emphasis covers the shortest distinguishing directory suffix across visible results',()=>{
+ const {mentions}=harness();
+ const file=(root,path)=>({kind:'file',root,path});
+ const suffixes=(...files)=>{
+   mentions.matches=[one,...files];
+   return files.map(item=>{
+     const {name,root,directory,offset}=mentions.fileLocation(item);
+     assert.equal(directory+name,item.path);
+     return (root+directory).slice(offset);
+   });
+ };
+ const north=file('/work','reports/north/annual/summary.csv');
+ const south=file('/work','reports/south/annual/summary.csv');
+ const other=file('/work','reports/archive/summary.csv');
+ assert.deepEqual(suffixes(north,south,other),['north/annual/','south/annual/','archive/']);
+ assert.deepEqual(suffixes(north,file('/work','reports/south/annual/summary.txt')),['','']);
+ assert.deepEqual(suffixes(north),['']);
+ assert.deepEqual(suffixes(file('/a/shared','data/report'),file('/b/shared/','data/report')),
+   ['a/shared/data/','b/shared/data/']);
+ assert.deepEqual(suffixes(file('/project/a','report'),file('/project/b','report')),['a','b']);
+ assert.deepEqual(suffixes(file('/','report'),file('/project','report')),['/','project']);
 });

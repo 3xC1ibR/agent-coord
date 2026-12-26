@@ -25,7 +25,7 @@
     "styles.css": "845136fe647c95f5fe27fbe876becfe905d64c36a440a4c0568f82cd8c304084",
     "theme.css": "22ed5b90db70714d6434d1f752d6bb1fa7978e76a430f0de9fdda4293e7acc7d",
     "thread-hover.css": "7b20dbb2c5b05c48e05ad9d1c7700c8501daac174fdc6500fbbc5fb8aef9155f",
-    "thread-mentions.css": "89ccf2e5df17fbe77d6c1e71fccc47637b62fbd23a2022dba354360870d4edda",
+    "thread-mentions.css": "46f69e0d888cec17343d6a00baeebd161bff422d72f636be7390e96d0b129fb1",
     "thread-panes.css": "c942c8a14cc703077bf819299cc285bcc0ed009aa51f07517c005077e7b07deb",
     "thread-tabs.css": "dc25922bf095a9a0feba04b361e254639aafde185225abdf66ac27f9039f18ff",
     "tokens.css": "d61a59d0ee144e1915275899315123350ec8e013c989005fc617f861868fc610",
@@ -112,7 +112,7 @@
     "thread-groups.js": "a3c1a79c9d8d39e55d981e3ba4be087913ca144cf4ae7fc6e829c5f7662958d2",
     "thread-hover.js": "bf02f473a0757c04801acaebfc7169113c2613e49ef5323c7668550a61830854",
     "thread-instructions.js": "6168da55cc077015d0fc3d7b38aaf5a214374893425223581582f7750303478f",
-    "thread-mentions.js": "0682a3e615e98f562cc3229a4a3a27f6e53851e30257ce8dc55cbbc857fce92f",
+    "thread-mentions.js": "22080b19f950042922199bab6c0b88aeb986323f1c85dac73388bb53b8d5964a",
     "thread-panes.js": "86c07dddcbaff810b800b7128792980bce4fb670f7a4dad4bbbc2d7ec252ba9b",
     "thread-tabs.js": "3d439315d0e08498681198bab3c68ddf9700acbb2a6df4bfe4caa1b96ae5aaa4",
     "thread-usage.js": "0d0e9968aef2ebe6cf1dd20d10aa06f9bfa9efcc14369f25c092fa7e439d6f09",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 509690,
-      "sha256": "a91cacca491debfa034588f892eb53e7b0dae0e50c7e2c00504dc652d1da0879"
+      "bytes": 509820,
+      "sha256": "e5f52948e24f698c4590255dbada9aeefca95c27e1bdd0fb17653f52e8f85312"
     },
     "dist/app.js": {
-      "bytes": 1363118,
-      "sha256": "e5bcbf94ed1a1d172c579c4b64ab277ff3f31c1f542b894a6680700f48628199"
+      "bytes": 1364385,
+      "sha256": "6124312737cd124c0b57a2375e59881733cfa76e38093066594fd5a8e2d9f9fc"
     }
   },
   "version": 1

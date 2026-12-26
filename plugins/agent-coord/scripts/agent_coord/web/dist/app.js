@@ -11756,15 +11756,35 @@ else globalThis.PermissionMenu = PermissionMenu;
       const collision = this.matches.some((item) => item.thread_id !== id && item.thread_id?.endsWith(suffix));
       return collision ? id : suffix;
     }
+    fileLocation(item) {
+      const split = item.path.lastIndexOf("/") + 1;
+      const name = item.path.slice(split);
+      const root = item.root + (split && !item.root.endsWith("/") ? "/" : "");
+      const directory = item.path.slice(0, split);
+      const location2 = root + directory;
+      const parts = location2.replace(/\/$/, "").split("/");
+      let depth = 0;
+      for (const peer of this.matches) {
+        if (peer.kind !== "file" || peer === item) continue;
+        const relative = peer.path.split("/");
+        if (relative.pop() !== name) continue;
+        const other = peer.root.replace(/\/$/, "").split("/").concat(relative);
+        let shared = 0;
+        while (shared < parts.length && parts.at(-shared - 1) === other.at(-shared - 1)) shared++;
+        depth = Math.max(depth, shared + 1);
+      }
+      const offset = depth ? parts.slice(0, -depth).reduce((n, part) => n + part.length + 1, 0) : location2.length;
+      return { name, root, directory, offset };
+    }
     renderOption(option, item) {
       const doc = this.input.ownerDocument;
       const file = item.kind === "file";
       const title = file ? item.path : item.title || "Untitled thread";
-      const field = (className, text) => {
+      const field = (className, text, parent = option) => {
         const span = doc.createElement("span");
         span.className = className;
         span.textContent = text;
-        option.append(span);
+        parent.append(span);
         return span;
       };
       const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -11775,22 +11795,23 @@ else globalThis.PermissionMenu = PermissionMenu;
       icon.append(path);
       option.append(icon);
       if (file) {
-        const split = title.lastIndexOf("/") + 1;
+        const { name, root, directory, offset } = this.fileLocation(item);
         option.className = "mention-file";
         field("sr-only", "File · ");
-        const detail = field("mention-detail", title.slice(0, split) || item.root);
-        if (split) {
-          const root = doc.createElement("span");
-          root.className = "mention-root";
-          root.textContent = item.root + (item.root.endsWith("/") ? "" : "/");
-          detail.prepend(root);
-        }
-        field("mention-name", title.slice(split));
+        const detail = field("mention-detail", "");
+        const workspace = directory ? field("mention-root", "", detail) : detail;
+        workspace.textContent = root.slice(0, offset);
+        if (offset < root.length) field("mention-suffix", root.slice(offset), workspace);
+        const start = Math.max(0, offset - root.length);
+        if (start) detail.append(directory.slice(0, start));
+        if (start < directory.length) field("mention-suffix", directory.slice(start), detail);
+        field("mention-name", name);
         option.setAttribute("aria-label", "File " + title + " · " + item.root);
       } else {
         const placement = this.placement(item);
-        field("mention-name", title);
-        field("mention-placement", placement);
+        const heading = field("mention-title", "");
+        field("mention-name", title, heading);
+        field("mention-placement", placement, heading);
         field("mention-detail", [item.cwd, item.client].filter(Boolean).join(" · "));
         field("mention-identifier", this.displayIdentifier(item.thread_id));
         option.setAttribute("aria-label", ["Thread " + title, placement, item.cwd, item.client, item.thread_id].filter(Boolean).join(" · "));
