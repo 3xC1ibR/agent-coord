@@ -35,22 +35,29 @@ class Element {
   }
   fire(type, event = {}) { for (const {callback} of this.events[type] || []) callback({target:this, ...event}); }
   setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
   showModal() { this.open = true; }
   close() { this.open = false; this.fire("close"); }
   focus() { this.focused = true; }
 }
 
 function setup(mobile = true, pane = false) {
-  const ids = ["mobile-thread-sheet", "mobile-chat-actions", "context-panel", "mobile-chat-back", "mobile-show-context",
+  const ids = ["close-when-done", "status", "mobile-sheet-name", "mobile-sheet-state",
+    "later-split", "rename-thread", "mobile-sheet-scroll", "snooze-thread-button", "park", "mobile-thread-sheet", "mobile-chat-actions", "context-panel", "mobile-chat-back", "mobile-show-context",
     "mobile-sheet-back", "mobile-sheet-actions", "mobile-sheet-context", "mobile-sheet-info", "mobile-sheet-title",
     "thread-context", "conversation", "mobile-chat-status", "composer-more", "composer-options", "send-work-mobile-chat", "thread-origin", "mobile-sheet-composer", "message", "jump-to-latest", "error", "timeline", "composer"];
   const elements = Object.fromEntries(ids.map(id => [id,new Element(id)]));
   const body = new Element("body"), header = new Element("header"), actions = new Element("actions"), info = new Element("info");
+  actions.append(elements["rename-thread"]);
+  actions.append(elements["later-split"]);
+  elements["mobile-sheet-scroll"].querySelectorAll = () => [];
   body.append(header); header.append(actions); body.append(elements["context-panel"]); body.append(info);
   header.append(elements["mobile-chat-actions"]); body.append(elements.composer); elements.composer.append(elements["jump-to-latest"]);
   body.append(elements.error); body.append(elements.conversation); elements.conversation.append(elements.timeline);
   elements["context-panel"].append(elements["thread-context"]);
-  for (const id of ["mobile-sheet-actions","mobile-sheet-context","mobile-show-context","mobile-sheet-info"]) elements["mobile-thread-sheet"].append(elements[id]);
+  elements["mobile-thread-sheet"].append(elements["mobile-sheet-scroll"]);
+  elements["mobile-thread-sheet"].append(elements["mobile-sheet-context"]);
+  for (const id of ["mobile-sheet-actions","mobile-show-context","mobile-sheet-info"]) elements["mobile-sheet-scroll"].append(elements[id]);
   for (const id of ["composer-options", "send-work-mobile-chat", "thread-origin"]) body.append(elements[id]);
   const doc = {body, getElementById: id => elements[id], createComment: () => new Element("marker"),
     querySelector: selector => selector === ".session-actions" ? actions : info};
@@ -265,4 +272,106 @@ test("mobile notices stay available in the overview and restore their original d
   s.media.matches = false; s.media.change();
   assert.equal(notice.parentElement, s.body);
   assert.equal(notice.onclick(), "dismiss");
+});
+
+test("sheet navigation reveals focus and requires visible activation at both ends of Space", () => {
+  const {chat, elements, actions} = setup();
+  const dialog = elements["mobile-thread-sheet"], region = elements["mobile-sheet-scroll"];
+  const close = new Element("button-close");
+  actions.append(close);
+  region.getBoundingClientRect = () => ({top: 50, bottom: 300});
+  let top = 320;
+  close.getBoundingClientRect = () => ({top, bottom: top + 44});
+  close.scrollIntoView = () => { top = 200; };
+  chat.open("actions");
+  dialog.fire("focusin", {target: close});
+  assert.equal(top, 200);
+  function prevented(type, key) {
+    let blocked = false;
+    dialog.fire(type, {key, target: close, preventDefault() { blocked = true; }});
+    return blocked;
+  }
+  assert.equal(prevented("keydown", " "), false);
+  top = 320;
+  assert.ok(prevented("keyup", " "));
+  top = 320;
+  assert.ok(prevented("keydown", " "));
+  top = 200;
+  assert.ok(prevented("keyup", " "));
+  assert.equal(prevented("keydown", " "), false);
+  assert.equal(prevented("keyup", " "), false);
+  top = 320;
+  assert.ok(prevented("keydown", "Enter"));
+});
+
+test("return timing is named on mobile and the desktop caret is restored", () => {
+  const {chat, elements, media} = setup();
+  const timing = elements["snooze-thread-button"];
+  timing.dataset.menuLabel = "Move to Later…";
+  chat.open("actions");
+  assert.equal(timing.textContent, "Set return time…");
+  assert.equal(timing.attributes["aria-label"], timing.textContent);
+  elements.park.hidden = true;
+  timing.dataset.menuLabel = "Change return time…";
+  chat.refreshSheet();
+  assert.equal(timing.textContent, "Change return time…");
+  media.matches = false;
+  media.change();
+  assert.equal(timing.textContent, "▾");
+  assert.equal(timing.attributes["aria-label"], "Change return time…");
+});
+
+test("Space requires the same command and uninterrupted focus until release", () => {
+  const {chat, elements, actions} = setup();
+  const dialog = elements["mobile-thread-sheet"], button = new Element("button-close");
+  actions.append(button);
+  elements["mobile-sheet-scroll"].getBoundingClientRect = () => ({top: 0, bottom: 300});
+  button.getBoundingClientRect = () => ({top: 50, bottom: 100});
+  button.textContent = "Close thread";
+  chat.open("actions");
+  function press(change, blocked) {
+    let prevented = false;
+    const event = {target: button, key: " ", preventDefault() { prevented = true; }};
+    dialog.fire("keydown", event);
+    assert.equal(prevented, false);
+    change();
+    dialog.fire("keyup", event);
+    assert.equal(prevented, blocked);
+  }
+  press(() => { button.textContent = "Stop and close"; }, true);
+  press(() => chat.refreshSheet(), false);
+  press(() => {
+    button.textContent = "Close thread";
+    chat.refreshSheet();
+    button.textContent = "Stop and close";
+  }, true);
+  press(() => {
+    dialog.fire("focusout", {target: button});
+    button.focus();
+  }, true);
+  press(() => button.setAttribute("aria-pressed", "true"), true);
+  press(() => {}, false);
+});
+
+test("armed closure names cancellation and restores the current desktop action", () => {
+  const {chat, elements, media} = setup();
+  const button = elements["close-when-done"];
+  button.textContent = "Close when done ✓";
+  button.setAttribute("aria-pressed", "true");
+  chat.open("actions");
+  assert.equal(button.textContent, "Cancel automatic close");
+  chat.close();
+  assert.equal(button.textContent, "Close when done ✓");
+  chat.open("actions");
+  chat.refreshSheet();
+  media.matches = false;
+  media.change();
+  assert.equal(button.textContent, "Close when done ✓");
+  media.matches = true;
+  media.change();
+  chat.open("actions");
+  button.disabled = true;
+  button.textContent = "Closing…";
+  chat.refreshSheet();
+  assert.equal(button.textContent, "Closing…");
 });

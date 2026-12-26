@@ -8,7 +8,7 @@ const web = path.join(__dirname, "../plugins/agent-coord/scripts/agent_coord/web
 
 function setup({loadModels = async () => [], loadSkills = async () => [], onReplace = () => {},
   getModelClients, onSelectModel = () => {}} = {}) {
-  const doc = {addEventListener() {}, createElement: () => new Element()};
+  const doc = {addEventListener() {}, createElement: () => new Element(), createElementNS: () => new Element()};
   class Element {
     constructor() { this.ownerDocument = doc; this.children = []; this.attributes = {}; this.listeners = {}; this.hidden = true; }
     addEventListener(type, listener) { this.listeners[type] = listener; }
@@ -18,13 +18,14 @@ function setup({loadModels = async () => [], loadSkills = async () => [], onRepl
     removeAttribute(name) { delete this.attributes[name]; }
     append(...items) { this.children.push(...items); }
     replaceChildren(...items) { this.children = items; }
+    getBoundingClientRect() { return {top: 0, bottom: 44, height: 44}; }
     scrollIntoView() { this.scrolled = true; }
     setRangeText(value, start, end) {
       this.value = this.value.slice(0, start) + value + this.value.slice(end);
       this.selectionStart = this.selectionEnd = start + value.length;
     }
   }
-  const input = new Element(), menu = new Element(); menu.id = "slash-commands";
+  const input = new Element(), menu = new Element(); menu.id = "slash-commands"; menu.clientTop = 0; menu.clientHeight = 44;
   doc.activeElement = input;
   const context = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(web, "slash-commands.js"), "utf8"), context);
@@ -78,7 +79,7 @@ test("new draft model completion groups providers and selects provider with mode
   assert.deepEqual(f.names(), clients.map(() => "shared-model"));
   assert.match(f.menu.children[1].children[0].children[1].textContent, /Claude Code/);
   f.key("ArrowDown");
-  assert.equal(f.complete.options[1].scrolled, true);
+  assert.equal(f.complete.options[1].attributes["aria-selected"], "true");
   assert.equal(f.input.attributes["aria-activedescendant"], "slash-commands-1");
   f.key("Tab");
   assert.deepEqual(selected, [{client: "claude", model: "shared-model"}]);
@@ -429,7 +430,7 @@ test("arrows wrap, filtering resets selection, Enter and Tab insert without subm
   assert.equal(f.input.attributes["aria-activedescendant"], f.complete.options.at(-1).id);
   f.key("ArrowDown"); f.key("ArrowDown");
   assert.equal(f.menu.children[1].attributes["aria-selected"], "true");
-  assert.equal(f.menu.children[1].scrolled, true);
+  assert.equal(f.input.attributes["aria-activedescendant"], f.menu.children[1].id);
   assert.equal(f.key("Enter").defaultPrevented, true);
   assert.equal(f.input.value, "/model "); assert.equal(f.changes, 1);
   assert.equal(f.menu.children[0].textContent, "Loading models…");
@@ -595,4 +596,122 @@ test("Enter applies a name-matched model using its canonical ID and selected pro
   assert.deepEqual(applied, ["/model gpt-6.1-terra"]);
   assert.equal(state.detail.session.model, "gpt-6.1-terra");
   assert.equal(state.detail.session.client, "codex");
+});
+
+test("a hidden command needs a fresh press after reveal, including across wrap and menu closure", () => {
+  for (const key of ["Enter", "Tab"]) {
+    const f = setup(), choices = [];
+    f.complete.onComplete = ({command, apply}) => choices.push([command.name, apply]);
+    f.session.client = "claude";
+    f.type("/");
+    Object.assign(f.menu, {scrollTop: 0, clientHeight: 88, clientTop: 0,
+      getBoundingClientRect: () => ({top: 0, bottom: 88})});
+    f.complete.options.forEach((row, i) => {
+      row.getBoundingClientRect = () => {
+        const top = i * 44 - f.menu.scrollTop;
+        return {top, bottom: top + 44, height: 44};
+      };
+    });
+    f.key("ArrowUp");
+    assert.equal(f.menu.scrollTop, 7 * 44);
+    f.key("ArrowDown");
+    assert.equal(f.menu.scrollTop, 0);
+    f.key("ArrowUp"); f.key("ArrowUp");
+    f.menu.scrollTop = 0;
+    assert.equal(f.key(key).defaultPrevented, true);
+    assert.ok(f.menu.scrollTop >= 6 * 44);
+    assert.equal(f.key(key, {repeat: true}).defaultPrevented, true);
+    assert.deepEqual(choices, []);
+    assert.equal(f.input.value, "/");
+    f.key(key);
+    assert.equal(f.key(key, {repeat: true}).defaultPrevented, true);
+    assert.deepEqual(choices, [["/close", key === "Enter"]]);
+    f.type("/mo"); f.key(key);
+    assert.equal(f.key(key, {repeat: true}).defaultPrevented, true);
+    assert.equal(f.input.value, "/model ");
+  }
+});
+
+test("late catalogs retain navigation by provider and ID and invalidate detached options", async () => {
+  const pending = {};
+  const f = setup({getModelClients: () => ["claude", "codex"],
+    loadModels: client => new Promise(resolve => { pending[client] = resolve; })});
+  f.type("/model "); await settle();
+  pending.codex(models); await settle();
+  f.key("ArrowDown");
+  const stale = f.complete.options[1];
+  pending.claude(models); await settle();
+  assert.equal(f.complete.index, 3);
+  assert.deepEqual(Array.from(f.complete.options, row => row.getAttribute("aria-current")),
+    [undefined, undefined, "true", undefined]);
+  stale.emit("click");
+  assert.equal(f.input.value, "/model ");
+  f.session.client = undefined; f.complete.render();
+  assert.ok(f.complete.options.every(row => !row.getAttribute("aria-current")));
+});
+
+test("conversation completion fits between the workspace and the visual viewport without cumulative displacement", () => {
+  const f = setup(), properties = {};
+  const viewport = {offsetTop: 0, height: 330};
+  f.doc.defaultView = {visualViewport: viewport};
+  f.doc.body = {classList: {contains: () => false}};
+  Object.assign(f.menu, {
+    style: {setProperty(name, value) { properties[name] = value; }},
+    closest: () => ({getBoundingClientRect: () => ({top: 44})}),
+    scrollHeight: 396, scrollTop: 0,
+    getBoundingClientRect: () => ({top: 48, bottom: 150 - (parseFloat(properties["--completion-lift"]) || 0)}),
+  });
+  f.type("/");
+  assert.equal(properties["--completion-room"], "106px");
+  Object.assign(viewport, {offsetTop: 50, height: 90});
+  for (let i = 0; i < 2; ++i) {
+    f.complete.fitMenu();
+    assert.equal(properties["--completion-room"], "90px");
+    assert.equal(properties["--completion-lift"], "10px");
+  }
+  f.type("$");
+  assert.equal(f.menu.getAttribute("data-completion"), undefined);
+});
+
+test("phone completion exposes a full label or a whole row without moving free scroll", () => {
+  const f = setup(), properties = {};
+  f.type("/");
+  Object.assign(f.menu, {
+    style: {
+      setProperty(name, value) { properties[name] = value; },
+      removeProperty(name) { delete properties[name]; },
+    },
+    clientTop: 1, clientHeight: 132, scrollHeight: 560, scrollTop: 37,
+  });
+  f.complete.options.forEach((row, i) => {
+    row.offsetTop = 4 + i * 50;
+    row.offsetHeight = 50;
+    row.querySelector = tag => ({offsetTop: row.offsetTop + (tag === "small" ? 26 : 6), offsetHeight: 20});
+  });
+  f.complete.fitCommandRows();
+  assert.equal(properties["--completion-break"], "132px");
+  f.menu.clientHeight = 120;
+  f.complete.fitCommandRows();
+  assert.equal(properties["--completion-break"], "106px");
+  f.menu.clientHeight = 560;
+  f.complete.fitCommandRows();
+  assert.equal(properties["--completion-break"], undefined);
+  assert.equal(f.menu.scrollTop, 37);
+});
+
+test("only full access and close have decorative warning marks beside their names", () => {
+  const f = setup();
+  for (const [prefix, expected] of [["/", ["/yolo", "/close"]], ["/c", ["/close"]], ["/permissions ", ["yolo"]]]) {
+    f.type(prefix);
+    const marked = f.complete.options.filter(option => option.children[0].children.length);
+    assert.deepEqual(Array.from(marked, row => row.children[0].textContent), expected);
+    for (const row of marked) {
+      const [name, , description] = row.children;
+      assert.equal(name.children.length, 1);
+      assert.equal(name.children[0].getAttribute("aria-hidden"), "true");
+      assert.equal(name.children[0].getAttribute("focusable"), "false");
+      assert.match(description.textContent, name.textContent === "/close" ?
+        /Stop and close this thread, keeping its history/ : /Full machine access without approval prompts/);
+    }
+  }
 });

@@ -5,6 +5,8 @@ const {ReviewUI} = require("../plugins/agent-coord/scripts/agent_coord/web/revie
 
 class Element {
   constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; this.value = ""; this.attributes = {}; }
+  set textContent(value) { this.text = value; this.children = []; }
+  get textContent() { return this.text; }
   append(...children) {
     for (const child of children) if (typeof child === "object") child.parentElement = this;
     this.children.push(...children);
@@ -13,6 +15,7 @@ class Element {
   contains(child) { return walk(this).includes(child); }
   before() {}
   replaceChildren(...children) { this.children = children; }
+  removeAttribute(key) { delete this.attributes[key]; }
   setAttribute(key, value) { this.attributes[key] = value; }
   showModal() { this.open = true; }
   close() { this.open = false; }
@@ -223,4 +226,40 @@ test("review opens on the heading with keyboard focus visible and the standard f
   assert.equal(nodes.find(node => ["textarea", "select", "button"].includes(node.tagName)), form.standard);
   const styles = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/reviews.css"), "utf8");
   assert.doesNotMatch(styles, /h2:focus(?:-visible)?\s*\{[^}]*outline:\s*(?:none|0)/);
+});
+
+test("Message options names the review dialog action without changing the shared compact button", () => {
+  const ui = new ReviewUI({document: document(), api: () => assert.fail("launcher fetched data")});
+  const detail = {work_thread: {browser_session: true}};
+  const button = ui.button;
+  let open = false;
+  button.closest = () => open;
+  ui.render(detail, "owner");
+  assert.equal(button.textContent, "Review");
+  assert.equal(button.attributes["aria-pressed"], "false");
+  open = true;
+  ui.renderLauncher(true);
+  assert.equal(button.textContent, "Set up review…");
+  assert.equal(button.attributes["aria-haspopup"], "dialog");
+  assert.equal(button.attributes["aria-pressed"], undefined);
+  ui.settings.set("owner", {standard: "Check assumptions"});
+  for (let i = 0; i < 3; i++) ui.render(detail, "owner");
+  assert.equal(ui.button, button);
+  assert.equal(button.textContent, "Edit review…");
+  assert.equal(button.children.length, 1);
+  assert.equal(button.children[0].textContent, "On");
+  ui.render({...detail, running: true}, "owner");
+  assert.equal(button.disabled, true);
+  assert.equal(button.dataset.unavailable, "Turn in progress");
+  ui.render({...detail, reviews: [{active: true}]}, "owner");
+  assert.equal(button.dataset.unavailable, "Review in progress");
+  ui.render({work_thread: {...detail.work_thread, attention: "archived"}}, "owner");
+  assert.equal(button.dataset.unavailable, "Archived");
+  open = false;
+  ui.renderLauncher(false);
+  assert.equal(button.textContent, "Review on ✓");
+  assert.equal(button.attributes["aria-pressed"], "true");
+  ui.render(detail, "other");
+  assert.equal(button.textContent, "Review");
+  assert.equal(ui.settings.get("owner").standard, "Check assumptions");
 });

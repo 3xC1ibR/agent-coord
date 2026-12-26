@@ -5514,17 +5514,27 @@ else globalThis.PhoneNotifications = PhoneNotifications;
 (() => {
   const commands = [
     { name: "/cd", arguments: "[directory]", description: "Show or change the working directory" },
-    { name: "/model", arguments: "[model-id] [effort]", description: "List models or choose one for the next message" },
+    { name: "/model", arguments: "[model-id] [effort]", description: "List or select a model for the next message" },
     { name: "/effort", arguments: "[level]", description: "Show or change reasoning effort" },
     { name: "/permissions", arguments: "[default|yolo]", description: "Show or change session permissions" },
-    { name: "/yolo", arguments: "", description: "Enable full machine access without approval prompts" },
-    { name: "/fork", arguments: "", description: "Fork this Codex or Claude conversation into a new thread" },
+    { name: "/yolo", arguments: "", description: "Full machine access without approval prompts" },
+    { name: "/fork", arguments: "", description: "Copy this conversation to a new thread" },
     { name: "/compact", arguments: "[instructions]", description: "Summarize earlier conversation context" },
     { name: "/close", arguments: "", description: "Stop and close this thread, keeping its history" },
     { name: "/help", arguments: "", description: "Show available commands and usage" },
     { name: "/fast", arguments: "[on|off|status]", description: "Toggle Codex Fast mode for subsequent messages", codexOnly: true },
     { name: "/ultrafast", arguments: "[on|off|status]", description: "Toggle Codex Ultrafast mode for subsequent messages", codexOnly: true }
   ];
+  function warningIcon(doc) {
+    const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("focusable", "false");
+    const path = doc.createElementNS(icon.namespaceURI, "path");
+    path.setAttribute("d", "M10.4 4.5a1.85 1.85 0 0 1 3.2 0l8 14A1.7 1.7 0 0 1 20.1 21H3.9a1.7 1.7 0 0 1-1.5-2.5z M12 9v5 M12 17v.1");
+    icon.append(path);
+    return icon;
+  }
   function modelMatch(command, prefix) {
     if (!prefix) return [0, 0];
     const names = [command.name, command.displayName || ""].map((name) => name.toLowerCase());
@@ -5568,6 +5578,20 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         onReplace,
         onChange
       });
+      this.conversation = menu.id === "slash-commands";
+      if (this.conversation) {
+        const view = input.ownerDocument.defaultView;
+        const fit = () => this.fitMenu();
+        view?.addEventListener("resize", fit);
+        view?.visualViewport?.addEventListener("resize", fit);
+        view?.visualViewport?.addEventListener("scroll", fit);
+        if (view?.ResizeObserver) {
+          const observer = new view.ResizeObserver(fit);
+          observer.observe(menu);
+          observer.observe(menu.parentElement);
+        }
+        menu.addEventListener("scroll", () => this.updateScrollIndicator());
+      }
       this.catalogs = catalogs;
       this.skillCatalogs = /* @__PURE__ */ new Map();
       this.skillLoading = /* @__PURE__ */ new Set();
@@ -5720,6 +5744,69 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     pending(query) {
       return query?.kind === "skill" ? this.skillLoading.has(this.skillKey()) : query?.kind === "model" ? this.getModelClients().some((client) => this.loading.has(client)) : query?.kind === "effort" && this.loading.has(this.getSession()?.client || "codex");
     }
+    updateScrollIndicator() {
+      const menu = this.menu;
+      if (!this.inline || menu.hidden || !menu.style) return;
+      const extent = menu.scrollHeight;
+      const size = menu.clientHeight;
+      menu.style.setProperty("--completion-thumb", extent > size ? 100 * size / extent + "%" : "0%");
+      menu.style.setProperty("--completion-position", extent > size ? 100 * menu.scrollTop / (extent - size) + "%" : "0%");
+    }
+    fitMenu() {
+      const menu = this.menu;
+      if (!this.inline || menu.hidden || !menu.style) return;
+      const viewport = menu.ownerDocument.defaultView.visualViewport;
+      const conversation = menu.closest(".conversation");
+      const mobile = menu.ownerDocument.body.classList.contains("mobile-chat");
+      let boundary = conversation.getBoundingClientRect().top;
+      const offset = viewport?.offsetTop || 0;
+      const bottom = menu.getBoundingClientRect().bottom + (this.lift || 0);
+      const lift = viewport ? Math.max(0, bottom - (offset + viewport.height)) : 0;
+      if (mobile) {
+        const header = conversation.querySelector(".conversation-head");
+        const headerEnd = header?.getBoundingClientRect().bottom;
+        const first = this.options[0];
+        if (first && bottom - lift - headerEnd >= first.offsetHeight + 2 * first.offsetTop) {
+          boundary = Math.max(boundary, headerEnd);
+        }
+      }
+      this.lift = lift;
+      menu.style.setProperty("--completion-lift", lift + "px");
+      menu.style.setProperty("--completion-room", Math.floor(bottom - lift - Math.max(boundary, offset)) + "px");
+      if (mobile && menu.getAttribute("data-completion") === "command") this.fitCommandRows();
+      this.reveal();
+      this.updateScrollIndicator();
+    }
+    // Size the opening view independently of scroll position. Leave a
+    // complete command name above the edge when its effect cannot fit.
+    fitCommandRows() {
+      const menu = this.menu;
+      menu.style.removeProperty("--completion-break");
+      if (menu.scrollHeight <= menu.clientHeight) return;
+      const edge = menu.clientHeight;
+      const row = this.options.find((option) => option.offsetTop + option.offsetHeight > edge);
+      if (!row || row === this.options[0]) return;
+      const effect = row.querySelector("small"), name = row.querySelector("strong");
+      const cut = effect.offsetTop >= name.offsetTop + name.offsetHeight - 1 && effect.offsetTop <= edge ? effect.offsetTop : row.offsetTop;
+      menu.style.setProperty("--completion-break", cut + 2 * menu.clientTop + "px");
+    }
+    // Scroll only the list. Return whether the choice was visible before
+    // scrolling, so an unseen choice takes a second deliberate key press.
+    reveal() {
+      const row = this.options[this.index], menu = this.menu;
+      if (!row) return false;
+      if (!menu.clientHeight) return false;
+      const top = menu.getBoundingClientRect().top + menu.clientTop;
+      const rect = row.getBoundingClientRect();
+      const start = rect.top - top, end = rect.bottom - top - menu.clientHeight;
+      if (rect.height > menu.clientHeight) {
+        if (start <= 1 && end >= -1) return true;
+        menu.scrollTop += start;
+      } else if (start < -1) menu.scrollTop += Math.floor(start);
+      else if (end > 1) menu.scrollTop += Math.ceil(end);
+      else return true;
+      return false;
+    }
     close() {
       this.menu.hidden = true;
       if (this.input.getAttribute("aria-controls") === this.menu.id) {
@@ -5727,12 +5814,20 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         this.input.removeAttribute("aria-activedescendant");
       }
     }
+    draftKey() {
+      return JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+    }
     render(force = false) {
       const query = this.query();
-      const key = JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+      const key = this.draftKey();
       if (!query || this.dismissed === key) {
         this.close();
         return;
+      }
+      this.inline = this.conversation && query.kind !== "skill";
+      if (this.conversation) {
+        if (this.inline) this.menu.setAttribute("data-completion", query.kind);
+        else this.menu.removeAttribute("data-completion");
       }
       const suggestions = this.suggestions(query);
       const matches = query.kind === "model" ? suggestions.map((command) => ({ command, rank: modelMatch(command, query.prefix) })).filter((item) => Number.isFinite(item.rank[0])).sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]).map((item) => item.command) : suggestions.filter((command) => query.kind === "skill" ? command.name.slice(1).toLowerCase().includes(query.prefix.slice(1)) : command.name.toLowerCase().startsWith(query.prefix));
@@ -5754,11 +5849,16 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         this.input.setAttribute("aria-expanded", "true");
         this.input.removeAttribute("aria-activedescendant");
         this.signature = null;
+        this.fitMenu();
         return;
       }
-      const signature = JSON.stringify(matches);
+      const session = this.inline && query.kind === "model" ? this.getSession() : null;
+      const signature = JSON.stringify([matches, session?.client, session?.model]);
       if (!force && !this.menu.hidden && key === this.key && signature === this.signature) return;
-      if (key !== this.key || signature !== this.signature) this.index = 0;
+      if (key !== this.key || signature !== this.signature) {
+        const previous = session && key === this.key && this.matches[this.index];
+        this.index = previous ? Math.max(0, matches.findIndex((item) => item.client === previous.client && item.name === previous.name)) : 0;
+      }
       this.signature = signature;
       this.key = key;
       this.matches = matches;
@@ -5789,12 +5889,29 @@ else globalThis.PhoneNotifications = PhoneNotifications;
         usage.textContent = command.arguments;
         const description = doc.createElement("small");
         description.textContent = command.description;
+        if (this.inline && (query.kind === "permissions" && command.name === "yolo" || query.kind === "command" && ["/yolo", "/close"].includes(command.name))) {
+          option.setAttribute("data-warning", "");
+          name.append(warningIcon(doc));
+        }
+        if (session) {
+          if (session.client && session.client === command.client && session.model && session.model === command.name) {
+            option.setAttribute("aria-current", "true");
+          }
+          usage.textContent = [command.group, command.displayName !== command.name && command.displayName].filter(Boolean).join(" · ");
+        }
         option.append(name, usage, description);
-        option.addEventListener("click", () => this.choose(index, true));
+        option.addEventListener("click", () => {
+          if (this.inline) {
+            this.render();
+            if (option !== this.options[index]) return;
+          }
+          this.choose(index, true);
+        });
         (command.group ? group : this.menu).append(option);
         this.options.push(option);
       }
       this.input.setAttribute("aria-activedescendant", this.menu.id + "-" + this.index);
+      this.fitMenu();
     }
     choose(index, apply = false) {
       const query = this.query(), command = this.matches[index];
@@ -5804,7 +5921,7 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       this.onReplace(query.start, query.end, completion);
       this.input.setRangeText(completion, query.start, query.end, "end");
       const next = this.query();
-      this.dismissed = next && next.kind !== query.kind ? null : JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+      this.dismissed = next && next.kind !== query.kind ? null : this.draftKey();
       this.close();
       if (query.kind === "model") this.onSelectModel({ client: command.client, model: command.name });
       this.onChange();
@@ -5814,9 +5931,15 @@ else globalThis.PhoneNotifications = PhoneNotifications;
     }
     keydown(event) {
       if (event.isComposing || event.keyCode === 229 || this.composing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+      const accept = event.key === "Enter" || event.key === "Tab";
+      if (accept && event.repeat && this.completionKey === event.key) {
+        event.preventDefault();
+        return true;
+      }
+      if (accept && !event.repeat) this.completionKey = null;
       this.render();
       if (event.key === "Escape" && this.query()) {
-        this.dismissed = JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+        this.dismissed = this.draftKey();
         this.close();
         event.preventDefault();
         return true;
@@ -5824,12 +5947,25 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       if (this.menu.hidden) return false;
       if (!["ArrowDown", "ArrowUp", "Enter", "Tab"].includes(event.key)) return false;
       event.preventDefault();
+      if (accept && this.inline) {
+        this.completionKey = event.key;
+        if (event.repeat || !this.reveal()) return true;
+      }
       if (!this.matches.length) return true;
-      if (event.key === "Enter" || event.key === "Tab") this.choose(this.index, event.key === "Enter");
+      if (accept) this.choose(this.index, event.key === "Enter");
       else {
+        const previous = this.index;
         this.index = (this.index + (event.key === "ArrowDown" ? 1 : -1) + this.matches.length) % this.matches.length;
-        this.render(true);
-        this.options[this.index].scrollIntoView({ block: "nearest" });
+        if (this.inline) {
+          this.options[previous].setAttribute("aria-selected", "false");
+          const active = this.options[this.index];
+          active.setAttribute("aria-selected", "true");
+          this.input.setAttribute("aria-activedescendant", active.id);
+          this.reveal();
+        } else {
+          this.render(true);
+          this.options[this.index].scrollIntoView({ block: "nearest" });
+        }
       }
       return true;
     }
@@ -10505,8 +10641,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Conversa
   else root.ResponseActions = ResponseActions2;
 })(globalThis);
 class MobileChat {
-  constructor({ document: doc = document, view = window, onBack, onLayout, onContextLayout }) {
+  constructor({ document: doc = document, view = window, getThread, onBack, onLayout, onContextLayout }) {
     this.doc = doc;
+    this.getThread = getThread;
     this.view = view;
     this.onLayout = onLayout;
     this.onContextLayout = onContextLayout;
@@ -10525,6 +10662,15 @@ class MobileChat {
       this.tabObserver.observe(this.$("conversation-tabs"));
     }
     this.dialog = this.$("mobile-thread-sheet");
+    this.scroll = this.$("mobile-sheet-scroll");
+    this.dialog.addEventListener("focusin", ({ target }) => {
+      if (this.scroll.contains(target)) target.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+    this.dialog.addEventListener("focusout", () => {
+      this.spacePress = null;
+    });
+    this.dialog.addEventListener("keydown", (event) => this.guardActivation(event, false));
+    this.dialog.addEventListener("keyup", (event) => this.guardActivation(event, true));
     this.trigger = this.$("mobile-chat-actions");
     this.notice = this.$("error");
     this.panel = this.$("context-panel");
@@ -10533,7 +10679,7 @@ class MobileChat {
     this.composerOptions = this.$("composer-options");
     this.sendWork = this.$("send-work-mobile-chat");
     this.origin = this.$("thread-origin");
-    this.homes = [this.actions, this.panel, this.info, this.composerOptions, this.sendWork, this.origin, this.notice].map((element) => {
+    this.homes = [this.actions, this.panel, this.info, this.composerOptions, this.sendWork, this.origin, this.notice, this.$("later-split")].map((element) => {
       const marker = doc.createComment("mobile chat control position");
       element.before(marker);
       return { element, marker };
@@ -10546,6 +10692,8 @@ class MobileChat {
     this.$("mobile-show-context").onclick = () => this.open("context");
     this.$("mobile-sheet-back").onclick = () => this.open("actions");
     this.dialog.addEventListener("close", () => {
+      if (!this.dialog.open) this.restoreClosureLabel();
+      this.spacePress = null;
       this.trigger.setAttribute("aria-expanded", String(this.dialog.open));
       this.$("composer-more")?.setAttribute("aria-expanded", String(this.dialog.open));
       this.layoutContext();
@@ -10582,6 +10730,7 @@ class MobileChat {
     const stop = this.$("stop");
     if (stop) this.$(this.matches ? "composer-more" : "send").before(stop);
     if (this.matches) {
+      this.$("rename-thread").before(this.$("later-split"));
       this.$("mobile-sheet-actions").append(this.actions);
       this.$("mobile-sheet-context").append(this.panel);
       this.$("mobile-sheet-info").append(this.info);
@@ -10589,6 +10738,17 @@ class MobileChat {
       this.$("mobile-sheet-composer").append(this.sendWork);
       this.layoutContext();
     } else {
+      this.restoreClosureLabel();
+      const timing = this.$("snooze-thread-button");
+      if (timing.dataset.mobileTiming) {
+        timing.textContent = "▾";
+        timing.title = timing.dataset.menuLabel;
+        timing.setAttribute("aria-label", timing.title);
+        delete timing.dataset.mobileTiming;
+        this.actions.classList.toggle("interruptible", false);
+        this.$("status").classList.toggle("repeated-status", false);
+        for (const button of this.scroll.querySelectorAll("[data-sheet-note]")) delete button.dataset.sheetNote;
+      }
       for (const { element, marker } of this.homes) marker.after(element);
       this.onContextLayout();
     }
@@ -10647,11 +10807,97 @@ class MobileChat {
       this.onLayout();
     });
   }
+  // A refresh can reuse the same focused button for a different command,
+  // for example when Close thread becomes Stop and close.
+  currentSpacePress(target) {
+    const press = this.spacePress;
+    return press?.target === target && !target.disabled && !target.hidden && press.threadId === this.getThread?.()?.thread_id && press.label === target.textContent && press.pressed === target.getAttribute("aria-pressed");
+  }
+  // Native Space activation spans two events. Scrolling can hide the focused
+  // command in between, or reveal a command that was hidden at keydown.
+  guardActivation(event, release) {
+    const { target, key } = event;
+    if (!this.scroll.contains(target) || key !== " " && key !== "Enter") return;
+    const bounds = this.scroll.getBoundingClientRect(), rect = target.getBoundingClientRect();
+    const visible = rect.height > bounds.height ? rect.top <= bounds.top + 1 && rect.bottom >= bounds.bottom - 1 : rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 && rect.bottom > rect.top;
+    if (key === " " && !release && !event.repeat) {
+      this.spacePress = visible ? {
+        target,
+        threadId: this.getThread?.()?.thread_id,
+        label: target.textContent,
+        pressed: target.getAttribute("aria-pressed")
+      } : null;
+    }
+    if (!visible || key === " " && !this.currentSpacePress(target)) {
+      event.preventDefault();
+      if (key === " ") this.spacePress = null;
+      if (!visible && !release) target.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+    if (release && key === " ") this.spacePress = null;
+  }
+  restoreClosureLabel() {
+    if (!this.closureLabel) return;
+    const button = this.$("close-when-done");
+    if (button.textContent === "Cancel automatic close") button.textContent = this.closureLabel;
+    this.closureLabel = null;
+  }
+  refreshSheet() {
+    const timing = this.$("snooze-thread-button");
+    const thread = this.getThread?.();
+    const scheduled = thread?.snoozed ?? this.$("park").hidden;
+    const label = scheduled ? "Change return time…" : "Set return time…";
+    timing.dataset.mobileTiming = "true";
+    timing.textContent = timing.title = label;
+    timing.setAttribute("aria-label", label);
+    const automatic = this.$("close-when-done");
+    const armed = automatic.getAttribute("aria-pressed") === "true";
+    if (armed && !automatic.disabled) {
+      if (automatic.textContent !== "Cancel automatic close") {
+        this.closureLabel = automatic.textContent;
+        automatic.textContent = "Cancel automatic close";
+      }
+    } else this.restoreClosureLabel();
+    if (this.spacePress && !this.currentSpacePress(this.spacePress.target)) this.spacePress = null;
+    if (!thread) {
+      this.$("mobile-sheet-name").textContent = this.$("mobile-sheet-name").title = "";
+      this.$("mobile-sheet-state").textContent = "";
+      return;
+    }
+    const closed = thread.attention === "archived";
+    const later = thread.attention === "later";
+    const interrupt = this.$("close-thread").textContent === "Stop and close";
+    const waiting = thread.status === "needs input" || this.statusKey === "input";
+    const activity = closed ? "Closed" : waiting ? "Needs input" : interrupt ? "Working" : thread.status === "idle" ? "Idle" : this.statusLabel;
+    const placement = thread.snooze_due ? "Reminder due" : later ? scheduled ? "Later" : "Later · No return time" : "";
+    const title = this.$("mobile-sheet-name");
+    title.textContent = title.title = thread.title || "Thread";
+    this.actions.classList.toggle("interruptible", interrupt);
+    const closure = armed && !automatic.hidden ? "Closes on success" : "";
+    const status = this.$("status");
+    status.classList.toggle("repeated-status", status.textContent.toLowerCase() === activity?.toLowerCase());
+    this.$("mobile-sheet-state").textContent = this.mode === "context" ? "Thread context" : [activity, placement, closure].filter(Boolean).join(" · ");
+    const restriction = closed ? "Reopen first" : waiting ? "Resolve pending input" : interrupt ? "Wait for this turn" : "Unavailable";
+    const note = (button, text) => {
+      if (text) button.dataset.sheetNote = text;
+      else delete button.dataset.sheetNote;
+    };
+    note(this.$("park"), later ? "" : "No return time");
+    note(automatic, armed ? automatic.disabled ? "On success" : "Keeps this turn running" : !automatic.disabled ? "On success only" : !interrupt && automatic.textContent === "Close when done" ? "Requires a running task" : "");
+    note(this.$("close-thread"), interrupt ? waiting ? "Ends the waiting turn" : "Interrupts this turn" : "");
+    note(this.$("queue"), "After this turn");
+    for (const button of this.scroll.querySelectorAll("#fork-thread, #move-thread, #edit-permissions, #composer-options button")) {
+      if (button.id === "queue") continue;
+      const reason = button.id === "move-thread" && !interrupt && !closed ? button.title || restriction : restriction;
+      note(button, button.disabled ? reason : button.id === "composer-quiet" ? "Next message only" : "");
+    }
+  }
   open(mode) {
     if (!this.matches) return;
     this.mode = mode;
     const context = mode === "context";
     this.$("mobile-sheet-title").textContent = context ? "Thread context" : "Thread actions";
+    this.scroll.hidden = context;
+    this.refreshSheet();
     this.$("mobile-sheet-actions").hidden = context;
     this.$("mobile-show-context").hidden = context;
     this.$("mobile-sheet-info").hidden = context;
@@ -10660,11 +10906,16 @@ class MobileChat {
     this.$("mobile-sheet-back").hidden = !context;
     this.panel.hidden = !context;
     if (context) this.$("thread-context").open = true;
-    if (!this.dialog.open) this.dialog.showModal();
+    const returning = this.dialog.open && !context;
+    if (!this.dialog.open) {
+      this.scroll.scrollTop = 0;
+      this.dialog.showModal();
+    }
     this.trigger.setAttribute("aria-expanded", "true");
     this.$("composer-more")?.setAttribute("aria-expanded", "true");
     this.layoutContext();
     if (context) this.$("mobile-sheet-back").focus({ preventScroll: true });
+    else if (returning) this.$("mobile-show-context").focus();
   }
   close() {
     if (this.dialog.open) this.dialog.close();
@@ -12876,13 +13127,20 @@ function createThreadActions(doc, win) {
   };
   function closeMenu(focus = false) {
     if (!activeMenu) return;
-    const { trigger, panel } = activeMenu;
+    const { trigger, panel, list, dispose, backdrop } = activeMenu;
+    dispose?.();
+    backdrop?.remove();
+    if (list && focus && trigger.isConnected) {
+      trigger.focus({ preventScroll: true });
+      if (backdrop && win.threadHover && !win.threadHover.isPinned()) win.threadHover.hide();
+    }
     panel.remove();
     trigger.setAttribute("aria-expanded", "false");
     activeMenu = null;
-    if (focus && trigger.isConnected) trigger.focus();
+    if (!list && focus && trigger.isConnected) trigger.focus();
   }
   doc.addEventListener("pointerdown", (event) => {
+    if (activeMenu?.backdrop === event.target) return;
     if (activeMenu && !activeMenu.panel.contains(event.target) && !activeMenu.trigger.contains(event.target)) closeMenu();
   });
   doc.addEventListener("keydown", (event) => {
@@ -12895,7 +13153,8 @@ function createThreadActions(doc, win) {
     for (const stop of flights) stop();
     flights.clear();
   }
-  win.addEventListener("scroll", () => {
+  win.addEventListener("scroll", (event) => {
+    if (activeMenu?.scrollable && activeMenu.panel.contains(event.target)) return;
     closeMenu();
     cancelMotion();
   }, { capture: true, passive: true });
@@ -12914,7 +13173,56 @@ function createThreadActions(doc, win) {
     trigger.onclick = (event) => showMenu(trigger, title, items, event);
     return trigger;
   }
-  function showMenu(trigger, title, items, event) {
+  function positionScrollableMenu(panel, trigger, sheet) {
+    const viewport = win.visualViewport;
+    const place = () => {
+      const { offsetLeft: x, offsetTop: y, width, height } = viewport || { offsetLeft: 0, offsetTop: 0, width: win.innerWidth, height: win.innerHeight };
+      const edge = sheet ? 0 : 8, gap = 4;
+      panel.style.maxWidth = Math.max(0, width - 2 * edge) + "px";
+      panel.style.maxHeight = sheet ? `calc(${height}px - var(--hit-target))` : Math.max(0, height - 2 * edge) + "px";
+      const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
+      const right = x + width - edge, bottom = y + height - edge;
+      const compact = sheet || size.width >= width - 2 * edge;
+      const below = rect.bottom + gap, above = rect.top - gap - size.height;
+      const top = compact ? bottom - size.height : below + size.height <= bottom ? below : above >= y + edge ? above : rect.top;
+      panel.style.left = Math.max(x + edge, Math.min(rect.right, right) - size.width) + "px";
+      panel.style.top = Math.max(y + edge, Math.min(top, bottom - size.height)) + "px";
+    };
+    place();
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
+    return () => {
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+    };
+  }
+  function headerActionIcon({ sourceAction, label }) {
+    const paths = {
+      "desktop-new-window": "M10 5H4v15h15v-6M13 4h7v7m0-7L10 14",
+      "expand-chat": label === "Expand chat" ? "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" : "M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5",
+      "rename-thread": "M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4",
+      "fork-thread": "M6 7v10m0-3c0-6 12 0 12-7M4 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M16 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M4 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+      park: label === "Move to Now" ? "M20 18v-4a5 5 0 0 0-5-5H4m6-6L4 9l6 6" : "M3 6h12M3 12h8M3 18h12m0-11 5 5-5 5",
+      "snooze-thread-button": "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l4 2",
+      "quiet-thread": "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
+      "collapse-background": "M2 12h5l3-8 4 16 3-8h5",
+      "organize-thread": "M3 4h7v6H3zM14 4h7v6h-7zM3 14h7v6H3zM14 14h7v6h-7z",
+      "assign-workspace-project": "M3 5h18v14H3zM3 10h18M9 10v9",
+      "move-thread": "M3 5h7l2 3h9v11H3z",
+      "attach-sidecar": "M7 13l8-8a4 4 0 0 1 6 6L11 21a6 6 0 0 1-8-8l10-10M7 13a2 2 0 0 0 3 3l8-8",
+      "thread-schedules": "M4 5h16v15H4zM4 10h16M8 3v4m8-4v4",
+      "thread-sidecars-toggle": "M2 12Q12-3 22 12 12 27 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+      "close-when-done": "M5 3h14M5 21h14M7 3v4l10 10v4M17 3v4L7 17v4",
+      "close-thread": label === "Reopen" ? "M4 10a8 8 0 1 1 1 7M4 4v6h6" : "M6 6l12 12M6 18 18 6"
+    };
+    const path = paths[sourceAction];
+    if (!path) return null;
+    const icon = make("span");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = label === "Stop and close" ? '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>' : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+    return icon;
+  }
+  function showMenu(trigger, title, items, event, { list = false, header = false, headerStatus = "" } = {}) {
     event.stopPropagation();
     const same = activeMenu?.trigger === trigger;
     closeMenu();
@@ -12922,42 +13230,161 @@ function createThreadActions(doc, win) {
     const panel = make("div", "", "thread-action-menu");
     panel.setAttribute("role", "menu");
     panel.setAttribute("aria-label", "Thread options · " + title);
+    const buttons = [];
+    let container = panel, section;
+    const scrollable = list || header;
+    if (header) {
+      panel.classList.add("header-options");
+      const heading = make("div", "", "header-options-heading");
+      heading.append(make("span", title, "header-options-title"));
+      if (headerStatus) {
+        heading.append(make("span", headerStatus, "header-options-status"));
+        panel.setAttribute("aria-description", headerStatus);
+      }
+      heading.title = title;
+      heading.setAttribute("aria-hidden", "true");
+      panel.append(heading);
+    }
+    if (list) {
+      panel.classList.add("list-options");
+      const status = items.find((item) => item.interruptStatus)?.interruptStatus;
+      const heading = make("div", status ? "" : title, "list-options-title");
+      heading.title = title;
+      if (status) {
+        heading.classList.add("list-options-heading");
+        heading.append(make("span", title, "list-options-name"), make("span", status, "list-options-status"));
+        panel.setAttribute("aria-description", status);
+      }
+      heading.setAttribute("aria-hidden", "true");
+      container = make("div", "", "list-options-scroll");
+      panel.append(heading, container);
+    }
     for (const item of items) {
-      const button = make("button", item.label);
+      if (scrollable && (!section || section.dataset.section !== (item.section || "response"))) {
+        section = make("div", "", header ? "header-options-section" : "list-options-section");
+        section.dataset.section = item.section || "response";
+        section.setAttribute("role", "group");
+        container.append(section);
+      }
+      const button = make("button", header ? "" : item.label);
       button.type = "button";
       button.setAttribute("role", "menuitem");
       button.disabled = Boolean(item.disabled);
+      if (header) {
+        button.dataset.sourceAction = item.sourceAction;
+        const label = make("span", item.label);
+        if (item.note) {
+          const note = make("small", item.note);
+          note.id = item.sourceAction + "-menu-note";
+          button.setAttribute("aria-label", item.label);
+          button.setAttribute("aria-describedby", note.id);
+          label.append(note);
+        }
+        const icon = headerActionIcon(item);
+        if (icon) button.append(icon);
+        button.append(label);
+        if (item.label === "Stop and close") button.classList.add("header-options-stop");
+      }
       if (item.title) button.title = item.title;
       button.onclick = (event2) => {
         event2.stopPropagation();
         closeMenu(true);
         item.run();
       };
-      panel.append(button);
+      if (list && item.secondary) button.classList.add("list-options-secondary");
+      if (list && item.wide) button.classList.add("list-options-wide");
+      if (list && item.interruptStatus) button.classList.add("list-options-stop");
+      if (!button.disabled) buttons.push(button);
+      if (list && item.disabled && item.title) {
+        const row = make("div", "", "list-options-unavailable");
+        const reason = make("div", item.title, "list-options-reason");
+        reason.id = "list-options-move-reason";
+        button.setAttribute("aria-describedby", reason.id);
+        row.onpointerdown = (event2) => event2.preventDefault();
+        row.append(button, reason);
+        section.append(row);
+      } else (section || container).append(button);
     }
+    let surface = panel, backdrop, dismiss;
+    let spaceTarget = null;
+    function guardHiddenActivation(event2) {
+      if (event2.key !== "Enter" && event2.key !== " ") return;
+      const rect = event2.target.getBoundingClientRect();
+      const top = panel.getBoundingClientRect().top + panel.clientTop;
+      const visible = rect.bottom > top && rect.top < top + panel.clientHeight;
+      if (event2.key === " ") {
+        if (event2.type === "keydown" && !event2.repeat) spaceTarget = visible ? event2.target : null;
+        if (event2.target !== spaceTarget) event2.preventDefault();
+        if (event2.type === "keyup" || !visible) spaceTarget = null;
+      }
+      if (!visible) event2.preventDefault();
+    }
+    if (header) panel.onkeyup = guardHiddenActivation;
     panel.onkeydown = (event2) => {
-      const buttons = [...panel.children].filter((button) => !button.disabled), index = buttons.indexOf(doc.activeElement);
+      if (header) guardHiddenActivation(event2);
+      const index = buttons.indexOf(doc.activeElement);
       let next;
-      if (event2.key === "ArrowDown") next = (index + 1) % buttons.length;
-      if (event2.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
+      if (event2.key === "ArrowDown" || header && event2.key === "ArrowRight") next = (index + 1) % buttons.length;
+      if (event2.key === "ArrowUp" || header && event2.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
       if (event2.key === "Home") next = 0;
       if (event2.key === "End") next = buttons.length - 1;
       if (next !== void 0) {
         event2.preventDefault();
-        buttons[next]?.focus();
+        const target = buttons[next];
+        if (scrollable && target && next === index) {
+          const rect = target.getBoundingClientRect();
+          const top = container.getBoundingClientRect().top + container.clientTop;
+          const bottom = top + container.clientHeight;
+          if (rect.top < top) container.scrollTop += rect.top - top;
+          else if (rect.bottom > bottom) container.scrollTop += rect.bottom - bottom;
+        } else target?.focus();
       }
-      if (event2.key === "Tab") closeMenu(true);
+      if (event2.key === "Tab") {
+        if (dismiss && event2.shiftKey) {
+          event2.preventDefault();
+          dismiss.focus();
+        } else closeMenu(true);
+      }
     };
-    doc.body.append(panel);
-    const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
-    const point = event.type === "contextmenu" && (event.clientX || event.clientY);
-    const left = point ? event.clientX : rect.right - size.width;
-    const top = point ? event.clientY : rect.bottom + 4;
-    panel.style.left = Math.max(8, Math.min(left, win.innerWidth - size.width - 8)) + "px";
-    panel.style.top = Math.max(8, top + size.height + 8 > win.innerHeight ? (point ? top : rect.top - 4) - size.height : top) + "px";
-    activeMenu = { trigger, panel };
+    if (list && win.matchMedia("(max-width: 760px)").matches) {
+      backdrop = make("div", "", "list-options-backdrop");
+      backdrop.setAttribute("aria-hidden", "true");
+      backdrop.onclick = (event2) => {
+        event2.stopPropagation();
+        closeMenu(true);
+      };
+      doc.body.append(backdrop);
+      surface = make("div", "", "list-options-frame");
+      dismiss = make("button", "", "list-options-dismiss");
+      dismiss.type = "button";
+      dismiss.setAttribute("aria-label", "Dismiss thread options");
+      dismiss.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg>';
+      dismiss.onclick = backdrop.onclick;
+      dismiss.onkeydown = (event2) => {
+        if (event2.key === "Tab") {
+          if (event2.shiftKey) closeMenu(true);
+          else {
+            event2.preventDefault();
+            buttons[0]?.focus();
+          }
+        }
+      };
+      panel.classList.add("list-options-sheet");
+      surface.append(dismiss, panel);
+    }
+    doc.body.append(surface);
+    activeMenu = { trigger, panel: surface, list, scrollable, backdrop };
     trigger.setAttribute("aria-expanded", "true");
-    [...panel.children].find((button) => !button.disabled)?.focus();
+    if (scrollable) activeMenu.dispose = positionScrollableMenu(surface, trigger, Boolean(backdrop));
+    else {
+      const rect = trigger.getBoundingClientRect(), size = panel.getBoundingClientRect();
+      const point = event.type === "contextmenu" && (event.clientX || event.clientY);
+      const left = point ? event.clientX : rect.right - size.width;
+      const top = point ? event.clientY : rect.bottom + 4;
+      panel.style.left = Math.max(8, Math.min(left, win.innerWidth - size.width - 8)) + "px";
+      panel.style.top = Math.max(8, top + size.height + 8 > win.innerHeight ? (point ? top : rect.top - 4) - size.height : top) + "px";
+    }
+    buttons[0]?.focus();
   }
   function notify(key, message, undo) {
     notices.get(key)?.();
@@ -13500,10 +13927,22 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       this.button = element(document2, "button", "Review", "quiet");
       this.button.type = "button";
       document2.getElementById("schedule-prompt").before(this.button);
+      this.button.setAttribute("aria-haspopup", "dialog");
       this.button.onclick = () => this.configure().catch(onError);
       this.dialog = element(document2, "dialog", "", "review-dialog");
       document2.body.append(this.dialog);
       this.dialog.setAttribute("aria-label", "Review this request");
+    }
+    renderLauncher(inOptions = this.button.closest?.("#composer-tools:popover-open:not(#dispatcher-dock *)")) {
+      const enabled = this.settings.has(this.key);
+      if (inOptions) {
+        this.button.removeAttribute("aria-pressed");
+        this.button.textContent = enabled ? "Edit review…" : "Set up review…";
+        if (enabled) this.button.append(element(this.document, "span", "On", "review-enabled"));
+      } else {
+        this.button.textContent = enabled ? "Review on ✓" : "Review";
+        this.button.setAttribute("aria-pressed", String(enabled));
+      }
     }
     render(detail, key) {
       this.detail = detail;
@@ -13511,8 +13950,8 @@ if (typeof module !== "undefined") module.exports = createThreadActions;
       const active = detail?.reviews?.some((run) => run.active);
       this.button.hidden = !detail?.work_thread?.browser_session || detail?.work_thread?.dispatcher;
       this.button.disabled = !!active || !!detail?.running || detail?.work_thread?.attention === "archived";
-      this.button.textContent = this.settings.has(key) ? "Review on ✓" : "Review";
-      this.button.setAttribute("aria-pressed", String(this.settings.has(key)));
+      this.button.dataset.unavailable = !this.button.disabled ? "" : detail.work_thread?.attention === "archived" ? "Archived" : active ? "Review in progress" : "Turn in progress";
+      this.renderLauncher();
       if (active) {
         const get = (id) => this.document.getElementById(id);
         get("stop").hidden = false;
@@ -20172,31 +20611,48 @@ function threadMenuItems(thread, { inbox = false, response = null } = {}) {
   thread = { ...thread };
   const revision = state.navigationRevision;
   const selection = state.selected;
+  const moveReason = threadMoveUnavailable(thread, { inbox });
+  const offersFork = ["codex", "claude"].includes(thread.client);
+  const schedule = {
+    section: inbox ? "organization" : "attention",
+    wide: !inbox,
+    label: thread.attention === "later" ? "Change return time…" : "Move to Later…",
+    run: () => openThreadSnooze(thread)
+  };
   const items = [
-    { label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread)) },
-    { label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread)) },
-    { label: "Move working directory…", disabled: !!threadMoveUnavailable(thread), run: () => openThreadMove(thread) },
-    { label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread)) },
-    { label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread)) },
-    { label: thread.attention === "later" ? "Change return time…" : "Move to Later…", run: () => openThreadSnooze(thread) }
+    { section: "organization", wide: inbox && !offersFork, label: thread.project_id ? "Change group" : "Add to group", run: () => action(() => organizeThread(thread)) },
+    { section: "organization", wide: !inbox, label: "Move to project…", run: () => action(() => openWorkspaceProjectMove(thread)) },
+    ...inbox ? [schedule] : [],
+    { section: "organization", wide: true, title: inbox && moveReason, label: "Move working directory…", disabled: !!moveReason, run: () => openThreadMove(thread) },
+    { section: "attention", label: thread.pinned ? "Unpin" : "Pin", run: () => action(() => toggleThreadPinned(thread)) },
+    { section: "attention", label: thread.quiet ? "Turn off quiet" : "Make quiet", run: () => action(() => toggleThreadQuiet(thread)) }
   ];
-  if (["codex", "claude"].includes(thread.client)) items.unshift({
+  if (!inbox) items.push(schedule);
+  if (offersFork) items.unshift({
+    section: "organization",
     label: "Fork",
     disabled: !thread.can_fork || state.forking,
     run: () => action(() => forkThread(void 0, thread.thread_id))
   });
-  if (thread.browser_session && thread.attention !== "archived") items.push({ label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread)) });
-  if (thread.browser_session && thread.attention !== "archived") items.push({ label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread)) });
-  if (thread.browser_session && thread.attention !== "archived") items.push({ label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread)) });
+  if (thread.browser_session && thread.attention !== "archived") items.push({ section: "agents", label: thread.dispatcher ? "Stop using as dispatcher" : "Use as dispatcher", run: () => action(() => toggleDispatcher(thread)) });
+  if (thread.browser_session && thread.attention !== "archived") items.push({ section: "agents", label: "Attach sidecar…", run: () => action(() => state.sidecars.open(thread)) });
+  if (thread.browser_session && thread.attention !== "archived") items.push({ section: "agents", label: thread.role ? "Change role…" : "Assign role…", run: () => action(() => openRoleDialog(thread)) });
   if (thread.attention !== "archived" && (thread.browser_session || thread.supervised_by_user || thread.supervisor_thread_id || thread.created_by_thread_id))
-    items.push({ label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
-  if (thread.attention === "later") items.unshift({ label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
+    items.push({ section: "agents", label: thread.supervisor_thread_id || thread.created_by_thread_id ? "Change supervisor…" : "Assign supervisor…", run: () => openSupervisorDialog(thread) });
+  if (thread.attention === "later") items.unshift({ wide: inbox, label: "Move to Now", run: () => action(() => toggleThreadLater(thread)) });
   if (inbox && thread.attention !== "archived") {
-    if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", run: () => action(() => markThreadRead(thread)) });
+    if (WorkingSet.markable(thread)) items.unshift({ label: "Mark as read", secondary: response === "Answer", run: () => action(() => markThreadRead(thread)) });
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
-    items.push({ label: ["running", "needs input"].includes(thread.status) && !thread.native_subagent ? "Stop and close" : "Close", run: () => action(() => toggleThreadClosed(thread)) });
+    const interruptStatus = thread.native_subagent ? "" : thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
+    items.push({
+      section: "closure",
+      wide: true,
+      interruptStatus,
+      label: interruptStatus ? "Stop and close" : "Close thread",
+      run: () => action(() => toggleThreadClosed(thread))
+    });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -20478,7 +20934,7 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       onDismiss: (thread) => action(() => markThreadHandled(thread)),
       onRead: (thread) => action(() => markThreadRead(thread)),
       onClose: (thread) => action(() => toggleThreadClosed(thread)),
-      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true, response }), event)
+      onMenu: (thread, anchor, event, response) => state.threadActions.showMenu(anchor, thread.title, threadMenuItems(thread, { inbox: true, response }), event, { list: true })
     });
     const view = savedViews?.activeId || "all";
     state.threadList.render(workingThreads, listHost, {
@@ -21813,6 +22269,7 @@ function renderStatus() {
   state.resizeComposer?.();
   if (state.paneMode) globalThis.agentCoordPane?.updateStatus();
   state.reviewUI?.render(state.detail, isSessionDraft() ? state.newSessionDraft?.draftId || state.selected : state.selected);
+  if (state.mobileChat?.dialog?.open) state.mobileChat.refreshSheet();
 }
 function renderDetailRefresh() {
   const work = state.detail?.work_thread || state.sessions.find((row) => row.thread_id === state.selected);
@@ -21973,11 +22430,12 @@ function renderQueuedMessages() {
     area.append(resume);
   }
 }
-function threadMoveUnavailable(thread) {
+function threadMoveUnavailable(thread, { inbox = false } = {}) {
   if (!thread?.browser_session) return "Only app conversations can change working directories.";
   if (!["codex", "claude"].includes(thread.client)) return "This provider requires a new conversation in the destination directory.";
   if (thread.attention === "archived") return "Reopen the thread before moving it.";
-  if (thread.turn_active || ["running", "needs input"].includes(thread.status)) return "Wait for this turn to finish before moving the thread.";
+  if (thread.turn_active || ["running", "needs input"].includes(thread.status))
+    return inbox ? "Wait for this turn to finish." : "Wait for this turn to finish before moving the thread.";
   return "";
 }
 function itemText(item) {
@@ -24313,6 +24771,9 @@ function guardHeaderGesture(event) {
 function composerDraftId(id = state.selected) {
   return id === "new-session" ? state.newSessionDraft?.draftId || id : id;
 }
+function composerScheduleRecipient() {
+  return state.selected === "new-session" ? state.newSessionDraft?.createdId || null : state.selected;
+}
 function sessionBusy(id = state.selected) {
   const key = id === "new-session" && state.newSessionDraft ? state.newSessionDraft : id;
   return !!state.busy || !!state.modelSaving?.has(key) || !!state.transferLocks?.has(id) || !!state.sending?.has(key);
@@ -24749,8 +25210,49 @@ function setChatExpanded(expanded) {
 }
 $("expand-chat").onclick = () => setChatExpanded(!document.body.classList.contains("chat-expanded"));
 function headerMenuItems(target) {
-  return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter((button) => !button.hidden).map((button) => ({
+  const groups = [
+    ["desktop-new-window", "expand-chat", "rename-thread", "fork-thread"],
+    ["park", "snooze-thread-button", "quiet-thread", "collapse-background"],
+    ["organize-thread", "assign-workspace-project", "move-thread", "attach-sidecar"],
+    ["thread-schedules", "thread-sidecars-toggle"],
+    ["close-when-done", "close-thread"]
+  ];
+  const order = groups.flat();
+  const { thread } = target;
+  const detail = (button) => {
+    if (button.id === "snooze-thread-button") {
+      if (!thread.snoozed) return { label: "Set return time…" };
+      const deadline = thread.snoozed_until;
+      const scheduled = thread.attention === "later" && !thread.snooze_due && Number.isFinite(deadline) && deadline > Date.now() / 1e3 && Number.isFinite(new Date(deadline * 1e3).getTime());
+      return { label: "Change return time…", note: scheduled ? snoozeLabel(thread) : "" };
+    }
+    if (button.id === "park" && !thread.snooze_due) return { note: "No return time" };
+    if (button.id === "close-thread" && button.textContent === "Stop and close") {
+      return { note: thread.status === "needs input" ? "Ends the waiting turn" : "Interrupts the current turn" };
+    }
+    if (button.id === "close-when-done") {
+      if (button.getAttribute("aria-pressed") === "true") return { note: button.disabled ? "" : "Cancel close on success" };
+      if (!button.disabled) return { note: "On success only" };
+      if (!state.detail?.running && button.textContent === "Close when done") return { note: "Requires a running task" };
+    }
+    if (button.id === "fork-thread" && button.disabled) {
+      if (thread.attention === "archived") return { note: "Requires an open thread" };
+      if (state.detail?.requests?.length) return { note: "Resolve pending requests" };
+      if (state.detail?.running || ["running", "needs input"].includes(thread.status)) {
+        return { note: "Unavailable during a turn" };
+      }
+    }
+    if (button.id === "move-thread" && button.disabled && button.title) {
+      if (thread.attention === "archived") return { note: "Reopen first" };
+      return { note: threadMoveUnavailable(thread, { inbox: true }) || button.title };
+    }
+    return {};
+  };
+  return [...document.querySelectorAll(".session-actions .thread-menu-action, #desktop-new-window")].filter((button) => !button.hidden).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map((button) => ({
+    sourceAction: button.id,
+    section: String(groups.findIndex((group) => group.includes(button.id))),
     label: button.getAttribute("aria-label") || button.dataset?.menuLabel || button.textContent,
+    ...detail(button),
     title: button.title,
     disabled: button.disabled,
     run: () => {
@@ -24764,13 +25266,23 @@ function headerMenuItems(target) {
     }
   }));
 }
+function headerMenuStatus(thread, items) {
+  const close = items.find((item) => item.sourceAction === "close-thread");
+  if (close?.label === "Reopen") return "Closed";
+  const activity = close?.label === "Stop and close" ? thread.status === "needs input" ? "Needs input" : "Working" : thread.status === "idle" && thread.attention === "now" ? "Idle" : "";
+  const placement = thread.snooze_due ? "Reminder due" : thread.attention === "later" ? "Later" : "";
+  return [activity, placement].filter(Boolean).join(" · ");
+}
 $("thread-actions").onclick = (event) => {
-  const target = state.headerPointerActivation || state.headerTarget;
-  if (headerTargetCurrent(target)) state.threadActions.showMenu(
+  const target = state.headerTarget;
+  if (!headerTargetCurrent(state.headerPointerActivation || target) || !headerTargetCurrent(target)) return;
+  const items = headerMenuItems(target);
+  state.threadActions.showMenu(
     $("thread-actions"),
     target.thread.title || "Thread",
-    headerMenuItems(target),
-    event
+    items,
+    event,
+    { header: true, headerStatus: headerMenuStatus(target.thread, items) }
   );
 };
 document.addEventListener("pointerdown", guardHeaderGesture, true);
@@ -24781,15 +25293,62 @@ $("composer-more").onclick = (event) => {
     state.mobileChat.open("actions");
   }
 };
+$("composer-tools").addEventListener("beforetoggle", (event) => {
+  const inOptions = event.newState === "open" && !state.mobileChat?.docked;
+  state.reviewUI?.renderLauncher(inOptions);
+  const schedule = $("schedule-prompt");
+  const label = inOptions ? "Schedule prompt…" : "Schedule prompt";
+  schedule.querySelector(".mobile-action-label").textContent = label;
+  schedule.setAttribute("aria-label", label);
+});
+function positionComposerTools() {
+  const panel = $("composer-tools"), trigger = $("composer-more").getBoundingClientRect();
+  if (!panel.matches(":popover-open")) return;
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+  const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
+  const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--chat-menu-gap"));
+  panel.style.maxWidth = Math.max(0, width - 2 * gap) + "px";
+  panel.style.maxHeight = Math.max(0, height - 2 * gap) + "px";
+  const composer = $("composer").getBoundingClientRect();
+  const editor = $("message"), draft = editor.getBoundingClientRect();
+  const panelWidth = panel.offsetWidth;
+  const right = Math.min(composer.right, left + width - gap);
+  let x = Math.max(composer.left, Math.min(trigger.right, right) - panelWidth);
+  let bottom = Math.min(trigger.top, top + height);
+  const measurementLimit = 512;
+  const text = editor.value;
+  if (text && draft.top < bottom - gap) {
+    const context = text.length <= measurementLimit && !text.includes("\n") ? document.createElement("canvas").getContext("2d") : null;
+    let textEnd = Infinity;
+    if (context) {
+      context.font = getComputedStyle(editor).font;
+      textEnd = draft.left + context.measureText(text).width + gap;
+    }
+    if (textEnd + panelWidth <= right) x = Math.max(x, textEnd);
+    else bottom = draft.top;
+  }
+  panel.style.left = Math.max(left + gap, Math.min(x, left + width - panelWidth - gap)) + "px";
+  panel.style.top = Math.max(top + gap, bottom - panel.offsetHeight - gap) + "px";
+}
 $("composer-tools").addEventListener("toggle", (event) => {
   const open = event.newState === "open";
   $("composer-more").setAttribute("aria-expanded", String(open));
-  if (open) {
-    const panel = $("composer-tools"), rect = $("composer-more").getBoundingClientRect();
-    const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-2"));
-    panel.style.left = Math.max(gap, Math.min(rect.right - panel.offsetWidth, innerWidth - panel.offsetWidth - gap)) + "px";
-    panel.style.top = Math.max(gap, rect.top - panel.offsetHeight - gap) + "px";
-  }
+  if (!open) return;
+  const panel = event.currentTarget;
+  const observer = new ResizeObserver(positionComposerTools);
+  observer.observe(panel);
+  observer.observe($("composer"));
+  window.addEventListener("resize", positionComposerTools);
+  window.visualViewport?.addEventListener("resize", positionComposerTools);
+  window.visualViewport?.addEventListener("scroll", positionComposerTools);
+  panel.addEventListener("beforetoggle", () => {
+    observer.disconnect();
+    window.removeEventListener("resize", positionComposerTools);
+    window.visualViewport?.removeEventListener("resize", positionComposerTools);
+    window.visualViewport?.removeEventListener("scroll", positionComposerTools);
+  }, { once: true });
+  positionComposerTools();
 });
 $("composer-tools").addEventListener("click", (event) => {
   const button = event.target.closest("button");
@@ -25316,7 +25875,7 @@ if (typeof SendWorkPalette !== "undefined") {
   });
   SendWorkPalette.bindShortcut(document, () => state.paneMode ? window.parent.agentCoordSendWork : window.agentCoordSendWork);
 }
-state.mobileChat = new MobileChat({ onBack: goHome, onLayout: () => state.timelineScroll?.layout(), onContextLayout: layoutContext });
+state.mobileChat = new MobileChat({ getThread: () => state.detail?.work_thread, onBack: goHome, onLayout: () => state.timelineScroll?.layout(), onContextLayout: layoutContext });
 window.agentCoordFindThreads = () => {
   goHome({ restoreDispatcher: false });
   $("search").focus();
@@ -25329,6 +25888,7 @@ document.addEventListener("keydown", (event) => {
     (state.paneMode ? window.parent : window).agentCoordFindThreads();
     return;
   }
+  if (event.key === "Escape" && document.querySelector("#composer-tools:popover-open")) return;
   if (event.key === "Escape" && document.body.classList.contains("chat-expanded")) {
     event.preventDefault();
     setChatExpanded(false);
@@ -26248,16 +26808,17 @@ async function boot() {
       }
       return {
         settings,
-        source: state.selected,
+        source: composerScheduleRecipient(),
+        composerId: composerDraftId(),
         message: state.selected ? $("message").value : "",
         images: state.attachments?.items(composerDraftId()) || [],
         mentions: state.mentions?.snapshot() || []
       };
     },
     onSaved: (draft) => {
-      if (draft.source && state.selected === draft.source && $("message").value === draft.message) {
+      if (draft.composerId && draft.composerId === composerDraftId() && draft.source === composerScheduleRecipient() && $("message").value === draft.message) {
         $("message").value = "";
-        state.drafts.delete(draft.source);
+        persistentConversationCache.saveDraft(state.selected, "");
         renderStatus();
       }
     }
