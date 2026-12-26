@@ -345,7 +345,8 @@ class ThreadAttentionTests(unittest.TestCase):
         self.assertFalse(stopped["unread_result"])
 
     def test_terminal_hooks_produce_reply_and_clear_it_on_next_user_prompt(self):
-        with patch.dict("os.environ", {"AGENT_COORD_CLIENT": "codex", "AGENT_COORD_ZELLIJ_WAKE": "0", "AGENT_COORD_DELEGATION_ID": ""}):
+        with patch.dict("os.environ", {"AGENT_COORD_CLIENT": "codex", "AGENT_COORD_ZELLIJ_WAKE": "0", "AGENT_COORD_DELEGATION_ID": "",
+                                    "AGENT_COORD_APP_PROMPT": ""}):
             payload = {"session_id": "terminal", "cwd": str(self.root), "turn_id": "hook-one"}
             handle({**payload, "hook_event_name": "UserPromptSubmit", "prompt": "Investigate."}, self.store)
             self.checkpoint()
