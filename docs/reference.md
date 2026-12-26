@@ -2520,8 +2520,12 @@ Temporary database write contention does not stop a running job. Supervisors
 continue draining output and enforcing timeouts while retrying bookkeeping,
 then retain a finished command's result until it can be saved. A fresh local
 heartbeat on the held supervisor lock prevents a delayed database heartbeat
-from being mistaken for a dead supervisor. Completion subscriptions fire after
-the result is saved; retrying persistence never reruns the command.
+from being mistaken for a dead supervisor. The local heartbeat is renewed every
+2 seconds. The database heartbeat is saved every 30 seconds, and at once when
+retained output is discarded, because each save reserves the shared writer. A
+supervisor counts as stale only after 300 seconds without either. Completion
+subscriptions fire after the result is saved; retrying persistence never reruns
+the command.
 
 Events arriving during a turn wait for an eligible idle turn. Stop pauses
 automatic wakes; Closed conversations retain events until explicitly reopened.
