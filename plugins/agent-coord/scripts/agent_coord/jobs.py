@@ -46,7 +46,10 @@ DEFAULT_LOGS_LIMIT = 8000
 TRUNCATION_MARKER = b"[older job output truncated]\n"
 
 DEFAULT_POLL_SECONDS = 0.25
-DEFAULT_HEARTBEAT_SECONDS = 2.0
+DEFAULT_HEARTBEAT_SECONDS = 2.0  # Local lock file only.
+# Saving a heartbeat reserves the shared database writer. Keep this well below
+# HEARTBEAT_STALE_SECONDS, which every reader of the saved value allows.
+DEFAULT_RECORD_SECONDS = 30.0
 DEFAULT_TERMINAL_GRACE_SECONDS = 3.0
 STARTING_STALE_SECONDS = 60.0
 HEARTBEAT_STALE_SECONDS = 300.0
@@ -612,6 +615,7 @@ def spawn_supervisor(store: CoordinationStore, job_id: str, token: str) -> int:
 def supervise(store: CoordinationStore, job_id: str, token: str, *,
               poll_seconds: float = DEFAULT_POLL_SECONDS,
               heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
+              record_seconds: float = DEFAULT_RECORD_SECONDS,
               grace_seconds: float = DEFAULT_TERMINAL_GRACE_SECONDS,
               log_limit_bytes: int = DEFAULT_LOG_LIMIT_BYTES,
               log_retain_bytes: int = DEFAULT_LOG_RETAIN_BYTES,
@@ -629,7 +633,8 @@ def supervise(store: CoordinationStore, job_id: str, token: str, *,
         if not claimed:
             return ManagedJobs._record(row)  # Not ours, or already handled: never rerun.
         return _run_claimed(store, jobs, dict(row), token, poll_seconds=poll_seconds,
-                            heartbeat_seconds=heartbeat_seconds, grace_seconds=grace_seconds,
+                            heartbeat_seconds=heartbeat_seconds, record_seconds=record_seconds,
+                            grace_seconds=grace_seconds,
                             log_limit_bytes=log_limit_bytes, log_retain_bytes=log_retain_bytes,
                             popen=popen, monotonic=monotonic)
 
@@ -659,7 +664,7 @@ def _finish(store: CoordinationStore, job_id: str, token: str, *, state: str, ex
             time.sleep(DEFAULT_POLL_SECONDS)
 
 
-def _run_claimed(store, jobs, row, token, *, poll_seconds, heartbeat_seconds, grace_seconds,
+def _run_claimed(store, jobs, row, token, *, poll_seconds, heartbeat_seconds, record_seconds, grace_seconds,
                  log_limit_bytes, log_retain_bytes, popen, monotonic) -> dict[str, Any]:
     job_id = row["id"]
     argv = json.loads(row["command_json"])
@@ -681,6 +686,7 @@ def _run_claimed(store, jobs, row, token, *, poll_seconds, heartbeat_seconds, gr
     term_sent_at: float | None = None
     killed = False
     last_heartbeat = started
+    recorded_at = store.clock()
     progress_pending = True
     last_cancel_check = started - poll_seconds
     cancel_requested = False
@@ -742,7 +748,15 @@ def _run_claimed(store, jobs, row, token, *, poll_seconds, heartbeat_seconds, gr
                 break
             if progress_pending or now - last_heartbeat >= heartbeat_seconds:
                 last_heartbeat = now
-                progress_pending = not _save_progress(store, job_id, token, child.pid, log.discarded)
+                wall = store.clock()
+                # Compare wall time: the monotonic clock stops while the
+                # machine sleeps, but the saved heartbeat still ages.
+                if progress_pending or not 0 <= wall - recorded_at < record_seconds:
+                    progress_pending = not _save_progress(store, job_id, token, child.pid, log.discarded)
+                    if not progress_pending:
+                        recorded_at = wall
+                else:
+                    _touch_supervisor(store, job_id)
         if not eof:
             # Final non-blocking drain of whatever is already buffered.
             for _ in range(16):

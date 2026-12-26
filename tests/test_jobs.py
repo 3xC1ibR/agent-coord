@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts"))
 
+from agent_coord import jobs as managed_jobs
 from agent_coord.jobs import (ManagedJobs, TERMINAL_STATES, DEFAULT_LOG_LIMIT_BYTES, TRUNCATION_MARKER, supervise,
                               _supervisor_lock, _touch_supervisor)
 from agent_coord.store import CoordinationError, CoordinationStore
@@ -216,7 +217,7 @@ jobs.launch('owner',job['id'])
                        (time.time(), job["id"]))
         with patch.object(self.store, "_connect", impatient_connect), ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(supervise, self.store, job["id"], "contention",
-                                 poll_seconds=0.01, heartbeat_seconds=0.02, grace_seconds=0.05,
+                                 poll_seconds=0.01, heartbeat_seconds=0.02, record_seconds=0.02, grace_seconds=0.05,
                                  log_limit_bytes=8192, log_retain_bytes=4096)
             try:
                 self.wait(job["id"], lambda row: row["child_pid"] is not None)
@@ -266,6 +267,53 @@ jobs.launch('owner',job['id'])
                 self.assertEqual(marker.read_text(), before, "The timeout must stop the child while SQLite is busy")
                 self.assertFalse(future.done(), "Terminal persistence should wait for the writer")
             self.assertEqual(future.result(timeout=5)["state"], "timed_out")
+
+    def supervise_in_process(self, code, **kwargs):
+        job = self.command(code)
+        with self.store._connection() as db:
+            db.execute("UPDATE jobs SET state='starting',supervisor_token='local',launched_at=? WHERE id=?",
+                       (time.time(), job["id"]))
+        saves, touches = [], []
+
+        def save(store, job_id, token, child_pid, discarded):
+            saves.append(discarded)
+            return save_progress(store, job_id, token, child_pid, discarded)
+
+        def touch(store, job_id):
+            touches.append(job_id)
+            touch_supervisor(store, job_id)
+
+        save_progress, touch_supervisor = managed_jobs._save_progress, managed_jobs._touch_supervisor
+        with patch.object(managed_jobs, "_save_progress", save), patch.object(managed_jobs, "_touch_supervisor", touch):
+            result = supervise(self.store, job["id"], "local", poll_seconds=0.01, heartbeat_seconds=0.02,
+                               grace_seconds=0.05, **kwargs)
+        self.assertEqual(result["state"], "completed")
+        return result, saves, touches
+
+    def test_idle_job_keeps_its_local_heartbeat_without_saving_each_one(self):
+        result, saves, touches = self.supervise_in_process("import time; time.sleep(0.6)")
+        self.assertEqual(len(saves), 1, "Only the child's process ID needs to be saved")
+        self.assertIsNotNone(result["child_pid"])
+        self.assertGreater(len(touches), 5)
+
+    def test_saved_heartbeat_is_renewed_when_due_and_after_the_clock_jumps(self):
+        self.assertLessEqual(managed_jobs.DEFAULT_RECORD_SECONDS * 5, managed_jobs.HEARTBEAT_STALE_SECONDS)
+        _, saves, _ = self.supervise_in_process("import time; time.sleep(0.6)", record_seconds=0.1)
+        self.assertGreater(len(saves), 2)
+        # A sleeping machine stops the monotonic clock, not the wall clock.
+        for jump in (3600, -3600):
+            with self.subTest(jump=jump):
+                began = time.time()
+                with patch.object(self.store, "clock", lambda: time.time() + (jump if time.time() - began > 0.4 else 0)):
+                    _, saves, _ = self.supervise_in_process("import time; time.sleep(0.9)")
+                self.assertEqual(len(saves), 2)
+
+    def test_discarded_output_is_saved_without_waiting_for_the_heartbeat(self):
+        result, saves, _ = self.supervise_in_process(
+            "import os,time\nfor _ in range(6): os.write(1, b'x' * 4096); time.sleep(0.05)",
+            log_limit_bytes=8192, log_retain_bytes=4096)
+        self.assertGreater(len(saves), 1)
+        self.assertGreater(saves[-1], 0)
 
     def test_local_heartbeat_protects_busy_supervisor_but_not_abandoned_or_stuck_one(self):
         for lost in ("lock", "heartbeat"):
