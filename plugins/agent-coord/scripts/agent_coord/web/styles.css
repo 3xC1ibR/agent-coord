@@ -1645,6 +1645,14 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   .permission-menu .model-option { padding-block: var(--space-3); font-size: var(--text-lg); }
   .permission-option-description { font-size: var(--text-base); }
 }
+@media (max-width: 340px) {
+  .permission-menu .permission-option {
+    padding-inline: var(--space-1) calc(var(--space-2) - var(--space-0-5));
+    gap: calc(var(--space-2) - var(--space-0-5));
+  }
+  .permission-menu .model-check { min-width: var(--text-sm); }
+  .permission-option-description { text-wrap: pretty; }
+}
 @media (max-height: 640px) {
   .permission-above-toolbar .permission-summary { padding-block: var(--space-2); }
   .permission-menu .model-option { padding-block: calc(var(--space-2) - var(--space-0-5)); }
