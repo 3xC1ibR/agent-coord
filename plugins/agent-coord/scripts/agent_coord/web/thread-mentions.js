@@ -124,6 +124,12 @@
         this.references.append(chip);
       }
     }
+    displayIdentifier(id) {
+      // Keep the familiar suffix unless another visible identity shares it.
+      const suffix = id.slice(-8);
+      const collision = this.matches.some(item => item.thread_id !== id && item.thread_id?.endsWith(suffix));
+      return collision ? id : suffix;
+    }
     renderOption(option, item) {
       const doc = this.input.ownerDocument;
       const file = item.kind === "file";
@@ -133,6 +139,7 @@
         span.className = className;
         span.textContent = text;
         option.append(span);
+        return span;
       };
       const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
       icon.setAttribute("aria-hidden", "true");
@@ -145,9 +152,16 @@
       if (file) {
         const split = title.lastIndexOf("/") + 1;
         option.className = "mention-file";
-        field("sr-only", "File · " + item.root + " · ");
-        // Keep the relative path contiguous in reading order.
-        field("mention-detail", title.slice(0, split) || item.root);
+        field("sr-only", "File · ");
+        // Keep the relative path contiguous in reading order. Root-level
+        // files always use the workspace itself as their location.
+        const detail = field("mention-detail", title.slice(0, split) || item.root);
+        if (split) {
+          const root = doc.createElement("span");
+          root.className = "mention-root";
+          root.textContent = item.root + (item.root.endsWith("/") ? "" : "/");
+          detail.prepend(root);
+        }
         field("mention-name", title.slice(split));
         option.setAttribute("aria-label", "File " + title + " · " + item.root);
       } else {
@@ -155,7 +169,7 @@
         field("mention-name", title);
         field("mention-placement", placement);
         field("mention-detail", [item.cwd, item.client].filter(Boolean).join(" · "));
-        field("mention-identifier", item.thread_id.slice(-8));
+        field("mention-identifier", this.displayIdentifier(item.thread_id));
         option.setAttribute("aria-label", ["Thread " + title, placement, item.cwd, item.client, item.thread_id].filter(Boolean).join(" · "));
       }
     }
@@ -173,6 +187,12 @@
       if (!this.conversation || menu.hidden || !menu.style) return;
       const viewport = menu.ownerDocument.defaultView.visualViewport;
       const conversation = menu.closest(".conversation");
+      // Omit the shared prefix only when the footer already shows it in full.
+      const workspace = conversation?.querySelector("#workspace");
+      const shared = workspace?.clientWidth > 0 && workspace.scrollWidth <= workspace.clientWidth &&
+        (!viewport || workspace.getBoundingClientRect().bottom <= viewport.offsetTop + viewport.height) &&
+        this.matches.every(item => item.kind !== "file" || item.root === workspace.textContent);
+      menu.toggleAttribute("data-shared-workspace", Boolean(shared));
       const boundary = Math.max(conversation?.getBoundingClientRect().top || 0, viewport?.offsetTop || 0);
       const bottom = menu.getBoundingClientRect().bottom;
       const header = conversation?.querySelector(".conversation-head")?.getBoundingClientRect().bottom;

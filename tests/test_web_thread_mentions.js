@@ -220,3 +220,46 @@ test('composition, cancellation and blur suppress delayed results',async()=>{
  assert.ok(h.menu.hidden);assert.equal(h.input.value,'@C');
  assert.equal(h.input.getAttribute('aria-activedescendant'),undefined);
 });
+
+test('conversation options distinguish identical thread metadata and colliding ID suffixes',async()=>{
+ const h=harness();
+ h.mentions.conversation=true;
+ h.input.ownerDocument.createElementNS=(_,tag)=>h.input.ownerDocument.createElement(tag);
+ const ids=['first-abcdef12','second-abcdef12','third-01234567'];
+ h.mentions.catalog=ids.map(thread_id=>({...one,thread_id}));
+ h.edit(0,0,'@Chat');
+ const labels=h.menu.children.map(option=>option.getAttribute('aria-label'));
+ ids.forEach((id,index)=>assert.ok(labels[index].endsWith(id)));
+ assert.deepEqual(h.menu.children.map(option=>option.children.at(-1).textContent),
+   [ids[0],ids[1],'01234567']);
+ h.menu.children[1].onclick();
+ assert.equal(h.mentions.snapshot()[0].session_id,ids[1]);
+});
+
+test('conversation file options show the exact workspace and preserve relative paths',()=>{
+ const h=harness();
+ h.mentions.conversation=true;
+ const doc=h.input.ownerDocument;
+ doc.createElementNS=(_,tag)=>doc.createElement(tag);
+ const create=doc.createElement;
+ doc.createElement=tag=>Object.assign(create(tag),{prepend(node){this.children.unshift(node);}});
+ h.mentions.catalog=[];
+ h.mentions.files=[
+   {kind:'file',root:'/work/project',path:'report.csv'},
+   {kind:'file',root:'/work/project',path:'north/report.csv'},
+   {kind:'file',root:'/archive/',path:'north/report.csv'},
+   {kind:'file',root:'/',path:'south/report.csv'},
+ ];
+ h.edit(0,0,'@report');
+ const locations=h.menu.children.map((option,index)=>{
+   const file=h.mentions.files[index];
+   assert.equal(option.getAttribute('aria-label'),'File '+file.path+' · '+file.root);
+   const detail=option.children.find(child=>child.className==='mention-detail');
+   return (detail.children[0]?.textContent||'')+detail.textContent;
+ });
+ assert.deepEqual(locations,['/work/project','/work/project/north/','/archive/north/','/south/']);
+ h.menu.children[2].onclick();
+ const [ref]=h.mentions.snapshot();
+ assert.equal(ref.root,'/archive/');
+ assert.equal(ref.path,'north/report.csv');
+});
