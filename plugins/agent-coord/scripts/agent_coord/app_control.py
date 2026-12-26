@@ -10,6 +10,7 @@ import uuid
 
 from .navigation import NavigationStore
 from .app_agent_failures import notify_creation_failure
+from .context import caller_directory
 from .store import CoordinationError
 from .organization import CREATION_MODE_SQL
 from .workspaces import matches_workspace
@@ -101,7 +102,13 @@ class AppControl:
         return result
 
     def request(self, operation, sender_session_id, payload, *, thread_id=None, request_id=None):
-        self.store.get_session(sender_session_id)
+        if operation == "provider-limits" and sender_session_id is None:
+            # Quota belongs to the runtime, not a thread. Keep anonymous receipts
+            # compatible with the existing NOT NULL sender column.
+            sender_session_id = ""
+            default_cwd = caller_directory()
+        else:
+            default_cwd = self.store.get_session(sender_session_id)["cwd"]
         if operation not in {"create", "create-user-thread", "settings", "models", "provider-limits", "schedule", "move", "resume", "interrupt", "sidecar", "session"}:
             raise CoordinationError("Unknown app control operation.")
         payload = dict(payload)
@@ -205,7 +212,7 @@ class AppControl:
             elif not payload or set(payload) - {"model", "effort", "yolo"}:
                 raise CoordinationError("Choose model, effort, or permissions to change.")
         else:
-            cwd = str(Path(payload.get("cwd") or self.store.get_session(sender_session_id)["cwd"]).expanduser().resolve())
+            cwd = str(Path(payload.get("cwd") or default_cwd).expanduser().resolve())
             if not Path(cwd).is_dir():
                 raise CoordinationError("Choose an existing workspace directory.")
             payload["cwd"] = cwd

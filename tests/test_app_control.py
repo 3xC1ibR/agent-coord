@@ -712,6 +712,32 @@ class AppControlTests(unittest.TestCase):
         self.assertEqual(self.control.status(receipt["request_id"])["result"]["provider"]["state"], "unsupported")
         self.assertEqual(self.sessions.list_sessions(), [])
 
+    def test_managed_job_reads_provider_limits_without_a_caller(self):
+        from agent_coord.jobs import ManagedJobs
+        from agent_coord.provider_limits import ProviderLimits
+
+        self.worker.provider_limits = ProviderLimits(self.sessions, clock=lambda: 1000, collectors={
+            "claude": lambda: {"windows": [{"id": "weekly", "label": "Weekly", "used_percent": 25,
+                                            "resets_at": 2000}]},
+        })
+
+        jobs = ManagedJobs(self.store)
+        job_id = self.coord_cli("job", "start", "--timeout", "10", "--",
+                                str(PLUGIN_SCRIPTS / "agent-coord"), "--db", str(self.store.database_path),
+                                "thread", "provider-limits", "--client", "claude")["job_id"]
+        self.addCleanup(jobs.cancel, "dispatcher", job_id)
+        deadline = time.monotonic() + 10
+        while not (job := jobs.get("dispatcher", job_id))["terminal"] and time.monotonic() < deadline:
+            self.worker.process_once()
+            time.sleep(.02)
+        output = jobs.logs("dispatcher", job_id)["text"]
+        self.assertEqual(job["exit_code"], 0, output)
+        receipt = json.loads(output)
+        self.assertEqual(receipt["status"], "completed")
+        provider = receipt["result"]["provider"]
+        self.assertEqual(provider["state"], "ready")
+        self.assertEqual(provider["windows"][0]["used_percent"], 25)
+
     def test_provider_limits_reports_stale_previous_reading_after_refresh_failure(self):
         from agent_coord.provider_limits import ProviderLimits, QuotaError
         from unittest.mock import Mock

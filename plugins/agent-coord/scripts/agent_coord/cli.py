@@ -346,7 +346,7 @@ def _parser() -> argparse.ArgumentParser:
     models.add_argument("--cwd", default=caller_directory())
     models.add_argument("--client", choices=["codex", "claude", "antigravity", "kimi", "muse"], default="codex")
     limits = thread_commands.add_parser("provider-limits", help="Read provider quota windows through the running app.")
-    limits.add_argument("--from-session", help="Requester; defaults to the current caller.")
+    limits.add_argument("--from-session", help="Optional requester; defaults to the current caller when available.")
     limits.add_argument("--cwd", default=caller_directory())
     limits.add_argument("--client", choices=["codex", "claude", "antigravity", "kimi", "muse"], default="codex")
     for control in (create_agent, settings, models, limits, move, resume):
@@ -974,7 +974,8 @@ def run(arguments: argparse.Namespace, *, store=None) -> Any:
             identity = caller_session()
             settings_read = (command == "thread" and arguments.thread_command == "settings"
                              and all(getattr(arguments, key) is None for key in ("model", "effort", "yolo")))
-            if not identity and command != "ui" and not settings_read and not ask_without_identity(arguments):
+            limits_read = command == "thread" and arguments.thread_command == "provider-limits"
+            if not identity and command != "ui" and not (settings_read or limits_read or ask_without_identity(arguments)):
                 flag = "--" + field.replace("_", "-")
                 raise CoordinationError(f"No caller session. Pass {flag}, or set AGENT_COORD_SESSION_ID (Codex also supports CODEX_THREAD_ID).")
             setattr(arguments, field, identity)
