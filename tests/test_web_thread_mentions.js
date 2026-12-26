@@ -153,3 +153,70 @@ test('extending a selected filename invalidates the original file binding',()=>{
  const d=new ThreadMentionDraft('@');d.select(0,1,{kind:'file',path:'app.js',root:'/project'});
  const ref=d.refs[0];d.edit(ref.end,ref.end,'.bak');assert.equal(d.snapshot().length,0);
 });
+
+test('reference removal survives blur rendering and preserves other bindings and drafts',async()=>{
+ const h=harness();
+ h.edit(0,0,'📊 @');await settle();h.mentions.choose(one);
+ h.edit(h.input.value.length,h.input.value.length,'and @');h.mentions.choose(two);
+ h.mentions.restore('other','untouched');
+ const first=h.references.children[0];
+ h.input.ownerDocument.activeElement=first;
+ h.mentions.render();
+ assert.equal(h.references.children[0],first);
+ assert.match(first.getAttribute('aria-label'),/Remove reference @Chat UI one/);
+ first.onclick();
+ assert.equal(h.input.value,'📊  and @Chat UI ');
+ assert.deepEqual(h.mentions.snapshot(),[{start:8,end:16,text:'@Chat UI',session_id:'two'}]);
+ assert.equal(h.input.ownerDocument.activeElement,h.input);
+ assert.equal(h.mentions.draft('other').text,'untouched');
+ const stale=h.references.children[0];
+ h.switch('other');h.input.value='untouched';stale.onclick();
+ assert.equal(h.input.value,'untouched');
+});
+
+for(const key of ['Enter','Tab'])test(key+' reveals a hidden choice and ignores repeats through completion',async()=>{
+ const h=harness();h.edit(0,0,'@');await settle();
+ const press=(key,repeat=false)=>h.mentions.keydown({key,repeat,preventDefault(){}});
+ Object.assign(h.menu,{clientHeight:48,clientTop:0,scrollTop:0,getBoundingClientRect:()=>({top:0})});
+ h.menu.children.forEach((row,index)=>row.getBoundingClientRect=()=>({top:index*48-h.menu.scrollTop,height:48}));
+ press('ArrowUp');assert.equal(h.menu.scrollTop,48);
+ assert.equal(h.input.getAttribute('aria-activedescendant'),'mentions-1');
+ h.menu.scrollTop=0;assert.ok(press(key));assert.equal(h.menu.scrollTop,48);
+ assert.ok(press(key,true));assert.equal(h.input.value,'@');
+ assert.ok(press(key));assert.ok(press(key,true));
+ assert.equal(h.mentions.snapshot()[0].session_id,'two');
+ assert.equal(press(key),false);
+});
+
+test('refresh tracks identities and never substitutes a delayed file for a dropped thread',async()=>{
+ const h=harness();
+ h.mentions.catalog=Array.from({length:8},(_,index)=>({...one,thread_id:String(index)}));
+ h.edit(0,0,'@');
+ const press=key=>h.mentions.keydown({key,preventDefault(){}});
+ press('ArrowUp');
+ h.mentions.catalog.reverse();h.mentions.render();
+ assert.equal(h.mentions.index,0);
+ h.mentions.catalog.reverse();h.mentions.render();
+ assert.equal(h.mentions.index,7);
+ h.mentions.files=[{kind:'file',path:'file',root:'/project'}];h.mentions.render();
+ press('Enter');assert.equal(h.input.value,'@');assert.deepEqual(h.mentions.snapshot(),[]);
+ press('ArrowUp');press('Enter');assert.equal(h.mentions.snapshot()[0].path,'file');
+});
+
+test('composition, cancellation and blur suppress delayed results',async()=>{
+ const h=harness();
+ let resolve;
+ h.mentions.loadThreads=()=>new Promise(done=>resolve=done);
+ h.edit(0,0,'@');await settle();
+ assert.ok(h.mentions.keydown({key:'Escape',preventDefault(){}}));
+ resolve([one]);await settle();assert.ok(h.menu.hidden);
+ h.edit(1,1,'C');assert.equal(h.menu.hidden,false);
+ h.input.listeners.compositionstart[0]();
+ assert.equal(h.mentions.keydown({key:'Enter',isComposing:true}),false);
+ assert.ok(h.menu.hidden);
+ h.input.listeners.compositionend[0]();
+ h.input.ownerDocument.activeElement=null;h.input.listeners.blur[0]();
+ h.mentions.files=[{kind:'file',path:'Chat',root:'/project'}];h.mentions.render();
+ assert.ok(h.menu.hidden);assert.equal(h.input.value,'@C');
+ assert.equal(h.input.getAttribute('aria-activedescendant'),undefined);
+});
