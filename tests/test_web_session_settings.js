@@ -317,3 +317,59 @@ test("fork preserves text entered while the command runs", async () => {
   c.select = async () => assert.equal(c.$("message").value, "New source draft");
   await c.sendMessage();
 });
+
+test("permission focus follows the visible entry across compact and desktop layouts", async () => {
+  const c = setup();
+  let visible = "composer-more", anchor;
+  for (const id of ["composer-more", "edit-permissions", "mobile-chat-actions"])
+    c.$(id).getBoundingClientRect = () => ({width: id === visible ? 44 : 0});
+  c.state.permissionMenu = {open(trigger, options) {
+    assert.equal(trigger, c.$("composer-more"));
+    anchor = options.anchor;
+  }};
+  await c.openSessionPermissions();
+  for (visible of ["mobile-chat-actions", "edit-permissions", "composer-more"])
+    assert.equal(anchor(), c.$(visible));
+});
+
+test("keyboard permission changes require a fresh press on the visible target", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  let visible = false, clicks = 0;
+  const button = {
+    tagName: "BUTTON", click() { clicks++; },
+    getBoundingClientRect: () => ({left: 5, top: 10, width: 90, height: 44}),
+    contains: target => target === button,
+  };
+  const doc = {activeElement: button, addEventListener() {}, elementFromPoint(x, y) {
+    assert.deepEqual([x, y], [50, 32]);
+    return visible ? button : null;
+  }};
+  const menu = new PermissionMenu({document: doc, view: {addEventListener() {}}});
+  menu.reveal = () => { visible = true; };
+  function keyEvent(key, release = false, repeat = false) {
+    let prevented = false;
+    menu.activate({key, target: button, repeat, preventDefault() { prevented = true; }}, release);
+    assert.ok(prevented);
+  }
+  for (const key of ["Enter", " "]) {
+    visible = false;
+    keyEvent(key);
+    keyEvent(key, false, true);
+    keyEvent(key, true);
+    assert.equal(clicks, 0);
+  }
+  keyEvent(" ");
+  visible = false;
+  keyEvent(" ", true);
+  assert.equal(clicks, 0);
+  keyEvent(" ");
+  doc.activeElement = null;
+  keyEvent(" ", true);
+  assert.equal(clicks, 0);
+  doc.activeElement = button;
+  keyEvent(" ");
+  keyEvent(" ", true);
+  keyEvent("Enter");
+  keyEvent("Enter", false, true);
+  assert.equal(clicks, 2);
+});

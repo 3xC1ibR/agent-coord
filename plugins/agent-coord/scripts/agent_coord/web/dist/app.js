@@ -11299,21 +11299,32 @@ class PermissionMenu {
     this.doc = doc;
     this.view = view;
     doc.addEventListener("pointerdown", (event) => {
-      if (this.panel && !this.panel.contains(event.target) && !this.trigger.contains(event.target)) this.close();
+      if (!this.panel || this.panel.contains(event.target)) return;
+      if (this.trigger.contains(event.target)) event.preventDefault();
+      else this.close();
     });
     doc.addEventListener("focusin", (event) => {
-      if (this.panel && !this.panel.contains(event.target) && !this.trigger.contains(event.target)) this.close();
+      if (this.panel && !this.panel.contains(event.target)) this.close();
     });
     view.addEventListener("resize", () => this.position());
     view.visualViewport?.addEventListener("resize", () => this.position());
-    view.addEventListener("scroll", () => this.position(), { capture: true, passive: true });
+    view.visualViewport?.addEventListener("scroll", () => this.position());
+    view.addEventListener("scroll", (event) => {
+      if (this.panel && !this.panel.contains(event.target)) this.position();
+    }, { capture: true, passive: true });
+    view.addEventListener("blur", () => {
+      this.spacePress = null;
+    });
   }
   close(focus = false) {
-    const trigger = this.trigger;
+    const trigger = this.anchor?.() || this.trigger;
+    this.anchor = null;
+    this.spacePress = null;
     this.panel?.remove();
     this.panel = null;
     this.request = null;
-    trigger?.setAttribute("aria-expanded", "false");
+    this.trigger?.setAttribute("aria-expanded", "false");
+    this.trigger = null;
     if (focus && trigger?.isConnected) trigger.focus({ preventScroll: true });
   }
   sync(id, unavailable) {
@@ -11325,12 +11336,35 @@ class PermissionMenu {
     if (className) node2.className = className;
     return node2;
   }
-  async open(trigger, { id, load, select: select2 }) {
+  reveal(button) {
+    if (!this.panel || !button || button === this.panel) return;
+    const available = this.panel.clientHeight - parseFloat(this.panel.style.scrollPaddingTop);
+    button.scrollIntoView({ block: button.offsetHeight > available ? "center" : "nearest", behavior: "instant" });
+  }
+  activate(event, release) {
+    const { key, target, repeat } = event;
+    if (key !== "Enter" && key !== " ") return false;
+    event.preventDefault();
+    if (repeat || release && key === "Enter") return true;
+    const pressed = this.spacePress;
+    this.spacePress = null;
+    if (target !== this.doc.activeElement || target.tagName !== "BUTTON" || target.disabled) return true;
+    const rect = target.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    const viewport = this.view.visualViewport;
+    const outside = viewport && (x < viewport.offsetLeft || x >= viewport.offsetLeft + viewport.width || y < viewport.offsetTop || y >= viewport.offsetTop + viewport.height);
+    if (outside || !target.contains(this.doc.elementFromPoint(x, y))) this.reveal(target);
+    else if (key === " " && !release) this.spacePress = target;
+    else if (key === "Enter" || target === pressed) target.click();
+    return true;
+  }
+  async open(trigger, { id, load, select: select2, anchor }) {
     if (this.panel && this.trigger === trigger) {
       this.close(true);
       return;
     }
     this.close();
+    this.anchor = anchor;
     this.trigger = trigger;
     this.id = id;
     this.saving = false;
@@ -11341,7 +11375,16 @@ class PermissionMenu {
     panel.tabIndex = -1;
     trigger.setAttribute("aria-expanded", "true");
     this.doc.body.append(panel);
+    const cancelPress = () => {
+      this.spacePress = null;
+    };
+    panel.addEventListener("focusout", cancelPress);
+    panel.addEventListener("scroll", cancelPress);
+    panel.onkeyup = (event) => {
+      this.activate(event, true);
+    };
     panel.onkeydown = (event) => {
+      if (this.activate(event, false)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -11357,7 +11400,7 @@ class PermissionMenu {
       if (next != null) {
         event.preventDefault();
         buttons[next]?.focus({ preventScroll: true });
-        buttons[next]?.scrollIntoView({ block: "nearest" });
+        this.reveal(buttons[next]);
       }
     };
     const request = {};
@@ -11368,8 +11411,17 @@ class PermissionMenu {
       panel.replaceChildren();
       const modes = catalog.permission_modes || [], selected = catalog.permission_mode;
       const effective = catalog.permission_mode_effective;
-      const effectiveLabel = modes.find((mode) => mode.id === effective)?.label || effective;
-      const note = this.node("p", "Applies to the next message." + (effective && effective !== selected ? " Current native mode: " + effectiveLabel + "." : ""), "permission-menu-status");
+      const choice = modes.find((mode) => mode.id === selected);
+      const note = this.node("div", null, "permission-summary");
+      const line = (title, value) => {
+        const row = this.node("div", null, "permission-setting");
+        row.append(this.node("span", title), this.node("strong", value));
+        note.append(row);
+      };
+      if (choice) line("Next message", (choice.label || selected) + (choice.available === false ? " (unavailable)" : ""));
+      else note.textContent = "Permissions for the next message";
+      if (effective && effective !== selected)
+        line("Current native mode", modes.find((mode) => mode.id === effective)?.label || effective);
       panel.append(note);
       if (!modes.length) {
         const empty = this.node("p", "No permission choices are available for this provider.", "permission-menu-status");
@@ -11379,6 +11431,7 @@ class PermissionMenu {
       const error = this.node("p", "", "permission-menu-error");
       error.hidden = true;
       error.setAttribute("role", "alert");
+      panel.append(error);
       for (const mode of modes) {
         const button = this.node("button", null, "model-option permission-option");
         button.type = "button";
@@ -11389,45 +11442,49 @@ class PermissionMenu {
         button.disabled = mode.available === false;
         const copy = this.node("span", null, "permission-option-copy");
         copy.append(this.node("span", mode.label || mode.id, "permission-option-label"));
+        if (button.disabled) copy.append(this.node("span", "Unavailable", "permission-unavailable"));
         const description = mode.available === false && mode.reason ? mode.reason : mode.description;
         if (description) copy.append(this.node("small", description, "permission-option-description"));
         const check = this.node("span", mode.id === selected ? "✓" : "", "model-check");
         check.setAttribute("aria-hidden", "true");
         button.append(copy, check);
         button.onclick = async () => {
-          if (this.saving || button.disabled) return;
+          if (!current() || this.saving || button.disabled) return;
           if (mode.id === selected) {
             this.close(true);
             return;
           }
           this.saving = true;
           panel.setAttribute("aria-busy", "true");
-          for (const option of panel.querySelectorAll("button")) option.disabled = true;
+          panel.focus({ preventScroll: true });
+          const enabled = panel.querySelectorAll("button:enabled");
+          for (const option of enabled) option.disabled = true;
           error.hidden = true;
           try {
             await select2(mode);
             if (current()) this.close(true);
           } catch (failure) {
             if (current()) {
-              render(catalog);
-              const feedback = panel.querySelector(".permission-menu-error");
-              feedback.textContent = failure.message;
-              feedback.hidden = false;
-              [...panel.querySelectorAll("button")].find((option) => option.dataset.mode === mode.id)?.focus();
+              for (const option of enabled) option.disabled = false;
+              error.textContent = failure.message;
+              error.hidden = false;
               this.position();
+              button.focus({ preventScroll: true });
+              this.reveal(button);
             }
           } finally {
-            this.saving = false;
-            panel.removeAttribute("aria-busy");
+            if (current()) {
+              this.saving = false;
+              panel.removeAttribute("aria-busy");
+            }
           }
         };
         panel.append(button);
       }
-      panel.append(error);
       this.position();
       const focused = panel.querySelector('button[aria-checked="true"]:not(:disabled)') || panel.querySelector("button:not(:disabled)") || panel;
       focused.focus({ preventScroll: true });
-      if (focused !== panel) focused.scrollIntoView({ block: "nearest" });
+      if (focused !== panel) focused.scrollIntoView({ block: "center", behavior: "instant" });
     };
     const fetch2 = async () => {
       const loading = this.node("p", "Loading permissions…", "permission-menu-status");
@@ -11458,11 +11515,34 @@ class PermissionMenu {
     const edge = parseFloat(style.getPropertyValue("--chat-menu-edge")) || 12, gap = parseFloat(style.getPropertyValue("--chat-menu-gap")) || 8;
     const width = viewport?.width || this.view.innerWidth, height = viewport?.height || this.view.innerHeight;
     const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-    const rect = this.trigger.getBoundingClientRect();
-    this.panel.style.maxHeight = Math.max(0, height - edge * 2) + "px";
-    const size = this.panel.getBoundingClientRect();
-    this.panel.style.left = Math.max(left + edge, Math.min(rect.right - size.width, left + width - size.width - edge)) + "px";
-    this.panel.style.top = Math.max(top + edge, Math.min(rect.top - size.height - gap >= top + edge ? rect.top - size.height - gap : rect.bottom + gap, top + height - size.height - edge)) + "px";
+    if (this.anchor) {
+      const trigger = this.anchor();
+      if (!trigger) {
+        this.close();
+        return;
+      }
+      if (trigger !== this.trigger) {
+        this.trigger.setAttribute("aria-expanded", "false");
+        this.trigger = trigger;
+        trigger.setAttribute("aria-expanded", "true");
+      }
+    }
+    const panel = this.panel, rect = this.trigger.getBoundingClientRect();
+    const above = rect.top - top - gap - edge, below = top + height - edge - rect.bottom - gap;
+    const limit = Math.max(0, Math.min(height - edge * 2, Math.max(above, below)));
+    panel.style.maxWidth = Math.max(0, width - edge * 2) + "px";
+    panel.style.maxHeight = limit + "px";
+    const size = panel.getBoundingClientRect();
+    panel.style.left = Math.max(left + edge, Math.min(rect.right - size.width, left + width - size.width - edge)) + "px";
+    const y = above >= below ? rect.top - size.height - gap : rect.bottom + gap;
+    panel.style.top = Math.max(top + edge, Math.min(y, top + height - size.height - edge)) + "px";
+    const summary = panel.querySelector(".permission-summary");
+    const alert = panel.querySelector(".permission-menu-error");
+    const header = alert && !alert.hidden ? alert : summary;
+    const pinned = header && header.offsetHeight <= limit / 3;
+    panel.classList.toggle("permission-pinned", Boolean(pinned));
+    panel.style.scrollPaddingTop = (pinned ? header.offsetHeight : 0) + "px";
+    if (panel.contains(this.doc.activeElement)) this.reveal(this.doc.activeElement);
   }
 }
 if (typeof module !== "undefined" && module.exports) module.exports = { PermissionMenu };
@@ -22357,10 +22437,13 @@ async function sessionPermissionCatalog(session) {
 function openSessionPermissions(event) {
   if (sessionPermissionsUnavailable()) return;
   const id = state.selected, session = state.detail.session, draft = state.newSessionDraft;
-  let trigger = event?.currentTarget || $("edit-permissions");
-  if (!trigger.getBoundingClientRect().width) trigger = $("mobile-chat-actions");
+  const source = event?.currentTarget || $("edit-permissions");
+  const anchor = () => [source, $("edit-permissions"), $("mobile-chat-actions"), $("composer-more")].find((button) => button?.getBoundingClientRect().width);
+  const trigger = anchor();
+  if (!trigger) return;
   return state.permissionMenu.open(trigger, {
     id: composerDraftId(id),
+    anchor,
     load: () => sessionPermissionCatalog(session),
     select: (mode) => saveSessionPermissions(mode, { id, client: session.client, draft })
   });

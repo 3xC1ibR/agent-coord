@@ -2262,9 +2262,14 @@ async function sessionPermissionCatalog(session) {
 function openSessionPermissions(event) {
   if (sessionPermissionsUnavailable()) return;
   const id = state.selected, session = state.detail.session, draft = state.newSessionDraft;
-  let trigger = event?.currentTarget || $("edit-permissions");
-  if (!trigger.getBoundingClientRect().width) trigger = $("mobile-chat-actions");
-  return state.permissionMenu.open(trigger, {id: composerDraftId(id),
+  const source = event?.currentTarget || $("edit-permissions");
+  // The actions sheet closes before the permission handler runs. In a compact
+  // draft only More remains visible. Resolve again on layout changes.
+  const anchor = () => [source, $("edit-permissions"), $("mobile-chat-actions"), $("composer-more")]
+    .find(button => button?.getBoundingClientRect().width);
+  const trigger = anchor();
+  if (!trigger) return;
+  return state.permissionMenu.open(trigger, {id: composerDraftId(id), anchor,
     load: () => sessionPermissionCatalog(session),
     select: mode => saveSessionPermissions(mode, {id, client: session.client, draft}),
   });

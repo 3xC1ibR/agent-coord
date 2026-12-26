@@ -1579,13 +1579,69 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 #composer .composer-icon { display: inline-grid; place-items: center; min-width: var(--chat-control-size); min-height: var(--chat-control-size); padding: 0; }
 .composer-icon svg { width: var(--chat-control-icon); height: var(--chat-control-icon); stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 #send > span { font-size: var(--chat-control-icon); }
-.permission-menu { width: min(var(--chat-menu-width), calc(100vw - var(--chat-menu-edge) * 2)); }
-.permission-option { min-height: var(--chat-control-size); padding-left: var(--chat-option-inset); }
-.permission-option-copy { display: grid; gap: calc(var(--chat-menu-gap) / 2); white-space: normal; }
-.permission-option-description { color: var(--muted); font-size: var(--chat-option-description); line-height: var(--leading-normal); }
-.permission-menu-status, .permission-menu-error { margin: var(--chat-menu-gap); white-space: normal; }
+.permission-menu {
+  --permission-width: 32em; /* drift-ok: local measure for provider descriptions at the menu type size */
+  --permission-detail: color-mix(in srgb, var(--muted) 72%, var(--ink));
+  width: var(--permission-width);
+  padding-top: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  border-color: var(--hover-line);
+  font-size: var(--text-base);
+  line-height: var(--leading-snug);
+}
+.permission-summary, .permission-menu-error, .permission-menu-status {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--surface);
+}
+.permission-summary, .permission-menu-error { border-bottom: var(--rule-width) solid var(--line); }
+.permission-setting { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.permission-setting strong { font-weight: 600; }
+.permission-summary:has(.permission-setting + .permission-setting) span { min-width: min(100%, calc(10 * var(--text-base))); }
+.permission-setting + .permission-setting {
+  margin-top: var(--space-1);
+  color: var(--permission-detail);
+  font-size: var(--text-md);
+}
 .permission-menu-error { color: var(--danger); }
-.permission-menu [aria-checked="true"] { background: var(--tint); }
+.permission-pinned .permission-summary:has(+ .permission-menu-error[hidden]),
+.permission-pinned .permission-menu-error { position: sticky; top: 0; z-index: var(--layer-sticky); }
+.permission-menu .model-option {
+  min-height: var(--hit-target);
+  padding: var(--space-2);
+  gap: var(--space-2);
+  font-size: inherit;
+  line-height: inherit;
+}
+.permission-menu .permission-option { flex-direction: row-reverse; align-items: baseline; }
+.permission-option-copy { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-0-5) var(--space-2); align-items: baseline; }
+.permission-option-label { font-weight: 600; }
+.permission-option-description { flex-basis: 100%; color: var(--permission-detail); font-size: var(--text-md); }
+.permission-menu .model-check { color: var(--accent); text-align: center; font-weight: 600; }
+.permission-menu .permission-option:disabled { opacity: 1; }
+.permission-unavailable { font-size: var(--text-sm); color: color-mix(in srgb, var(--danger) 88%, var(--ink)); font-weight: 600; }
+.permission-unavailable + .permission-option-description { color: var(--ink); }
+.permission-menu .permission-option[aria-checked="true"] { background: var(--hover-bg); }
+:root .permission-menu.model-menu .model-option:focus-visible {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: calc(-1 * var(--space-0-5));
+}
+:root .permission-menu.model-menu .model-option[aria-checked="false"]:focus-visible { background: var(--surface); }
+@media (pointer: coarse) and (min-height: 640px) {
+  .permission-menu .model-option { padding-block: var(--space-3); font-size: var(--text-lg); }
+  .permission-option-description { font-size: var(--text-base); }
+}
+@media (max-height: 640px) {
+  .permission-menu .model-option { padding-block: calc(var(--space-2) - var(--space-0-5)); }
+}
+@media (pointer: coarse) and (min-height: 800px) and (max-width: 480px) {
+  .permission-menu .model-option { padding-block: var(--space-4); }
+}
+@media (forced-colors: active) {
+  :root .permission-menu.model-menu .model-option:focus-visible { outline-color: Highlight; }
+  .permission-unavailable, .permission-unavailable + .permission-option-description { color: CanvasText; forced-color-adjust: none; }
+}
 @media (pointer: coarse) {
   #composer .model-trigger, #composer .composer-footer button, #edit-permissions, #status-group { min-height: var(--chat-control-size); }
   #message:placeholder-shown { line-height: var(--chat-placeholder-leading); }
