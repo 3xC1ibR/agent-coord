@@ -13,7 +13,7 @@
     "filter-menu.css": "cca0ce2216c5ce57845f3be0daede5f65c5c2e9ccaf1f6db5a7a542dbb9d5d41",
     "folders.css": "f7f83998daf4a3c1527d8d3606c67f7c3a13ed6de1b631d098cf9c746542b2c0",
     "html-preview.css": "a760fb713aadb288cc204937f332c0e2c7e3de72c0ba5f788ae623a424f17fa3",
-    "image-attachments.css": "5cf15ee3a86ca062f23bb540bc3bb407e31808c2d9143b71ea047fa7454ebc4b",
+    "image-attachments.css": "05d82afba5e3fa33e7323a1d28e72816c328bf79b46ea3a487009d993f8ff405",
     "jev.css": "9d67f5f53c33b77e36baf39043c85f77d781c43a3480ebe8ce6fd1e7a6d416b0",
     "openui.css": "d01684132f48495bea20df8a6742e0daca6c3fade9863c9c5d02a464f53e4bec",
     "project-scratchpad.css": "81137a80b1fe92946b1da885cbd794224a6611b097714d237edeff1b415e5e27",
@@ -182,8 +182,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 505876,
-      "sha256": "e32e1655dc8120f3d010142bf1bf5b09a3ce1d146443a9ec34bb5325eaac7ed3"
+      "bytes": 506619,
+      "sha256": "682841a526835ff89de86e5e62055e62bb13babe0d524a24b89e6b4738d6f3f3"
     },
     "dist/app.js": {
       "bytes": 1354999,

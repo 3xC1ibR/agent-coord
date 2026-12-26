@@ -436,6 +436,23 @@ test("primary image review keeps compact rows and legible filenames without chan
   assert.equal(narrow.lines, 1);
   assert.equal((await measure(374)).width, 80);
   assert.equal((await measure(726)).width, 112);
+  const buttons = tray.locator("button");
+  const markedRows = () => tray.evaluate(area => [...area.children].map(row =>
+    getComputedStyle(row).outlineStyle !== "none"));
+  const initial = await tray.boundingBox();
+  assert.deepEqual(await markedRows(), [false, false, false]);
+  await buttons.nth(1).focus();
+  assert.deepEqual(await markedRows(), [false, true, false]);
+  assert.equal(await buttons.nth(1).evaluate(button => getComputedStyle(button).outlineWidth), "2px");
+  await buttons.last().hover();
+  assert.deepEqual(await markedRows(), [false, true, false], "keyboard focus takes precedence");
+  assert.deepEqual(await tray.boundingBox(), initial);
+  await buttons.nth(1).evaluate(button => button.blur());
+  if (await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches)) {
+    assert.deepEqual(await markedRows(), [false, false, true]);
+  }
+  await page.mouse.move(0, 400);
+  assert.deepEqual(await markedRows(), [false, false, false]);
   // Enlarged reading text can wrap onto two lines in a phone preview.
   await tray.evaluate(area => {
     area.style.setProperty("--text-sm", "24px");
@@ -450,4 +467,6 @@ test("primary image review keeps compact rows and legible filenames without chan
   assert.equal((await measure(304)).height, pending.height);
   await tray.evaluate(area => { area.removeAttribute("id"); area.classList.add("pane-image-attachments"); });
   assert.ok((await measure(542)).height > laptop.height);
+  await buttons.first().focus();
+  assert.deepEqual(await markedRows(), [false, false, false], "split styles stay unchanged");
 });

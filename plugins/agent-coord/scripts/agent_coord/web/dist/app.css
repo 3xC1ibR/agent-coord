@@ -9129,6 +9129,24 @@ details.background-activity[open] > .message {
 .image-attachment button:hover {
   background: var(--hover-bg);
 }
+#image-attachments .image-attachment:has(> button:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+  outline: var(--rule-width) solid color-mix(in srgb, var(--accent) 40%, var(--paper));
+  outline-offset: calc(-1 * var(--rule-width));
+}
+@media (hover: hover) and (pointer: fine) {
+  #image-attachments:not(:has(button:focus-visible)) .image-attachment:has(> button:enabled:hover) {
+    background: color-mix(in srgb, var(--hover-bg) 50%, var(--paper));
+    outline: var(--rule-width) solid var(--hover-line);
+    outline-offset: calc(-1 * var(--rule-width));
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  #image-attachments button:hover {
+    background: transparent;
+    border-color: transparent;
+  }
+}
 .image-attachment button:focus-visible {
   outline: var(--space-0-5) solid var(--accent);
   outline-offset: calc(-1 * var(--space-1));
