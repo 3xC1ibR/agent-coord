@@ -38,7 +38,14 @@
   .image-attachment > :first-child { height: clamp(var(--hit-target), 8dvh, var(--thumb-sm-h)); }
 }
 #image-attachments { scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
-#image-attachments .image-attachment > span:first-child { color: var(--muted); }
+#image-attachments .image-attachment > span:first-child {
+  color: color-mix(in srgb, var(--ink) 35%, var(--muted));
+  text-align: center;
+}
+@container (width < 36rem) {
+  /* Reserve the same two lines for enlarged reading text and its replacement. */
+  #image-attachments .image-attachment > :first-child { min-height: max(var(--hit-target), 2lh); }
+}
 /* Keep crowded single-column drafts compact without constraining wrapped names. */
 @container (max-width: 40rem) {
   #image-attachments:has(> :nth-child(3)) .image-attachment > span:first-child { height: auto; }

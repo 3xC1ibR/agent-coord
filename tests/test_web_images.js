@@ -436,6 +436,18 @@ test("primary image review keeps compact rows and legible filenames without chan
   assert.equal(narrow.lines, 1);
   assert.equal((await measure(374)).width, 80);
   assert.equal((await measure(726)).width, 112);
+  // Enlarged reading text can wrap onto two lines in a phone preview.
+  await tray.evaluate(area => {
+    area.style.setProperty("--text-sm", "24px");
+    area.firstChild.firstChild.replaceWith(area.lastChild.firstChild.cloneNode(true));
+  });
+  const pending = await measure(304);
+  await tray.evaluate(area => {
+    const image = document.createElement("img");
+    image.src = document.createElement("canvas").toDataURL();
+    for (const row of area.children) row.firstChild.replaceWith(image.cloneNode());
+  });
+  assert.equal((await measure(304)).height, pending.height);
   await tray.evaluate(area => { area.removeAttribute("id"); area.classList.add("pane-image-attachments"); });
   assert.ok((await measure(542)).height > laptop.height);
 });
