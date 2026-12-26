@@ -410,3 +410,23 @@ test("a reachable permission description cannot authorize a choice behind the st
   press("Enter");
   assert.equal(clicks, 1);
 });
+
+test("permission summary distinguishes an unavailable request from a known native mode", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  const doc = {addEventListener() {}, createElement() {
+    return {children: [], append(...nodes) { this.children.push(...nodes); }};
+  }};
+  const menu = new PermissionMenu({document: doc, view: {addEventListener() {}}});
+  const modes = [
+    {id: "review", label: "Review", available: false, reason: "Excluded by policy."},
+    {id: "manual", label: "Manual"},
+  ];
+  const lines = (selected, effective) => menu.summary(modes, selected, effective).children
+    .map(row => row.children.map(node => node.textContent));
+  const request = ["Requested for next message", "Review", "Unavailable"];
+  assert.deepEqual(lines("review", "manual"), [request, ["Current native mode", "Manual"]]);
+  assert.deepEqual(lines("review", "review"), [request]);
+  assert.deepEqual(lines("review", null), [request]);
+  assert.deepEqual(lines("manual", "manual"), [["Requested for next message", "Manual"]]);
+  assert.deepEqual(lines("manual", "custom"), [["Requested for next message", "Manual"], ["Current native mode", "custom"]]);
+});

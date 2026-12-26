@@ -5858,8 +5858,11 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .permission-setting strong {
   font-weight: 600;
 }
-.permission-summary:has(.permission-setting + .permission-setting) span {
-  min-width: min(100%, calc(10 * var(--text-base)));
+.permission-setting > span:first-child {
+  font-size: var(--text-md);
+}
+.permission-summary:has(.permission-setting + .permission-setting) span:first-child {
+  min-width: min(100%, calc(14 * var(--text-md)));
 }
 .permission-setting + .permission-setting {
   margin-top: var(--space-1);
@@ -5924,8 +5927,15 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .permission-unavailable + .permission-option-description {
   color: var(--ink);
 }
-.permission-menu .permission-option[aria-checked=true] {
+.permission-menu .permission-option[aria-checked=true]:not(:has(.permission-unavailable)) {
   background: var(--hover-bg);
+}
+.permission-menu .permission-option[aria-checked=true]:has(.permission-unavailable) {
+  outline: var(--rule-width) dashed var(--permission-detail);
+  outline-offset: calc(-1 * var(--rule-width));
+}
+.permission-option:has(.permission-unavailable) .model-check {
+  color: var(--permission-detail);
 }
 :root .permission-menu.model-menu .model-option:focus-visible {
   outline: var(--space-0-5) solid var(--accent);
@@ -5957,6 +5967,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   :root .permission-menu.model-menu .model-option:focus-visible {
     outline-color: Highlight;
   }
+  .permission-option:has(.permission-unavailable) .model-check,
   .permission-unavailable,
   .permission-unavailable + .permission-option-description {
     color: CanvasText;

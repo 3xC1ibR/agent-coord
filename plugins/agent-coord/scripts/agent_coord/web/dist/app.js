@@ -11336,6 +11336,23 @@ class PermissionMenu {
     if (className) node2.className = className;
     return node2;
   }
+  summary(modes, selected, effective) {
+    const note = this.node("div", null, "permission-summary");
+    const line = (title, value) => {
+      const row = this.node("div", null, "permission-setting");
+      row.append(this.node("span", title), this.node("strong", value));
+      note.append(row);
+      return row;
+    };
+    const choice = modes.find((mode) => mode.id === selected);
+    if (choice) {
+      const request = line("Requested for next message", choice.label || selected);
+      if (choice.available === false) request.append(this.node("span", "Unavailable", "permission-unavailable"));
+    } else note.textContent = "Permissions for the next message";
+    if (effective && effective !== selected)
+      line("Current native mode", modes.find((mode) => mode.id === effective)?.label || effective);
+    return note;
+  }
   reveal(button) {
     if (!this.panel || !button || button === this.panel) return;
     const available = this.panel.clientHeight - parseFloat(this.panel.style.scrollPaddingTop);
@@ -11419,19 +11436,7 @@ class PermissionMenu {
       if (!current()) return;
       panel.replaceChildren();
       const modes = catalog.permission_modes || [], selected = catalog.permission_mode;
-      const effective = catalog.permission_mode_effective;
-      const choice = modes.find((mode) => mode.id === selected);
-      const note = this.node("div", null, "permission-summary");
-      const line = (title, value) => {
-        const row = this.node("div", null, "permission-setting");
-        row.append(this.node("span", title), this.node("strong", value));
-        note.append(row);
-      };
-      if (choice) line("Next message", (choice.label || selected) + (choice.available === false ? " (unavailable)" : ""));
-      else note.textContent = "Permissions for the next message";
-      if (effective && effective !== selected)
-        line("Current native mode", modes.find((mode) => mode.id === effective)?.label || effective);
-      panel.append(note);
+      panel.append(this.summary(modes, selected, catalog.permission_mode_effective));
       if (!modes.length) {
         const empty = this.node("p", "No permission choices are available for this provider.", "permission-menu-status");
         empty.setAttribute("role", "status");
