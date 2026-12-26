@@ -376,6 +376,24 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def test_close_waits_for_an_exiting_provider_to_become_waitable(self):
+        self.command("open", "open", {"args": [sys.executable, "-c", "pass"], "env": dict(os.environ)})
+        process = self.owner.processes["provider"]
+        deadline = time.monotonic() + 3
+        while observe_child_exit(process.pid) is None and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(observe_child_exit(process.pid), process.pid)
+
+        # Darwin can hide the group leader from getpgid before waitid reports its exit.
+        with patch("agent_coord.provider_transport.observe_child_exit",
+                   side_effect=[None, None, process.pid, process.pid]), \
+                patch("agent_coord.provider_transport.os.getpgid", side_effect=ProcessLookupError), \
+                patch("agent_coord.provider_transport.os.killpg", wraps=os.killpg) as signals:
+            receipt = self.command("close", "close", {})
+            self.assertEqual(receipt, {"outcome": "written", "result": {"closed": True}})
+            signals.assert_called_once_with(process.pid, signal.SIGKILL)
+        self.assertEqual(process.returncode, 0)
+
     def test_close_refuses_group_signals_after_provider_leader_is_reaped(self):
         self.assert_descendant_shutdown(leader_exits=True)
 

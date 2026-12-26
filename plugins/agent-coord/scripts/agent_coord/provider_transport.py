@@ -744,9 +744,14 @@ class Owner:
             if exited is None:
                 try:
                     exited = observe_child_exit(process.pid)
-                except ChildProcessError:
-                    exited = None
+                except ChildProcessError as error:
+                    raise TransportError("Provider group ownership is no longer verifiable; no signal was sent.") from error
             if exited is None:
+                if number == signal.SIGTERM:
+                    # Darwin can hide an exiting leader from getpgid before
+                    # waitid sees it. Use the existing grace period to observe
+                    # the exit; the final signal still requires proof.
+                    return
                 raise TransportError("Provider process group is unavailable; no signal was sent.")
             actual_group = group
         if actual_group != group:
@@ -787,7 +792,6 @@ class Owner:
     def _close_process(cls, process, *, deadline=None):
         if getattr(process, "_transport_closed", False):
             return
-        group = process.pid
         if deadline is None:
             cls._request_process_exit(process)
             deadline = time.monotonic() + 3
