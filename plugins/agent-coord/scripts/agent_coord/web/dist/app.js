@@ -11345,11 +11345,13 @@ class PermissionMenu {
       return row;
     };
     const choice = modes.find((mode) => mode.id === selected);
+    const showCurrent = effective && effective !== selected;
     if (choice) {
-      const request = line("Requested for next message", choice.label || selected);
+      const title = choice.available === false || showCurrent ? "Requested for next message" : "Next message";
+      const request = line(title, choice.label || selected);
       if (choice.available === false) request.append(this.node("span", "Unavailable", "permission-unavailable"));
     } else note.textContent = "Permissions for the next message";
-    if (effective && effective !== selected)
+    if (showCurrent)
       line("Current native mode", modes.find((mode) => mode.id === effective)?.label || effective);
     return note;
   }

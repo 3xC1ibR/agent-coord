@@ -1597,6 +1597,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .permission-summary, .permission-menu-error { border-bottom: var(--rule-width) solid var(--line); }
 .permission-setting { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.permission-setting:only-child:not(:has(.permission-unavailable)) { column-gap: var(--space-2); }
 .permission-setting strong { font-weight: 600; }
 .permission-setting > span:first-child { font-size: var(--text-md); }
 .permission-summary:has(.permission-setting + .permission-setting) span:first-child { min-width: min(100%, calc(14 * var(--text-md))); }
@@ -1630,9 +1631,9 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .permission-unavailable { font-size: var(--text-sm); color: color-mix(in srgb, var(--danger) 88%, var(--ink)); font-weight: 600; }
 .permission-unavailable + .permission-option-description { color: var(--ink); }
 .permission-menu .permission-option[aria-checked="true"]:not(:has(.permission-unavailable)) { background: var(--hover-bg); }
-.permission-menu .permission-option[aria-checked="true"]:has(.permission-unavailable) {
-  outline: var(--rule-width) dashed var(--permission-detail);
-  outline-offset: calc(-1 * var(--rule-width));
+.permission-option[aria-checked="true"]:has(.permission-unavailable) .permission-option-label {
+  color: var(--permission-detail);
+  font-weight: 500;
 }
 .permission-option:has(.permission-unavailable) .model-check { color: var(--permission-detail); }
 :root .permission-menu.model-menu .model-option:focus-visible {

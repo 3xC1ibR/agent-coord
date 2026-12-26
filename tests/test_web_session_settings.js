@@ -427,6 +427,8 @@ test("permission summary distinguishes an unavailable request from a known nativ
   assert.deepEqual(lines("review", "manual"), [request, ["Current native mode", "Manual"]]);
   assert.deepEqual(lines("review", "review"), [request]);
   assert.deepEqual(lines("review", null), [request]);
-  assert.deepEqual(lines("manual", "manual"), [["Requested for next message", "Manual"]]);
+  for (const current of ["manual", null, undefined, ""])
+    assert.deepEqual(lines("manual", current), [["Next message", "Manual"]]);
+  assert.deepEqual(lines("manual", "review"), [["Requested for next message", "Manual"], ["Current native mode", "Review"]]);
   assert.deepEqual(lines("manual", "custom"), [["Requested for next message", "Manual"], ["Current native mode", "custom"]]);
 });
