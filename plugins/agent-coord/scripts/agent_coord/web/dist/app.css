@@ -9044,6 +9044,9 @@ details.background-activity[open] > .message {
   color: var(--muted);
   font-size: var(--text-sm);
 }
+#image-attachments:not([hidden]) + #message-label.sr-only {
+  overflow: clip;
+}
 .image-attachments {
   container-type: inline-size;
   display: grid;

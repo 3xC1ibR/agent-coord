@@ -2,6 +2,8 @@
 .image-drop-hint { position: absolute; inset: var(--space-3); z-index: var(--layer-sticky); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-6); border: 2px dashed var(--hover-line); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--paper) 95%, transparent); color: var(--ink); pointer-events: none; text-align: center; }
 .image-drop-hint strong { font-size: var(--text-xl); font-weight: 550; }
 .image-drop-hint span { color: var(--muted); font-size: var(--text-sm); }
+/* A scrollable offscreen label can take focus between the last image and the editor. */
+#image-attachments:not([hidden]) + #message-label.sr-only { overflow: clip; }
 .image-attachments {
   container-type: inline-size;
   display: grid;

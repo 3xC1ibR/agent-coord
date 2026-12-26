@@ -359,3 +359,11 @@ test("removal requires one visible press through release and accepts assistive c
     assert.equal(c.attachments.items().length, 0);
   }
 });
+
+test("the visible primary image tray keeps its adjacent editor label out of the scrollable tab order", () => {
+  const read = name => fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/" + name), "utf8");
+  const markup = read("index.html");
+  assert.match(markup, /<section id="image-attachments"[^>]*><\/section>\s*<label id="message-label" class="sr-only" for="message">/);
+  assert.match(read("image-attachments.css"),
+    /#image-attachments:not\(\[hidden\]\)\s*\+\s*#message-label\.sr-only\s*\{[^}]*overflow:\s*clip;/);
+});
