@@ -433,6 +433,32 @@ class BrowserSessionTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT paused FROM browser_inbox_wake WHERE thread_id = ?", (paused,)).fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT state FROM browser_message_queue WHERE id = 'q2'").fetchone()[0], "paused")
 
+    def test_a_lapsed_write_scope_does_not_keep_a_conversation_loaded(self):
+        threads = self.idle_conversations(9)
+        lapsed, protected = threads[:2]
+        for thread_id, scope in ((lapsed, "src/lapsed.py"), (protected, "src/protected.py")):
+            self.store.begin_work(session_id=thread_id, scopes=[scope])
+        now, limit = self.store.clock(), self.store.stale_after_seconds
+        with self.store._connection() as db:
+            for thread_id, silent in ((lapsed, limit + 60), (protected, limit - 60)):
+                db.execute("UPDATE sessions SET last_seen_at = ? WHERE session_id = ?", (now - silent, thread_id))
+        # The conversation's own conflict protection decides which scope still counts.
+        cwd = self.store.get_session(lapsed)["cwd"]
+        with self.store._connection() as db:
+            live = {row["session_id"] for row in self.store._live_rows(db, cwd)}
+        self.assertNotIn(lapsed, live)
+        self.assertIn(protected, live)
+
+        released = self.sessions.release_idle_conversations(now=10_000.0)
+
+        self.assertIn(lapsed, released)
+        self.assertNotIn(protected, released)
+        self.assertIn(protected, self.sessions.loaded)
+        self.sessions.send(lapsed, {"message": "Continue"})
+        session = self.store.get_session(lapsed)
+        self.assertEqual((session["write_scope"], session["presence"]), (["src/lapsed.py"], "online"),
+                         "the next turn renews the scope")
+
     def test_release_rechecks_use_and_new_work_after_selection(self):
         threads = self.idle_conversations(10)
         reopened, queued_later, scoped_later = threads[0], threads[1], threads[2]

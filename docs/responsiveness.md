@@ -174,7 +174,11 @@ Measured on the same day, build 17:
   conversations and the six most recently used idle ones; others are released
   after 10 idle minutes (checked every minute). Busy means a running or
   starting turn, a live Claude background task, pending input, unsaved history, queued or due inbox work, an
-  active review, an active delegation child, or a declared write scope.
+  active review, an active delegation child, or a declared write scope of a session
+  seen within the stale threshold (30 minutes). An older scope no longer protects
+  its files, so it does not keep the process either; the next turn renews it. Until
+  December 26 an uncleared scope kept a finished conversation loaded indefinitely;
+  on one computer, 11 of 18 idle Claude Code processes belonged to such conversations.
   Releasing a Claude conversation stops its CLI and MCP servers; opening it
   stays offline, and typing in it starts Claude Code before the message is
   sent. Releasing an Antigravity conversation stops its agy process in the same
