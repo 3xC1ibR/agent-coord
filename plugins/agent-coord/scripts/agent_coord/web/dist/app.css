@@ -9086,6 +9086,26 @@ details.background-activity[open] > .message {
     height: clamp(var(--hit-target), 8dvh, var(--thumb-sm-h));
   }
 }
+#image-attachments {
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
+#image-attachments .image-attachment > span:first-child {
+  color: var(--muted);
+}
+@container (max-width: 40rem) {
+  #image-attachments:has(> :nth-child(3)) .image-attachment > span:first-child {
+    height: auto;
+  }
+  #image-attachments:has(> :nth-child(3)) .image-attachment > img {
+    height: var(--hit-target);
+  }
+}
+@container (max-width: 22rem) {
+  #image-attachments .image-attachment {
+    grid-template-columns: min(26%, var(--space-16)) minmax(0, 1fr) var(--hit-target);
+  }
+}
 .image-attachment > span:nth-child(2) {
   font-size: var(--text-md);
   line-height: var(--leading-snug);

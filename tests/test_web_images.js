@@ -367,3 +367,51 @@ test("the visible primary image tray keeps its adjacent editor label out of the 
   assert.match(read("image-attachments.css"),
     /#image-attachments:not\(\[hidden\]\)\s*\+\s*#message-label\.sr-only\s*\{[^}]*overflow:\s*clip;/);
 });
+
+test("primary image review keeps compact rows and legible filenames without changing split previews", async t => {
+  let webkit;
+  try { ({webkit} = require("../demo/node_modules/playwright")); }
+  catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    return t.skip("Playwright is optional");
+  }
+  const browser = await webkit.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1160, height: 740}});
+  await page.setContent('<section id="image-attachments" class="image-attachments"></section>');
+  for (const name of ["tokens", "styles", "image-attachments"]) {
+    await page.addStyleTag({path: require.resolve("../plugins/agent-coord/scripts/agent_coord/web/" + name + ".css")});
+  }
+  await page.addStyleTag({content: "body { display: block; }"});
+  const tray = page.locator("section");
+  await tray.evaluate(area => {
+    for (const name of ["Regional review east.png", "Regional review west.png", "Regional overview.png"]) {
+      const row = document.createElement("div");
+      row.className = "image-attachment";
+      row.innerHTML = '<span>Reading…</span><span></span><button type="button">×</button>';
+      if (!area.childElementCount) {
+        const image = document.createElement("img");
+        image.src = document.createElement("canvas").toDataURL();
+        row.firstChild.replaceWith(image);
+      }
+      row.children[1].textContent = name;
+      area.append(row);
+    }
+  });
+  const measure = width => tray.evaluate((area, width) => {
+    area.style.width = width + "px";
+    const [preview, caption, remove] = area.firstChild.children;
+    return {height: area.offsetHeight, width: preview.offsetWidth, target: remove.offsetHeight,
+      lines: Math.round(caption.offsetHeight / parseFloat(getComputedStyle(caption).lineHeight))};
+  }, width);
+  const laptop = await measure(542);
+  assert.equal(laptop.target, 44);
+  assert.equal(laptop.height, 152);
+  const narrow = await measure(304);
+  assert.equal(narrow.width, 64);
+  assert.equal(narrow.lines, 1);
+  assert.equal((await measure(374)).width, 80);
+  assert.equal((await measure(726)).width, 112);
+  await tray.evaluate(area => { area.removeAttribute("id"); area.classList.add("pane-image-attachments"); });
+  assert.ok((await measure(542)).height > laptop.height);
+});
