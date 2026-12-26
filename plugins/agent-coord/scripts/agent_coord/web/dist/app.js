@@ -11341,6 +11341,15 @@ class PermissionMenu {
     const available = this.panel.clientHeight - parseFloat(this.panel.style.scrollPaddingTop);
     button.scrollIntoView({ block: button.offsetHeight > available ? "center" : "nearest", behavior: "instant" });
   }
+  labelVisible(button) {
+    const label = button.querySelector(".permission-option-label");
+    if (!label) return true;
+    const rect = label.getBoundingClientRect(), panel = this.panel.getBoundingClientRect();
+    const top = panel.top + this.panel.clientTop + parseFloat(this.panel.style.scrollPaddingTop);
+    const bottom = panel.top + this.panel.clientTop + this.panel.clientHeight;
+    const y = rect.height > bottom - top ? (Math.max(top, rect.top) + Math.min(bottom, rect.bottom)) / 2 : rect.top + rect.height / 2;
+    return y >= top && y < bottom && label.contains(this.doc.elementFromPoint(rect.left + rect.width / 2, y));
+  }
   activate(event, release) {
     const { key, target, repeat } = event;
     if (key !== "Enter" && key !== " ") return false;
@@ -11353,7 +11362,7 @@ class PermissionMenu {
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
     const viewport = this.view.visualViewport;
     const outside = viewport && (x < viewport.offsetLeft || x >= viewport.offsetLeft + viewport.width || y < viewport.offsetTop || y >= viewport.offsetTop + viewport.height);
-    if (outside || !target.contains(this.doc.elementFromPoint(x, y))) this.reveal(target);
+    if (outside || !target.contains(this.doc.elementFromPoint(x, y)) || !this.labelVisible(target)) this.reveal(target);
     else if (key === " " && !release) this.spacePress = target;
     else if (key === "Enter" || target === pressed) target.click();
     return true;
@@ -11448,8 +11457,16 @@ class PermissionMenu {
         const check = this.node("span", mode.id === selected ? "✓" : "", "model-check");
         check.setAttribute("aria-hidden", "true");
         button.append(copy, check);
-        button.onclick = async () => {
+        let hiddenAtPress = false;
+        button.onpointerdown = () => {
+          hiddenAtPress = !this.labelVisible(button);
+        };
+        button.onclick = async (event) => {
           if (!current() || this.saving || button.disabled) return;
+          if (event.detail && (hiddenAtPress || !this.labelVisible(button))) {
+            this.reveal(button);
+            return;
+          }
           if (mode.id === selected) {
             this.close(true);
             return;
@@ -11484,7 +11501,13 @@ class PermissionMenu {
       this.position();
       const focused = panel.querySelector('button[aria-checked="true"]:not(:disabled)') || panel.querySelector("button:not(:disabled)") || panel;
       focused.focus({ preventScroll: true });
-      if (focused !== panel) focused.scrollIntoView({ block: "center", behavior: "instant" });
+      if (focused !== panel) {
+        focused.scrollIntoView({ block: "center", behavior: "instant" });
+        const top = panel.getBoundingClientRect().top + panel.clientTop + parseFloat(panel.style.scrollPaddingTop);
+        const first = [...panel.querySelectorAll("button")].find((row) => row.getBoundingClientRect().bottom > top);
+        if (first && focused.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= panel.clientHeight - parseFloat(panel.style.scrollPaddingTop))
+          first.scrollIntoView({ block: "start", behavior: "instant" });
+      }
     };
     const fetch2 = async () => {
       const loading = this.node("p", "Loading permissions…", "permission-menu-status");
@@ -11542,6 +11565,11 @@ class PermissionMenu {
     const pinned = header && header.offsetHeight <= limit / 3;
     panel.classList.toggle("permission-pinned", Boolean(pinned));
     panel.style.scrollPaddingTop = (pinned ? header.offsetHeight : 0) + "px";
+    const available = panel.clientHeight - parseFloat(panel.style.scrollPaddingTop);
+    panel.style.setProperty("--permission-heading-offset", panel.style.scrollPaddingTop);
+    for (const row of panel.querySelectorAll(".permission-option:enabled")) {
+      row.classList.toggle("permission-oversized", row.offsetHeight > available && row.querySelector(".permission-option-label").offsetHeight < available / 2);
+    }
     if (panel.contains(this.doc.activeElement)) this.reveal(this.doc.activeElement);
   }
 }

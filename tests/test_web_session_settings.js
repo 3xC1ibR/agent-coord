@@ -336,7 +336,7 @@ test("keyboard permission changes require a fresh press on the visible target", 
   const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
   let visible = false, clicks = 0;
   const button = {
-    tagName: "BUTTON", click() { clicks++; },
+    tagName: "BUTTON", click() { clicks++; }, querySelector: () => null,
     getBoundingClientRect: () => ({left: 5, top: 10, width: 90, height: 44}),
     contains: target => target === button,
   };
@@ -372,4 +372,41 @@ test("keyboard permission changes require a fresh press on the visible target", 
   keyEvent("Enter");
   keyEvent("Enter", false, true);
   assert.equal(clicks, 2);
+});
+
+test("a reachable permission description cannot authorize a choice behind the sticky summary", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  let top = 30, clicks = 0;
+  const label = {
+    getBoundingClientRect: () => ({left: 10, width: 80, top, height: 16, bottom: top + 16}),
+    contains: node => node === label,
+  };
+  const button = {
+    tagName: "BUTTON", querySelector: () => label,
+    getBoundingClientRect: () => ({left: 0, width: 100, top: top - 4, height: 60}),
+    contains: node => node === button || node === label,
+    click() { clicks++; },
+  };
+  const doc = {addEventListener() {}, activeElement: button,
+    elementFromPoint: (x, y) => y < 50 ? null : y < top + 16 ? label : button};
+  const menu = new PermissionMenu({document: doc, view: {addEventListener() {}}});
+  const panelTop = 10;
+  menu.panel = {
+    clientTop: 0, clientHeight: 200, style: {scrollPaddingTop: "40px"},
+    getBoundingClientRect: () => ({top: panelTop}),
+  };
+  menu.reveal = () => { top = 54; };
+  const press = (key, release = false) => menu.activate({target: button, key, preventDefault() {}}, release);
+  press("Enter");
+  assert.equal(clicks, 0);
+  top = 30;
+  press(" ");
+  press(" ", true);
+  assert.equal(clicks, 0);
+  press(" ");
+  top = 30;
+  press(" ", true);
+  assert.equal(clicks, 0);
+  press("Enter");
+  assert.equal(clicks, 1);
 });

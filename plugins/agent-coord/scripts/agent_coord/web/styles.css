@@ -1617,6 +1617,12 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .permission-menu .permission-option { flex-direction: row-reverse; align-items: baseline; }
 .permission-option-copy { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-0-5) var(--space-2); align-items: baseline; }
 .permission-option-label { font-weight: 600; }
+.permission-oversized .permission-option-label {
+  position: sticky;
+  top: var(--permission-heading-offset);
+  flex-basis: 100%;
+  background: var(--surface);
+}
 .permission-option-description { flex-basis: 100%; color: var(--permission-detail); font-size: var(--text-md); }
 .permission-menu .model-check { color: var(--accent); text-align: center; font-weight: 600; }
 .permission-menu .permission-option:disabled { opacity: 1; }
