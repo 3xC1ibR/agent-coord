@@ -13,7 +13,7 @@
     "filter-menu.css": "cca0ce2216c5ce57845f3be0daede5f65c5c2e9ccaf1f6db5a7a542dbb9d5d41",
     "folders.css": "f7f83998daf4a3c1527d8d3606c67f7c3a13ed6de1b631d098cf9c746542b2c0",
     "html-preview.css": "a760fb713aadb288cc204937f332c0e2c7e3de72c0ba5f788ae623a424f17fa3",
-    "image-attachments.css": "9130c3f0c6a03988c3f1e40a236ecc6851d69d7d92e8e67e408f77f058f2ab43",
+    "image-attachments.css": "3332d3e1dd1cc54a73e886a81b3a997dac4f51d496a23eac5c118b365d9a373a",
     "jev.css": "9d67f5f53c33b77e36baf39043c85f77d781c43a3480ebe8ce6fd1e7a6d416b0",
     "openui.css": "d01684132f48495bea20df8a6742e0daca6c3fade9863c9c5d02a464f53e4bec",
     "project-scratchpad.css": "81137a80b1fe92946b1da885cbd794224a6611b097714d237edeff1b415e5e27",
@@ -84,7 +84,7 @@
     "folders.js": "085d63e9954c430d29f463b5c36073fc455dc8e603a59100761ee55723a9cab5",
     "frontend-refresh.js": "3b6c42a9f6c7552607792f630906f672a9f567f005e92ef9d01fab5a9426534d",
     "html-preview.js": "a2e246bc3772471f8f05c0a9c057958173f54d9e976a226041069cc0ac039769",
-    "image-attachments.js": "8ff9f31d76219a31e948b7699642116e716820a5aae68932ec66a0b72213bd8f",
+    "image-attachments.js": "08b2c10a8bd5203876339d9581575ac209b53a29953fedec50fe07780113a654",
     "jev.js": "28a5354e6f1b8dd3e140d67dd48f01e73c272d63674c608645f850b94de6069b",
     "markdown.js": "5a1fe605222df9a0cd0252a2a0aabef72f8eb084d7ef2c5c64f7d5c7e14115e9",
     "mobile-chat.js": "5991c270c80ce3e9e907865c42e95c42b5a1951bcb9ce79cfcd5322fe2d11422",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 504270,
-      "sha256": "bc1d109f9726cbf3a4688524131c11a51595a7044d0ece6fdab0b410d92a2bdc"
+      "bytes": 505020,
+      "sha256": "ada0e0f50bb215387e31fafcb41f71b637721dec69c8f3fa9d20ef7c51cb64d8"
     },
     "dist/app.js": {
-      "bytes": 1352173,
-      "sha256": "b5f31398094a949f7fd03e3f541b6837f52b8ec85a5d3c766935b98ab4c68ee3"
+      "bytes": 1354654,
+      "sha256": "a68cbec0aeda64fd4dfa67b3f9def3c38bf2d64fec2af8fb9607a7729c10c3e4"
     }
   },
   "version": 1

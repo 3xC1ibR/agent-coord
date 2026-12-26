@@ -292,3 +292,70 @@ test("snapshots that may address images never share a database with earlier clie
   // Earlier clients render only inline images and read "agent-coord-conversations".
   assert.deepEqual(opened, ["agent-coord-conversation-snapshots"]);
 });
+
+test("attachment review retains focus while reading and removes only the focused file", async () => {
+  let finish;
+  const c = setup(() => new Promise(resolve => { finish = resolve; }));
+  const area = c.$("image-attachments"), editor = c.$("message");
+  area.parentElement = {querySelector: () => editor};
+  const focus = function () { c.document.activeElement = this; };
+  editor.focus = focus;
+  c.document.createElement = tag => ({...element(tag), focus});
+  const store = c.attachments;
+  store.onChange = () => store.render();
+  const names = ["north", "south"].map(region => "report ".repeat(10) + region + " version".repeat(8) + ".png");
+  const first = store.add([file(names[0])]);
+  await Promise.resolve();
+  const resolveFirst = finish;
+  const second = store.add([file(names[1])]);
+  await Promise.resolve();
+  const buttons = () => area.childNodes.map(card => card.childNodes[2]);
+  const [a, b] = buttons();
+  assert.match(area.childNodes[0].childNodes[1].textContent, /north/);
+  assert.match(area.childNodes[1].childNodes[1].textContent, /south/);
+  assert.equal(b["aria-label"], "Remove " + names[1]);
+  a.focus();
+  finish(url); await second;
+  assert.equal(buttons()[0], a);
+  assert.equal(buttons()[1], b);
+  a.onclick();
+  assert.equal(c.document.activeElement, buttons()[0]);
+  assert.deepEqual(store.snapshot().map(item => item.name), [names[1]]);
+  buttons()[0].onclick();
+  assert.equal(c.document.activeElement, editor);
+  resolveFirst(url); await first;
+  assert.equal(store.items().length, 0);
+  assert.equal(c.document.activeElement, editor);
+});
+
+test("removal requires one visible press through release and accepts assistive clicks", async () => {
+  for (const key of ["Enter", " "]) {
+    const c = setup(), area = c.$("image-attachments");
+    await c.attachments.add([file()]);
+    c.attachments.render();
+    const button = area.childNodes[0].childNodes[2];
+    let visible = false;
+    area.getBoundingClientRect = () => ({top: 0, bottom: 80, left: 0, right: 200});
+    button.getBoundingClientRect = () => ({top: visible ? 0 : -60, bottom: visible ? 44 : -16, left: 0, right: 44});
+    button.click = () => button.onclick();
+    const event = {key, preventDefault() {}};
+    button.onkeydown(event);
+    visible = true;
+    button.onkeydown({...event, repeat: true});
+    button.onkeyup(event);
+    button.onkeydown(event);
+    visible = false;
+    button.onkeyup(event);
+    assert.equal(c.attachments.items().length, 1);
+    visible = true;
+    button.onkeydown(event);
+    button.onkeydown({...event, repeat: true});
+    assert.equal(c.attachments.items().length, 1);
+    button.onkeyup(event);
+    assert.equal(c.attachments.items().length, 0);
+    await c.attachments.add([file()]);
+    c.attachments.render();
+    area.childNodes[0].childNodes[2].onclick({detail: 0});
+    assert.equal(c.attachments.items().length, 0);
+  }
+});

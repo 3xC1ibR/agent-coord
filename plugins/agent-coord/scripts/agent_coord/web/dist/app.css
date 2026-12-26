@@ -9045,49 +9045,69 @@ details.background-activity[open] > .message {
   font-size: var(--text-sm);
 }
 .image-attachments {
-  display: flex;
-  gap: var(--space-2);
-  overflow-x: auto;
-  padding: var(--space-1) 0 var(--space-2);
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--panel-lg)), 1fr));
+  gap: var(--space-1) var(--space-3);
+  max-height: max(var(--thumb-sm-h), 38dvh);
+  overflow: auto;
+  padding-block: var(--space-1) var(--space-2);
 }
 .image-attachment {
-  position: relative;
-  flex: 0 0 var(--thumb-width);
+  display: grid;
+  grid-template-columns: min(26%, var(--thumb-sm-w)) minmax(0, 1fr) var(--hit-target);
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  overflow: hidden;
-}
-.image-attachment img,
-.image-attachment > span:first-child {
-  width: 100%;
-  height: var(--thumb-height);
-  object-fit: contain;
   background: var(--paper);
+  border-radius: var(--radius-md);
 }
-.image-attachment > span {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.image-attachment > span:first-child {
+.image-attachment > :first-child {
   display: grid;
   place-items: center;
+  width: 100%;
+  min-height: var(--hit-target);
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.image-attachment img {
+  height: var(--hit-target);
+}
+@container (min-width: 36rem) {
+  .image-attachment {
+    grid-template-columns: min(32%, var(--thumb-width)) minmax(0, 1fr) var(--hit-target);
+  }
+  .image-attachment > :first-child {
+    height: clamp(var(--hit-target), 8dvh, var(--thumb-sm-h));
+  }
+}
+.image-attachment > span:nth-child(2) {
+  font-size: var(--text-md);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
 }
 .image-attachment button {
-  position: absolute;
-  top: var(--space-1);
-  right: var(--space-1);
-  width: var(--control-2xs);
-  height: var(--control-2xs);
+  width: var(--hit-target);
+  height: var(--hit-target);
   padding: 0;
-  font-size: var(--text-lg);
-  background: var(--surface);
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--text-xl);
+  line-height: var(--leading-none);
+}
+.image-attachment button:hover {
+  background: var(--hover-bg);
+}
+.image-attachment button:focus-visible {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: calc(-1 * var(--space-1));
+}
+@media (forced-colors: active) {
+  .image-attachment button:focus-visible {
+    outline-color: Highlight;
+  }
 }
 .message-images {
   display: flex;
