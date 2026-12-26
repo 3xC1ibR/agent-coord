@@ -1155,6 +1155,9 @@ body.mobile-chat .mobile-thread-sheet[open] { display: flex; flex-direction: col
   background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-md);
 }
 #mobile-sheet-scroll button svg { display: none; }
+/* The desktop shortcut is a separate span. Keep it on the Queue line in the sheet. */
+#mobile-sheet-scroll #queue:not([hidden]) { display: block; }
+#mobile-sheet-scroll #queue::after { display: block; }
 #mobile-sheet-scroll button[data-sheet-note]::after {
   content: attr(data-sheet-note); font-size: var(--text-sm); font-weight: 400; color: color-mix(in srgb, var(--muted) 85%, var(--ink));
 }

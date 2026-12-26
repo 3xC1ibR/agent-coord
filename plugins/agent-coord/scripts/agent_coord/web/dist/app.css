@@ -4665,6 +4665,12 @@ body.mobile-chat .mobile-thread-sheet[open] {
 #mobile-sheet-scroll button svg {
   display: none;
 }
+#mobile-sheet-scroll #queue:not([hidden]) {
+  display: block;
+}
+#mobile-sheet-scroll #queue::after {
+  display: block;
+}
 #mobile-sheet-scroll button[data-sheet-note]::after {
   content: attr(data-sheet-note);
   font-size: var(--text-sm);

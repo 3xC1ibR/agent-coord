@@ -111,3 +111,41 @@ test("Open options follow a smaller, offset visual viewport and stop tracking on
   assert.equal(listeners.has("resize"), false);
   assert.equal(listeners.has("scroll"), false);
 });
+
+let webkit;
+try { ({webkit} = require("../demo/node_modules/playwright")); } catch { /* Optional browser dependency. */ }
+
+test("mobile message options keep the Queue shortcut beside its label above the delivery note", {skip: !webkit}, async () => {
+  const {readFileSync} = require("node:fs");
+  const {resolve} = require("node:path");
+  const web = resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+  const browser = await webkit.launch();
+  try {
+    const page = await browser.newPage({viewport: {width: 844, height: 390}});
+    const markup = readFileSync(resolve(web, "index.html"), "utf8")
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "")
+      .replace(/<link\b[^>]*>/g, "");
+    await page.setContent(markup);
+    await page.addStyleTag({path: resolve(web, "dist/app.css")});
+    const geometry = await page.evaluate(() => {
+      document.body.classList.add("mobile-chat");
+      const sheet = document.getElementById("mobile-thread-sheet");
+      const composer = document.getElementById("mobile-sheet-composer");
+      composer.append(document.getElementById("composer-options"));
+      const queue = document.getElementById("queue");
+      queue.hidden = false;
+      queue.dataset.sheetNote = "After this turn";
+      sheet.showModal();
+      const label = queue.firstElementChild.getBoundingClientRect();
+      const key = queue.querySelector(".queue-key").getBoundingClientRect();
+      return {labelTop: label.top, keyTop: key.top, keyWidth: key.width, height: queue.offsetHeight,
+        note: getComputedStyle(queue, "::after").content};
+    });
+    assert.ok(geometry.keyWidth > 0);
+    assert.ok(Math.abs(geometry.labelTop - geometry.keyTop) < 1, JSON.stringify(geometry));
+    assert.ok(geometry.height >= 44);
+    assert.match(geometry.note, /After this turn/);
+  } finally {
+    await browser.close();
+  }
+});
