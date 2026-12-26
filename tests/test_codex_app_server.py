@@ -124,6 +124,10 @@ class BrowserSessionTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        # An installed Kimi would otherwise supply its own models and conversations.
+        environment = patch.dict("os.environ", {"KIMI_CODE_HOME": str(self.root / "kimi")})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.store = CoordinationStore(self.root / "coord.sqlite3")
         self.sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex)
         self.addCleanup(self.sessions.close)

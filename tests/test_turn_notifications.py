@@ -25,7 +25,8 @@ from test_codex_app_server import FakeCodex
 
 class TurnNotificationTests(unittest.TestCase):
     def setUp(self):
-        environment = patch.dict("os.environ", {"AGENT_COORD_CLIENT": "codex", "AGENT_COORD_ZELLIJ_WAKE": "0", "AGENT_COORD_DELEGATION_ID": ""})
+        environment = patch.dict("os.environ", {"AGENT_COORD_CLIENT": "codex", "AGENT_COORD_ZELLIJ_WAKE": "0", "AGENT_COORD_DELEGATION_ID": "",
+                                               "AGENT_COORD_APP_PROMPT": ""})
         environment.start()
         self.addCleanup(environment.stop)
         temporary = tempfile.TemporaryDirectory()

@@ -28,6 +28,10 @@ class AppControlTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        # An installed Kimi would otherwise supply its own models and conversations.
+        environment = patch.dict("os.environ", {"KIMI_CODE_HOME": str(self.root / "kimi")})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.store = CoordinationStore(self.root / "state.sqlite3")
         self.store.register(session_id="dispatcher", client="codex", cwd=str(self.root))
         self.sessions, self.worker = self.runtime()
@@ -95,6 +99,8 @@ class AppControlTests(unittest.TestCase):
         self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
 
     def deliver(self, thread_id):
+        # The agent acts in a turn whose start is already saved.
+        self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
         with patch.dict(os.environ, {"AGENT_COORD_CLIENT": self.control.settings(thread_id)["client"]}):
             prompt = self.sessions.read(thread_id)['thread']['turns'][-1]['items'][0]['content'][0]['text']
             result = handle({"hook_event_name": "UserPromptSubmit", "session_id": thread_id, "cwd": str(self.root),
