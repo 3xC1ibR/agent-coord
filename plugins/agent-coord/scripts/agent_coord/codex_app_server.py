@@ -848,9 +848,13 @@ class BrowserSessions:
         """Loaded conversations whose saved state says work is under way or due."""
         # Releasing a Claude process ends its session (SessionEnd hook), which
         # fails an active delegation of that child. A declared write scope marks
-        # an assignment in progress whose protection must not lapse.
+        # an assignment in progress whose protection must not lapse. It has
+        # lapsed once the session is stale, because conflict checks then ignore
+        # it (_live_rows). Agents often finish without clearing their scope, so
+        # a lapsed one must not keep the process. The next turn renews it.
         conditions = ["EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = t.value AND (s.turn_active = 1 "
-                      "OR (s.write_scope_json IS NOT NULL AND s.write_scope_json NOT IN ('', '[]'))))"]
+                      "OR (s.write_scope_json IS NOT NULL AND s.write_scope_json NOT IN ('', '[]') "
+                      "AND s.last_seen_at >= ?)))"]
         with self.store.reading(), self.store._connection() as db:
             if has_table(db, "delegations"):
                 conditions.append("EXISTS (SELECT 1 FROM delegations d WHERE d.child_session_id = t.value "
@@ -861,14 +865,19 @@ class BrowserSessions:
                 conditions.append("EXISTS (SELECT 1 FROM message_wake_attempts a WHERE a.session_id = t.value AND a.outcome = 'claimed')")
             waking = ("NOT EXISTS (SELECT 1 FROM browser_inbox_wake w WHERE w.thread_id = t.value AND w.paused = 1)"
                       if has_table(db, "browser_inbox_wake") else "1")
+            # The inbox wake never claims a message again after a wake or delivery
+            # attempt. One left undelivered waits for the next turn, not for a process.
+            untried = "".join(f" AND NOT EXISTS (SELECT 1 FROM {table} a WHERE a.message_id = m.id)"
+                              for table in ("message_wake_attempts", "message_delivery_attempts") if has_table(db, table))
             conditions.append("EXISTS (SELECT 1 FROM messages m WHERE m.recipient_session_id = t.value "
                               "AND m.delivered_at IS NULL AND m.classification = 'action_required' "
-                              "AND m.suppressed_at IS NULL AND " + waking + ")")
+                              "AND m.suppressed_at IS NULL AND " + waking + untried + ")")
             if has_table(db, "review_runs"):
                 conditions.append("EXISTS (SELECT 1 FROM review_runs r WHERE (r.owner_id = t.value OR r.critic_id = t.value) "
                                   "AND r.state IN ('active', 'creating'))")
             return {row[0] for row in db.execute("SELECT t.value FROM json_each(?) t WHERE " + " OR ".join(conditions),
-                                                 (json.dumps(list(thread_ids)),))}
+                                                 (json.dumps(list(thread_ids)),
+                                                  self.store.clock() - self.store.stale_after_seconds))}
 
     def release_idle_conversations(self, now=None) -> list[str]:
         """Release provider resources of idle loaded conversations beyond the warm set.
