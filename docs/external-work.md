@@ -236,6 +236,36 @@ the last connection error, and run counts. Authenticated `PATCH` on the same
 path changes configuration. These endpoints use RF's local browser control
 authentication. Status does not return bearer tokens or run claim tokens.
 
+### System instructions for a scheduled job
+
+An authenticated local operator can associate a job ID with arbitrary text.
+Use the SHA-256 digest of the exact UTF-8 prompt saved on the Stoic definition,
+including trailing whitespace. For example, run the following from a directory
+containing the prompt and the private instructions.
+
+```sh
+python3 - <<'PY' | agent-coord integration stoic configure --settings -
+from pathlib import Path
+import hashlib, json
+entry = {"prompt_sha256": hashlib.sha256(Path("prompt.txt").read_bytes()).hexdigest(),
+         "text": Path("instructions.md").read_bytes().decode("utf-8")}
+print(json.dumps({"job_instructions": {"daily-brief": entry}}, ensure_ascii=False))
+PY
+```
+
+Ribbon Field saves the text locally and applies it through the provider's
+native instruction channel at conversation creation. The occurrence prompt
+remains ordinary input. Status shows hashes and byte counts. Changes apply to
+future claims. A changed prompt, an unsupported provider, a route to another
+conversation or a changed registration between claim and launch fails the run
+before the assignment is sent. Jobs without a registration retain their current
+behavior. Stoic cannot supply system instructions or select a file on this Mac.
+
+Updates merge by ID. Use `{"job_instructions":{"daily-brief":null}}` to remove
+one association. Changing the connection origin or credential path clears the
+previous registrations. The limits are 32,768 UTF-8 bytes per instruction,
+128 jobs per connection and 128 KiB per configuration request.
+
 ### Role-routed Stoic runs
 
 A Stoic execution definition can name a role beside its settings:

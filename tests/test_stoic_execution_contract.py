@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import hashlib
 import json
 import os
 import socket
@@ -163,6 +164,35 @@ class StoicExecutionContractTests(unittest.IsolatedAsyncioTestCase):
         self.connector.configure({"allowed_permission_modes": {
             "codex": ["full-access", self.sessions._record(thread)["permission_mode"]]}})
         return thread
+
+    async def test_local_job_instructions_reach_the_native_provider_once(self):
+        text = "Local role.\nKeep exact spacing.  \n"
+        self.connector.configure({"job_instructions": {"job": {
+            "prompt_sha256": hashlib.sha256(self.definition["prompt"].encode()).hexdigest(), "text": text}}})
+        self.connector = self.restart()
+        row = await self.launch()
+        await self.synchronize()
+        starts = [p for method, p in self.sessions.rpc.calls if method == "thread/start"]
+        self.assertEqual(len(starts), 1)
+        self.assertTrue(starts[0]["developerInstructions"].endswith(text))
+        turns = [p for method, p in self.sessions.rpc.calls if method == "turn/start"]
+        self.assertEqual(len(turns), 1)
+        self.assertNotIn("Local role.", json.dumps(turns[0]["input"]))
+        self.assertTrue(turns[0]["input"][0]["text"].endswith(self.definition["prompt"]))
+        result = await self.finish(row)
+        await self.synchronize()
+        await self.assert_published_result(row, result)
+
+    async def test_registered_instructions_cannot_enter_a_role_holder(self):
+        await self.route_definition()
+        self.holder()
+        self.connector.configure({"job_instructions": {"job": {
+            "prompt_sha256": hashlib.sha256(self.definition["prompt"].encode()).hexdigest(), "text": "Local."}}})
+        await self.synchronize()
+        await self.synchronize()
+        self.assertFalse(self.work.list())
+        self.assertFalse(any(method == "turn/start" for method, _ in self.sessions.rpc.calls))
+        self.assertEqual(self.connector.status()["runs"], {"published": 1})
 
     async def test_run_without_route_carries_no_routing_fields_through_api_and_engine(self):
         row = await self.launch()

@@ -127,7 +127,7 @@ def add_parser(commands):
     actions = stoic.add_subparsers(dest="integration_action", required=True)
     actions.add_parser("status")
     configure = actions.add_parser("configure")
-    configure.add_argument("--settings", required=True, help="JSON object of Stoic connection settings.")
+    configure.add_argument("--settings", required=True, help="JSON object of Stoic connection settings, or - for stdin.")
 
 
 def provision_token(database):
@@ -209,6 +209,11 @@ def _run(arguments):
 
 
 def integration_request(arguments, parsed):
+    payload = None
+    if arguments.integration_action == "configure":
+        payload = sys.stdin.buffer.read(128 * 1024 + 1) if arguments.settings == "-" else arguments.settings.encode()
+        if len(payload) > 128 * 1024:
+            raise CoordinationError("Send at most 128 KiB of Stoic connection settings per update.")
     conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=15)
     try:
         conn.request("GET", "/api/browser/config")
@@ -217,9 +222,8 @@ def integration_request(arguments, parsed):
         if config.status != 200 or not bootstrap.get("token") or bootstrap.get("remote"):
             raise CoordinationError("Local Ribbon Field configuration is unavailable.")
         headers = {"X-Agent-Coord-Token": bootstrap["token"], "Content-Type": "application/json"}
-        configure = arguments.integration_action == "configure"
-        conn.request("PATCH" if configure else "GET", "/api/browser/integrations/stoic",
-                     arguments.settings.encode() if configure else None, headers)
+        conn.request("PATCH" if payload is not None else "GET", "/api/browser/integrations/stoic",
+                     payload, headers)
         response = conn.getresponse()
         result = json.load(response)
         if response.status != 200:

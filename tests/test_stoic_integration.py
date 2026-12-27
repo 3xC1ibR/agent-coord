@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,14 +30,15 @@ class FakeExternalWork:
     def get(self, source, request_id):
         return copy.deepcopy(self.rows.get((source, request_id)))
 
-    def submit(self, source, request_id, settings, prompt, name=None, *, request_text=None, quiet=False):
+    def submit(self, source, request_id, settings, prompt, name=None, *, request_text=None, quiet=False,
+               prepared_binding=None):
         key = source, request_id
         if key not in self.rows:
             self.launches += 1
             self.rows[key] = {"state": "running", "thread_id": "thread-" + request_id,
                               "turn_id": "turn-1", "result": None, "error": None,
                               "settings": settings, "prompt": prompt, "name": name, "request_text": request_text,
-                              "quiet": quiet}
+                              "quiet": quiet, "binding": prepared_binding}
         if self.lose_submission_response:
             self.lose_submission_response = False
             raise CoordinationError("Provider response lost")
@@ -131,6 +133,63 @@ class StoicIntegrationTests(unittest.TestCase):
     def complete(self, state="succeeded"):
         row = next(iter(self.engine.rows.values()))
         row.update(state=state, result={"text": "The brief", "artifacts": []})
+
+    def register_job(self):
+        run = self.remote.runs["run-1"]
+        run.update(source="job", source_id="brief")
+        entry = {"prompt_sha256": hashlib.sha256(run["prompt"].encode()).hexdigest(), "text": "Local role."}
+        self.enable(job_instructions={"brief": entry})
+        return entry
+
+    def test_instruction_updates_are_validated_local_and_scoped_to_the_connection(self):
+        entry = self.register_job()
+        for invalid in ({**entry, "prompt_sha256": "bad"}, {**entry, "text": " "},
+                        {**entry, "text": "日" * 11000}, {**entry, "file": "/tmp/example"}):
+            with self.assertRaises(CoordinationError):
+                self.connector.configure({"job_instructions": {"brief": invalid}})
+        self.connector.configure({"job_instructions": {"weekly": entry}})
+        status = self.connector.configure({"job_instructions": {"brief": None}})
+        self.assertEqual(set(status["job_instructions"]), {"weekly"})
+        self.assertNotIn("Local role.", json.dumps(status))
+        self.assertEqual(self.connector.configure({"base_url": "https://example.org"})["job_instructions"], {})
+
+    def test_only_the_registered_job_receives_the_local_snapshot(self):
+        self.register_job()
+        run = self.remote.runs["run-1"]
+        run.update(system_instructions="Remote.", local_instructions="Remote.")
+        self.remote.runs["run-2"] = {**run, "source": "review", "id": "run-2"}
+        self.launch()
+        rows = {key: row for (_, key), row in self.engine.rows.items()}
+        self.assertIsNone(rows["run-2"]["binding"])
+        self.assertEqual(rows["run-1"]["binding"].text, "Local role.")
+        self.assertNotIn("Local role.", json.dumps(self.remote.calls))
+
+    def test_changed_prompt_rejected_before_launch(self):
+        self.register_job()
+        self.remote.runs["run-1"]["prompt"] += " Extra."
+        self.launch()
+        self.assertEqual(self.engine.launches, 0)
+        self.assertIn("prompt differs", self.remote.results["run-1"]["error"])
+
+    def test_unsupported_provider_cannot_launch_without_instructions(self):
+        self.register_job()
+        self.remote.runs["run-1"]["settings"].update(client="kimi", permission_mode="default")
+        self.enable(allowed_permission_modes={"kimi": ["default"]})
+        self.connector.process_once()
+        self.connector.process_once()
+        self.assertEqual(self.engine.launches, 0)
+        self.assertIn("does not support", self.remote.results["run-1"]["error"])
+
+    def test_maintenance_retry_cannot_drop_a_claimed_binding(self):
+        self.register_job()
+        self.connector.process_once()
+        with patch.object(self.engine, "submit", side_effect=BrowserBusyError("Maintenance")):
+            self.connector.process_once()
+        self.connector.configure({"job_instructions": {"brief": None}})
+        self.connector = self.restart()
+        self.connector.process_once()
+        self.assertEqual(self.engine.launches, 0)
+        self.assertIn("changed after claim", self.remote.results["run-1"]["error"])
 
     def test_job_titles_use_the_local_scheduled_day(self):
         template = {**self.remote.runs["run-1"], "source": "job"}

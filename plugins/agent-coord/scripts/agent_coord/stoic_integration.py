@@ -8,12 +8,14 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import threading
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
+from . import instruction_bindings
 from .store import CoordinationError
 from .codex_app_server import BrowserBusyError
 from .external_work import FALLBACK, UNAVAILABLE
@@ -88,6 +90,43 @@ class StoicClient:
         return result
 
 
+def _job_instructions(current, changes):
+    """Merge local snapshots by job ID. Never interpret paths supplied by a run."""
+    if not isinstance(changes, dict):
+        raise CoordinationError("Stoic job_instructions must be a mapping by job ID.")
+    result = dict(current)
+    for job_id, entry in changes.items():
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}", job_id):
+            raise CoordinationError("Invalid Stoic job ID.")
+        if entry is None:
+            result.pop(job_id, None)
+            continue
+        if (not isinstance(entry, dict) or set(entry) != {"prompt_sha256", "text"}
+                or not isinstance(entry["prompt_sha256"], str)
+                or not re.fullmatch("[a-f0-9]{64}", entry["prompt_sha256"])):
+            raise CoordinationError("Supply prompt_sha256 and text for each Stoic job.")
+        if not instruction_bindings.normalize_text(entry["text"], verbatim=True):
+            raise CoordinationError("Stoic job instructions cannot be empty.")
+        result[job_id] = entry
+    if len(result) > 128:
+        raise CoordinationError("At most 128 Stoic jobs can have system instructions.")
+    return result
+
+
+def _instruction_summary(entry):
+    if entry is None:
+        return None
+    return {"prompt_sha256": entry["prompt_sha256"],
+            "system_sha256": instruction_bindings.content_digest(entry["text"]),
+            "bytes": len(entry["text"].encode("utf-8"))}
+
+
+def _job_entry(config, run):
+    if run.get("source") == "job" and isinstance(run.get("source_id"), str):
+        return config.get("job_instructions", {}).get(run["source_id"])
+    return None
+
+
 class StoicIntegration:
     def __init__(self, external_work, *, client_factory=StoicClient):
         self.external_work = external_work
@@ -154,6 +193,8 @@ class StoicIntegration:
                 "allowed_roots": config.get("allowed_roots", []),
                 "allowed_permission_modes": config.get("allowed_permission_modes", {}),
                 "allowed_models": config.get("allowed_models", {}),
+                "job_instructions": {key: _instruction_summary(entry)
+                                     for key, entry in config.get("job_instructions", {}).items()},
                 "credential_configured": Path(config["token_file"]).is_file(),
                 "last_connected_at": self.last_connected_at, "last_error": self.last_error,
                 "runs": counts, "denied_runs": denied,
@@ -162,7 +203,7 @@ class StoicIntegration:
                 "preflights": dict(self.preflights)}
 
     def configure(self, body):
-        policy_keys = {"allowed_roots", "allowed_permission_modes", "allowed_models"}
+        policy_keys = {"allowed_roots", "allowed_permission_modes", "allowed_models", "job_instructions"}
         if not isinstance(body, dict) or set(body) - {"enabled", "base_url", "token_file", "max_concurrent_runs",
                                                       "notice_session_id"} - policy_keys:
             raise CoordinationError("Unknown Stoic connection setting.")
@@ -219,6 +260,14 @@ class StoicIntegration:
                 raise CoordinationError("Specify a Stoic credential file path.")
             token_file = str(Path(token_file).expanduser().resolve())
             changed_identity = origin != config["base_url"] or token_file != config["token_file"]
+            policy = {key: config[key] for key in policy_keys | {"notice_session_id"} if key in config}
+            policy.update(policy_changes)
+            if changed_identity:
+                policy.pop("job_instructions", None)
+            if "job_instructions" in body:
+                policy["job_instructions"] = _job_instructions(policy.get("job_instructions", {}),
+                                                                body["job_instructions"])
+            encoded_policy = json.dumps(policy)
             with self.store._connection() as db:
                 active = db.execute("SELECT 1 FROM stoic_execution_bindings WHERE state NOT IN ('published','denied') LIMIT 1").fetchone()
                 if changed_identity and active:
@@ -230,9 +279,7 @@ class StoicIntegration:
                            (int(body.get("enabled", bool(config["enabled"]))), origin, token_file, self.store.clock()))
                 if "max_concurrent_runs" in body:
                     db.execute("UPDATE stoic_connection SET max_concurrent_runs=? WHERE id=1", (body["max_concurrent_runs"],))
-                policy = {key: config[key] for key in policy_keys | {"notice_session_id"} if key in config}
-                policy.update(policy_changes)
-                db.execute("UPDATE stoic_connection SET policy_json=? WHERE id=1", (json.dumps(policy),))
+                db.execute("UPDATE stoic_connection SET policy_json=? WHERE id=1", (encoded_policy,))
             self.next_scan = 0
             self.scan_offset = 0
             self.last_error = None
@@ -541,6 +588,8 @@ class StoicIntegration:
                     or not isinstance(claim_token, str) or not claim_token):
                 raise StoicRequestError("Stoic returned an invalid claim receipt.")
             run["submission_prompt"] = self._prompt(run)
+            # Pin the local choice across maintenance and restarts, ignoring remote fields.
+            run["local_instructions"] = _instruction_summary(_job_entry(config, run))
             binding.update(claim_token=claim_token, run_json=json.dumps(run), state="claimed")
             self._save(run_id, claim_token=claim_token, run_json=binding["run_json"], state="claimed")
         auth = {"runner_id": config["runner_id"], "claim_token": binding["claim_token"]}
@@ -599,6 +648,16 @@ class StoicIntegration:
                 # Stoic's notify="failures" means the user wants to hear only
                 # about failures; RF expresses that as a quiet conversation.
                 presentation = {"quiet": True} if run.get("notify") == "failures" else {}
+                entry = _job_entry(config, run)
+                if run.get("local_instructions") != _instruction_summary(entry):
+                    raise CoordinationError("Local Stoic job instructions changed after claim. Request a new run.")
+                if entry:
+                    if routing:
+                        raise CoordinationError("Stoic job instructions require a new conversation without a route.")
+                    if instruction_bindings.content_digest(run["prompt"]) != entry["prompt_sha256"]:
+                        raise CoordinationError("Stoic job prompt differs from its local instruction registration.")
+                    presentation["prepared_binding"] = instruction_bindings.prepare(
+                        settings["client"], settings["cwd"], system_instructions=entry["text"], verbatim=True)
                 local = self.external_work.submit(source, run_id, settings,
                                                   run.get("submission_prompt", self._prompt(run)), name=name,
                                                   request_text=run["prompt"] if name is None else None,

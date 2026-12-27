@@ -249,7 +249,7 @@ class ExternalWorkRuntime:
             self.delivery_checks[identifier(source)] = check
 
     def submit(self, source, request_id, settings, prompt, name=None, *, request_text=None, route=None,
-               holder_policy=None, quiet=False):
+               holder_policy=None, quiet=False, prepared_binding=None):
         key = identifier(source), identifier(request_id)
         holder_only = settings is None and route is not None
         if not holder_only and (not isinstance(settings, dict) or set(settings) - SETTING_NAMES):
@@ -264,6 +264,12 @@ class ExternalWorkRuntime:
         if not isinstance(quiet, bool):
             raise CoordinationError("Quiet must be true or false.")
         inputs = {"settings": settings, "prompt": prompt, "name": name}
+        # Only a trusted local adapter can supply a binding. It is deliberately
+        # absent from the public provider settings and external-work protocol.
+        if prepared_binding is not None:
+            if route is not None or prepared_binding.client != settings.get("client", "codex"):
+                raise CoordinationError("System instructions require a new conversation on the selected provider.")
+            inputs["instruction_revision"] = prepared_binding.revision
         if quiet:
             # Presentation only: the new conversation reports failures and
             # requests that need the user, not ordinary results. Omitted when
@@ -296,7 +302,8 @@ class ExternalWorkRuntime:
                 if not inserted and db.execute("SELECT digest FROM external_work WHERE source=? AND request_id=?", key).fetchone()[0] != digest:
                     raise BrowserBusyError("This source and request ID were already used with different input.")
             if inserted and route is None:
-                self._launch(key, {**settings, "permission_mode": mode, "name": name}, prompt, request_text, quiet=quiet)
+                self._launch(key, {**settings, "permission_mode": mode, "name": name}, prompt, request_text,
+                             quiet=quiet, prepared_binding=prepared_binding)
             elif inserted:
                 self._route(key)
         return self.get(*key)
@@ -614,7 +621,7 @@ class ExternalWorkRuntime:
         if worker is not None and worker is not threading.current_thread():
             worker.join(timeout=5)
 
-    def _launch(self, key, settings, prompt, request_text, *, quiet=False):
+    def _launch(self, key, settings, prompt, request_text, *, quiet=False, prepared_binding=None):
         thread_id = None
         stage = "validate"
         expected = {}
@@ -635,10 +642,14 @@ class ExternalWorkRuntime:
         try:
             # Validate before the native creation boundary. An invalid selection
             # is a durable rejection even when the client retries after catalog changes.
-            self.sessions.create(settings, on_created=created, on_validated=validated)
+            options = {"prepared_binding": prepared_binding} if prepared_binding is not None else {}
+            self.sessions.create(settings, on_created=created, on_validated=validated, **options)
             with self.sessions._thread_lock(thread_id):
                 stage = "check"
                 actual = self.sessions._record(thread_id)
+                if (prepared_binding is not None and
+                        (actual.get("instruction_binding") or {}).get("revision") != prepared_binding.revision):
+                    raise CoordinationError("Conversation system instructions differ from the requested binding.")
                 for field in ("client", "cwd", "model", "effort", "service_tier", "permission_mode"):
                     if expected[field] is not None and actual[field] != expected[field]:
                         raise CoordinationError(f"The provider selected a different {field}. Inspect the new conversation.")

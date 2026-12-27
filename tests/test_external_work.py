@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from test_codex_app_server import FakeCodex
+from agent_coord import instruction_bindings
 from agent_coord.codex_app_server import BrowserBusyError, BrowserSessions
 from agent_coord.external_work import ExternalWorkRuntime
 from agent_coord.external_work_control import provision_token, read_token, token_file
@@ -42,6 +43,34 @@ class ExternalWorkTests(unittest.TestCase):
     @staticmethod
     def answer(text, phase="final_answer"):
         return {"type": "agentMessage", "id": "answer", "phase": phase, "text": text}
+
+    def test_native_instructions_are_local_and_part_of_assignment_identity(self):
+        def submit(text, **kwargs):
+            binding = instruction_bindings.prepare("codex", str(self.root), system_instructions=text)
+            return self.work.submit("local", "job", {}, "Compute.", prepared_binding=binding, **kwargs)
+
+        row = submit("Local instructions.")
+        self.assertEqual(row["state"], "running", row)
+        self.assertEqual(row, submit("Local instructions."))
+        with self.assertRaises(BrowserBusyError):
+            submit("Other instructions.")
+        with self.assertRaises(CoordinationError):
+            submit("Local instructions.", route={"role": "reviewer"})
+        with self.assertRaises(CoordinationError):
+            self.submit(settings={"system_instructions": "Remote text."})
+        self.assertEqual(sum(m == "turn/start" for m, _ in self.sessions.rpc.calls), 1)
+        with self.store.reading(), self.store._connection() as db:
+            stored = db.execute("SELECT input_json FROM external_work").fetchone()[0]
+        self.assertIn("instruction_revision", stored)
+        self.assertNotIn("Local instructions.", stored)
+
+    def test_missing_native_binding_stops_before_turn_submission(self):
+        binding = instruction_bindings.prepare("codex", str(self.root), system_instructions="Local.")
+        with patch.object(instruction_bindings, "insert"):
+            row = self.work.submit("local", "job", {}, "Compute.", prepared_binding=binding)
+        self.assertEqual(row["state"], "failed", row)
+        self.assertIn("binding", row["error"])
+        self.assertFalse(any(m == "turn/start" for m, _ in self.sessions.rpc.calls))
 
     def test_explicit_name_survives_provider_registration_and_automatic_titles(self):
         native_request = self.sessions.rpc.request
@@ -456,12 +485,12 @@ class ExternalWorkTests(unittest.TestCase):
             finally:
                 connection.close()
 
-        def command(*args):
+        def command(*args, stdin=None):
             # Keep the CLI response separate from the concurrent server's
             # diagnostics, as it is when an operator runs this command.
             script = Path(__file__).resolve().parents[1] / "plugins/agent-coord/scripts/agent-coord"
             result = subprocess.run([sys.executable, str(script), "--db", str(self.store.database_path), *args],
-                                    text=True, capture_output=True, timeout=15)
+                                    input=stdin, text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
@@ -492,6 +521,11 @@ class ExternalWorkTests(unittest.TestCase):
         self.assertFalse(command("integration", "--url", url, "stoic", "status")["enabled"])
         self.assertEqual(command("integration", "--url", url, "stoic", "configure", "--settings",
                                  '{"max_concurrent_runs":3}')["max_concurrent_runs"], 3)
+        config = {"job_instructions": {"brief": {"prompt_sha256": "a" * 64, "text": "Private."}}}
+        status = command("integration", "--url", url, "stoic", "configure", "--settings", "-",
+                         stdin=json.dumps(config))
+        self.assertEqual(status["job_instructions"]["brief"]["bytes"], 8)
+        self.assertNotIn("Private.", json.dumps(status))
         # A lost acknowledgement can leave a known conversation and unknown
         # turn. Explicit review is the only authority for that binding.
         with self.store._connection() as db:
