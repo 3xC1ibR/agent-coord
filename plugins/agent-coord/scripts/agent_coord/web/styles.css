@@ -1469,6 +1469,27 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   .instruction-viewer form { max-height: calc(var(--viewer-height) - var(--rule-width)); }
   .instruction-viewer .dialog-actions { padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
 }
+.instruction-viewer.compact-instructions { width: min(var(--dialog-lg), 100%); }
+.compact-instructions header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-4);
+}
+.compact-instructions h2 { flex-basis: 100%; }
+.compact-instructions header .thread-instructions-agent {
+  margin-top: var(--space-1);
+  font-size: var(--text-md);
+  line-height: var(--leading-relaxed);
+}
+@media (width > 600px) and (height > 480px) {
+  /* Allow room for the next full line while keeping a minimum outer gutter. */
+  .instruction-viewer:has(header strong) { --viewer-height: calc(100dvh - var(--space-4)); }
+  .instruction-viewer:has(header strong) .thread-instructions-text {
+    --instruction-available: calc(var(--viewer-height) - var(--instruction-fixed-height) - 2 * var(--rule-width));
+    max-height: calc(var(--space-4) + round(down, var(--instruction-available) - var(--space-4), 1lh));
+  }
+}
 /* Draft instructions share the working folder dialog's viewport and action layout. */
 .instruction-editor {
   --instruction-inset: var(--space-6);

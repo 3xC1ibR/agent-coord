@@ -204,6 +204,63 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                 self.assertEqual(failures, [])
                 page.context.close()
 
+    def test_instruction_header_tracks_landscape_and_agent_identity(self):
+        origin, browser = self.start_workspace()
+        for agent in (None, "None"):
+            with self.subTest(agent=agent):
+                page, failures = self.page(browser, origin, "dark", VIEWPORTS["desktop"], "#" + self.bound)
+                pinned = page.locator("#status-instructions")
+                pinned.wait_for()
+                binding = {"primary_agent": agent, "has_system_instructions": True, "system_instructions": TEXT}
+                page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
+                    "instruction_binding": binding}}))
+                pinned.click()
+                viewer = page.get_by_role("dialog", name="Thread instructions", exact=True)
+                group = viewer.get_by_role("group", name="Agent" if agent else "No agent", exact=True)
+                group.wait_for()
+                for width, height in ((844, 390), (320, 568), (568, 320), (1024, 740)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    compact = height <= 390 and not agent
+                    page.wait_for_function("""compact => {
+                        const group = document.querySelector(".instruction-viewer [role=group]");
+                        return (group.innerText === "No agent") === compact;
+                    }""", arg=compact, timeout=3000)
+                    self.assertEqual(group.evaluate("e => !!e.closest('header')"), bool(agent) or compact)
+                    self.assertEqual(group.locator(":scope > :last-child").inner_text(), agent or "No agent")
+                    self.assertEqual(group.inner_text().count("No agent"), 0 if agent else 1)
+                    if not compact:
+                        self.assertTrue(group.get_by_text("Agent", exact=True).is_visible())
+                    self.assertEqual(viewer.get_by_role("region", name="System instructions").text_content(), TEXT)
+                self.assertEqual(failures, [])
+                page.context.close()
+
+    def test_bound_instruction_lines_on_tablet(self):
+        origin, browser = self.start_workspace()
+        page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
+        pinned = page.locator("#status-instructions")
+        pinned.wait_for()
+        content = "\n".join(f"Review item {number}" for number in range(70))
+        binding = {"primary_agent": "reviewer", "has_system_instructions": True, "system_instructions": content}
+        page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
+            "instruction_binding": binding}}))
+        pinned.click()
+        text = page.get_by_role("region", name="System instructions", exact=True)
+        self.assertEqual(text.text_content(), content)
+        for height in (1024, 1000, 1040):
+            page.set_viewport_size({"width": 768, "height": height})
+            page.wait_for_function("""() => {
+                const text = document.querySelector(".thread-instructions-text");
+                const bottom = text.getBoundingClientRect().bottom;
+                const range = document.createRange();
+                range.selectNodeContents(text);
+                const visible = [...range.getClientRects()].filter(r => r.width && r.top < bottom);
+                return visible.length > 0 && visible.every(r => r.bottom <= bottom);
+            }""", timeout=3000)
+        text.press("End")
+        page.locator(".thread-instructions-heading").get_by_text("End", exact=True).wait_for()
+        self.assertTrue(text.evaluate("e => e.scrollTop + e.clientHeight >= e.scrollHeight - 1"))
+        self.assertEqual(failures, [])
+
     def test_bound_agent_identity_and_verbatim_reuse(self):
         origin, browser = self.start_workspace()
         cases = (

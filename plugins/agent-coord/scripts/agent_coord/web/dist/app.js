@@ -20379,8 +20379,9 @@ class ThreadInstructions {
     const agent = this.node("div", "", "thread-instructions-agent");
     agent.setAttribute("role", "group");
     agent.setAttribute("aria-label", binding.primary_agent ? "Agent" : "No agent");
+    const agentLabel = this.node("span", "Agent");
     agent.append(
-      this.node("span", "Agent"),
+      agentLabel,
       this.node(binding.primary_agent ? "strong" : "span", binding.primary_agent || "No agent")
     );
     const heading = this.node("h3", "System instructions");
@@ -20392,6 +20393,22 @@ class ThreadInstructions {
     form.append(header);
     (both ? header : form).append(agent);
     form.append(row);
+    if (!binding.primary_agent && binding.has_system_instructions) {
+      const landscape = this.doc.defaultView.matchMedia("(orientation: landscape) and (max-height: 480px)");
+      const placeAgent = () => {
+        dialog.classList.toggle("compact-instructions", landscape.matches);
+        if (landscape.matches) {
+          agentLabel.remove();
+          header.append(agent);
+        } else {
+          agent.prepend(agentLabel);
+          row.before(agent);
+        }
+      };
+      placeAgent();
+      landscape.addEventListener("change", placeAgent);
+      dialog.addEventListener("close", () => landscape.removeEventListener("change", placeAgent));
+    }
     if (binding.has_system_instructions) {
       const text = this.node("pre", binding.system_instructions, "thread-instructions-text");
       if (/\t|^ {2,}\S/m.test(binding.system_instructions)) text.classList.add("indented");
@@ -20427,6 +20444,17 @@ class ThreadInstructions {
     actions.append(close, again);
     form.append(actions);
     dialog.append(form);
+    if (both) {
+      const heights = /* @__PURE__ */ new Map();
+      const layout = new ResizeObserver((entries) => {
+        for (const entry of entries)
+          heights.set(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.offsetHeight);
+        const height = [...heights.values()].reduce((sum, size) => sum + size, 0);
+        form.style.setProperty("--instruction-fixed-height", height + "px");
+      });
+      for (const element of [header, row, actions]) layout.observe(element, { box: "border-box" });
+      dialog.addEventListener("close", () => layout.disconnect());
+    }
     dialog.showModal();
     close.focus();
   }
