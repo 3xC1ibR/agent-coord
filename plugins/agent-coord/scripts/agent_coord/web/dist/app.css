@@ -14561,6 +14561,12 @@ body.activity-page {
   .search-summary {
     padding-bottom: var(--space-1);
   }
+  .search-scope-noun {
+    display: none;
+  }
+  #search-hits > button {
+    margin-top: var(--space-2);
+  }
   #search-limitations > span {
     display: block;
   }
@@ -14662,8 +14668,7 @@ body.activity-page {
 .search-excerpt .search-meta {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  column-gap: var(--space-2);
+  column-gap: var(--space-3);
 }
 .search-jump {
   color: var(--accent);

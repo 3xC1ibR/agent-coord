@@ -13221,6 +13221,7 @@ else globalThis.PermissionMenu = PermissionMenu;
       retry.ariaDisabled = "true";
       this.$("search-total").textContent = "";
       this.$("search-scope-count").textContent = "";
+      this.$("search-saved-count").textContent = "";
       this.$("search-limitations").textContent = "";
       this.$("search-page-status").textContent = "";
       this.$("search-status").textContent = "Searching saved conversations…";
@@ -13255,7 +13256,7 @@ else globalThis.PermissionMenu = PermissionMenu;
       more.ariaDisabled = retry.ariaDisabled = "true";
       if (cursor) {
         this.$("search-page-status").textContent = "";
-        more.textContent = "Loading results…";
+        more.textContent = "Loading more conversations…";
       }
       try {
         const page = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
@@ -13270,7 +13271,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.items.push(...additions);
         this.cursor = page.next_cursor;
         this.render(page.coverage, additions);
-        more.textContent = "More results";
+        more.textContent = "More conversations";
         if (cursor && this.document.activeElement === more) {
           const first = this.$("search-hits").children[offset];
           const target = first?.querySelector("a") || (this.cursor ? more : retry);
@@ -13283,7 +13284,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         const message = error.message || "Search failed. Try again.";
         if (cursor) {
           this.$("search-page-status").textContent = message;
-          more.textContent = "Retry loading results";
+          more.textContent = "Retry loading conversations";
         } else {
           this.$("search-status").textContent = message;
           retry.textContent = "Try again";
@@ -13306,16 +13307,20 @@ else globalThis.PermissionMenu = PermissionMenu;
       if (!known(threads) || ![saved, partial, missing].every((n) => known(n) && n <= threads) || saved + partial + missing < threads) {
         limits.push("History coverage uncertain");
       }
-      const conversations = threads + (threads === 1 ? " conversation" : " conversations");
-      this.$("search-scope-count").textContent = limits.length && known(threads) ? conversations + " in scope" : "";
+      const count = this.$("search-scope-count");
+      count.replaceChildren();
+      if (known(threads)) {
+        const noun = threads === 1 ? " conversation" : " conversations";
+        count.append(String(threads), this.node("span", noun, "search-scope-noun"), " in scope");
+      }
+      this.$("search-saved-count").textContent = known(saved) && known(threads) && saved <= threads ? " · " + saved + " with saved history" : "";
       const notices = this.$("search-limitations");
       notices.replaceChildren();
       for (const text of limits) {
         if (notices.children.length) notices.append(this.node("span", " · ", "search-separator"));
         notices.append(this.node("span", text));
       }
-      const totals = known(saved) && known(threads) && saved <= threads ? " · Saved history for " + saved + " of " + conversations : "";
-      this.$("search-status").textContent = scope + totals + ". Sessions outside Ribbon Field are not included.";
+      this.$("search-status").textContent = scope + ". Sessions outside Ribbon Field are not included.";
     }
     render(coverage, additions) {
       this.renderCoverage(coverage);
@@ -13375,10 +13380,14 @@ else globalThis.PermissionMenu = PermissionMenu;
         }
         if (!item.matches.length) {
           const context = this.node("p", null, "search-context");
+          const source = this.node("span", null, "search-meta");
+          source.append(this.node("strong", "Conversation details"));
+          context.append(source);
           highlight(this.document, context, item.summary || item.original_request, this.query);
           messages.append(context);
+        } else if (item.context_match) {
+          messages.append(this.node("small", "Also matches conversation details.", "search-meta"));
         }
-        if (item.context_match) messages.append(this.node("small", (item.matches.length ? "Also matches" : "Matches") + " saved thread information.", "search-meta"));
         if (item.message_count > item.matches.length) {
           const total2 = item.message_count + (item.message_count === 1 ? " matching message" : " matching messages");
           const shown = item.matches.length ? " · showing the best " + item.matches.length : "";

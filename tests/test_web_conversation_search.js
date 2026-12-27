@@ -152,7 +152,7 @@ test("leaving the List restores result cards for the same query", () => {
   assert.equal($("overview").hidden, true);
 });
 
-test("paging advances to the first new conversation only while More results owns focus", async () => {
+test("paging advances to the first new conversation only while More conversations owns focus", async () => {
   const item = id => ({thread_id: id, title: id, url: "agentcoord://thread/" + id, matches: [], summary: "text"});
   const coverage = {threads: 1, saved_histories: 1};
   for (const moved of [true, false]) {
@@ -198,7 +198,8 @@ test("retry remains reachable and respects focus moved during the request", asyn
   assert.equal(document.activeElement, $("search"));
   assert.equal($("search-total").textContent, "1 matching conversation");
   assert.equal($("results-count").textContent, "1 matching conversation");
-  assert.match($("search-status").textContent, /Saved history for 1 of 1 conversation\./);
+  assert.equal($("search-scope-count").textContent, "1 conversation in scope");
+  assert.equal($("search-saved-count").textContent, " · 1 with saved history");
 });
 
 test("history limits distinguish partial and missing counts without assuming complete coverage", () => {
@@ -216,9 +217,9 @@ test("history limits distinguish partial and missing counts without assuming com
     search.renderCoverage({threads, saved_histories: saved, partial_histories: partial, missing_histories: missing});
     assert.equal($("search-limitations").textContent, expected);
     const noun = threads === 1 ? "conversation" : "conversations";
-    assert.equal($("search-scope-count").textContent, expected ? `${threads} ${noun} in scope` : "");
-    assert.equal($("search-status").textContent,
-      `This project, including closed · Saved history for ${saved} of ${threads} ${noun}. Sessions outside Ribbon Field are not included.`);
+    assert.equal($("search-scope-count").textContent, `${threads} ${noun} in scope`);
+    assert.equal($("search-saved-count").textContent, ` · ${saved} with saved history`);
+    assert.equal($("search-status").textContent, "This project, including closed. Sessions outside Ribbon Field are not included.");
   }
   for (const coverage of [null, {}, {threads: 3, saved_histories: 2, partial_histories: 0, missing_histories: 0}]) {
     search.renderCoverage(coverage);
@@ -240,17 +241,19 @@ test("page failure, delayed retry and a new query keep feedback and coverage sep
   const detail = $("search-status").textContent;
   const more = $("search-more");
   more.focus();
+  assert.equal(more.textContent, "More conversations");
   const page = more.onclick();
+  assert.equal(more.textContent, "Loading more conversations…");
   requests[1].reject(Error("Page unavailable"));
   await page;
   assert.equal(document.activeElement, more);
   assert.equal($("search-page-status").textContent, "Page unavailable");
-  assert.match(more.textContent, /Retry/);
+  assert.equal(more.textContent, "Retry loading conversations");
   assert.equal($("search-status").textContent, detail);
   const retry = more.onclick();
   assert.equal(requests[1].path, requests[2].path);
   assert.equal($("search-page-status").textContent, "");
-  assert.match(more.textContent, /Loading/);
+  assert.equal(more.textContent, "Loading more conversations…");
   assert.equal($("search-scope-count").textContent, "3 conversations in scope");
   assert.equal($("search-limitations").textContent, "2 without searchable messages");
   $("search").focus();
@@ -262,6 +265,7 @@ test("page failure, delayed retry and a new query keep feedback and coverage sep
   $("search").value = "different"; search.update(); clearTimeout(search.timer);
   assert.equal($("search-limitations").textContent, "");
   assert.equal($("search-scope-count").textContent, "");
+  assert.equal($("search-saved-count").textContent, "");
   assert.match($("search-status").textContent, /Searching/);
   const failed = search.fetch(search.signature, search.serial);
   requests[3].reject(Error("Search failed"));
@@ -290,7 +294,7 @@ test("invalid history counts never display impossible totals as known coverage",
   search.renderCoverage({threads: 2, saved_histories: 3, partial_histories: 1, missing_histories: -2});
   assert.equal($("search-scope-count").textContent, "2 conversations in scope");
   assert.equal($("search-limitations").textContent, "1 with partial history · History coverage uncertain");
-  assert.doesNotMatch($("search-status").textContent, /3 of 2/);
+  assert.equal($("search-saved-count").textContent, "");
   search.renderCoverage({threads: -1, partial_histories: 2, missing_histories: 3});
   assert.equal($("search-scope-count").textContent, "");
   assert.equal($("search-limitations").textContent, "2 with partial history · 3 without searchable messages · History coverage uncertain");
@@ -310,7 +314,7 @@ test("message jumps belong to their conversation and preserve the supplied best 
   const matches = ["user", "assistant"].map((role, index) => ({
     role, timestamp: null, excerpt: "<b>catalog</b> a+b", url: url + "&turn=turn-3&item=" + index,
   }));
-  const item = {thread_id: "example", title: "Catalog", url, matches, message_count: 9};
+  const item = {thread_id: "example", title: "Catalog", url, matches, context_match: true, message_count: 9};
   const {search, $} = setup(async () => ({items: [item, {...item, thread_id: "context", url: url + "2",
     matches: [], message_count: 0, summary: "Catalog details", context_match: true}]}));
   $("search").value = "catalog a+b"; search.update(); clearTimeout(search.timer);
@@ -326,6 +330,8 @@ test("message jumps belong to their conversation and preserve the supplied best 
     assert.equal(link.querySelector("b"), null);
     assert.equal(link.querySelector("a"), null);
   }
+  assert.match(messages.textContent, /Also matches conversation details/);
+  assert.match(context.children[1].textContent, /^Conversation detailsCatalog details/);
   assert.match(messages.textContent, /9 matching messages · showing the best 2/);
   assert.equal(context.children[1].querySelector("a"), null);
   assert.doesNotMatch(context.textContent, /Go to message/);
