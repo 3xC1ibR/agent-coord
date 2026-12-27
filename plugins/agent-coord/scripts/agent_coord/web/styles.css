@@ -1372,9 +1372,81 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .thread-instructions-dialog { width: min(var(--dialog-lg), calc(100% - var(--space-8))); overflow: auto; }
 .thread-instructions-count { align-self: flex-end; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .thread-instructions-count.over-limit { color: var(--danger); }
-.thread-instructions-agent { font-size: var(--text-sm); }
-.thread-instructions-heading { margin: 0 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; }
-.thread-instructions-dialog .thread-instructions-text { max-height: calc(var(--space-10) * 8); margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4); background: var(--tint); border-radius: var(--radius-md); }
+.instruction-viewer {
+  --viewer-inset: var(--space-6);
+  --viewer-height: calc(100dvh - var(--space-10));
+  width: min(var(--dialog-xl), 100%);
+  max-height: var(--viewer-height);
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.instruction-viewer:not(:has(pre)) { width: min(var(--dialog-sm), 100%); }
+.instruction-viewer form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--viewer-height) - 2 * var(--rule-width));
+}
+.instruction-viewer header { padding: var(--space-4) var(--viewer-inset); }
+.instruction-viewer h2 { margin: 0; font-size: var(--text-xl); }
+.instruction-viewer p { margin: var(--space-1) 0 0; font-size: var(--text-md); }
+.instruction-viewer :is(.thread-instructions-agent, .thread-instructions-heading) {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--viewer-inset);
+  border-top: var(--rule-width) solid var(--line);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+}
+.instruction-viewer .thread-instructions-agent {
+  flex: none;
+  max-height: max(var(--hit-target), 20dvh);
+  overflow: auto;
+  outline-offset: var(--offset-neg-xs);
+}
+.instruction-viewer .thread-instructions-agent > :first-child { flex: none; }
+.instruction-viewer strong { white-space: pre-wrap; user-select: text; }
+.instruction-viewer h3 { margin: 0; font: inherit; }
+.instruction-viewer :is(.thread-instructions-heading, .thread-instructions-agent) > span:last-child {
+  color: var(--muted);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.instruction-viewer .thread-instructions-text {
+  min-height: var(--hit-target);
+  max-height: none;
+  padding: var(--space-4) var(--viewer-inset);
+  background: var(--tint);
+  font: var(--text-lg)/var(--leading-normal) var(--font-sans);
+  white-space: break-spaces;
+  tab-size: 4;
+  user-select: text;
+  overscroll-behavior: contain;
+  outline-offset: var(--offset-neg-xs);
+}
+.instruction-viewer .dialog-actions {
+  flex: none;
+  flex-wrap: wrap;
+  padding: var(--space-4) var(--viewer-inset);
+  border-top: var(--rule-width) solid var(--line);
+}
+.instruction-viewer button { min-height: var(--hit-target); padding-inline: var(--space-5); }
+.instruction-viewer .quiet { color: var(--ink); border-color: var(--line-strong); }
+@media (max-width: 600px), (max-height: 480px) {
+  .instruction-viewer {
+    --viewer-inset: var(--space-4);
+    --viewer-height: 100dvh;
+    max-width: 100%;
+  }
+  .instruction-viewer :is(header, .dialog-actions) { padding-block: var(--space-3); }
+  .instruction-viewer :is(.thread-instructions-agent, .thread-instructions-heading) { padding-block: var(--space-2); }
+  .instruction-viewer button { padding-inline: var(--space-3); }
+}
+@media (max-width: 600px) {
+  .instruction-viewer .primary { flex: 1 1 auto; }
+  .instruction-viewer:has(pre) { border-inline: none; border-radius: 0; }
+  .instruction-viewer .dialog-actions { padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
+}
 /* Draft instructions share the working folder dialog's viewport and action layout. */
 .instruction-editor {
   --instruction-inset: var(--space-6);

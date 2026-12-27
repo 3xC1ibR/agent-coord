@@ -20338,37 +20338,77 @@ class ThreadInstructions {
     });
   }
   // Read-only inspection of a bound thread's pinned selection.
-  async inspect(threadId, client) {
-    const detail = await this.api(
-      "sessions/" + encodeURIComponent(threadId) + "?limit=1",
-      void 0,
-      { headers: { "X-Agent-Coord-History-View": "recent" } }
-    );
+  async inspect(threadId, client, current = () => true) {
+    this.inspection?.abort();
+    const request = new AbortController();
+    this.inspection = request;
+    const valid = () => !request.signal.aborted && current();
+    const invalidate = (event) => {
+      if (event.key === "Escape" || event.target.closest?.("dialog")) request.abort();
+    };
+    for (const type of ["beforetoggle", "keydown", "focusin"])
+      this.doc.addEventListener(type, invalidate, { capture: true, signal: request.signal });
+    let detail;
+    try {
+      detail = await this.api(
+        "sessions/" + encodeURIComponent(threadId) + "?limit=1",
+        void 0,
+        { headers: { "X-Agent-Coord-History-View": "recent" } }
+      );
+      if (!valid()) return;
+    } catch (error) {
+      if (valid()) throw error;
+      return;
+    } finally {
+      request.abort();
+      if (this.inspection === request) this.inspection = null;
+    }
     const binding = detail?.session?.instruction_binding;
     if (!binding) throw new Error("This thread has no custom instructions.");
     const dialog = this.dialog();
+    dialog.classList.add("instruction-viewer");
     const form = this.node("form");
     form.method = "dialog";
     const title = this.node("h2", "Thread instructions");
     title.id = "thread-instructions-title";
-    form.append(title, this.node("p", "Fixed when this thread was created. To use different instructions, start a new thread.", "muted"));
-    if (binding.primary_agent) {
-      const agent = this.node("p", "", "thread-instructions-agent");
-      agent.append(this.node("span", "Agent: ", "muted"), this.node("strong", binding.primary_agent));
-      form.append(agent);
-    }
+    const note = this.node("p", "Fixed when this thread was created.", "muted");
+    note.id = "instruction-viewer-note";
+    dialog.setAttribute("aria-describedby", note.id);
+    const header = this.node("header");
+    header.append(title, note);
+    const agent = this.node("div", "", "thread-instructions-agent");
+    agent.setAttribute("role", "group");
+    agent.setAttribute("aria-label", binding.primary_agent ? "Agent name" : "No agent");
+    agent.append(
+      this.node("span", binding.primary_agent ? "Agent name" : "Agent"),
+      this.node(binding.primary_agent ? "strong" : "span", binding.primary_agent || "No agent")
+    );
+    const heading = this.node("h3", "System instructions");
+    heading.id = "thread-instructions-text-title";
+    const status = this.node("span", binding.has_system_instructions ? "" : "Not set");
+    const row = this.node("div", "", "thread-instructions-heading");
+    row.append(heading, status);
+    form.append(header, agent, row);
     if (binding.has_system_instructions) {
-      const heading = this.node("h3", "System instructions", "thread-instructions-heading");
-      heading.id = "thread-instructions-text-title";
-      const text = this.node("pre", binding.system_instructions || "", "thread-instructions-text");
+      const text = this.node("pre", binding.system_instructions, "thread-instructions-text");
       text.tabIndex = 0;
+      text.setAttribute("role", "region");
       text.setAttribute("aria-labelledby", heading.id);
-      form.append(heading, text);
+      form.append(text);
+      const position = () => {
+        const range = text.scrollHeight - text.clientHeight;
+        status.textContent = range <= 1 ? "" : text.scrollTop <= 0 ? "Scroll for more" : text.scrollTop >= range - 1 ? "End" : Math.floor(100 * text.scrollTop / range) + "% scrolled";
+      };
+      text.addEventListener("scroll", position);
+      const observer = new ResizeObserver(position);
+      observer.observe(text);
+      dialog.addEventListener("close", () => observer.disconnect());
     }
     const actions = this.node("div", "", "dialog-actions");
     const close = this.node("button", "Close", "quiet");
     close.value = "close";
-    const again = this.node("button", "New thread with these instructions", "primary");
+    close.autofocus = true;
+    const again = this.node("button", "Reuse in new draft", "primary");
     again.type = "button";
     again.onclick = () => {
       dialog.close();
@@ -25281,7 +25321,14 @@ async function submitThreadMove() {
   }
 }
 $("draft-instructions").onclick = () => action(editDraftInstructions);
-$("status-instructions").onclick = () => action(() => state.threadInstructions.inspect(state.selected, state.detail?.session?.client));
+$("status-instructions").onclick = () => {
+  const { selected, navigationRevision, newSessionDraft } = state;
+  return action(() => state.threadInstructions.inspect(
+    selected,
+    state.detail?.session?.client,
+    () => state.selected === selected && state.navigationRevision === navigationRevision && state.newSessionDraft === newSessionDraft
+  ));
+};
 $("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({ workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd }));
 $("move-thread").onclick = () => action(onHeaderThread(openThreadMove, { draft: true }));
 $("move-thread-form").onsubmit = (event) => {

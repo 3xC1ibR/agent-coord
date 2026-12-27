@@ -4690,7 +4690,12 @@ async function submitThreadMove() {
   }
 }
 $("draft-instructions").onclick = () => action(editDraftInstructions);
-$("status-instructions").onclick = () => action(() => state.threadInstructions.inspect(state.selected, state.detail?.session?.client));
+$("status-instructions").onclick = () => {
+  const {selected, navigationRevision, newSessionDraft} = state;
+  return action(() => state.threadInstructions.inspect(selected, state.detail?.session?.client,
+    () => state.selected === selected && state.navigationRevision === navigationRevision &&
+      state.newSessionDraft === newSessionDraft));
+};
 $("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd}));
 $("move-thread").onclick = () => action(onHeaderThread(openThreadMove, {draft: true}));
 $("move-thread-form").onsubmit = event => {

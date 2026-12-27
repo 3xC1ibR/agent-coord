@@ -172,6 +172,65 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
         self.assertEqual(failures, [])
 
+    def test_superseded_instruction_reads(self):
+        origin, browser = self.start_workspace()
+        for change in ("home", "return", "draft", "modal", "second read"):
+            with self.subTest(change=change):
+                page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
+                page.locator("#status-instructions").wait_for()
+                result = page.evaluate("""async change => {
+                    const trigger = document.getElementById("status-instructions");
+                    const id = state.selected;
+                    const viewer = state.threadInstructions;
+                    const original = viewer.api;
+                    let release;
+                    viewer.api = () => new Promise(resolve => { release = resolve });
+                    const pending = trigger.onclick();
+                    viewer.api = original;
+                    if (change === "home" || change === "return") goHome();
+                    if (change === "return") await select(id);
+                    if (change === "draft") await newSession();
+                    if (change === "modal") document.getElementById("settings-dialog").showModal();
+                    if (change === "second read") await trigger.onclick();
+                    const focused = document.activeElement;
+                    release({session: {instruction_binding: {
+                        has_system_instructions: true, system_instructions: "obsolete"
+                    }}});
+                    await pending;
+                    return [focused === document.activeElement,
+                        document.querySelector(".thread-instructions-text")?.textContent ?? null];
+                }""", change)
+                self.assertEqual(result, [True, TEXT if change == "second read" else None])
+                self.assertEqual(failures, [])
+                page.context.close()
+
+    def test_bound_agent_identity_and_verbatim_reuse(self):
+        origin, browser = self.start_workspace()
+        content = "  Café\r\n\t<literal>\r\n"
+        for agent in (None, "None"):
+            with self.subTest(agent=agent):
+                page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
+                pinned = page.locator("#status-instructions")
+                pinned.wait_for()
+                binding = {"primary_agent": agent, "has_system_instructions": True, "system_instructions": content}
+                page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
+                    "instruction_binding": binding}}))
+                pinned.click()
+                dialog = page.locator(".thread-instructions-dialog")
+                group = dialog.get_by_role("group", name="Agent name" if agent else "No agent", exact=True)
+                self.assertEqual(group.locator(":scope > :last-child").inner_text(), agent or "No agent")
+                self.assertEqual(dialog.locator("pre").text_content(), content)
+                dialog.get_by_role("button", name="Reuse in new draft", exact=True).click()
+                page.wait_for_function("() => state.newSessionDraft?.binding?.system_instructions")
+                expected = {"system_instructions": {"verbatim": content}}
+                if agent:
+                    expected["primary_agent"] = agent
+                self.assertEqual(page.evaluate("state.newSessionDraft.binding"), expected)
+                self.assertEqual(page.evaluate("state.newSessionDraft.session.client"), "claude")
+                self.assertFalse(page.evaluate("state.newSessionDraft.createdId"))
+                self.assertEqual(failures, [])
+                page.context.close()
+
     def test_new_session_instructions_and_bound_thread_inspection(self):
         origin, browser = self.start_workspace()
         for layout, options in VIEWPORTS.items():
@@ -216,7 +275,7 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator(".thread-instructions-text").text_content(), TEXT)
                     self.assertEqual(dialog.locator("textarea, input, select").count(), 0)
                     self.capture(page, f"{layout}-{scheme}-bound-dialog")
-                    dialog.get_by_role("button", name="New thread with these instructions").click()
+                    dialog.get_by_role("button", name="Reuse in new draft", exact=True).click()
                     page.locator("#draft-instructions", has_text="reviewer + instructions").wait_for()
                     self.assertEqual(failures, [])
 
