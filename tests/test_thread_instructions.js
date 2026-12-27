@@ -314,7 +314,7 @@ test("file imports use a bounded snapshot and preserve the chosen text when edit
   const path = find("instruction-file-path"), save = find("Save");
   path.value = "/work/.shared/review notes.md";
   path.oninput();
-  assert.equal(save.disabled, true);
+  assert.equal(save.disabled, false);
   const source = "é".repeat(16383) + "\r\n";
   let finish;
   view.api = (route, body) => {
@@ -325,6 +325,7 @@ test("file imports use a bounded snapshot and preserve the chosen text when edit
   const loading = find("Load").onclick();
   assert.equal(find("textarea").readOnly, true);
   assert.equal(find("Clear").disabled, true);
+  assert.equal(save.disabled, true);
   find("form").onsubmit(new Event("submit"));
   assert.deepEqual(saved, []);
   finish({text: source, size: 32768, binary: false, truncated: false});

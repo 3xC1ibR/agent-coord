@@ -105,21 +105,24 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
         tablet = {"viewport": {"width": 834, "height": 1194}, "is_mobile": True, "has_touch": True}
         self.sessions.rpc.fast_turn = True
         for device in ("mac", "ipad"):
-            for method in ("path", "picker"):
+            for method in ("path", "path and save", "picker"):
                 with self.subTest(device=device, method=method):
                     content = f"  Review {device} {method}.\r\n\tUse café examples.\n"
                     page, failures = self.open_editor(browser, origin, tablet if device == "ipad" else VIEWPORTS["desktop"])
                     dialog = page.locator(".instruction-editor")
-                    if method == "path":
+                    if method.startswith("path"):
                         source.write_bytes(content.encode())
                         dialog.get_by_label("Mac file path").fill(str(source))
-                        dialog.get_by_role("button", name="Load").click()
+                        if method == "path":
+                            dialog.get_by_role("button", name="Load").click()
                     else:
                         self.choose_device_file(page, content.encode())
                     save = dialog.get_by_role("button", name="Save")
-                    page.wait_for_function("() => document.querySelector('.instruction-editor textarea').value.length > 0")
-                    self.assertEqual(dialog.locator("textarea").input_value(), content.replace("\r\n", "\n"))
+                    if method != "path and save":
+                        page.wait_for_function("() => document.querySelector('.instruction-editor textarea').value.length > 0")
+                        self.assertEqual(dialog.locator("textarea").input_value(), content.replace("\r\n", "\n"))
                     save.click()
+                    dialog.wait_for(state="detached")
                     source.unlink(missing_ok=True)
                     page.locator("#draft-instructions", has_text="Custom instructions").click()
                     save.click()
@@ -156,6 +159,10 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                 path.press("Enter")
                 error.wait_for()
                 self.assertIn(expected, error.inner_text())
+                self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
+                dialog.get_by_role("button", name="Save").click()
+                error.wait_for()
+                self.assertTrue(dialog.is_visible())
                 self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
                 path.fill("")
                 if data is not None:

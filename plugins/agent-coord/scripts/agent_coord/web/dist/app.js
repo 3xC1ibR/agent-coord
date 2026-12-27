@@ -19623,7 +19623,7 @@ class ThreadInstructions {
         save.setAttribute("aria-describedby", saveDescription);
       const pendingPath = !!path.value?.trim();
       load.disabled = reading || !pendingPath;
-      save.disabled = reading || pendingPath || blockers.length > 0;
+      save.disabled = reading || blockers.length > 0;
       return binding;
     };
     const dismissFileError = () => {
@@ -19729,8 +19729,12 @@ class ThreadInstructions {
       };
       cancel.onclick = () => dialog.close();
       clear.onclick = () => commit({});
-      form.onsubmit = (event) => {
+      form.onsubmit = async (event) => {
         event.preventDefault();
+        if (path.value?.trim()) {
+          await importFile(path.value.trim());
+          if (path.value.trim()) return;
+        }
         const binding = validate();
         if (!save.disabled) commit(binding);
       };
