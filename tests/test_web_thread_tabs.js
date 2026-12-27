@@ -594,3 +594,107 @@ test("opening delegated child threads reuses the root family tab and preserves t
   assert.equal(tabs.items[0].title, "Root implementation");
   assert.equal(tabs.conversationFor("root"), "specialist");
 });
+
+function mobileSwitcher() {
+  const {makeDocument, Element} = require("./web_dom_stub.js");
+  const document = makeDocument(["conversation-tabs"]), container = document.getElementById("conversation-tabs");
+  document.defaultView = {matchMedia: () => ({addEventListener() {}, removeEventListener() {}})};
+  document.createElement = tag => {
+    const node = new Element(tag);
+    Object.defineProperty(node, "parentElement", {get: () => node.parent});
+    node.classList.add = name => node.classList.toggle(name, true);
+    node.focus = () => { document.activeElement = node; };
+    node.remove = () => node.parent.children.splice(node.parent.children.indexOf(node), 1);
+    node.insertBefore = (child, before) => {
+      if (child.parent) child.remove();
+      child.parent = node;
+      node.children.splice(before ? node.children.indexOf(before) : node.children.length, 0, child);
+    };
+    node.getBoundingClientRect = () => ({top: 0, bottom: 100});
+    node.scrollIntoView = () => { node.revealed = true; };
+    return node;
+  };
+  container.querySelectorAll = () => [];
+  container.querySelector = selector => container.all().find(node =>
+    selector === '[aria-controls="' + node.getAttribute("aria-controls") + '"]');
+  const visits = [];
+  const tabs = new ThreadTabs({document, container, onSelect: id => visits.push(id), onScratchpad() {}});
+  tabs.setProject("/work");
+  const open = () => {
+    tabs.overview();
+    tabs.switcher.onclick();
+    return document.body.byTag("dialog")[0];
+  };
+  return {tabs, document, visits, open};
+}
+
+test("open switcher updates names and status, revealing only previously visible focus", () => {
+  const {tabs, document, open} = mobileSwitcher();
+  tabs.open(thread("a")); tabs.open(thread("b"));
+  const dialog = open(), focused = dialog.byClass("list-tab-close")[1];
+  focused.focus();
+  const title = "Revised <literal> title";
+  tabs.update([{...thread("a"), title, response_state: "idle", unread_result: true}]);
+  assert.equal(dialog.byClass("list-tab-select")[0].text, title + " Unread result");
+  assert.equal(dialog.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · " + title);
+  assert.equal(document.activeElement, focused);
+  assert.equal(dialog.byClass("list-tab-close")[1], focused);
+  assert.ok(focused.revealed);
+  focused.revealed = false;
+  focused.getBoundingClientRect = () => ({top: -80, bottom: -36});
+  tabs.update([thread("a")]);
+  assert.equal(focused.revealed, false);
+});
+
+test("removed tabs, replaced child destinations and other projects invalidate old switcher actions", async () => {
+  const {tabs, visits, open} = mobileSwitcher();
+  tabs.open(thread("child"), {rootThread: thread("a")}); tabs.open(thread("b"));
+  const dialog = open(), [family, other] = dialog.byClass("list-tab-row");
+  tabs.update([{...thread("child"), title: "Updated child"}]);
+  assert.match(family.text, /Showing Updated child/);
+  tabs.items[0].conversation_id = "replacement";
+  tabs.update([thread("replacement")]);
+  for (const button of family.children) button.onclick({detail: 0});
+  assert.ok(dialog.open);
+  assert.equal(tabs.items.length, 2);
+  await tabs.close("b");
+  for (const button of other.children) button.onclick({detail: 0});
+  assert.ok(dialog.open);
+  assert.equal(dialog.byClass("list-tab-row").length, 1);
+  const remaining = dialog.byClass("list-tab-row")[0];
+  tabs.projects.set("/other", tabs.items.map(item => ({...item})));
+  tabs.setProject("/other");
+  assert.equal(dialog.open, false);
+  for (const button of remaining.children) button.onclick({detail: 0});
+  assert.equal(tabs.items.length, 1);
+  assert.deepEqual(visits, []);
+});
+
+test("sole scratchpad is named by its switcher and final removal dismisses the sheet", async () => {
+  const {tabs, open} = mobileSwitcher();
+  tabs.scratchpad();
+  const dialog = open();
+  assert.match(tabs.switcher.getAttribute("aria-label"), /Scratchpad/);
+  await tabs.close("project-scratchpad");
+  assert.equal(dialog.open, false);
+  assert.equal(tabs.switcher, null);
+});
+
+
+test("touch adjustment cannot turn a gap press or a shifted row into a tab close", () => {
+  const {tabs, open} = mobileSwitcher();
+  tabs.open(thread("a"));
+  const dialog = open(), close = dialog.byClass("list-tab-close")[0];
+  close.getBoundingClientRect = () => ({left: 100, right: 144, top: 0, bottom: 44});
+  for (const [start, end] of [[96, 102], [102, 96]]) {
+    close.onpointerdown({clientX: start, clientY: 20});
+    close.onpointerup({clientX: end, clientY: 20});
+    close.onclick({detail: 1});
+    assert.ok(dialog.open);
+    assert.equal(tabs.items.length, 1);
+  }
+  close.onpointerdown({clientX: 120, clientY: 20});
+  close.onpointerup({clientX: 120, clientY: 20});
+  close.onclick({detail: 1});
+  assert.equal(tabs.items.length, 0);
+});

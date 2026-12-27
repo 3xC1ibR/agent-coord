@@ -9998,6 +9998,8 @@ class ThreadTabs {
     }
   }
   showSwitcher() {
+    if (this.refreshSwitcher || !this.switcher) return;
+    const project = this.cwd;
     const element = (tag, className, text = "") => {
       const node2 = this.document.createElement(tag);
       node2.className = className;
@@ -10013,39 +10015,120 @@ class ThreadTabs {
     heading.append(element("h2", "", "Open conversations"), done);
     const list = element("div", "list-tab-choices");
     dialog.append(heading, list);
-    const choose = (item, id) => {
+    const entries = /* @__PURE__ */ new Map();
+    const scratchpad = { thread_id: "project-scratchpad", title: "Scratchpad" };
+    const visibility = (button) => {
+      const bounds = list.getBoundingClientRect(), target = button.getBoundingClientRect();
+      if (target.bottom <= bounds.top || target.top >= bounds.bottom) return "hidden";
+      return target.top >= bounds.top && target.bottom <= bounds.bottom ? "full" : "partial";
+    };
+    const createEntry = (id, destination) => {
       const row = element("div", "list-tab-row");
       const select2 = element("button", "quiet list-tab-select");
-      const shown = this.displayed(item);
-      const logo = globalThis.providerLogo?.(shown.client, shown.client);
-      if (logo) select2.append(logo);
+      const close = element("button", "quiet list-tab-close");
+      close.title = "Close tab";
+      close.append(element("span", "", "×"));
+      const perform = (action2) => {
+        if (!dialog.open || project !== this.cwd || this.selected !== null || !list.contains(row)) return;
+        if (id === scratchpad.thread_id ? !this.scratchpadOpen : !this.items.some((item) => item.thread_id === id && this.displayed(item).thread_id === destination)) return;
+        dialog.close();
+        action2.call(this, id);
+      };
+      for (const [button, action2] of [[select2, this.activate], [close, this.close]]) {
+        let pressed = false;
+        const inside = (event) => {
+          const bounds = button.getBoundingClientRect();
+          return event.clientX >= bounds.left && event.clientX < bounds.right && event.clientY >= bounds.top && event.clientY < bounds.bottom;
+        };
+        button.onpointerdown = (event) => {
+          pressed = inside(event);
+        };
+        button.onpointerup = (event) => {
+          pressed = pressed && inside(event);
+        };
+        button.onpointercancel = () => {
+          pressed = false;
+        };
+        button.onclick = (event) => {
+          if (!event.detail || pressed) perform(action2);
+          pressed = false;
+        };
+      }
+      row.onkeydown = (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const view = visibility(event.target);
+        if (event.repeat || view === "hidden" || view === "partial" && event.target.offsetHeight <= list.clientHeight) {
+          event.preventDefault();
+          event.target.scrollIntoView({ block: "nearest" });
+        }
+      };
+      row.append(select2, close);
+      return { row, select: select2, close, destination };
+    };
+    const describe = ({ select: select2, close }, item, shown) => {
+      close.setAttribute("aria-label", "Close tab · " + item.title);
       const title = element("span", "list-tab-title", item.title);
-      if (shown !== item && shown.title) title.append(element("small", "", "Showing " + shown.title));
+      let owner = title;
       const status = (state2, label) => {
         const detail = element("small", "", label);
         detail.dataset.state = state2;
-        title.append(detail);
+        owner.append(detail);
       };
+      if (shown !== item) {
+        if (tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
+        const child = element("span", "list-tab-child");
+        const logo = globalThis.providerLogo?.(shown.client, shown.client);
+        if (logo) child.append(logo);
+        owner = element("span", "", "Showing " + (shown.title || shown.thread_id));
+        child.append(owner);
+        title.append(child);
+      }
       if (tabViews.needsAction(shown, this.threads)) status("attention", "Action required");
       else if (shown.response_state === "working") status("working", "Working");
       else if (shown.unread_result) status("unread", "Unread result");
-      if (shown !== item && tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
-      select2.append(title);
-      select2.onclick = () => {
-        dialog.close();
-        this.activate(id);
-      };
-      const close = element("button", "quiet list-tab-close", "Close");
-      close.setAttribute("aria-label", "Close tab · " + item.title);
-      close.onclick = () => {
-        dialog.close();
-        this.close(id);
-      };
-      row.append(select2, close);
-      list.append(row);
+      const mark = globalThis.providerLogo?.(item.client, item.client) || element("span", "list-tab-mark");
+      if (item === scratchpad) mark.className = "list-tab-note";
+      select2.replaceChildren(mark, title);
     };
-    for (const item of this.items) choose(item, item.thread_id);
-    if (this.scratchpadOpen) choose({ title: "Scratchpad" }, "project-scratchpad");
+    const refresh = (changed) => {
+      if (project !== this.cwd || this.selected !== null || !(this.items.length || this.scratchpadOpen)) {
+        dialog.close();
+        return;
+      }
+      if (!changed) return;
+      const focused = this.document.activeElement;
+      const inList = list.contains(focused);
+      const previousVisibility = inList && visibility(focused);
+      const items = this.scratchpadOpen ? [...this.items, scratchpad] : this.items;
+      const ids = new Set(items.map((item) => item.thread_id));
+      for (const [id, entry] of entries) {
+        if (!ids.has(id)) {
+          entry.row.remove();
+          entries.delete(id);
+        }
+      }
+      items.forEach((item, index) => {
+        const id = item.thread_id, shown = this.displayed(item);
+        let entry = entries.get(id);
+        if (entry?.destination !== shown.thread_id) {
+          entry?.row.remove();
+          entry = createEntry(id, shown.thread_id);
+          entries.set(id, entry);
+        }
+        describe(entry, item, shown);
+        const current = list.children[index];
+        if (current !== entry.row) list.insertBefore(entry.row, current || null);
+      });
+      if (inList) {
+        const target = list.contains(focused) ? focused : done;
+        if (target !== this.document.activeElement) target.focus({ preventScroll: true });
+        if (target === focused && (previousVisibility === "full" || previousVisibility === "partial" && visibility(target) === "hidden")) {
+          target.scrollIntoView({ block: "nearest" });
+        }
+      }
+    };
+    refresh(true);
+    this.refreshSwitcher = refresh;
     const media = this.document.defaultView.matchMedia("(max-width: 720px)");
     const dismiss = () => dialog.close();
     media.addEventListener("change", dismiss);
@@ -10053,9 +10136,13 @@ class ThreadTabs {
       if (event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close();
     };
     dialog.onclose = () => {
+      this.refreshSwitcher = null;
       media.removeEventListener("change", dismiss);
       dialog.remove();
-      if (this.switcher?.offsetWidth) this.switcher.focus({ preventScroll: true });
+      if (this.selected === null) {
+        const opener = this.switcher?.offsetWidth ? this.switcher : this.container.querySelector('[aria-selected="true"]');
+        opener?.focus({ preventScroll: true });
+      }
     };
     this.document.body.append(dialog);
     dialog.showModal();
@@ -10149,6 +10236,7 @@ class ThreadTabs {
           item.thread_id,
           item.title,
           item.conversation_id,
+          item.client,
           shown.title,
           shown.client,
           shown.response_state,
@@ -10158,6 +10246,7 @@ class ThreadTabs {
         ];
       })
     ]);
+    this.refreshSwitcher?.(signature !== this.signature);
     if (signature === this.signature) return;
     this.signature = signature;
     const focused = this.container.contains(this.document.activeElement) ? this.document.activeElement?.dataset.threadTab : void 0;
@@ -10296,7 +10385,7 @@ class ThreadTabs {
       switcher.type = "button";
       switcher.className = "quiet list-tab-switcher";
       switcher.textContent = count ? "+" + count : "";
-      switcher.setAttribute("aria-label", "Switch conversations · " + this.items.length + " open" + (count ? ", " + count + " more" : ""));
+      switcher.setAttribute("aria-label", !this.items.length ? "Switch conversations · Scratchpad open" : "Switch conversations · " + this.items.length + " open" + (count ? ", " + count + " more" : ""));
       switcher.setAttribute("aria-haspopup", "dialog");
       switcher.onclick = () => this.showSwitcher();
       this.switcher = switcher;
