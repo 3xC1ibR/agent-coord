@@ -87,6 +87,37 @@
   .search-filters select { border-inline-end-color: Canvas; }
   .search-filters > :has(:focus-visible) { outline-color: Highlight; }
 }
+/* WebKit ignores native select padding. Reserve the caption inside the
+   select border so even taps on the caption reach the native control. */
+.search-scope-inset { display: none; }
+@container (width < 360px) {
+  .search-filters { width: 100%; }
+  .search-filters > span {
+    flex-basis: 100%;
+    position: relative;
+    container: search-scope / inline-size;
+  }
+  .search-filters select {
+    font-weight: 400;
+    padding-inline: var(--space-1);
+    border-inline-end-width: var(--space-1);
+  }
+}
+@container search-scope (min-width: 21em) {
+  .search-filters select { border-inline-start: var(--space-16) solid transparent; }
+  .search-scope-inset {
+    display: block;
+    position: absolute;
+    inset-inline-start: var(--space-2);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    pointer-events: none;
+  }
+  @media (forced-colors: active) {
+    .search-filters select { border-inline-start-color: Canvas; }
+  }
+}
 /* Compact the pair only where smaller insets can save a row. */
 @container (360px <= width < 416px) {
   .search-filters { width: 100%; }

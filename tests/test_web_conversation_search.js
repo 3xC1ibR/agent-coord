@@ -431,3 +431,13 @@ test("the native scope selector fills the filter cell vertically and includes th
   assert.match(rules, /border-inline-end:\s*var\(--space-2\) solid transparent/);
   assert.match(rules, /border-inline-end-width:\s*var\(--space-1\)/);
 });
+
+test("the phone scope caption repeats the native name without intercepting selector taps", () => {
+  const {readFileSync} = require("node:fs");
+  const html = readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/index.html"), "utf8");
+  const css = readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.css"), "utf8");
+  const name = html.match(/<label for="search-scope"[^>]*>([^<]+)<\/label>/)[1];
+  assert.equal(html.match(/<span class="search-scope-inset" aria-hidden="true">([^<]+)<\/span>/)[1], name);
+  assert.match(css, /\.search-scope-inset\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(css, /@container search-scope \(min-width: [\d.]+em\)\s*\{\s*\.search-filters select\s*\{[^}]*border-inline-start:/);
+});
