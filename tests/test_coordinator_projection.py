@@ -936,8 +936,9 @@ class ProjectionTests(unittest.TestCase):
         def deliver(action, **values):
             if action == "command":
                 message = json.loads(values["value"]["data"])
-                self.assertEqual(message["method"], "thread/read")
-                rpc._message({"id": message["id"], "result": {"thread": native}})
+                self.assertIn(message["method"], {"thread/read", "thread/turns/list"})
+                result = {"thread": native} if message["method"] == "thread/read" else {"data": native["turns"]}
+                rpc._message({"id": message["id"], "result": result})
             return {"outcome": "written", "result": {}}
 
         self.client.call = deliver
@@ -959,7 +960,8 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.store.get_session("terminal"), before)
         with self.store.reading(), self.store._connection() as db:
             count = db.execute("SELECT COUNT(*) FROM coordinator_commands WHERE channel='history' AND outcome='written'").fetchone()[0]
-        self.assertEqual(count, 2)
+        # Each view reads the thread, its turn index and its newest page.
+        self.assertEqual(count, 6)
 
     def test_oversized_command_completion_is_journaled_bounded_with_its_stored_output(self):
         from agent_coord.coordinator_projection import JOURNAL_FRAME_CHARACTERS
