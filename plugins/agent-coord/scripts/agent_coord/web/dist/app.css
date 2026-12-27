@@ -14689,39 +14689,91 @@ body.activity-page {
 .search-options {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3) var(--space-6);
-  margin: 0 0 var(--space-4);
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: var(--space-5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  overflow: clip;
+  gap: 1px;
+  background: var(--line-strong);
 }
 .search-options label {
   display: flex;
+  flex: auto;
   flex-direction: row;
   align-items: center;
-  gap: var(--space-2);
-  color: var(--muted);
-  white-space: nowrap;
-}
-.search-options select {
-  max-width: 100%;
-  padding: var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  min-width: 0;
+  min-height: var(--hit-target);
+  margin: 0;
   background: var(--surface);
   color: var(--ink);
+  font-size: var(--text-base);
+  font-weight: 500;
+  cursor: pointer;
+}
+.search-options select {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--hit-target);
+  padding: var(--space-2);
+  border: 0;
+  margin-right: var(--space-2);
+  background: transparent;
+  color: inherit;
+}
+.search-options label[for=search-mine] {
+  padding-inline: var(--space-3);
 }
 .search-options input[type=checkbox] {
-  width: auto;
+  flex: none;
+  align-self: center;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  margin: 0;
   accent-color: var(--accent);
+  cursor: pointer;
+}
+.search-options label:has(input:checked) {
+  background: var(--user-message-bg);
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .search-options label:hover {
+    background: var(--tint);
+  }
+}
+.search-options label:has(:focus-visible) {
+  outline: var(--ring-offset) solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+.search-options :is(input, select):focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  .search-options {
+    background: CanvasText;
+  }
+  .search-options label:has(:focus-visible) {
+    outline-color: Highlight;
+  }
+}
+@container (max-width: 639px) {
+  .search-options {
+    margin-top: var(--offset-neg-md);
+    margin-bottom: var(--space-9);
+  }
+}
+@media (max-height: 440px) {
+  .search-options {
+    margin-top: calc(-1 * var(--space-3));
+    margin-bottom: var(--space-8);
+  }
 }
 .message.search-target {
   outline: 2px solid var(--ink);
   outline-offset: var(--space-1);
   border-radius: var(--radius-sm);
-}
-@media (max-width: 640px) {
-  .search-options {
-    gap: var(--space-2);
-  }
 }
 .conversation-results {
   margin-top: calc(-1 * var(--space-3));

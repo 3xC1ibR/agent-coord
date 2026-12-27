@@ -378,3 +378,42 @@ test("only reported history exception counts receive emphasis", () => {
   search.renderCoverage(null);
   assert.equal(notices.querySelector("strong"), null);
 });
+
+test("changing either search control retains the other restriction across query edits", () => {
+  const {search, $} = setup();
+  const scope = $("search-scope"), author = $("search-mine"), query = $("search");
+  query.value = "catalog";
+  try {
+    for (const value of ["all_projects", "current", "all"]) {
+      scope.value = value;
+      scope.onchange();
+      for (const checked of [true, false]) {
+        author.checked = checked;
+        author.onchange();
+        const filters = new URLSearchParams(search.signature);
+        assert.equal(filters.get("scope"), value);
+        assert.equal(filters.get("my_messages"), String(checked));
+        query.value += "s";
+        search.update();
+        filters.set("q", query.value);
+        assert.equal(search.signature, filters.toString());
+        assert.equal(scope.value, value);
+        assert.equal(author.checked, checked);
+      }
+    }
+  } finally {
+    clearTimeout(search.timer);
+  }
+});
+
+test("search controls label the native selector and explain the author restriction", () => {
+  const html = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/index.html"), "utf8");
+  const options = html.match(/<div id="search-options"[^>]*>([\s\S]*?)<\/div>/)[1];
+  assert.match(options, /<label for="search-scope">.*Search in.*<select id="search-scope">/s);
+  assert.match(options, /<label for="search-mine">\s*<input [^>]*type="checkbox"[^>]*>\s*My messages only\s*<\/label>/);
+  assert.deepEqual(Array.from(options.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g), match => match.slice(1)), [
+    ["all", "This project, including closed"],
+    ["all_projects", "All projects, including closed"],
+    ["current", "Current view"],
+  ]);
+});
