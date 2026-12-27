@@ -190,10 +190,6 @@ class ThreadStore:
             db.execute("""CREATE INDEX IF NOT EXISTS threads_snooze_deadline
                 ON work_threads(snoozed_until, attention, thread_id)
                 WHERE snoozed_until IS NOT NULL""")
-            # Each inventory query needs the same live IDs and current turns.
-            # Keep archived rows and the large request text out of these scans.
-            db.execute("""CREATE INDEX IF NOT EXISTS threads_open_turns
-                ON work_threads(thread_id, turn_key, turn_id) WHERE attention IS NOT 'archived'""")
             if "deferred_at" not in columns:
                 db.execute("ALTER TABLE work_threads ADD COLUMN deferred_at REAL")
                 # Existing Later cards remain set aside; only future activity
@@ -221,6 +217,10 @@ class ThreadStore:
                 db.execute("ALTER TABLE work_threads ADD COLUMN collapse_background_activity INTEGER NOT NULL DEFAULT 0")
             if "turn_key" not in columns:
                 db.execute("ALTER TABLE work_threads ADD COLUMN turn_key TEXT")
+            # Each inventory query needs the same live IDs and current turns.
+            # Keep archived rows and the large request text out of these scans.
+            db.execute("""CREATE INDEX IF NOT EXISTS threads_open_turns
+                ON work_threads(thread_id, turn_key, turn_id) WHERE attention IS NOT 'archived'""")
             if "seen_completion_id" not in columns:
                 db.execute("ALTER TABLE work_threads ADD COLUMN seen_completion_id INTEGER NOT NULL DEFAULT 0")
                 # Preserve the old read marker where a checkpoint was already
