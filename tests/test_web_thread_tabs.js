@@ -698,3 +698,24 @@ test("touch adjustment cannot turn a gap press or a shifted row into a tab close
   close.onclick({detail: 1});
   assert.equal(tabs.items.length, 0);
 });
+
+test("switcher permits native keyboard activation across fractional scroll edges only", () => {
+  const {tabs, open} = mobileSwitcher();
+  tabs.open(thread("a"));
+  const dialog = open(), row = dialog.byClass("list-tab-row")[0];
+  dialog.byClass("list-tab-choices")[0].clientHeight = 100;
+  for (const target of row.children) {
+    target.offsetHeight = 44;
+    for (const key of ["Enter", " "]) {
+      for (const top of [-0.4375, 56.40625, -4, 60, 120]) {
+        target.getBoundingClientRect = () => ({top, bottom: top + 44});
+        target.revealed = false;
+        let prevented = false;
+        row.onkeydown({key, target, preventDefault() { prevented = true; }});
+        const clipped = top < -1 || top > 57;
+        assert.equal(prevented, clipped, key + " at " + top);
+        assert.equal(target.revealed, clipped);
+      }
+    }
+  }
+});

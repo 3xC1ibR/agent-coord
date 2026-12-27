@@ -301,7 +301,9 @@ class ThreadTabs {
     const visibility = button => {
       const bounds = list.getBoundingClientRect(), target = button.getBoundingClientRect();
       if (target.bottom <= bounds.top || target.top >= bounds.bottom) return "hidden";
-      return target.top >= bounds.top && target.bottom <= bounds.bottom ? "full" : "partial";
+      // Scroll offsets can round to whole CSS pixels while layout stays fractional.
+      // A subpixel remainder cannot be cleared by another scrollIntoView.
+      return bounds.top - target.top < 1 && target.bottom - bounds.bottom < 1 ? "full" : "partial";
     };
     const createEntry = (id, destination) => {
       const row = element("div", "list-tab-row");

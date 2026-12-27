@@ -114,7 +114,7 @@
     "thread-instructions.js": "629460d7970d2de8bf9610c88a743e0eacdd3d1df1646dd418b1a8f0fef4bc94",
     "thread-mentions.js": "22080b19f950042922199bab6c0b88aeb986323f1c85dac73388bb53b8d5964a",
     "thread-panes.js": "86c07dddcbaff810b800b7128792980bce4fb670f7a4dad4bbbc2d7ec252ba9b",
-    "thread-tabs.js": "755a9dd2d850a4c38e708ae2369b1ccce2af0c202f7e86575511b7fa80fb16ee",
+    "thread-tabs.js": "3c14c91f679cbaf9c445ebde5a5717a91e6bbf982277e8e9a9590017eef9bf4f",
     "thread-usage.js": "0d0e9968aef2ebe6cf1dd20d10aa06f9bfa9efcc14369f25c092fa7e439d6f09",
     "transient-notice.js": "4c31b2b03b48ae694957bada7944f5be9c15002da04783a59891993adfa82ee7",
     "turn-work.js": "baed757a10f2356397b0b4c9f337fb6834fd1f72b9fff886381ad7e54fc6137c",
@@ -186,8 +186,8 @@
       "sha256": "9c09d4023480d8258899bfd3d0d90b1a7f1008aa311c8e160bb9344e220685d0"
     },
     "dist/app.js": {
-      "bytes": 1399484,
-      "sha256": "f27d2bc8605fb4a39aa35df5cc5909344af106cc3654216ee60662b8fef67f22"
+      "bytes": 1399490,
+      "sha256": "bfdc07782f97501127ef2199c796f1a460227b100d06b7f34dcf9798c2f44ec6"
     }
   },
   "version": 1
