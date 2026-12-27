@@ -14,30 +14,31 @@
     }
     return /^(https?:\/\/|mailto:)/i.test(value) || (!/^[a-z][a-z\d+.-]*:/i.test(value) && !value.startsWith("//"));
   }
-  function inline(text, depth = 0, allowLinks = true) {
-    if (depth > 16) return escape(text);
+  function inline(text, depth = 0, allowLinks = true, plain = false) {
+    if (depth > 16) return plain ? text : escape(text);
     let out = "", i = 0;
     while (i < text.length) {
       const rest = text.slice(i);
       let match;
       if ((match = /^\\([\\`*_{}\[\]()#+.!>~|\-])/.exec(rest))) {
-        out += escape(match[1]); i += match[0].length; continue;
+        out += plain ? match[1] : escape(match[1]); i += match[0].length; continue;
       }
       if ((match = /^(`+)([\s\S]*?[^`])\1(?!`)/.exec(rest))) {
-        out += "<code>" + escape(match[2].replace(/\n/g, " ")) + "</code>"; i += match[0].length; continue;
+        const code = match[2].replace(/\n/g, " ");
+        out += plain ? code : "<code>" + escape(code) + "</code>"; i += match[0].length; continue;
       }
       if (allowLinks && (match = /^\[([^\]\n]+)\]\((<[^>\n]+>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\)/.exec(rest))) {
         const url = match[2].replace(/^<|>$/g, "");
         // Labels cannot contain links of their own.
-        const label = inline(match[1], depth + 1, false);
-        out += safeURL(url) ? link(url, label) : label;
+        const label = inline(match[1], depth + 1, false, plain);
+        out += !plain && safeURL(url) ? link(url, label) : label;
         i += match[0].length; continue;
       }
       if (allowLinks && (match = /^<(https?:\/\/[^<>\s]+|mailto:[^<>\s]+|agentcoord:\/\/[^<>\s]+)>/i.exec(rest)) && safeURL(match[1])) {
-        out += link(match[1], escape(match[1]));
+        out += plain ? match[1] : link(match[1], escape(match[1]));
         i += match[0].length; continue;
       }
-      if (allowLinks && (i === 0 || /[\s([{"'“‘]/.test(text[i - 1])) &&
+      if (!plain && allowLinks && (i === 0 || /[\s([{"'“‘]/.test(text[i - 1])) &&
           (match = /^agentcoord:\/\/[^\s<>"'`]+/i.exec(rest))) {
         // Sentence punctuation and closing prose delimiters are not URL data.
         // Encoded punctuation in message destinations remains untouched.
@@ -53,12 +54,19 @@
         if (mark.includes("_") && /[\w]/.test(text[i - 1] || "")) continue;
         const end = text.indexOf(mark, i + mark.length);
         if (end <= i + mark.length || /\s/.test(text[end - 1])) continue;
-        const body = inline(text.slice(i + mark.length, end), depth + 1, allowLinks);
-        out += "<" + tag + ">" + (mark === "***" ? "<em>" + body + "</em>" : body) + "</" + tag + ">";
+        // A plain preview cannot show deletion. Keep its markers, and avoid
+        // interpreting wildcards and identifiers as emphasis.
+        const content = text.slice(i + mark.length, end);
+        if (plain && (tag === "del" || /[\w*./-]/.test(text[i - 1] || "") ||
+            /[\w*/-]/.test(text[end + mark.length] || "") || content.startsWith("/") ||
+            (mark === "__" && /^\w+$/.test(content)))) continue;
+        const body = inline(content, depth + 1, allowLinks, plain);
+        out += plain ? body : "<" + tag + ">" + (mark === "***" ? "<em>" + body + "</em>" : body) + "</" + tag + ">";
         i = end + mark.length; formatted = true; break;
       }
       if (formatted) continue;
-      if (text[i] === "\n") out += "<br>\n";
+      if (plain) out += text[i];
+      else if (text[i] === "\n") out += "<br>\n";
       else out += escape(text[i]);
       i++;
     }
@@ -150,7 +158,11 @@
     }
     return out;
   }
-  const api = {render: text => blocks(String(text ?? "").replace(/\r\n?/g, "\n").split("\n"))};
+  const api = {
+    render: text => blocks(String(text ?? "").replace(/\r\n?/g, "\n").split("\n")),
+    // Unescaped output for textContent only.
+    inlineText: text => inline(text, 0, true, true),
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.messageMarkdown = api;
 })(globalThis);

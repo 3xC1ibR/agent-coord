@@ -570,6 +570,14 @@ const WorkingSet = (() => {
     return !at ? "" : s < 3600 ? Math.max(1, Math.round(s / 60)) + "m" : s < DAY ? Math.round(s / 3600) + "h" : Math.round(s / DAY) + "d";
   }
   function createList({document, onOpen, onRespond, onShowAgents, onRead, onDismiss, onClose, onMenu, now = () => Date.now() / 1000}) {
+    const markdown = typeof module !== "undefined" ? require("./markdown.js") : globalThis.messageMarkdown;
+    function previewText(text, query) {
+      if (!markdown?.inlineText || !/[`*]|(?:^|\s)_|\]\(|<https?:/.test(text)) return text;
+      const preview = markdown.inlineText(text);
+      // Preserve exact search evidence when the query includes formatting or a link destination.
+      if (query && text.toLocaleLowerCase().includes(query) && !preview.toLocaleLowerCase().includes(query)) return text;
+      return preview.trim() ? preview : text;
+    }
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text); b.type = "button";
@@ -756,7 +764,7 @@ const WorkingSet = (() => {
         // An active request always owns the summary cell.
         const match = evidenceFor(t, search, shown);
         if (asked || request || stalled || unread) {
-          if (match.label) additionalEvidence = match.label + ": " + match.text;
+          if (match.label) additionalEvidence = match.label + ": " + previewText(match.text, query);
         } else {
           evidence = match;
           shown = match.text;
@@ -771,6 +779,7 @@ const WorkingSet = (() => {
         summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
       }
       if (shown) {
+        shown = previewText(shown, query);
         const content = el("span", "tl-text", shown);
         if (search && !evidence?.fallback) {
           if (evidence) content.classList.add("tl-passage");
