@@ -193,3 +193,58 @@ test("duplicate titles lead with distinct directory suffixes without changing bi
   f.key("ArrowDown"); f.key("Enter"); await settle();
   assert.deepEqual(f.runs, ["west"]);
 });
+
+test("Retry is explicit, single-flight and preserves pending edits and selection across failures", async () => {
+  const requests = [];
+  const f = fixture(signal => new Promise((resolve, reject) => requests.push({signal, resolve, reject})));
+  const {palette, document} = f;
+  const retry = () => palette.retry.dispatchEvent(new Event("click"));
+  palette.toggle(); retry(); await settle();
+  assert.equal(requests.length, 1);
+  requests[0].reject(new Error("offline")); await settle();
+  f.search("new");
+  assert.equal(palette.status.textContent, "Threads could not load. Commands still work.");
+  assert(!palette.retry.hidden && !palette.retry.disabled);
+  palette.retry.focus(); retry(); retry(); await settle();
+  assert.equal(requests.length, 2);
+  assert.equal(document.activeElement, palette.input);
+  assert.equal(palette.input.value, "new");
+  assert.equal(palette.status.textContent, "Loading threads…");
+  assert(palette.retry.hidden && palette.retry.disabled);
+  f.key("Enter", {repeat: true});
+  f.search(""); f.key("ArrowDown");
+  requests[1].reject(new Error("still offline")); await settle();
+  assert(!palette.retry.hidden);
+  assert.equal(palette.results[palette.active].id, "sidebar");
+  retry(); await settle();
+  assert.equal(requests.length, 3);
+  f.search("session");
+  const close = palette.dialog.children[0].children[2];
+  close.focus();
+  requests[2].resolve([{thread_id: "a", title: "Session planning"}]); await settle();
+  assert.equal(document.activeElement, close);
+  assert.equal(palette.results[palette.active].id, "new");
+  assert.equal(palette.input.value, "session");
+  assert.equal(palette.results.length, 2);
+  retry(); await settle();
+  assert.equal(requests.length, 3);
+  assert.deepEqual(f.runs, []);
+});
+
+test("Escape cancels a retry and its late success cannot populate a new palette", async () => {
+  const requests = [];
+  const f = fixture(signal => new Promise((resolve, reject) => requests.push({signal, resolve, reject})));
+  f.palette.toggle(); await settle();
+  requests[0].reject(new Error("offline")); await settle();
+  f.search("unsaved");
+  f.palette.retry.dispatchEvent(new Event("click")); await settle();
+  f.key("Escape");
+  assert(requests[1].signal.aborted);
+  assert.equal(f.document.activeElement, f.draft);
+  f.palette.toggle(); await settle();
+  assert.equal(f.palette.input.value, "");
+  assert.equal(requests.length, 3);
+  requests[2].resolve([{thread_id: "current", title: "Current"}]); await settle();
+  requests[1].resolve([{thread_id: "stale", title: "Stale"}]); await settle();
+  assert.deepEqual(f.palette.results.map(entry => entry.id), ["new", "sidebar", "thread:current"]);
+});

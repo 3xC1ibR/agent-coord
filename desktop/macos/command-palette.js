@@ -54,6 +54,11 @@
     #desktop-command-dialog .palette-help:not([hidden]) { display: flex; align-items: center; gap: var(--space-2); }
     #desktop-command-dialog .palette-help kbd { color: var(--ink); }
     #desktop-command-dialog #desktop-command-status.failure { color: var(--danger); }
+    #desktop-command-dialog .palette-feedback { display: flex; align-items: center; gap: var(--space-2); }
+    #desktop-command-dialog .palette-retry { flex: none; min-height: var(--space-8); padding: var(--space-1) var(--space-3);
+      color: var(--accent); font-size: var(--text-md); }
+    #desktop-command-dialog .palette-retry[hidden] { display: none; }
+    #desktop-command-dialog .palette-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     @media (max-width: 560px) {
       #desktop-command-input { font-size: var(--text-lg); }
       #desktop-command-dialog .palette-heading, #desktop-command-dialog .palette-footer { gap: var(--space-2); padding-inline: var(--space-3); }
@@ -65,7 +70,8 @@
       #desktop-command-results [data-kind=Search] { position: static; }
     }
     @media (forced-colors: active) {
-      #desktop-command-results [aria-selected=true], #desktop-command-input:focus { outline: 2px solid Highlight; outline-offset: -2px; }
+      #desktop-command-results [aria-selected=true], #desktop-command-input:focus,
+      #desktop-command-dialog .palette-retry:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
     }
   `;
 
@@ -135,7 +141,14 @@
       this.help = help;
       this.operation = element("span");
       help.append(element("kbd", null, "↑ ↓"), element("span", null, "Navigate"), element("kbd", null, "↵"), this.operation);
-      footer.append(this.status, help);
+      const feedback = element("div"); feedback.className = "palette-feedback";
+      this.retry = element("button", null, "Retry");
+      this.retry.type = "button"; this.retry.className = "palette-retry";
+      this.retry.addEventListener("click", () => {
+        if (this.dialog.open && this.failure && !this.loading) this.requestThreads(false);
+      });
+      feedback.append(this.status, this.retry);
+      footer.append(feedback, help);
       this.dialog.append(heading, this.list, footer);
       const Observer = document.defaultView?.ResizeObserver;
       if (Observer) new Observer(() => {
@@ -168,12 +181,19 @@
       if (this.document.querySelector("dialog[open]")) return false;
       this.returnFocus = this.document.activeElement;
       this.entries = this.actions().map(entry => ({...entry, kind: "Action"}));
-      this.input.value = ""; this.loading = true; this.failure = false;
-      const controller = this.controller = new AbortController();
-      const generation = ++this.generation;
+      this.input.value = "";
       this.dialog.showModal();
       this.input.setAttribute("aria-expanded", "true");
-      this.render(true); this.input.focus();
+      this.requestThreads(true);
+      return true;
+    }
+
+    requestThreads(resetSelection) {
+      this.loading = true; this.failure = false;
+      const controller = this.controller = new AbortController();
+      const generation = ++this.generation;
+      this.render(resetSelection);
+      this.input.focus({preventScroll: true});
       Promise.resolve().then(() => this.loadThreads(controller.signal)).then(threads => {
         if (!this.dialog.open || generation !== this.generation) return;
         const seen = new Set();
@@ -190,7 +210,6 @@
         if (!this.dialog.open || generation !== this.generation) return;
         this.loading = false; this.failure = true; this.render();
       });
-      return true;
     }
 
     close(restoreFocus = true) {
@@ -248,7 +267,8 @@
       const count = matches.length > 60 ? "First 60 matches" :
         matches.length ? matches.length + " match" + (matches.length === 1 ? "" : "es") :
           query && this.searchConversations ? "No commands or threads" : "No matching commands or threads.";
-      this.status.textContent = this.loading ? "Loading threads…" : this.failure ? "Threads could not load. Reopen to retry." : count;
+      this.status.textContent = this.loading ? "Loading threads…" : this.failure ? "Threads could not load. Commands still work." : count;
+      this.retry.hidden = this.retry.disabled = !this.failure;
       this.help.hidden = !this.results.length;
       this.status.className = this.failure ? "failure" : "";
       this.setActive(Math.max(0, this.results.findIndex(entry => entry.id === selected)));
