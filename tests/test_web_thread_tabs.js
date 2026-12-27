@@ -826,8 +826,11 @@ test("the only tab has an explicit Close tab label that follows inventory and ro
   check(dialog.byClass("list-tab-close")[0], "Close tab", "New <name>");
 });
 
-test("short landscape saves space outside families without shrinking switcher targets", () => {
+test("switcher spacing varies continuously with height and orientation outside families", () => {
   const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
-  assert.match(css, /@media \(orientation: landscape\) and \(max-height: 480px\)\s*\{\s*\.list-tab-row \.list-tab-select:not\(:has\(\.list-tab-child\)\)\s*\{\s*padding-block: var\(--space-1\);/);
+  const rule = css.match(/\.list-tab-row \.list-tab-select:not\(:has\(\.list-tab-child\)\)\s*\{([^}]+)\}/)[1];
+  assert.match(rule, /padding-block: clamp\(var\(--space-1\),[\s\S]*dvh[\s\S]*dvw\), var\(--space-2\)\)/);
+  assert.doesNotMatch(css, /@media [^{]*(?:orientation|max-height)[^{]*\{\s*\.list-tab-row/);
+  assert.match(css, /\.list-tab-choices:has\(> \.list-tab-row:last-child :focus-visible\)[^}]+scroll-padding-bottom: var\(--space-0-5\)/);
   assert.match(css, /\.list-tab-row button\s*\{\s*min-height: var\(--hit-target\);/);
 });

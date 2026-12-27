@@ -344,6 +344,12 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none;
   padding-bottom: env(safe-area-inset-bottom);
 }
+/* Allow for whole-pixel scroll rounding when the viewport shrinks
+   with keyboard focus at the end of the list. */
+.list-tab-choices:has(> .list-tab-row:last-child :focus-visible) {
+  padding-bottom: max(env(safe-area-inset-bottom), var(--space-0-5));
+  scroll-padding-bottom: var(--space-0-5);
+}
 .list-tab-row {
   --tab-close-width: var(--hit-target);
   display: grid; grid-template-columns: minmax(0, 1fr) var(--tab-close-width); gap: var(--space-2);
@@ -357,8 +363,11 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   align-items: start; align-content: center; padding: var(--space-2) 0 var(--space-2) var(--space-4);
   text-align: start; font-size: var(--text-base); line-height: var(--leading-snug); color: var(--ink);
 }
-@media (orientation: landscape) and (max-height: 480px) {
-  .list-tab-row .list-tab-select:not(:has(.list-tab-child)) { padding-block: var(--space-1); }
+/* Ease back to normal spacing as height grows or the viewport approaches
+   square. A step across every row can push keyboard focus out of view. */
+.list-tab-row .list-tab-select:not(:has(.list-tab-child)) {
+  padding-block: clamp(var(--space-1),
+    max(3dvh - var(--space-2), var(--space-2) + 3dvh - 3dvw), var(--space-2));
 }
 .list-tab-select .provider-logo, .list-tab-note {
   width: var(--icon-sm); height: var(--icon-sm); margin-top: var(--space-0-5); fill: currentColor; color: var(--muted);

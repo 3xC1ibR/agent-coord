@@ -13499,6 +13499,10 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   overflow-anchor: none;
   padding-bottom: env(safe-area-inset-bottom);
 }
+.list-tab-choices:has(> .list-tab-row:last-child :focus-visible) {
+  padding-bottom: max(env(safe-area-inset-bottom), var(--space-0-5));
+  scroll-padding-bottom: var(--space-0-5);
+}
 .list-tab-row {
   --tab-close-width: var(--hit-target);
   display: grid;
@@ -13531,10 +13535,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   line-height: var(--leading-snug);
   color: var(--ink);
 }
-@media (orientation: landscape) and (max-height: 480px) {
-  .list-tab-row .list-tab-select:not(:has(.list-tab-child)) {
-    padding-block: var(--space-1);
-  }
+.list-tab-row .list-tab-select:not(:has(.list-tab-child)) {
+  padding-block: clamp(var(--space-1), max(3dvh - var(--space-2), var(--space-2) + 3dvh - 3dvw), var(--space-2));
 }
 .list-tab-select .provider-logo,
 .list-tab-note {
