@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -383,6 +384,20 @@ class StoicIntegrationTests(unittest.TestCase):
         self.launch()
         with self.assertRaisesRegex(CoordinationError, "existing Stoic runs"):
             self.connector.configure({"base_url": "https://other.example"})
+
+    def test_a_settings_change_waits_for_the_synchronization_in_progress(self):
+        self.connector.processing.acquire()
+        release = threading.Timer(0.2, self.connector.processing.release)
+        release.start()
+        self.addCleanup(release.join)
+        self.assertEqual(self.connector.configure({"max_concurrent_runs": 5})["max_concurrent_runs"], 5)
+
+    def test_a_settings_change_is_refused_as_busy_when_synchronization_does_not_end(self):
+        self.connector.processing.acquire()
+        self.addCleanup(self.connector.processing.release)
+        with patch("agent_coord.stoic_integration.CONFIGURE_WAIT_SECONDS", 0.05):
+            with self.assertRaisesRegex(BrowserBusyError, "is synchronizing"):
+                self.connector.configure({"max_concurrent_runs": 5})
 
     def test_invalid_connection_configuration(self):
         for body in ({"base_url": "http://example.com"}, {"base_url": "https://user:password@example.com"},
