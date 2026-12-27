@@ -22,7 +22,7 @@
     "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
-    "styles.css": "884a830d3235b2f9f355ef1ae4a9f64b312ff00608da1bd4cdf484d9fc5d8930",
+    "styles.css": "3b58f106e1c6ee2b3c63b247406dc83b02d20db85e2cab74dca60a9c7629fcdd",
     "theme.css": "22ed5b90db70714d6434d1f752d6bb1fa7978e76a430f0de9fdda4293e7acc7d",
     "thread-hover.css": "a59d55e910f55c84d70d2ca69a21c42746b1d8600a51234c8b36c164fccc89d9",
     "thread-mentions.css": "46f69e0d888cec17343d6a00baeebd161bff422d72f636be7390e96d0b129fb1",
@@ -69,7 +69,7 @@
     "activity.js": "b0be380c1def5c59672d3e1c3bbc3a2d2a6f1fc3403238ecc65eab2b8177475f",
     "agent-messages.js": "96004ca199c8194177e8266008516737a219e94643a250791c1db146cb63fef2",
     "agent-tree.js": "1a806cb8c6cce22ffe47afafdf15a98ae359616cb265d3c48c395160743d1e20",
-    "app.js": "f5c6ccda084c5c8992b7b1b7ef1269c9b2c2b1b4f5b8e6e1e66b101b67242bbb",
+    "app.js": "4b312e0898fecdec3dc3c3254b60992275dcebd245de8549888bbf6871e71f5c",
     "asks.js": "abff15510d1d90484276f342cd32246ae0ebe1e36f09872f9648c1170da460bc",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "3ca005902e37951c22c0dfe65378c199b47cb1a20b3d88eb3ab7c693516f7185",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 556680,
-      "sha256": "1e4f82fa63b0c4772c8a76e5ed6ca581609687076546dcb6640a587676f9ebab"
+      "bytes": 556876,
+      "sha256": "14a3a371291a836e1a9265f023a4e06a877c6af4dc57c22f922a54c448e73172"
     },
     "dist/app.js": {
-      "bytes": 1417004,
-      "sha256": "a07e5f6cfa59e62655d407e7891ce3e06d94c96ee3a9739ff23a3ad37adcc3ba"
+      "bytes": 1417272,
+      "sha256": "9f4e40f96c2886f8e323fd6bca97c5c862db10159ab01e7a756db2e3f9e98de5"
     }
   },
   "version": 1

@@ -9,7 +9,14 @@ const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/a
 function element(tag) {
   const el = {tag, textContent: "", dataset: {}, hidden: false, children: [], listeners: {}, open: false, scrollTop: 0,
     classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
-    append(...nodes) { for (const n of nodes) { n.parent = el; el.children.push(n); } },
+    get childNodes() { return el.children; },
+    append(...nodes) {
+      for (const value of nodes) {
+        const n = typeof value === "string" ? Object.assign(element("#text"), {textContent: value}) : value;
+        n.parent = el;
+        el.children.push(n);
+      }
+    },
     replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
     remove() { if (el.parent) el.parent.children = el.parent.children.filter(n => n !== el); },
     addEventListener(name, fn) { (el.listeners[name] ||= []).push(fn); },
@@ -214,4 +221,27 @@ test("same-label reference controls keep their removal identity after reordering
   assert.deepEqual(buttons.map(button => button["aria-label"]), ["Remove Branch report", "Remove Branch report"]);
   for (const button of buttons) await button.onclick();
   assert.deepEqual(removals, [["threads/thread/links", url.id], ["threads/thread/links", file.id]]);
+});
+
+test("saved reference wrapping preserves literal text and keeps nonweb targets inert", () => {
+  const targets = [
+    "/Users/reader/North_and_East/branch_comparison_report_2026-11-24.csv",
+    "https://example.org/東京/Report%20A.pdf?item=1&name=A_B#section",
+    "C:\\Reports\\North  East\\A_B.txt",
+    "javascript:<em>literal</em>",
+    "http://example.org/" + "X".repeat(480) + ".tar.gz",
+  ];
+  const links = targets.map((target, id) => ({id, target, kind: "document", label: "Report"}));
+  const {c, extras} = setup({...base, links});
+  c.renderThread();
+  const destinations = extras.all("code");
+  assert.equal(destinations.length, targets.length);
+  for (const [index, code] of destinations.entries()) {
+    assert.ok(code.children.every(n => n.tag === "#text" || n.tag === "wbr"));
+    assert.equal(code.children.map(n => n.textContent).join(""), targets[index]);
+  }
+  assert.deepEqual(destinations[0].all("#text").map(n => n.textContent),
+    ["/", "Users/", "reader/", "North_and_East/", "branch_", "comparison_", "report_", "2026-11-24.csv"]);
+  assert.equal(destinations[1].all("#text")[0].textContent, "https://");
+  assert.deepEqual(extras.all("a").map(a => a.title), [targets[1], targets[4]]);
 });

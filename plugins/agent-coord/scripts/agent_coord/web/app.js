@@ -1999,7 +1999,16 @@ function renderThread() {
     try { const url = new URL(link.target); if (["http:", "https:"].includes(url.protocol)) { label = node("a", link.label + " ↗"); label.href = url.href; label.target = "_blank"; label.rel = "noopener noreferrer"; } } catch (_) { /* Local references are displayed as text. */ }
     label.title = link.target;
     row.append(node("small", link.kind.replaceAll("_", " "), "muted"), label);
-    const target = node("code", link.target); row.append(target);
+    // Prefer directory boundaries, then filename and query separators. A wbr
+    // adds a wrapping opportunity without inserting a character into the path.
+    const target = node("code");
+    const directories = link.target.split(/(?<=[/\\])(?![/\\])/);
+    const tail = directories.pop().split(/(?<=[_?&#])(?![_?&#])/);
+    for (const part of directories.concat(tail)) {
+      if (target.childNodes.length) target.append(node("wbr"));
+      target.append(part);
+    }
+    row.append(target);
     const remove = node("button", "×", "quiet"); remove.setAttribute("aria-label", "Remove " + link.label);
     remove.onclick = () => action(async () => { await api(threadPath(work.thread_id) + "/links", {remove: link.id}); await refreshThread(); await refreshList(); }, remove);
     row.append(remove); links.append(row);

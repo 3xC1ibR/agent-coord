@@ -3293,7 +3293,15 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
 }
 .conversation #thread-context a { display: inline-flex; align-items: center; max-width: 100%; }
 .conversation #thread-context .thread-link small { grid-area: 1 / 2; max-width: 8ch; }
-.conversation #thread-context .thread-link code { grid-column: 1 / -1; text-wrap: balance; }
+.conversation #thread-context .thread-link code {
+  grid-column: 1 / -1;
+  font-family: var(--font-mono);
+  font-size: var(--chat-code-size);
+  line-height: var(--leading-normal);
+  white-space: pre-wrap;
+  text-wrap: balance;
+}
+.mobile-thread-sheet .thread-link code wbr { display: none; }
 .conversation #thread-context .thread-link button {
   grid-area: 1 / 3;
   display: grid;

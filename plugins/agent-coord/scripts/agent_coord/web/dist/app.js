@@ -22767,7 +22767,13 @@ function renderThread() {
     }
     label.title = link.target;
     row.append(node("small", link.kind.replaceAll("_", " "), "muted"), label);
-    const target = node("code", link.target);
+    const target = node("code");
+    const directories = link.target.split(/(?<=[/\\])(?![/\\])/);
+    const tail = directories.pop().split(/(?<=[_?&#])(?![_?&#])/);
+    for (const part of directories.concat(tail)) {
+      if (target.childNodes.length) target.append(node("wbr"));
+      target.append(part);
+    }
     row.append(target);
     const remove = node("button", "×", "quiet");
     remove.setAttribute("aria-label", "Remove " + link.label);

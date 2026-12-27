@@ -8672,7 +8672,14 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
 }
 .conversation #thread-context .thread-link code {
   grid-column: 1 / -1;
+  font-family: var(--font-mono);
+  font-size: var(--chat-code-size);
+  line-height: var(--leading-normal);
+  white-space: pre-wrap;
   text-wrap: balance;
+}
+.mobile-thread-sheet .thread-link code wbr {
+  display: none;
 }
 .conversation #thread-context .thread-link button {
   grid-area: 1 / 3;
