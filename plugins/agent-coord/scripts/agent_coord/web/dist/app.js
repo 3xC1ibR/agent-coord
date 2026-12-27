@@ -3692,6 +3692,74 @@ const WorkingSet = (() => {
       n.setAttribute("aria-hidden", "true");
       return n;
     };
+    function searchText(node2, value, query, passage = false) {
+      const index = value.toLocaleLowerCase().indexOf(query);
+      if (index < 0) return;
+      const end = index + query.length;
+      if (value.slice(index, end).toLocaleLowerCase() !== query) return;
+      let prefix = value.slice(0, index);
+      if (passage && index > 0) {
+        if (index > 40) prefix = "…" + prefix.slice(-24).replace(/^\S*\s/, "");
+        prefix = el("span", "tl-prefix", prefix);
+      }
+      node2.replaceChildren(prefix, el("mark", "", value.slice(index, end)), value.slice(end));
+    }
+    function evidenceFor(thread, search, shown2) {
+      const item = search.items.get(thread.thread_id);
+      const query = search.query.toLocaleLowerCase();
+      const matches = (text) => typeof text === "string" && text.toLocaleLowerCase().includes(query);
+      const excerpts = item?.matches?.map((match) => match?.excerpt).filter((text) => typeof text === "string" && text.trim()) || [];
+      const message = excerpts.find(matches);
+      const fields = [
+        thread.checkpoint?.summary,
+        thread.checkpoint?.next_action,
+        thread.project_name,
+        thread.repository_name,
+        thread.repository_root,
+        item?.summary,
+        item?.original_request
+      ];
+      const detail = fields.find(matches);
+      if (matches(shown2)) return { text: shown2 };
+      if (message) return { label: "Saved message", text: message };
+      if (detail) return { label: "Thread details", text: detail };
+      if (matches(thread.title)) return { text: shown2 };
+      if (excerpts.length) return { label: "Saved message", text: excerpts[0] };
+      return { fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details" };
+    }
+    function searchFeedback(count) {
+      const { status } = options.search;
+      const pending = status === "pending", failed = status === "failed";
+      const empty = !count && !pending && !failed;
+      const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
+      bar.dataset.status = status;
+      const feedback = el("div", "tl-search-feedback");
+      feedback.setAttribute("role", "status");
+      const total = count === 1 ? "1 matching thread" : count + " matching threads";
+      if (count) feedback.append(el("strong", "", total));
+      else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
+      const description = {
+        pending: "Searching saved messages…",
+        failed: "Saved message search failed. Results are incomplete.",
+        truncated: "More matches may exist. Narrow your search.",
+        limited: "Some message history may be unavailable.",
+        ready: empty ? "Try another word or a shorter phrase." : "Thread details and saved messages"
+      };
+      feedback.append(el("span", "tl-coverage", description[status]));
+      bar.append(feedback);
+      function action2(name, label, fn, primary = false) {
+        const control = button(label, primary ? "primary" : "quiet", fn);
+        control.dataset.searchAction = name;
+        bar.append(control);
+      }
+      if (failed || pending && options.search.retrying) {
+        action2("retry", "Retry", options.retrySearch);
+        if (pending) bar.lastElementChild.setAttribute("aria-disabled", "true");
+      }
+      if (empty || status === "truncated") action2("edit", "Edit search", () => options.editSearch(false), empty);
+      if (!count && !pending) action2("clear", "Clear search", () => options.editSearch(true));
+      return bar;
+    }
     function row(t, data, depth = 0, { detail = false, rails = [] } = {}) {
       const agent = depth > 0;
       const time = now(), request = requestOf(t), place = placementOf(t, data.byId, time, data.workingRoots, false);
@@ -3737,7 +3805,8 @@ const WorkingSet = (() => {
       mark.append(logo);
       li.append(mark);
       const supervisor = !agent && data.parents?.has(t.thread_id) ? data.byId.get(data.parents.get(t.thread_id)) : null;
-      const open = button(t.title, "tl-open", () => onOpen?.(t.thread_id));
+      const title = options.search && !t.title ? "Untitled thread" : t.title;
+      const open = button(title, "tl-open", () => onOpen?.(t.thread_id));
       open.dataset.thread = t.thread_id;
       open.dataset.action = "open";
       const subagent = !!t.native_subagent, relation = subagent ? "Subagent of " : "App agent of ";
@@ -3780,13 +3849,41 @@ const WorkingSet = (() => {
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      const repeatsTitle = !asked && plain(text).startsWith(plain(title).slice(0, 40));
       const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
-      const shown2 = repeatsTitle ? "" : text.slice(prefix);
+      let shown2 = repeatsTitle ? "" : text.slice(prefix);
+      const search = options.search;
+      const query = search?.query.toLocaleLowerCase();
+      let evidence, additionalEvidence;
+      if (search) {
+        if (t.title) searchText(open, title, query);
+        const match = evidenceFor(t, search, shown2);
+        if (asked || request || stalled || unread) {
+          if (match.label) additionalEvidence = match.label + ": " + match.text;
+        } else {
+          evidence = match;
+          shown2 = match.text;
+        }
+      }
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
-      if (shown2) summary.append(el("span", "tl-text", shown2));
+      if (evidence?.label) {
+        const source3 = el("span", "tl-source", evidence.label);
+        if (evidence.label === "Saved message") {
+          source3.replaceChildren(el("span", "tl-saved", "Saved "), "message");
+        }
+        summary.append(source3);
+      }
+      if (shown2) {
+        const content = el("span", "tl-text", shown2);
+        if (search && !evidence?.fallback) {
+          if (evidence) content.classList.add("tl-passage");
+          searchText(content, shown2, query, !!evidence);
+        }
+        summary.append(content);
+      }
       if (summaryLabel || shown2) {
-        summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
+        summary.title = [summaryLabel, evidence?.label, shown2].filter(Boolean).join(": ");
+        if (additionalEvidence) summary.title += "\n" + additionalEvidence;
         open.setAttribute("aria-description", summary.title);
       }
       main.append(...[head, disclosure, summary].filter(Boolean));
@@ -3920,6 +4017,10 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
+      if (options.search) {
+        if (!data.byId.size) parts.length = 0;
+        parts.unshift(searchFeedback(data.byId.size));
+      }
       if (!parts.length) parts.push(options.emptyState?.() || el("p", "tl-empty", "No threads in this view."));
       const scrolled = [];
       for (let el2 = host; el2; el2 = el2.parentElement) if (el2.scrollTop || el2.scrollLeft) scrolled.push([el2, el2.scrollTop, el2.scrollLeft]);
@@ -3928,7 +4029,10 @@ const WorkingSet = (() => {
         el2.scrollTop = top;
         el2.scrollLeft = left;
       }
-      if (focusThread) [...host.querySelectorAll("[data-thread]")].find((n) => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({ preventScroll: true });
+      if (focused?.dataset?.searchAction) {
+        const target = [...host.querySelectorAll("[data-search-action]")].find((n) => n.dataset.searchAction === focused.dataset.searchAction);
+        (target || document2.getElementById("search")).focus();
+      } else if (focusThread) [...host.querySelectorAll("[data-thread]")].find((n) => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({ preventScroll: true });
       else if (focusFold) [...host.querySelectorAll("[data-fold]")].find((n) => n.dataset.fold === focusFold)?.focus({ preventScroll: true });
     }
     return {
@@ -3939,7 +4043,7 @@ const WorkingSet = (() => {
         }
         const controlled = next.selectedGroup !== void 0;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies, next.search?.serial, next.search?.status]);
         if (signature === nextSignature && next.revision !== void 0) return;
         if (context !== nextContext) {
           context = nextContext;
@@ -13185,6 +13289,7 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("search-options").hidden = !active || list;
       this.$("conversation-results").hidden = !active || list;
       this.$("overview").hidden = active && !list;
+      if (!list) this.listResult = null;
       if (!active) {
         clearTimeout(this.timer);
         this.serial++;
@@ -13201,6 +13306,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.query = query;
         this.items = [];
         this.matched = null;
+        this.listResult = { query, serial: serial2, status: "pending", items: /* @__PURE__ */ new Map(), pages: 0 };
         this.timer = setTimeout(() => this.collect(signature2.slice(5), serial2), 200);
         return false;
       }
@@ -13233,21 +13339,35 @@ else globalThis.PermissionMenu = PermissionMenu;
     matches() {
       return this.matched;
     }
+    retryList() {
+      if (this.listResult?.status !== "failed") return;
+      this.listResult.status = "pending";
+      this.listResult.retrying = true;
+      this.matched = null;
+      this.onMatches();
+      return this.collect(this.signature.slice(5), this.serial);
+    }
     async collect(signature, serial) {
-      const matched = /* @__PURE__ */ new Set();
-      let cursor = null;
+      const list = this.listResult;
       try {
-        for (let page = 0; page < LIST_PAGES; page++) {
-          const result = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+        while (list.pages < LIST_PAGES) {
+          const result = await this.api("search?" + signature + (list.cursor ? "&cursor=" + encodeURIComponent(list.cursor) : ""));
           if (serial !== this.serial) return;
-          for (const item of result.items) matched.add(item.thread_id);
-          cursor = result.next_cursor;
-          if (!cursor) break;
+          for (const item of result.items) {
+            if (item?.thread_id && !list.items.has(item.thread_id)) list.items.set(item.thread_id, item);
+          }
+          list.pages++;
+          list.cursor = result.next_cursor;
+          const coverage = result.coverage;
+          if (!Number.isSafeInteger(coverage?.threads) || coverage.threads < 0 || coverage.saved_histories !== coverage.threads || coverage.partial_histories !== 0 || coverage.missing_histories !== 0) list.limited = true;
+          if (!list.cursor) break;
         }
+        list.status = list.cursor ? "truncated" : list.limited ? "limited" : "ready";
       } catch {
         if (serial !== this.serial) return;
+        list.status = "failed";
       }
-      this.matched = matched;
+      this.matched = new Set(list.items.keys());
       this.onMatches();
     }
     async fetch(signature, serial, cursor = null) {
@@ -21161,7 +21281,8 @@ function renderList() {
   const workspaceThreads = threadsInProject(state.sessions).filter((t) => !state.pendingCloses?.has(t.thread_id));
   const projectThreads = workspaceThreads.filter((t) => threadOrganization.matches(t, "", $("project").value));
   const workingSet = state.overviewLayout?.mode === "working-set";
-  const messageMatches = state.overviewLayout?.mode === "list" && query ? conversationSearch?.matches() : null;
+  const listSearch = state.overviewLayout?.mode === "list" && query ? conversationSearch : null;
+  const messageMatches = listSearch?.matches() ?? listSearch?.listResult?.items;
   const matchesView = (t) => {
     const placed = workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? { ...t, attention: "now" } : t;
     const view = { show: $("view").value, phase: $("phase-filter").value };
@@ -21230,7 +21351,7 @@ function renderList() {
   $("release-stops-open").ariaLabel = $("release-stops-open").title;
   $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") + (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") + (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
   if (signature === state.listSignature) {
-    if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
+    if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch);
     renderStatus();
     state.dispatchDock?.flush();
     return;
@@ -21353,10 +21474,10 @@ function renderList() {
     target?.focus({ preventScroll: true });
   }
   renderStatus();
-  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
+  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch);
   globalThis.threadHover?.refresh();
 }
-function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) {
+function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, listSearch = null) {
   const host = $("atlas-overview");
   if (!host) return;
   const mode = state.overviewLayout?.mode || "list";
@@ -21384,6 +21505,17 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : void 0,
       placement: $("view").value,
       revision: state.listSignature,
+      search: listSearch?.listResult,
+      retrySearch: () => listSearch.retryList(),
+      editSearch: (clear) => {
+        const input = $("search");
+        if (clear) {
+          input.value = "";
+          filtersChanged();
+        }
+        input.focus();
+        input.select();
+      },
       distinguishNotifications: state.config?.notificationPreferences?.distinguish_standing,
       agentTree: state.agentTreeController?.tree,
       emptyState: overviewEmptyState,

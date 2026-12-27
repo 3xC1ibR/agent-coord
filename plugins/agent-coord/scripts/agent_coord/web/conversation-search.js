@@ -56,6 +56,7 @@
       this.$("search-options").hidden = !active || list;
       this.$("conversation-results").hidden = !active || list;
       this.$("overview").hidden = active && !list;
+      if (!list) this.listResult = null;
       if (!active) {
         clearTimeout(this.timer); this.serial++; this.signature = ""; this.matched = null;
         return false;
@@ -66,6 +67,7 @@
         clearTimeout(this.timer);
         const serial = ++this.serial;
         this.signature = signature; this.query = query; this.items = []; this.matched = null;
+        this.listResult = {query, serial, status: "pending", items: new Map(), pages: 0};
         this.timer = setTimeout(() => this.collect(signature.slice(5), serial), 200);
         return false;
       }
@@ -95,23 +97,38 @@
     matches() {
       return this.matched;
     }
+    retryList() {
+      if (this.listResult?.status !== "failed") return;
+      this.listResult.status = "pending";
+      this.listResult.retrying = true;
+      this.matched = null;
+      this.onMatches();
+      return this.collect(this.signature.slice(5), this.serial);
+    }
     async collect(signature, serial) {
-      const matched = new Set();
-      let cursor = null;
+      const list = this.listResult;
       try {
-        // The current view is small; a few ranked pages cover it without an unbounded scan.
-        for (let page = 0; page < LIST_PAGES; page++) {
-          const result = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+        // Resume a failed page without dropping earlier matches or extending the page budget.
+        while (list.pages < LIST_PAGES) {
+          const result = await this.api("search?" + signature + (list.cursor ? "&cursor=" + encodeURIComponent(list.cursor) : ""));
           if (serial !== this.serial) return;
-          for (const item of result.items) matched.add(item.thread_id);
-          cursor = result.next_cursor;
-          if (!cursor) break;
+          for (const item of result.items) {
+            if (item?.thread_id && !list.items.has(item.thread_id)) list.items.set(item.thread_id, item);
+          }
+          list.pages++;
+          list.cursor = result.next_cursor;
+          const coverage = result.coverage;
+          if (!Number.isSafeInteger(coverage?.threads) || coverage.threads < 0 ||
+              coverage.saved_histories !== coverage.threads || coverage.partial_histories !== 0 ||
+              coverage.missing_histories !== 0) list.limited = true;
+          if (!list.cursor) break;
         }
+        list.status = list.cursor ? "truncated" : list.limited ? "limited" : "ready";
       } catch {
-        // Title and summary filtering still apply; message matches are an addition.
         if (serial !== this.serial) return;
+        list.status = "failed";
       }
-      this.matched = matched;
+      this.matched = new Set(list.items.keys());
       this.onMatches();
     }
     async fetch(signature, serial, cursor = null) {

@@ -13848,6 +13848,122 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
   border-color: var(--line);
   color: var(--ink);
 }
+.thread-list .tl-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-height: var(--hit-target);
+  margin-inline: var(--tl-pad);
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--line);
+}
+.thread-list .tl-search-feedback {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+.thread-list .tl-search strong {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+.thread-list .tl-coverage {
+  font-size: var(--text-md);
+  color: var(--muted);
+}
+.thread-list .tl-search button {
+  min-height: var(--hit-target);
+  min-width: var(--hit-target);
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-inline: var(--space-4);
+}
+.thread-list .tl-search-empty {
+  padding-block: var(--space-10);
+  border: none;
+}
+.thread-list .tl-search-empty .tl-search-feedback {
+  flex-basis: 100%;
+  flex-direction: column;
+  margin-bottom: var(--space-3);
+}
+.thread-list .tl-search-empty strong {
+  font-size: var(--text-xl);
+}
+.thread-list .tl-search-empty .tl-coverage {
+  font-size: var(--text-base);
+}
+.thread-list .tl-row mark {
+  color: var(--ink);
+  background: var(--tint);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.thread-list .tl-source {
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.thread-list .tl-source::after {
+  content: " ·";
+}
+@container (max-width: 719px) {
+  .thread-list .tl-summary:has(.tl-source) {
+    display: -webkit-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .thread-list .tl-source {
+    margin-right: var(--space-1);
+  }
+  .thread-list .tl-search-feedback {
+    flex-basis: 100%;
+  }
+  .thread-list .tl-search {
+    padding-block: var(--space-3);
+  }
+  .thread-list .tl-search-empty {
+    padding-block: var(--space-10);
+  }
+}
+.thread-list .tl-search[data-status=failed] .tl-coverage {
+  color: var(--danger);
+  font-weight: 500;
+}
+.thread-list .tl-search button.quiet {
+  color: var(--ink);
+}
+@container (min-width: 720px) {
+  .thread-list .tl-passage {
+    flex: 1;
+    container-type: inline-size;
+    container-name: passage;
+  }
+}
+@container passage (width < 30ch) {
+  .thread-list .tl-prefix {
+    font-size: 0;
+  }
+  .thread-list .tl-prefix::after {
+    content: "…";
+    font-size: var(--text-md);
+  }
+}
+@container (720px <= width < 960px) {
+  .thread-list .tl-saved {
+    display: none;
+  }
+  .thread-list .tl-source::first-letter {
+    text-transform: uppercase;
+  }
+}
 body.usage-page {
   display: block;
   height: auto;

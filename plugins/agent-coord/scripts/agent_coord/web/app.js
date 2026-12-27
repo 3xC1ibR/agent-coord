@@ -960,7 +960,8 @@ function renderList() {
   const projectThreads = workspaceThreads.filter(t => threadOrganization.matches(t, "", $("project").value));
   const workingSet = state.overviewLayout?.mode === "working-set";
   // The List keeps its rows during a search; threads whose saved messages match also qualify.
-  const messageMatches = state.overviewLayout?.mode === "list" && query ? conversationSearch?.matches() : null;
+  const listSearch = state.overviewLayout?.mode === "list" && query ? conversationSearch : null;
+  const messageMatches = listSearch?.matches() ?? listSearch?.listResult?.items;
   const matchesView = t => {
     const placed = workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? {...t, attention: "now"} : t;
     const view = {show: $("view").value, phase: $("phase-filter").value};
@@ -1011,7 +1012,7 @@ function renderList() {
   $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") +
     (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") +
     (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
-  if (signature === state.listSignature) { if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads); renderStatus(); state.dispatchDock?.flush(); return; }
+  if (signature === state.listSignature) { if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch); renderStatus(); state.dispatchDock?.flush(); return; }
   state.listSignature = signature;
   const activeEl = typeof document !== "undefined" ? document.activeElement : null;
   const focused = activeEl?.dataset?.thread;
@@ -1120,10 +1121,10 @@ function renderList() {
     target?.focus({preventScroll: true});
   }
   renderStatus();
-  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
+  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch);
   globalThis.threadHover?.refresh();
 }
-function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) {
+function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, listSearch = null) {
   const host = $("atlas-overview");
   if (!host) return;
   const mode = state.overviewLayout?.mode || "list";
@@ -1147,6 +1148,14 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
       placement: $("view").value, revision: state.listSignature,
+      search: listSearch?.listResult,
+      retrySearch: () => listSearch.retryList(),
+      editSearch: clear => {
+        const input = $("search");
+        if (clear) { input.value = ""; filtersChanged(); }
+        input.focus();
+        input.select();
+      },
       distinguishNotifications: state.config?.notificationPreferences?.distinguish_standing, agentTree: state.agentTreeController?.tree, emptyState: overviewEmptyState,
       agentRevision: state.agentTreeController?.revision, foldFamilies: !!state.mobileChat?.matches});
   }
