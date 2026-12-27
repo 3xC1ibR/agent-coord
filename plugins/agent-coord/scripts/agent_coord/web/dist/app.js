@@ -28294,7 +28294,7 @@ function createThreadHover({
   const threadId = (el) => el.dataset.thread || el.dataset.threadTab;
   let anchor = null, anchorSurface = null, current = null, openTimer, closeTimer, request = 0, pointerInside = false, pinned = false, trail = [], pointer = null;
   let openingPoint = null, placement = null, trigger = null;
-  let reading, toggle, pressedAgent;
+  let reading, toggle, pressedTarget;
   function dismiss() {
     const origin = trigger?.isConnected ? trigger : anchor;
     if (panel.contains(document2.activeElement)) origin?.focus?.({ preventScroll: true });
@@ -28369,9 +28369,20 @@ function createThreadHover({
     if (!panel.hidden) anchor.setAttribute("aria-describedby", panel.id);
     return true;
   }
+  const margin = 12;
+  let preferredTop;
+  function fitHeight(height) {
+    const top = Math.max(margin, Math.min(preferredTop, window2.innerHeight - height - margin));
+    if (panel.style.top !== top + "px") panel.style.top = top + "px";
+  }
+  if (window2.ResizeObserver) {
+    new window2.ResizeObserver(() => {
+      if (!panel.hidden && !openingPoint) fitHeight(panel.offsetHeight);
+    }).observe(panel);
+  }
   function position() {
     if (!restoreAnchor()) return;
-    const rect = anchor.getBoundingClientRect(), gap = 10, margin = 12;
+    const rect = anchor.getBoundingClientRect(), gap = 10;
     panel.style.maxHeight = "";
     const width = panel.offsetWidth;
     let height = panel.offsetHeight;
@@ -28390,7 +28401,8 @@ function createThreadHover({
     }
     if (pinned && window2.innerWidth <= 720) {
       panel.style.left = (window2.innerWidth - width) / 2 + "px";
-      panel.style.top = Math.max(margin, window2.innerHeight - height - margin) + "px";
+      preferredTop = Infinity;
+      fitHeight(height);
       return;
     }
     const tab = anchor.dataset.threadTab !== void 0;
@@ -28414,7 +28426,8 @@ function createThreadHover({
       }
     }
     panel.style.left = Math.max(margin, Math.min(left, window2.innerWidth - width - margin)) + "px";
-    panel.style.top = Math.max(margin, Math.min(top, window2.innerHeight - height - margin)) + "px";
+    preferredTop = top;
+    fitHeight(height);
   }
   function childRequest(child) {
     const checkpoint = child.checkpoint;
@@ -28724,21 +28737,26 @@ function createThreadHover({
     pointerInside = false;
     leave({ relatedTarget: null });
   });
+  function actionTarget(target2) {
+    const control = target2?.closest?.("button, a");
+    return control?.dataset.agent ?? control ?? null;
+  }
   panel.addEventListener("pointerdown", (event) => {
-    pressedAgent = event?.target?.closest?.(".hover-agent")?.dataset.agent ?? null;
+    pressedTarget = actionTarget(event?.target);
     if (event?.target !== toggle) pin();
   });
   panel.addEventListener("pointercancel", () => {
-    pressedAgent = void 0;
+    pressedTarget = void 0;
   });
   panel.addEventListener("click", (event) => {
-    const original = pressedAgent;
-    pressedAgent = void 0;
+    const original = pressedTarget;
+    pressedTarget = void 0;
     if (!event.detail || original === void 0) return;
-    const selected = event.target.closest(".hover-agent")?.dataset.agent ?? null;
+    const selected = actionTarget(event.target);
     if (original === selected) return;
     event.preventDefault();
     event.stopPropagation();
+    if (typeof original !== "string") return;
     const row = [...reading.querySelectorAll(".hover-agent")].find((el) => el.dataset.agent === original);
     (row || reading).focus();
   }, true);

@@ -28,6 +28,10 @@ function setup() {
   const overview = new Element(), tabs = new Element(), document = new Element(), window = new Element();
   document.body = new Element(); document.createElement = () => new Element();
   window.innerWidth = 1000; window.innerHeight = 800;
+  window.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(el) { el.notifyResize = this.callback; }
+  };
   window.MutationObserver = class { constructor(callback) { window.mutation = callback; } observe() {} };
   const first = new Element(), second = new Element(); first.dataset.thread = "first"; second.dataset.thread = "second";
   overview.append(first, second);
@@ -66,6 +70,7 @@ test("loading growth and list refreshes preserve pointer placement and scrolling
   assert.equal(left, "270px"); assert.equal(top, "610px");
   assert.equal(s.panel.style["--thread-hover-available-height"], "178px");
   s.panel.offsetHeight = 500; s.panel.scrollTop = 42;
+  s.panel.notifyResize(); assert.equal(s.panel.style.top, top);
   s.requests[0].resolve(response("first")); await Promise.resolve(); s.refresh();
   assert.equal(s.panel.style.left, left); assert.equal(s.panel.style.top, top);
   assert.equal(s.panel.scrollTop, 42);
@@ -635,4 +640,44 @@ test("child status cannot substitute for an explicit fresh unhandled user reques
   children[0].handled_checkpoint_id = 1;
   s.refresh();
   assert.equal(findAll(s.panel, "hover-agent-request").length, 1);
+});
+
+test("runtime height changes constrain the preview without rebuilding or losing its preferred position", async () => {
+  const s = setup();
+  s.panel.offsetHeight = 140;
+  s.open(s.first, "first");
+  s.requests[0].resolve(response("first")); await s.flush();
+  const reading = find(s.panel, "hover-reading"), button = find(s.panel, "hover-open");
+  reading.scrollTop = 36;
+  s.document.activeElement = button;
+  for (const [height, top] of [[150, 600], [560, 228], [560, 228], [140, 600]]) {
+    s.panel.offsetHeight = height;
+    s.panel.notifyResize();
+    assert.equal(s.panel.style.top, top + "px");
+    assert.equal(s.panel.style.left, "170px");
+    assert.equal(find(s.panel, "hover-reading").scrollTop, 36);
+    assert.equal(find(s.panel, "hover-open"), s.document.activeElement);
+  }
+  s.hide();
+  s.panel.offsetHeight = 0; s.panel.notifyResize();
+  assert.equal(s.panel.style.top, "600px");
+});
+
+test("touch previews stay bottom aligned and a press cannot transfer to Open after text shrinks", () => {
+  const s = setup();
+  s.window.innerWidth = 390;
+  s.open(s.first, "first");
+  const target = {closest: () => null}, open = find(s.panel, "hover-open");
+  s.panel.handlers.pointerdown({target});
+  for (const height of [550, 240]) {
+    s.panel.offsetHeight = height;
+    s.panel.notifyResize();
+    assert.equal(s.panel.style.top, (788 - height) + "px");
+  }
+  let stopped = false, prevented = false;
+  s.panel.handlers.click({detail: 1, target: {closest: () => open},
+    preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }});
+  assert.ok(stopped && prevented);
+  s.panel.handlers.pointerdown({target: {closest: () => open}});
+  s.panel.handlers.click({detail: 1, target: {closest: () => open}});
 });

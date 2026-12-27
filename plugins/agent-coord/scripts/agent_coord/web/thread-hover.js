@@ -17,7 +17,7 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
   const threadId = el => el.dataset.thread || el.dataset.threadTab;
   let anchor = null, anchorSurface = null, current = null, openTimer, closeTimer, request = 0, pointerInside = false, pinned = false, trail = [], pointer = null;
   let openingPoint = null, placement = null, trigger = null;
-  let reading, toggle, pressedAgent;
+  let reading, toggle, pressedTarget;
   function dismiss() {
     const origin = trigger?.isConnected ? trigger : anchor;
     if (panel.contains(document.activeElement)) origin?.focus?.({preventScroll: true});
@@ -82,9 +82,22 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     if (!panel.hidden) anchor.setAttribute("aria-describedby", panel.id);
     return true;
   }
+  const margin = 12;
+  let preferredTop;
+  function fitHeight(height) {
+    const top = Math.max(margin, Math.min(preferredTop, window.innerHeight - height - margin));
+    if (panel.style.top !== top + "px") panel.style.top = top + "px";
+  }
+  // Text can reflow without a viewport resize. Adjust only the vertical offset,
+  // leaving the pointer placement and its existing height constraint alone.
+  if (window.ResizeObserver) {
+    new window.ResizeObserver(() => {
+      if (!panel.hidden && !openingPoint) fitHeight(panel.offsetHeight);
+    }).observe(panel);
+  }
   function position() {
     if (!restoreAnchor()) return;
-    const rect = anchor.getBoundingClientRect(), gap = 10, margin = 12;
+    const rect = anchor.getBoundingClientRect(), gap = 10;
     panel.style.maxHeight = "";
     const width = panel.offsetWidth;
     let height = panel.offsetHeight;
@@ -105,7 +118,8 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     }
     if (pinned && window.innerWidth <= 720) {
       panel.style.left = (window.innerWidth - width) / 2 + "px";
-      panel.style.top = Math.max(margin, window.innerHeight - height - margin) + "px";
+      preferredTop = Infinity; // Keep touch previews aligned with the bottom edge.
+      fitHeight(height);
       return;
     }
     const tab = anchor.dataset.threadTab !== undefined;
@@ -126,7 +140,8 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
         if (top + height > window.innerHeight - margin) top = rect.top - height - gap; }
     }
     panel.style.left = Math.max(margin, Math.min(left, window.innerWidth - width - margin)) + "px";
-    panel.style.top = Math.max(margin, Math.min(top, window.innerHeight - height - margin)) + "px";
+    preferredTop = top;
+    fitHeight(height);
   }
   function childRequest(child) {
     const checkpoint = child.checkpoint;
@@ -413,20 +428,25 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
   });
   panel.addEventListener("pointerenter", () => { pointerInside = true; cancel(closeTimer); });
   panel.addEventListener("pointerleave", () => { pointerInside = false; leave({relatedTarget: null}); });
+  function actionTarget(target) {
+    const control = target?.closest?.("button, a");
+    return control?.dataset.agent ?? control ?? null;
+  }
   panel.addEventListener("pointerdown", event => {
-    pressedAgent = event?.target?.closest?.(".hover-agent")?.dataset.agent ?? null;
+    pressedTarget = actionTarget(event?.target);
     if (event?.target !== toggle) pin();
   });
-  panel.addEventListener("pointercancel", () => { pressedAgent = undefined; });
-  // Touch can synthesize a click after a refresh replaced the row under the finger.
+  panel.addEventListener("pointercancel", () => { pressedTarget = undefined; });
+  // Touch can synthesize a click on a different action after reflow or refresh.
   panel.addEventListener("click", event => {
-    const original = pressedAgent;
-    pressedAgent = undefined;
+    const original = pressedTarget;
+    pressedTarget = undefined;
     if (!event.detail || original === undefined) return;
-    const selected = event.target.closest(".hover-agent")?.dataset.agent ?? null;
+    const selected = actionTarget(event.target);
     if (original === selected) return;
     event.preventDefault();
     event.stopPropagation();
+    if (typeof original !== "string") return;
     const row = [...reading.querySelectorAll(".hover-agent")].find(el => el.dataset.agent === original);
     (row || reading).focus();
   }, true);
