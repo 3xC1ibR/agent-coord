@@ -332,6 +332,26 @@ function welcomeFixture(t) {
   return f;
 }
 
+test("responsive chooser keeps the folder command last and complete paths available before selection", () => {
+  const {readFileSync} = require("node:fs");
+  const web = "../plugins/agent-coord/scripts/agent_coord/web/";
+  const html = readFileSync(require.resolve(web + "index.html"), "utf8");
+  const css = readFileSync(require.resolve(web + "folders.css"), "utf8");
+  const welcome = html.slice(html.indexOf('id="folder-welcome"'), html.indexOf('id="overview-title"'));
+  assert.match(welcome, /id="folder-welcome-description"[^>]*>[^<]*[Cc]onversations[^<]*agents[^<]*folder/);
+  assert.match(welcome, /id="folder-welcome-projects"[^>]*aria-labelledby="folder-welcome-title"[\s\S]*<button id="welcome-folder"/);
+  assert.doesNotMatch(welcome, /tabindex=/);
+  const rules = [...css.matchAll(/([^{}]*\.folder-welcome[^{]*)\{([^{}]*)\}/g)];
+  assert.ok(rules.some(([_, selector, body]) => selector.includes(".folder-welcome-projects") &&
+    /grid-template-columns:\s*repeat\(2,/.test(body)));
+  for (const [, selector, body] of rules) {
+    assert.doesNotMatch(body, /\border:|grid-auto-flow:\s*column/);
+    if (selector.includes(".folder-welcome-project-path")) {
+      assert.doesNotMatch(body, /line-clamp|text-overflow|white-space:\s*nowrap|overflow:\s*hidden/);
+    }
+  }
+});
+
 test("the welcome explains projects only on first use and otherwise offers the host's projects", async t => {
   const f = welcomeFixture(t);
   let hosts = [], threads = false;
