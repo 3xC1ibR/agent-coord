@@ -409,7 +409,9 @@ test("changing either search control retains the other restriction across query 
 test("search controls label the native selector and explain the author restriction", () => {
   const html = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/index.html"), "utf8");
   const options = html.match(/<div id="search-options"[^>]*>([\s\S]*?)<\/div>/)[1];
-  assert.match(options, /<label for="search-scope">.*Search in.*<select id="search-scope">/s);
+  assert.doesNotMatch(options, /aria-(?:label|labelledby|description|describedby)=/);
+  assert.match(options, /<label [^>]*for="search-scope"[^>]*>Search in<\/label>/);
+  assert.match(options, /<select id="search-scope">/);
   assert.match(options, /<label for="search-mine">\s*<input [^>]*type="checkbox"[^>]*>\s*My messages only\s*<\/label>/);
   assert.deepEqual(Array.from(options.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g), match => match.slice(1)), [
     ["all", "This project, including closed"],

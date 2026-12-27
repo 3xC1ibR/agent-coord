@@ -1,17 +1,33 @@
-/* Let the longest native option set the wrap point, independent of selection. */
 .search-options {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+@container (min-width: 40em) {
+  .search-options .sr-only {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    flex: none;
+    font-size: var(--text-md);
+    color: var(--muted);
+  }
+}
+/* Let the longest native option set the wrap point, independent of selection. */
+.search-filters {
   display: flex;
   flex-wrap: wrap;
   width: fit-content;
   max-width: 100%;
-  margin-bottom: var(--space-5);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   overflow: clip;
   gap: 1px;
   background: var(--line-strong);
 }
-.search-options label {
+.search-filters > * {
   display: flex;
   flex: auto;
   flex-direction: row;
@@ -25,7 +41,7 @@
   font-weight: 500;
   cursor: pointer;
 }
-.search-options select {
+.search-filters select {
   width: 100%;
   min-width: 0;
   min-height: var(--hit-target);
@@ -35,8 +51,8 @@
   background: transparent;
   color: inherit;
 }
-.search-options label[for="search-mine"] { padding-inline: var(--space-3); }
-.search-options input[type="checkbox"] {
+.search-filters label[for="search-mine"] { padding-inline: var(--space-3); }
+.search-filters input[type="checkbox"] {
   flex: none;
   align-self: center;
   width: var(--icon-md);
@@ -45,21 +61,29 @@
   accent-color: var(--accent);
   cursor: pointer;
 }
-.search-options label:has(input:checked) {
+.search-filters label:has(input:checked) {
   background: var(--user-message-bg);
   color: var(--accent);
 }
 @media (hover: hover) {
-  .search-options label:hover { background: var(--tint); }
+  .search-filters > :hover { background: var(--tint); }
 }
-.search-options label:has(:focus-visible) {
+.search-filters > :has(:focus-visible) {
   outline: var(--ring-offset) solid var(--accent);
   outline-offset: var(--offset-neg-xs);
 }
-.search-options :is(input, select):focus-visible { outline: none; }
+.search-filters :is(input, select):focus-visible { outline: none; }
 @media (forced-colors: active) {
-  .search-options { background: CanvasText; }
-  .search-options label:has(:focus-visible) { outline-color: Highlight; }
+  .search-filters { background: CanvasText; }
+  .search-filters > :has(:focus-visible) { outline-color: Highlight; }
+}
+/* Compact the pair only where smaller insets can save a row. */
+@container (360px <= width < 416px) {
+  .search-filters { width: 100%; }
+  .search-filters input[type="checkbox"] { width: var(--icon-sm); height: var(--icon-sm); }
+  .search-filters > * { font-size: var(--text-md); font-weight: 400; gap: var(--space-1); }
+  .search-filters select { padding-inline: var(--space-1); margin-right: var(--space-1); }
+  .search-filters label[for="search-mine"] { padding-inline: var(--space-2); }
 }
 /* Account for the results summary's negative top margin on compact layouts. */
 @container (max-width: 639px) {
