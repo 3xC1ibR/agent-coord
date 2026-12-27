@@ -1391,8 +1391,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .instruction-viewer p { margin: var(--space-1) 0 0; font-size: var(--text-md); }
 .instruction-viewer :is(.thread-instructions-agent, .thread-instructions-heading) {
   display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-1) var(--space-2);
   padding: var(--space-3) var(--viewer-inset);
   border-top: var(--rule-width) solid var(--line);
   font-size: var(--text-base);
@@ -1400,13 +1399,14 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .instruction-viewer .thread-instructions-agent {
   flex: none;
-  max-height: max(var(--hit-target), 20dvh);
+  flex-wrap: wrap;
+  max-height: max(var(--space-16), 30dvh);
   overflow: auto;
   outline-offset: var(--offset-neg-xs);
 }
-.instruction-viewer .thread-instructions-agent > :first-child { flex: none; }
 .instruction-viewer strong { white-space: pre-wrap; user-select: text; }
-.instruction-viewer h3 { margin: 0; font: inherit; }
+.instruction-viewer h3 { margin: 0; font: inherit; font-weight: 600; }
+.instruction-viewer:has(pre) .thread-instructions-heading { justify-content: space-between; }
 .instruction-viewer :is(.thread-instructions-heading, .thread-instructions-agent) > span:last-child {
   color: var(--muted);
   text-align: end;
@@ -1424,6 +1424,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   overscroll-behavior: contain;
   outline-offset: var(--offset-neg-xs);
 }
+.instruction-viewer .thread-instructions-text.indented { font-family: var(--font-mono); }
 .instruction-viewer .dialog-actions {
   flex: none;
   flex-wrap: wrap;
@@ -1444,7 +1445,13 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 @media (max-width: 600px) {
   .instruction-viewer .primary { flex: 1 1 auto; }
-  .instruction-viewer:has(pre) { border-inline: none; border-radius: 0; }
+  .instruction-viewer {
+    margin: auto auto 0;
+    border-inline: none;
+    border-bottom: none;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .instruction-viewer form { max-height: calc(var(--viewer-height) - var(--rule-width)); }
   .instruction-viewer .dialog-actions { padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
 }
 /* Draft instructions share the working folder dialog's viewport and action layout. */

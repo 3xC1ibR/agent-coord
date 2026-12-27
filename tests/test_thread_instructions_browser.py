@@ -206,23 +206,46 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
 
     def test_bound_agent_identity_and_verbatim_reuse(self):
         origin, browser = self.start_workspace()
-        content = "  Café\r\n\t<literal>\r\n"
-        for agent in (None, "None"):
-            with self.subTest(agent=agent):
+        cases = (
+            (None, "  Café\r\n\t<literal>\r\n", True, "Reuse instructions in draft"),
+            ("None", "  Café\r\n\t<literal>\r\n", True, "Reuse both in draft"),
+            ("reviewer", "Café\n  <literal>", True, "Reuse both in draft"),
+            (None, "Café\n\t<literal>", True, "Reuse instructions in draft"),
+            ("reviewer", "Café  guide\n<literal>", False, "Reuse both in draft"),
+            ("None", None, False, "Reuse agent in draft"),
+        )
+        for agent, content, fixed_width, action in cases:
+            with self.subTest(agent=agent, action=action, fixed_width=fixed_width):
                 page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
                 pinned = page.locator("#status-instructions")
                 pinned.wait_for()
-                binding = {"primary_agent": agent, "has_system_instructions": True, "system_instructions": content}
+                binding = {"primary_agent": agent, "has_system_instructions": content is not None}
+                if content:
+                    binding["system_instructions"] = content
                 page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
                     "instruction_binding": binding}}))
                 pinned.click()
                 dialog = page.locator(".thread-instructions-dialog")
                 group = dialog.get_by_role("group", name="Agent name" if agent else "No agent", exact=True)
-                self.assertEqual(group.locator(":scope > :last-child").inner_text(), agent or "No agent")
-                self.assertEqual(dialog.locator("pre").text_content(), content)
-                dialog.get_by_role("button", name="Reuse in new draft", exact=True).click()
-                page.wait_for_function("() => state.newSessionDraft?.binding?.system_instructions")
-                expected = {"system_instructions": {"verbatim": content}}
+                self.assertEqual(group.locator(":scope > :last-child").inner_text(), agent or "Not set")
+                expected = {}
+                text = dialog.locator("pre")
+                if content:
+                    self.assertEqual(text.text_content(), content)
+                    self.assertEqual(text.locator("*").count(), 0)
+                    family = "--font-mono" if fixed_width else "--font-sans"
+                    self.assertTrue(text.evaluate("""(element, token) => {
+                        const style = getComputedStyle(element);
+                        return style.fontFamily.startsWith(style.getPropertyValue(token).trim().split(",")[0])
+                            && style.fontSize === "16px" && style.lineHeight === "24px";
+                    }""", family))
+                    expected["system_instructions"] = {"verbatim": content} if content != content.strip() else content
+                else:
+                    self.assertEqual(text.count(), 0)
+                    self.assertTrue(dialog.get_by_text("Not set", exact=True).is_visible())
+                dialog.get_by_role("button", name=action, exact=True).click()
+                page.wait_for_function("() => state.newSessionDraft?.binding?.system_instructions || "
+                                       "state.newSessionDraft?.binding?.primary_agent")
                 if agent:
                     expected["primary_agent"] = agent
                 self.assertEqual(page.evaluate("state.newSessionDraft.binding"), expected)
@@ -275,7 +298,7 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator(".thread-instructions-text").text_content(), TEXT)
                     self.assertEqual(dialog.locator("textarea, input, select").count(), 0)
                     self.capture(page, f"{layout}-{scheme}-bound-dialog")
-                    dialog.get_by_role("button", name="Reuse in new draft", exact=True).click()
+                    dialog.get_by_role("button", name="Reuse both in draft", exact=True).click()
                     page.locator("#draft-instructions", has_text="reviewer + instructions").wait_for()
                     self.assertEqual(failures, [])
 
