@@ -13582,6 +13582,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   place-items: center;
   color: color-mix(in srgb, var(--muted) 80%, var(--ink));
 }
+.list-tab-row:has(.list-tab-child) > .list-tab-close {
+  align-self: start;
+}
 .list-tab-close span {
   display: grid;
   place-items: center;

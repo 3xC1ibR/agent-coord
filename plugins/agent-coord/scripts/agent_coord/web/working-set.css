@@ -373,6 +373,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .list-tab-title [data-state="unread"] { color: var(--tl-unread-label); }
 .list-tab-title [data-state="working"] { color: var(--accent); }
 .list-tab-row .list-tab-close { display: grid; place-items: center; color: color-mix(in srgb, var(--muted) 80%, var(--ink)); }
+.list-tab-row:has(.list-tab-child) > .list-tab-close { align-self: start; }
 .list-tab-close span {
   display: grid; place-items: center; width: var(--space-7); height: var(--space-7); border-radius: var(--radius-pill);
   background: var(--hover-bg); font-size: var(--icon-md); line-height: var(--leading-none);

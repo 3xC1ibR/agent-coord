@@ -719,3 +719,20 @@ test("switcher permits native keyboard activation across fractional scroll edges
     }
   }
 });
+
+test("family switcher anchors its single close control to the root tab above the displayed child", () => {
+  const {tabs, open, visits} = mobileSwitcher();
+  tabs.open(thread("child"), {rootThread: thread("root")});
+  tabs.open(thread("other"));
+  const dialog = open(), row = dialog.byClass("list-tab-row")[0];
+  assert.equal(row.byClass("list-tab-child").length, 1);
+  assert.equal(row.byClass("list-tab-close").length, 1);
+  const close = row.byClass("list-tab-close")[0];
+  assert.equal(close.getAttribute("aria-label"), "Close tab · Thread root");
+  assert.equal(close.parent, row);
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
+  assert.match(css, /\.list-tab-row:has\(\.list-tab-child\) > \.list-tab-close\s*\{\s*align-self: start;/);
+  close.onclick({detail: 0});
+  assert.deepEqual(tabs.items.map(item => item.thread_id), ["other"]);
+  assert.deepEqual(visits, []);
+});
