@@ -144,6 +144,8 @@ $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 // then resolves to a newly parsed copy, unaffected by local edits to earlier
 // copies, with the validated response's metadata, and sets entity.unmodified.
 async function api(path, body, requestOptions = {}) {
+  // A previously rendered conversation may finish a refresh during navigation.
+  if (body?.seen && document.documentElement?.dataset?.devicePaused) return;
   // Reads a response body, reporting each received chunk to an inactivity deadline.
   const responseText = async (response, progress) => {
     if (!progress || !response.body?.getReader) return response.text();

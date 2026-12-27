@@ -19,6 +19,7 @@ import time
 from http.cookies import CookieError, SimpleCookie
 from typing import Any
 
+from .device_pauses import DevicePauses
 from .store import CoordinationError
 
 COOKIE_NAME = "__Host-agent-coord-device"
@@ -132,6 +133,7 @@ class RemoteAccess:
     """One UI backend owns the route; persisted device grants survive restart."""
 
     def __init__(self, database_path: Path, *, tailscale: Tailscale | None = None, clock=time.time):
+        self.pauses = DevicePauses(database_path)
         self.path = Path(str(database_path) + ".remote.json")
         self.lock_path = Path(str(database_path) + ".remote.lock")
         self.tailscale = tailscale or Tailscale()

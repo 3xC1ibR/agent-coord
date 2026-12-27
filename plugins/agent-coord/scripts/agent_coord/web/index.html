@@ -403,7 +403,7 @@
     // Keep recovery in the document: an external loader can itself fail to load.
     // Preloads retain parallel downloads; execution waits for each prerequisite.
     const status = document.documentElement.dataset;
-    if (status.startup) return;
+    if (status.startup || status.devicePaused) return;
     status.startup = "loading";
     const sources = Array.from(document.querySelectorAll("script[data-startup-failed], link[data-startup]"),
       asset => asset.src || asset.href);
@@ -431,6 +431,7 @@
     }
     function load(attempt = 0) {
       if (status.startup !== "loading" && status.startup !== "waiting") return;
+      if (status.devicePaused) { clearTimeout(deadline); return; }
       if (index === sources.length) {
         status.startup = "loaded";
         clearTimeout(deadline);

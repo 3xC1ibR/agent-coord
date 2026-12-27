@@ -67,6 +67,26 @@ This initial native version does not support background push notifications.
 The Home Screen web app's notification instructions below apply only to that
 web app; installing the Swift app does not transfer a browser subscription.
 
+## Pause Ribbon Field on this device
+
+In **Settings**, choose a duration under **Pause Ribbon Field on this device**.
+Tap **Resume now** to return early. Agents keep working. Opening a conversation
+link during a pause does not mark its messages read.
+
+The pause applies to tabs sharing this site's local storage. Another browser,
+private window, Home Screen installation or native app can have separate storage.
+Clearing site data clears the pause and may require pairing again. The device
+clock determines the end time. A pause is a convenience, not an access control.
+
+For diagnostics, the Mac keeps the last 100 intervals per pairing in the
+`intervals` table of `<coordination database>.device-pauses.sqlite3`.
+The device reports `started_ms` and `until_ms` in Unix milliseconds.
+`ended_ms` equals the deadline unless the user resumes early. This records
+expiry even when the app stays closed. Reports retry on reopening or reconnecting.
+The Mac skips web and Apple pushes to that pairing during a reported interval.
+Notifications already in transit or sent before a report arrives can still appear.
+The browser never receives pause instructions from the Mac.
+
 ## Background phone notifications
 
 Open the installed Home Screen app, then tap **Enable phone notifications** and

@@ -35,7 +35,7 @@ class TurnNotifications {
   }
 
   supported() { return typeof this.env.Notification === "function" && this.env.isSecureContext !== false; }
-  enabled() { return this.supported() && this.env.Notification.permission === "granted" && this.read(this.preferenceKey) === "true"; }
+  enabled() { return !this.env.document.documentElement?.dataset?.devicePaused && this.supported() && this.env.Notification.permission === "granted" && this.read(this.preferenceKey) === "true"; }
 
   render() {
     if (!this.button) return;

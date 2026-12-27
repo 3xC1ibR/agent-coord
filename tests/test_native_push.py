@@ -29,6 +29,20 @@ class NativePushTests(unittest.TestCase):
         self.push = NativePush(f.store, f.sessions, f.remote, transport=f.transport, clock=lambda: f.now)
         self.addCleanup(self.push.close)
 
+    def test_apple_push_respects_the_pairing_pause_without_unsubscribing(self):
+        f = self.fixture
+        self.push.subscribe(f.device, registration())
+        report = {"started_ms": 1000000, "until_ms": 1900000, "ended_ms": 1900000}
+        f.remote.pauses.record(f.device, report, f.now)
+        f.complete("during")
+        self.push.tick()
+        self.assertEqual(f.transport.sent, [])
+        f.now += 10
+        f.remote.pauses.record(f.device, dict(report, ended_ms=1010000), f.now)
+        f.complete("after")
+        self.push.tick()
+        self.assertEqual(len(f.transport.sent), 1)
+
     def test_registration_validation(self):
         self.assertEqual(validate_registration(registration("AB" * 32))["token"], "ab" * 32)
         for value in [None, {}, registration("abc"), registration("xz" * 32), registration(environment="sandbox"),

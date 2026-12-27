@@ -1064,6 +1064,7 @@ def _handler(
                                           "scheduleWindows": True,
                                           # The asks view checks this before offering kinds, notes, snooze and the log.
                                           "askKinds": True,
+                                          "devicePauseReceipts": True,
                                           "threadInstructions": 1,
                                           "askReopen": True,
                                           # Records the user's reply to an open ask, for the mark every device shows.
@@ -1572,6 +1573,7 @@ def _handler(
                     # Recording a visit or refreshing metrics leaves every thread card intact.
                     if urlparse(self.path).path not in {"/api/browser/activity/events",
                                                         "/api/browser/diagnostics/errors",
+                                                        "/api/browser/diagnostics/device-pauses",
                                                         "/api/browser/provider-usage/refresh",
                                                         "/api/browser/coordination-metrics/refresh"}:
                         browser_sessions.inventory_changed()
@@ -1625,6 +1627,15 @@ def _handler(
                     raise ValueError("Expected a JSON object.")
                 if route == ["api", "browser", "integrations", "stoic"] and self.command == "PATCH":
                     self._integration_response(body)
+                    return
+                if route == ["api", "browser", "diagnostics", "device-pauses"]:
+                    # A receipt has no target parameter or return path to the UI.
+                    device = remote_access.device_id(self.headers.get("Cookie", "")) if self._remote_request() else "local"
+                    if not device:
+                        self._json(HTTPStatus.FORBIDDEN, {"error": "Pair this device first."})
+                        return
+                    remote_access.pauses.record(device, body, remote_access.clock())
+                    self._json(HTTPStatus.ACCEPTED, {"recorded": True})
                     return
                 if route == ["api", "browser", "diagnostics", "errors"]:
                     self._json(HTTPStatus.ACCEPTED, report_client_alert(error_alerts, body))

@@ -83,6 +83,22 @@ class WebPushTests(unittest.TestCase):
         self.sessions._event({"id": 42, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread}})
         return thread, next(reversed(self.sessions.requests))
 
+    def test_device_pause_skips_only_this_pairing_and_does_not_replay(self):
+        self.push.subscribe(self.device, subscription())
+        other = self.pair()
+        self.push.subscribe(other, subscription("two"))
+        report = {"started_ms": 1000000, "until_ms": 1900000, "ended_ms": 1900000}
+        self.remote.pauses.record(self.device, report, self.now)
+        self.complete("during")
+        self.push.tick()
+        self.assertEqual([item["subscription"] for item in self.transport.sent], [subscription("two")])
+        self.now += 900
+        self.push.tick()
+        self.assertEqual(len(self.transport.sent), 1)
+        self.complete("after")
+        self.push.tick()
+        self.assertEqual(len(self.transport.sent), 3)
+
     def test_no_historical_delivery_and_each_phone_is_independent_of_desktop(self):
         self.complete("old")
         self.push.subscribe(self.device, subscription())
@@ -272,6 +288,28 @@ class WebPushHTTPTests(unittest.TestCase):
         self.fixture = RemoteHTTPTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
+
+    def test_pause_report_is_bound_to_the_cookie_and_a_retry_cannot_reverse_resume(self):
+        f = self.fixture
+        route = "/api/browser/diagnostics/device-pauses"
+        cookie, other = f.pair(), f.pair()
+        device = f.remote.device_id(cookie)
+        now = f.remote.clock()
+        start = int(now * 1000) - 5000
+        report = {"started_ms": start, "until_ms": start + 900000, "ended_ms": start + 900000}
+        def post(body, **options):
+            return f.request("POST", route, body, origin=f.origin, **options)[0]
+        self.assertEqual(post(report, cookie=cookie), 403)
+        self.assertEqual(post(report, csrf=f.csrf), 401)
+        for invalid in (dict(report, device=device), dict(report, until_ms=start + 1),
+                        dict(report, ended_ms=True), {}, dict(report, ended_ms=start - 1)):
+            self.assertEqual(post(invalid, cookie=cookie, csrf=f.csrf), 400)
+        self.assertEqual(post(report, cookie=cookie, csrf=f.csrf), 202)
+        self.assertTrue(f.remote.pauses.quiet(device, now))
+        self.assertFalse(f.remote.pauses.quiet(f.remote.device_id(other), now))
+        self.assertEqual(post(dict(report, ended_ms=start + 4000), cookie=cookie, csrf=f.csrf), 202)
+        self.assertEqual(post(report, cookie=cookie, csrf=f.csrf), 202)
+        self.assertFalse(RemoteAccess(f.path).pauses.quiet(device, now))
 
     def test_push_routes_require_pairing_origin_and_csrf(self):
         f = self.fixture

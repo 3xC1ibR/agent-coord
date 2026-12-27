@@ -389,3 +389,12 @@ test("role and pinned notification titles respect the presentation preference", 
   assert.equal(TurnNotifications.sourceLabel({pinned: true}), "Pinned");
   f.client.destroy();
 });
+
+test("a tab entering a device pause stops claiming or displaying desktop notifications", async () => {
+  const {client, env, shared} = fixture();
+  await client.toggle();
+  env.document.documentElement = {dataset: {devicePaused: "true"}};
+  await client.receive([completion()]);
+  assert.equal(shared.claims.size, 0);
+  assert.equal(shared.shown.length, 0);
+});

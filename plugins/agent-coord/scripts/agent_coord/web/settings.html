@@ -47,6 +47,18 @@
       <h2 id="appearance-title">Appearance</h2>
       <label for="settings-theme">Theme<select id="settings-theme" data-theme-select><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     </section>
+    <section id="device-pause-setting" class="settings-section" aria-labelledby="pause-title" hidden>
+      <h2 id="pause-title">Pause Ribbon Field on this device</h2>
+      <p id="pause-description">Agents keep working. You can resume at any time.</p>
+      <select id="pause-duration" aria-labelledby="pause-title" aria-describedby="pause-description">
+        <option value="">Choose a duration…</option>
+        <option value="15">15 minutes</option>
+        <option value="30">30 minutes</option>
+        <option value="60">1 hour</option>
+        <option value="120">2 hours</option>
+        <option value="480">8 hours</option>
+      </select>
+    </section>
     <section class="settings-section" aria-labelledby="notifications-title">
       <h2 id="notifications-title">Notifications</h2>
       <p id="notification-description">Alerts for finished turns, approvals, and reminders on this device.</p>

@@ -188,6 +188,8 @@
     alerts?.toast(error);
     $("settings-error").textContent = error.message || String(error); $("settings-error").hidden = false;
   };
+  $("pause-duration")?.addEventListener("pause-storage-error", () =>
+    report(new Error("Couldn’t save the pause. Allow website data and try again.")));
   const desktop = window.agentCoordDesktop;
   $("close-settings").onclick = () => {
     if (desktop?.closeSettings) desktop.closeSettings().catch(report);
@@ -207,6 +209,8 @@
     if (!response.ok) throw Error("Could not load Settings. Reload to try again.");
     const config = await response.json();
     token = config.token;
+    // A staged interface may be served by a backend without push suppression.
+    if (config.devicePauseReceipts) $("device-pause-setting").hidden = false;
     async function request(prefix, path, body) {
       const options = {cache: "no-store"};
       if (body !== undefined) Object.assign(options, {method: "POST", headers: {"Content-Type": "application/json", "X-Agent-Coord-Token": config.token}, body: JSON.stringify(body)});

@@ -74,3 +74,139 @@
     });
   }, {once: true});
 })();
+
+// Share the existing before-paint entry point across workspace and auxiliary pages.
+// Run before the workspace loader. Only a local choice can start a pause.
+// Receipts travel to the Mac for inspection and push delivery, never back.
+(() => {
+  "use strict";
+  if (!window.location) return;
+  const key = "agent-coord.device-pause";
+  const pending = key + ".receipts";
+  const root = document.documentElement;
+  function read(name) {
+    try { return JSON.parse(localStorage.getItem(name)); } catch { return null; }
+  }
+  function active() {
+    const value = read(key), now = Date.now();
+    if (!value) return null;
+    const {started_ms: start, until_ms: until} = value;
+    if (Object.keys(value).length === 2 && Number.isSafeInteger(start) && Number.isSafeInteger(until) && start <= now && now < until &&
+        [15, 30, 60, 120, 480].includes((until - start) / 60000)) return value;
+    try { localStorage.removeItem(key); } catch { /* Inaccessible storage means open. */ }
+    return null;
+  }
+
+  // Keep a bounded queue over navigation, disconnection and runtime restarts.
+  function receipts() {
+    const records = read(pending);
+    return Array.isArray(records) ? records.filter(item => Number.isSafeInteger(item?.started_ms)) : [];
+  }
+  function record(interval, end) {
+    const records = receipts().filter(item => item.started_ms !== interval.started_ms);
+    records.push({...interval, ended_ms: end});
+    try { localStorage.setItem(pending, JSON.stringify(records.slice(-20))); }
+    catch { /* Quota errors must never prevent resuming. */ }
+  }
+  let sending = false;
+  async function deliver() {
+    if (sending || !receipts().length) return;
+    sending = true;
+    try {
+      const config = await fetch("/api/browser/config", {cache: "no-store"});
+      if (!config.ok) return;
+      const {token} = await config.json();
+      for (const item of receipts()) {
+        const response = await fetch("/api/browser/diagnostics/device-pauses", {
+          method: "POST", keepalive: true, body: JSON.stringify(item),
+          headers: {"Content-Type": "application/json", "X-Agent-Coord-Token": token},
+        });
+        if (!response.ok && response.status !== 400) return;
+        const remaining = receipts().filter(other =>
+          other.started_ms !== item.started_ms || other.ended_ms !== item.ended_ms);
+        if (remaining.length) localStorage.setItem(pending, JSON.stringify(remaining));
+        else localStorage.removeItem(pending);
+      }
+    } catch { /* Retry on the next load, foreground or reconnect. */ }
+    finally { sending = false; }
+  }
+
+  if (location.pathname === "/settings") {
+    document.addEventListener("DOMContentLoaded", () => {
+      const choice = document.getElementById("pause-duration");
+      if (!choice) return;
+      choice.value = "";
+      choice.addEventListener("change", event => {
+        const minutes = Number(choice.value);
+        choice.value = "";
+        if (!event.isTrusted || !minutes || active()) return;
+        const start = Date.now();
+        const interval = {started_ms: start, until_ms: start + minutes * 60000};
+        try {
+          localStorage.setItem(key, JSON.stringify(interval));
+        } catch {
+          choice.dispatchEvent(new Event("pause-storage-error"));
+          return;
+        }
+        record(interval, interval.until_ms);
+        // An embedded settings change reaches its parent via the storage event.
+        if (window === window.top) reconcile();
+      });
+    });
+  }
+
+  const initial = active();
+  if (initial) {
+    root.dataset.devicePaused = "true";
+    root.hidden = true;
+  }
+  if (window !== window.top) return;
+  let timer;
+  function reconcile() {
+    const interval = active();
+    if (interval?.started_ms !== initial?.started_ms || interval?.until_ms !== initial?.until_ms) {
+      // Tear down existing event streams, pane documents, shortcuts and read
+      // receipts. Keep the exact URL, including any incoming conversation link.
+      if (interval) root.dataset.devicePaused = "true";
+      root.hidden = true;
+      location.reload();
+      return;
+    }
+    if (!interval) return;
+    clearTimeout(timer);
+    timer = setTimeout(reconcile, Math.max(0, interval.until_ms - Date.now()));
+    const until = new Date(interval.until_ms);
+    const time = until.toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
+    const day = until.toDateString() === new Date().toDateString() ? "" : "tomorrow at ";
+    const heading = document.querySelector("body > h1[data-pause]") || document.createElement("h1");
+    heading.dataset.pause = "";
+    heading.textContent = "Paused until " + day + time;
+    document.title = "Ribbon Field · " + heading.textContent;
+    if (heading.isConnected) return;
+    const resume = document.createElement("button");
+    resume.className = "primary";
+    resume.textContent = "Resume now";
+    resume.onclick = () => {
+      if (active()?.started_ms === interval.started_ms) {
+        localStorage.removeItem(key);
+        record(interval, Math.min(Date.now(), interval.until_ms));
+      }
+      reconcile();
+    };
+    document.body.replaceChildren(heading, resume);
+    root.hidden = false;
+  }
+  window.addEventListener("storage", event => {
+    if (event.key === key || event.key === null) reconcile();
+  });
+  window.addEventListener("online", deliver);
+  window.addEventListener("pageshow", event => { if (event.persisted) reconcile(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { reconcile(); deliver(); }
+  });
+  // Remove paused page content before deferred auxiliary scripts mount.
+  if (document.readyState === "loading") {
+    document.addEventListener("readystatechange", reconcile, {once: true});
+  } else reconcile();
+  deliver();
+})();

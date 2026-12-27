@@ -30,3 +30,4 @@ body.settings-page { display: block; height: auto; min-height: 100dvh; backgroun
   .settings-section button, .settings-section input, .settings-section select { min-height: var(--hit-target); }
   #standing-notifications-setting:not([hidden]), #antigravity-compaction-toggle { min-height: var(--hit-target); margin-block: var(--space-2); }
 }
+#pause-duration { height: var(--hit-target); }

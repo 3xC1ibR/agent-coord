@@ -348,6 +348,12 @@ class WebPush:
                              (device, event)).fetchone()
             if not row or row["done"] or row["expires"] <= self.clock() or row["origin"] != self.remote.origin:
                 return
+            # Web Push and native Apple delivery share this final check. Consume
+            # the notification only, without marking the thread read or replaying
+            # a backlog when the user returns.
+            if self.remote.pauses.quiet(device, self.clock()):
+                db.execute("UPDATE outbox SET done=1 WHERE device=? AND event=?", (device, event))
+                return
             private = self._keys(db)[0]
             try:
                 subscription = self.validate_subscription(json.loads(row["subscription"]))

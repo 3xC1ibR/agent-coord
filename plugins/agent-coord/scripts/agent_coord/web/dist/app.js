@@ -4061,7 +4061,7 @@ class TurnNotifications {
     return typeof this.env.Notification === "function" && this.env.isSecureContext !== false;
   }
   enabled() {
-    return this.supported() && this.env.Notification.permission === "granted" && this.read(this.preferenceKey) === "true";
+    return !this.env.document.documentElement?.dataset?.devicePaused && this.supported() && this.env.Notification.permission === "granted" && this.read(this.preferenceKey) === "true";
   }
   render() {
     if (!this.button) return;
@@ -19147,6 +19147,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     $2("settings-error").textContent = error.message || String(error);
     $2("settings-error").hidden = false;
   };
+  $2("pause-duration")?.addEventListener("pause-storage-error", () => report(new Error("Couldn’t save the pause. Allow website data and try again.")));
   const desktop = window.agentCoordDesktop;
   $2("close-settings").onclick = () => {
     if (desktop?.closeSettings) desktop.closeSettings().catch(report);
@@ -19953,6 +19954,7 @@ function showError(error) {
 }
 $("error").querySelector("button").onclick = () => errorNotice.dismiss();
 async function api(path, body, requestOptions = {}) {
+  if (body?.seen && document.documentElement?.dataset?.devicePaused) return;
   const responseText = async (response, progress2) => {
     if (!progress2 || !response.body?.getReader) return response.text();
     const reader = response.body.getReader(), decoder = new TextDecoder();

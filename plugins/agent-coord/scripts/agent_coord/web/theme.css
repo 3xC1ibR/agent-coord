@@ -114,3 +114,19 @@
 :root[data-display="eink"] .thread-list .tl-unread .tl-open { font-weight: bold; text-decoration: underline; }
 :root[data-display="eink"] .thread-list .tl-summary { color: var(--muted); font-size: var(--text-base); }
 :root[data-display="eink"] .thread-list [data-section="attention"] .tl-row { border-inline-start: var(--marker-width) solid var(--ink); }
+
+html[data-device-paused] body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-6);
+  min-height: 100dvh;
+  margin: 0;
+  padding: var(--space-6);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: center;
+}
+html[data-device-paused] h1 { margin: 0; font-size: var(--text-2xl); font-weight: 600; }
+html[data-device-paused] button { min-height: var(--hit-target); padding-inline: var(--space-5); }
