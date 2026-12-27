@@ -207,6 +207,24 @@ class BackendLatencyTests(unittest.TestCase):
                 self.assertTrue(saved["budget_failures"])
                 self.assertTrue(saved["artifacts_retained"])
 
+    def test_separate_search_store_requires_drained_queue_and_complete_index(self):
+        metrics = self.healthy_metrics()
+        search = metrics["search"] = {
+            "database_path": "search.sqlite3", "size_bytes": 2000, "indexed_turns": 4,
+            "indexed_metadata": 2, "pending_tasks": 0,
+            "substring_index": {"supported": True, "state": "complete", "remaining_sources": 0}}
+        self.assertEqual(latency.check_database_health(metrics), [])
+        for change in ({"pending_tasks": 1}, {"indexed_turns": None}, {"documents": {"failures": 1}}):
+            with patch.dict(search, change):
+                self.assertTrue(latency.check_database_health(metrics))
+        with patch.dict(search["substring_index"], state="indexing"):
+            self.assertTrue(latency.check_database_health(metrics))
+
+    def test_missing_delivery_cannot_hide_behind_other_fast_events(self):
+        report = self.passing_report()
+        report["samples"]["send_accepted"].append(1)
+        self.assertIn("Every accepted send must reach the event stream", self.save_report(report)["budget_failures"])
+
     def test_incomplete_or_unavailable_substring_coverage_fails_acceptance(self):
         cases = [None, {}, {"supported": False}, {"state": "partial"},
                  {"state": "failed"}, {"remaining_sources": 1}, {"failures": 1},

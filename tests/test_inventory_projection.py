@@ -7,6 +7,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -134,6 +135,50 @@ class InventoryTransferTests(unittest.TestCase):
         self.assertFalse(any(target in call.args[0] for call in decode.call_args_list
                              if isinstance(call.args[0], str)))
         self.assertEqual(self.sessions.work_thread(self.thread)["links"][0]["target"], target)
+
+    def test_message_and_completion_during_refresh_reach_both_windows(self):
+        started, release = threading.Event(), threading.Event()
+        original = self.sessions.list_work_threads
+
+        def pause_after_read(**options):
+            rows = original(**options)
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("List read was not released")
+            return rows
+
+        path = "/api/browser/threads"
+        cursor = self.sessions.sequence
+        with ThreadPoolExecutor(max_workers=2) as readers, patch.object(
+                self.sessions, "list_work_threads", side_effect=pause_after_read):
+            first = readers.submit(self.get, path)
+            try:
+                self.assertTrue(started.wait(5))
+                self.sessions.send(self.thread, {"message": "During refresh"})
+                self.assertEqual(self.sessions.work_thread(self.thread)["status"], "running")
+                turn = self.sessions.rpc.threads[self.thread]["turns"][-1]
+                turn["status"] = "completed"
+                self.sessions.rpc.callback({"method": "turn/completed",
+                                            "params": {"threadId": self.thread, "turn": turn}})
+                self.assertTrue(self.sessions.persistence.flush())
+                for _ in range(2):
+                    events = self.sessions.events_after(cursor, timeout=0)["events"]
+                    for method in ("turn/started", "turn/completed"):
+                        self.assertEqual(sum(e["method"] == method for e in events), 1)
+            finally:
+                release.set()
+            _, old_tag, _ = first.result(timeout=5)
+
+        for _ in range(2):
+            status, tag, body = self.get(path, {"If-None-Match": old_tag})
+            self.assertEqual(status, 200)
+            self.assertNotEqual(tag, old_tag)
+            card, = json.loads(body)["data"]
+            self.assertTrue(card["unread_result"])
+            self.assertEqual(card["turn_completion"]["status"], "completed")
+            self.assertNotEqual(card["status"], "running")
+            self.assertEqual(card["needs_attention"], self.sessions.work_thread(self.thread)["needs_attention"])
+        self.assertEqual(sum(method == "turn/start" for method, _ in self.sessions.rpc.calls), 1)
 
     def test_open_and_closed_lists_have_separate_validators(self):
         _, open_tag, _ = self.get("/api/browser/threads")

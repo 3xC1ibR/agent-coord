@@ -156,6 +156,24 @@ class ProjectionTests(unittest.TestCase):
             self.projection.checkpoint()
         self.assertEqual(observed_locked, [True])
 
+    def test_checkpoint_copies_each_scalar_collection_and_keeps_nested_requests_isolated(self):
+        from agent_coord.coordinator_projection import _SCALAR_COLLECTIONS
+        identity = self.identity
+        self.sessions.requests["pending"] = {"params": {"threadId": identity, "items": [1]}}
+        self.sessions.execution.turn_waits[identity] = {
+            "turn_id": self.turn_id, "waiting_since": None, "wait_seconds": 3.0}
+        snapshot = self.projection.state(durable=True)
+        for name in _SCALAR_COLLECTIONS:
+            original = getattr(self.sessions, name)
+            self.assertIsNot(snapshot["browser"][name], original)
+            self.assertEqual(snapshot["browser"][name], original)
+        self.sessions.requests["pending"]["params"]["items"].append(2)
+        self.sessions.execution.turn_waits[identity]["wait_seconds"] = 4.0
+        self.sessions.requests.pop("pending")
+        self.assertEqual(snapshot["browser"]["requests"]["pending"]["params"]["items"], [1])
+        self.assertEqual(snapshot["turn_waits"][identity]["wait_seconds"], 3.0)
+        self.assertEqual(unpack(json.loads(json.dumps(pack(snapshot)))), snapshot)
+
     def test_permission_observation_during_checkpoint(self):
         execution = self.sessions.execution
         record = {"client": "codex", "permission_mode": "workspace-write", "permission_mode_effective": "read-only"}
