@@ -128,6 +128,8 @@ test("List coverage names the backend scope independently of local match counts"
     const search = listLookup(async () => ({items: [], coverage: value}));
     await search.collect(search.signature.slice(5), search.serial);
     assert.equal(search.listResult.coverage, text);
+    assert.equal(search.listResult.includesSaved, text.includes("Saved messages included"));
+    assert.equal(search.listResult.compactCoverage, value?.threads === 1 ? "Searched 1 thread & saved messages" : "");
   }
 });
 

@@ -623,7 +623,7 @@ const WorkingSet = (() => {
     }
     function searchFeedback(count) {
       const {status, coverageChanged, pages, compactCoverage} = options.search;
-      const coverage = count && compactCoverage ? compactCoverage : options.search.coverage;
+      const coverage = count && status === "ready" && compactCoverage ? compactCoverage : options.search.coverage;
       const pending = status === "pending", failed = status === "failed";
       const empty = !count && !pending && !failed;
       const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
@@ -631,7 +631,8 @@ const WorkingSet = (() => {
       const feedback = el("div", "tl-search-feedback");
       feedback.setAttribute("role", "status");
       const local = failed && pages === 0;
-      const total = count + (local ? " local" : "") + (count === 1 ? " thread found" : " threads found");
+      const unit = count === 1 ? " thread" : " threads";
+      const total = local ? count + " local" + unit + " found" : count + unit + " shown";
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
       const notice = {
@@ -764,11 +765,8 @@ const WorkingSet = (() => {
       // Keep the running state available to screen readers and on otherwise empty rows.
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (evidence?.label) {
-        const source = el("span", "tl-source", evidence.label);
-        if (evidence.label === "Saved message") {
-          source.replaceChildren(el("span", "tl-saved", "Saved "), "message");
-        }
-        summary.append(source);
+        const compact = evidence.label === "Saved message" && search.includesSaved;
+        summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
       }
       if (shown) {
         const content = el("span", "tl-text", shown);

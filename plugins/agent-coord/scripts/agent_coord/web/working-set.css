@@ -572,10 +572,14 @@ body:has(.overview-empty) #welcome-new:not(:disabled) { background: transparent;
 .thread-list .tl-search:not(.tl-search-empty):has(button) { padding-block: var(--space-1); }
 .thread-list .tl-row mark {
   color: var(--ink);
-  background: var(--tint);
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: .15em;
+  background: color-mix(in srgb, var(--ink) 20%, var(--paper));
+  font-weight: 600;
+}
+@media (forced-colors: active) {
+  .thread-list .tl-row mark {
+    text-decoration: underline;
+    text-underline-offset: .15em;
+  }
 }
 .thread-list .tl-open:has(mark) { display: flex; align-items: baseline; }
 .thread-list .tl-open:has(mark) > span {
@@ -589,6 +593,9 @@ body:has(.overview-empty) #welcome-new:not(:disabled) { background: transparent;
   color: var(--muted);
   font-size: var(--text-sm);
   font-weight: 400;
+}
+.thread-list .tl-row:is(:hover, :focus-within) :is(.tl-source, .tl-passage) {
+  color: color-mix(in srgb, var(--ink) 16%, var(--muted));
 }
 .thread-list .tl-source::after { content: " ·"; }
 @container (max-width: 719px) {
@@ -639,8 +646,4 @@ body:has(.overview-empty) #welcome-new:not(:disabled) { background: transparent;
 @container passage (width < 30ch) {
   .thread-list .tl-prefix { font-size: 0; }
   .thread-list .tl-prefix::after { content: "…"; font-size: var(--text-md); }
-}
-@container (720px <= width < 960px) {
-  .thread-list .tl-saved { display: none; }
-  .thread-list .tl-source::first-letter { text-transform: uppercase; }
 }

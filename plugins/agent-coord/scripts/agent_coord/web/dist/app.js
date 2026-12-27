@@ -3734,7 +3734,7 @@ const WorkingSet = (() => {
     }
     function searchFeedback(count) {
       const { status, coverageChanged, pages, compactCoverage } = options.search;
-      const coverage = count && compactCoverage ? compactCoverage : options.search.coverage;
+      const coverage = count && status === "ready" && compactCoverage ? compactCoverage : options.search.coverage;
       const pending = status === "pending", failed = status === "failed";
       const empty = !count && !pending && !failed;
       const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
@@ -3742,7 +3742,8 @@ const WorkingSet = (() => {
       const feedback = el("div", "tl-search-feedback");
       feedback.setAttribute("role", "status");
       const local = failed && pages === 0;
-      const total = count + (local ? " local" : "") + (count === 1 ? " thread found" : " threads found");
+      const unit = count === 1 ? " thread" : " threads";
+      const total = local ? count + " local" + unit + " found" : count + unit + " shown";
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
       const notice = {
@@ -3873,11 +3874,8 @@ const WorkingSet = (() => {
       }
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (evidence?.label) {
-        const source3 = el("span", "tl-source", evidence.label);
-        if (evidence.label === "Saved message") {
-          source3.replaceChildren(el("span", "tl-saved", "Saved "), "message");
-        }
-        summary.append(source3);
+        const compact = evidence.label === "Saved message" && search.includesSaved;
+        summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
       }
       if (shown2) {
         const content = el("span", "tl-text", shown2);
@@ -13268,14 +13266,13 @@ else globalThis.PermissionMenu = PermissionMenu;
     if (valid(partial) && partial) parts.push(partial + (partial === 1 ? " partial history" : " partial histories"));
     if (valid(missing) && missing) parts.push(missing + " without searchable messages");
     if (uncertain) parts.push("History coverage uncertain");
-    const describe = (unit) => [
-      known(threads) && threads + unit + " in scope",
-      ...parts
-    ].filter(Boolean).join(" · ");
+    const scope = threads + (threads === 1 ? " thread" : " threads");
+    const limited = uncertain || partial > 0 || missing > 0;
     return {
-      text: describe(threads === 1 ? " thread" : " threads"),
-      compact: describe(threads === 0 ? " threads" : ""),
-      limited: uncertain || partial > 0 || missing > 0
+      text: [known(threads) && scope + " in scope", ...parts].filter(Boolean).join(" · "),
+      compact: !limited && saved ? "Searched " + scope + " & saved messages" : "",
+      includesSaved: !uncertain && saved > 0,
+      limited
     };
   }
   class Search {
@@ -13388,6 +13385,7 @@ else globalThis.PermissionMenu = PermissionMenu;
           if (list.coverage && list.coverage !== coverage.text) list.coverageChanged = true;
           list.coverage = coverage.text;
           list.compactCoverage = coverage.compact;
+          list.includesSaved = coverage.includesSaved;
           list.limited = coverage.limited || !!list.coverageChanged;
           if (!list.cursor) break;
         }
