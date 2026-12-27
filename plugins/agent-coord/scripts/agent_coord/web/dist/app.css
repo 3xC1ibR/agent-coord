@@ -5519,7 +5519,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   min-height: var(--hit-target);
   min-width: var(--hit-target);
 }
-.instruction-editor :is(select, textarea) {
+.instruction-editor :is(select, textarea, input) {
   border-color: var(--muted);
   border-radius: var(--radius-md);
   font: 400 var(--text-lg)/var(--leading-normal) var(--font-sans);
@@ -5527,8 +5527,22 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .instruction-editor textarea {
   padding: var(--space-3);
-  height: clamp(4lh, calc(var(--instruction-height, 100dvh) * .26), 10lh);
+  height: clamp(4lh, calc(var(--instruction-height, 100dvh) * .22), 7lh);
   min-height: var(--hit-target);
+}
+.instruction-files {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.instruction-files input {
+  flex: 1;
+}
+.instruction-files button {
+  white-space: nowrap;
+}
+.instruction-text textarea {
+  margin-top: var(--space-2);
 }
 .instruction-agent button {
   margin-top: var(--space-2);
@@ -5606,7 +5620,12 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .thread-instructions-rules {
   border-top: var(--rule-width) solid var(--line);
-  padding-top: var(--space-4);
+}
+.thread-instructions-rules summary {
+  cursor: pointer;
+  padding-block: var(--space-3);
+  min-height: var(--hit-target);
+  font-weight: 600;
 }
 .thread-instructions-rules p {
   margin-top: var(--space-1);
@@ -5703,8 +5722,13 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
     min-height: var(--space-24);
     padding-top: max(var(--instruction-inset), env(safe-area-inset-top));
   }
-  .instruction-text,
-  .instruction-text label {
+  .instruction-files {
+    flex-wrap: wrap;
+  }
+  .instruction-files button:first-child {
+    width: 100%;
+  }
+  .instruction-text {
     display: flex;
     flex: 1 0 auto;
     flex-direction: column;

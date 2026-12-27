@@ -77,6 +77,101 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
         page.goto(origin + fragment)
         return page, failures
 
+    def open_editor(self, browser, origin, options):
+        page, failures = self.page(browser, origin, "light", options)
+        page.set_default_timeout(10000)
+        page.locator("#welcome-new").wait_for()
+        page.evaluate("NewSessionDefaults.write({client: 'codex', model: null, effort: null, yolo: false})")
+        page.locator("#welcome-new").click()
+        project = self.root / "project"
+        project.mkdir(exist_ok=True)
+        page.locator("#draft-working-directory").click()
+        page.locator("#folder-path").fill(str(project))
+        page.locator("#folder-submit").click()
+        page.locator("#folder-dialog").wait_for(state="hidden")
+        page.locator("#draft-instructions").click()
+        page.locator(".instruction-editor textarea").wait_for()
+        return page, failures
+
+    def choose_device_file(self, page, data):
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Choose file…").click()
+        chooser.value.set_files({"name": "instructions.md", "mimeType": "text/markdown", "buffer": data})
+
+    def test_file_contents_reach_new_thread_verbatim(self):
+        origin, browser = self.start_workspace()
+        source = self.root / ".shared" / "review notes.md"
+        source.parent.mkdir()
+        tablet = {"viewport": {"width": 834, "height": 1194}, "is_mobile": True, "has_touch": True}
+        self.sessions.rpc.fast_turn = True
+        for device in ("mac", "ipad"):
+            for method in ("path", "path and save", "picker"):
+                with self.subTest(device=device, method=method):
+                    content = f"  Review {device} {method}.\r\n\tUse café examples.\n"
+                    page, failures = self.open_editor(browser, origin, tablet if device == "ipad" else VIEWPORTS["desktop"])
+                    dialog = page.locator(".instruction-editor")
+                    if method.startswith("path"):
+                        source.write_bytes(content.encode())
+                        dialog.get_by_label("Mac file path").fill(str(source))
+                        if method == "path":
+                            dialog.get_by_role("button", name="Load").click()
+                    else:
+                        self.choose_device_file(page, content.encode())
+                    save = dialog.get_by_role("button", name="Save")
+                    if method != "path and save":
+                        page.wait_for_function("() => document.querySelector('.instruction-editor textarea').value.length > 0")
+                        self.assertEqual(dialog.locator("textarea").input_value(), content.replace("\r\n", "\n"))
+                    save.click()
+                    dialog.wait_for(state="detached")
+                    source.unlink(missing_ok=True)
+                    page.locator("#draft-instructions", has_text="Custom instructions").click()
+                    save.click()
+                    page.locator("#message").fill("Review the changes.")
+                    with page.expect_response(lambda response: response.url.endswith("/api/browser/sessions")
+                                              and response.request.method == "POST") as creation:
+                        with page.expect_response(lambda response: response.url.endswith("/messages")
+                                                  and response.request.method == "POST") as sent:
+                            page.locator("#send").click()
+                    self.assertTrue(sent.value.ok)
+                    session = creation.value.json()["session"]
+                    self.assertEqual(session["cwd"], str(self.root / "project"))
+                    with self.store.reading(), self.store._connection() as db:
+                        stored = db.execute("SELECT instruction_text FROM thread_instruction_bindings WHERE thread_id = ?",
+                                            (session["thread_id"],)).fetchone()
+                    self.assertEqual(stored[0], content)
+                    self.assertEqual(failures, [])
+                    page.context.close()
+
+    def test_invalid_files_preserve_current_text(self):
+        origin, browser = self.start_workspace()
+        page, failures = self.open_editor(browser, origin, VIEWPORTS["desktop"])
+        dialog = page.locator(".instruction-editor")
+        dialog.locator("textarea").fill(TEXT)
+        source = self.root / "instructions.md"
+        path = dialog.get_by_label("Mac file path")
+        error = dialog.locator("#instruction-file-error")
+        for data, expected in ((None, "Cannot access"), (b"x" * 32769, "too large"),
+                               (b"abc\x00", "UTF-8"), (b"\xff", "UTF-8"), (b"  ", "empty")):
+            with self.subTest(expected=expected):
+                if data is not None:
+                    source.write_bytes(data)
+                path.fill(str(source))
+                path.press("Enter")
+                error.wait_for()
+                self.assertIn(expected, error.inner_text())
+                self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
+                dialog.get_by_role("button", name="Save").click()
+                error.wait_for()
+                self.assertTrue(dialog.is_visible())
+                self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
+                path.fill("")
+                if data is not None:
+                    self.choose_device_file(page, data)
+                    error.wait_for()
+                    self.assertIn(expected, error.inner_text())
+                    self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
+        self.assertEqual(failures, [])
+
     def test_new_session_instructions_and_bound_thread_inspection(self):
         origin, browser = self.start_workspace()
         for layout, options in VIEWPORTS.items():
@@ -95,6 +190,7 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     trigger.click()
                     dialog = page.locator(".thread-instructions-dialog")
                     dialog.locator("textarea").wait_for()
+                    dialog.locator(".thread-instructions-rules summary").click()
                     self.assertIn("CLAUDE.md", dialog.locator(".thread-instructions-rules").inner_text())
                     dialog.locator("textarea").fill(TEXT)
                     dialog.locator("select").select_option("reviewer")

@@ -1408,7 +1408,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   line-height: var(--leading-normal);
 }
 .instruction-editor :is(button, select) { min-height: var(--hit-target); min-width: var(--hit-target); }
-.instruction-editor :is(select, textarea) {
+.instruction-editor :is(select, textarea, input) {
   border-color: var(--muted);
   border-radius: var(--radius-md);
   font: 400 var(--text-lg)/var(--leading-normal) var(--font-sans);
@@ -1416,9 +1416,17 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 }
 .instruction-editor textarea {
   padding: var(--space-3);
-  height: clamp(4lh, calc(var(--instruction-height, 100dvh) * .26), 10lh);
+  height: clamp(4lh, calc(var(--instruction-height, 100dvh) * .22), 7lh);
   min-height: var(--hit-target);
 }
+.instruction-files {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.instruction-files input { flex: 1; }
+.instruction-files button { white-space: nowrap; }
+.instruction-text textarea { margin-top: var(--space-2); }
 .instruction-agent button { margin-top: var(--space-2); }
 .instruction-agent span { margin: 0; }
 .instruction-agent .instruction-agent-picker {
@@ -1467,7 +1475,12 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .instruction-feedback { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--space-2); }
 .thread-instructions-rules {
   border-top: var(--rule-width) solid var(--line);
-  padding-top: var(--space-4);
+}
+.thread-instructions-rules summary {
+  cursor: pointer;
+  padding-block: var(--space-3);
+  min-height: var(--hit-target);
+  font-weight: 600;
 }
 .thread-instructions-rules p { margin-top: var(--space-1); }
 .thread-instructions-rules ul {
@@ -1530,7 +1543,9 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   }
   .instruction-editor form { height: var(--instruction-available); overflow: auto; }
   .instruction-fields { flex: 1; min-height: var(--space-24); padding-top: max(var(--instruction-inset), env(safe-area-inset-top)); }
-  .instruction-text, .instruction-text label { display: flex; flex: 1 0 auto; flex-direction: column; }
+  .instruction-files { flex-wrap: wrap; }
+  .instruction-files button:first-child { width: 100%; }
+  .instruction-text { display: flex; flex: 1 0 auto; flex-direction: column; }
   .instruction-editor textarea { flex: 1 0 auto; resize: none; }
   .instruction-editor footer { padding-block: var(--space-3) max(var(--space-3), env(safe-area-inset-bottom)); }
   .instruction-editor .dialog-actions button { padding-inline: var(--space-3); }

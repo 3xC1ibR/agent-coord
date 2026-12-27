@@ -19875,15 +19875,17 @@ class ThreadInstructions {
     this.lookups = /* @__PURE__ */ new Map();
   }
   static normalized(binding) {
-    const text = typeof binding?.system_instructions === "string" ? binding.system_instructions.trim() : "";
+    const value = binding?.system_instructions;
+    const text = typeof value === "string" ? value.trim() : value?.verbatim;
     const agent = typeof binding?.primary_agent === "string" ? binding.primary_agent.trim() : "";
     const result = {};
-    if (text) result.system_instructions = text;
+    if (typeof text === "string" && text.trim())
+      result.system_instructions = typeof value === "string" ? text : { verbatim: text };
     if (agent) result.primary_agent = agent;
     return result;
   }
   static bytes(text) {
-    return new TextEncoder().encode(text || "").length;
+    return new TextEncoder().encode(text?.verbatim ?? text ?? "").length;
   }
   static provider(client) {
     return ThreadInstructions.PROVIDERS[client] || client;
@@ -19926,6 +19928,8 @@ class ThreadInstructions {
     const provider = ThreadInstructions.provider(roles.client);
     if (text && !roles.supports_system_instructions)
       return provider + " can't use thread instructions. Choose another provider or clear the instructions.";
+    if (text?.verbatim && !roles.supports_verbatim_instructions)
+      return "Apply the Ribbon Field backend update to use instruction files.";
     if (agent && !roles.supports_primary_agent)
       return provider + " can't use a primary agent. Choose another provider or clear the agent.";
     if (agent && !roles.primary_agents.some((item) => item.name === agent))
@@ -19960,10 +19964,8 @@ class ThreadInstructions {
     return dialog;
   }
   rules(roles) {
-    const section = this.node("section", "", "thread-instructions-rules");
-    section.setAttribute("aria-labelledby", "thread-instructions-rules-title");
-    const heading = this.node("h3", "Folder rules");
-    heading.id = "thread-instructions-rules-title";
+    const section = this.node("details", "", "thread-instructions-rules");
+    const heading = this.node("summary", "Folder rules");
     const provider = ThreadInstructions.provider(roles.client);
     const files = roles.rule_files || [];
     section.append(heading, this.node("p", files.length ? provider + " reads these files separately." : "No rule files for " + provider + " in this folder.", "muted"));
@@ -19974,6 +19976,32 @@ class ThreadInstructions {
       section.append(list);
     }
     return section;
+  }
+  async readFile(source, limit) {
+    const tooLarge = "File too large. Choose a file of " + limit.toLocaleString() + " bytes or less.";
+    const notText = "Choose a UTF-8 text file.";
+    let content;
+    if (typeof source === "string") {
+      const slash = source.lastIndexOf("/");
+      if (!source.startsWith("/") || slash === source.length - 1)
+        throw new Error("Enter a full Mac file path starting with /.");
+      const preview = await this.api("files/preview", { root: source.slice(0, slash) || "/", path: source.slice(slash + 1) });
+      if (preview.truncated || preview.size > limit) throw new Error(tooLarge);
+      if (preview.binary || typeof preview.text !== "string") throw new Error(notText);
+      content = preview.text;
+    } else {
+      if (source.size > limit) throw new Error(tooLarge);
+      const bytes = await source.arrayBuffer();
+      try {
+        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        throw new Error(notText);
+      }
+    }
+    if (ThreadInstructions.bytes(content) > limit) throw new Error(tooLarge);
+    if (/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(content)) throw new Error(notText);
+    if (!content.trim()) throw new Error("This file is empty. Choose a file with instructions.");
+    return content;
   }
   // Editable dialog for a New Session draft. Resolves after Save, Clear or Cancel.
   async edit(draft, { onSave, isCurrent = () => true, trigger } = {}) {
@@ -20025,14 +20053,14 @@ class ThreadInstructions {
         agent.append(new Option(missingAgent + " (not found)", missingAgent));
       }
       agent.value = current.primary_agent || "";
-      const picker = this.node("span", "", "instruction-agent-picker");
+      const picker2 = this.node("span", "", "instruction-agent-picker");
       const identity = this.node("span", "", "instruction-agent-identity");
       identity.setAttribute("aria-hidden", "true");
       const name = this.node("bdi");
       const source = this.node("span", "", "muted");
       identity.append(name, source);
-      picker.append(agent, identity);
-      label.append(picker);
+      picker2.append(agent, identity);
+      label.append(picker2);
       agentField.append(label, detail);
       const showSelection = () => {
         const item = roles.primary_agents.find((entry) => entry.name === agent.value);
@@ -20058,9 +20086,12 @@ class ThreadInstructions {
     }
     const field = this.node("label", "System instructions");
     const text = this.node("textarea");
-    text.rows = 8;
+    text.id = "instruction-content";
+    field.htmlFor = text.id;
+    text.rows = 6;
     text.placeholder = roles.supports_system_instructions ? "For example, check each claim against its source." : "";
-    text.value = current.system_instructions || "";
+    let verbatim = current.system_instructions?.verbatim;
+    text.value = verbatim ?? current.system_instructions ?? "";
     text.disabled = !roles.supports_system_instructions && !text.value;
     const hint = this.node("p", roles.summary, "muted");
     hint.id = "instruction-provider";
@@ -20070,9 +20101,31 @@ class ThreadInstructions {
     error.id = "instruction-text-error";
     const feedback = this.node("div", "", "instruction-feedback");
     feedback.append(error, count);
-    field.append(text);
     const editor = this.node("div", "", "instruction-text");
-    editor.append(field, feedback, hint);
+    editor.append(field);
+    const files = this.node("div", "", "instruction-files");
+    const picker = this.node("input");
+    picker.type = "file";
+    picker.hidden = true;
+    const choose = this.node("button", "Choose file…");
+    choose.type = "button";
+    const path = this.node("input");
+    path.id = "instruction-file-path";
+    path.type = "text";
+    path.placeholder = "Paste a Mac file path";
+    path.setAttribute("aria-label", "Mac file path");
+    path.autocomplete = "off";
+    path.autocapitalize = "none";
+    path.spellcheck = false;
+    const load = this.node("button", "Load");
+    load.type = "button";
+    const fileError = this.node("p", "", "instruction-error");
+    fileError.id = "instruction-file-error";
+    fileError.setAttribute("role", "alert");
+    fileError.hidden = true;
+    files.append(choose, picker, path, load);
+    if (roles.supports_verbatim_instructions) editor.append(files, fileError);
+    editor.append(text, feedback, hint);
     content.append(editor, this.rules(roles));
     const footer = this.node("footer");
     const note = this.node("p", agent ? "Save updates the draft. The agent and instructions lock when the thread starts." : "Save updates the draft. Instructions lock when the thread starts.");
@@ -20111,8 +20164,10 @@ class ThreadInstructions {
         }
       } else control?.removeAttribute("aria-invalid");
     };
+    let reading = false;
     const validate = () => {
-      const binding = ThreadInstructions.normalized({ system_instructions: text.value, primary_agent: agent ? agent.value : retainedAgent });
+      const instructions = verbatim === void 0 ? text.value : { verbatim };
+      const binding = ThreadInstructions.normalized({ system_instructions: instructions, primary_agent: agent ? agent.value : retainedAgent });
       const bytes = ThreadInstructions.bytes(binding.system_instructions);
       const excess = bytes - roles.maximum_bytes;
       count.hidden = bytes < roles.maximum_bytes * 0.8;
@@ -20147,7 +20202,7 @@ class ThreadInstructions {
       text.setAttribute("aria-describedby", error.hidden ? hint.id : error.id);
       const hasAgent = binding.primary_agent || current.primary_agent;
       const hasText = binding.system_instructions || current.system_instructions;
-      clear.disabled = !hasAgent && !hasText;
+      clear.disabled = reading || !hasAgent && !hasText;
       const removed = hasAgent && hasText ? "the agent and instructions" : hasAgent ? "the agent" : "instructions";
       const description = clear.disabled ? "" : "Remove " + removed + " from this draft. Keep the message.";
       if (clear.title !== description) {
@@ -20158,8 +20213,64 @@ class ThreadInstructions {
       const saveDescription = [...blockers, note].map((node2) => node2.id).join(" ");
       if (save.getAttribute("aria-describedby") !== saveDescription)
         save.setAttribute("aria-describedby", saveDescription);
-      save.disabled = blockers.length > 0;
+      const pendingPath = !!path.value?.trim();
+      load.disabled = reading || !pendingPath;
+      save.disabled = reading || blockers.length > 0;
       return binding;
+    };
+    const dismissFileError = () => {
+      fileError.hidden = true;
+      path.removeAttribute("aria-invalid");
+      path.removeAttribute("aria-describedby");
+    };
+    const importFile = async (source) => {
+      if (reading || !source) return;
+      dismissFileError();
+      reading = true;
+      text.readOnly = choose.disabled = path.disabled = true;
+      const fromMac = typeof source === "string";
+      const button = fromMac ? load : choose;
+      const label = button.textContent;
+      button.textContent = "Loading…";
+      validate();
+      try {
+        const content2 = await this.readFile(source, roles.maximum_bytes);
+        if (!dialog.open || !valid()) return;
+        verbatim = content2;
+        text.value = content2;
+        text.scrollTop = 0;
+        path.value = "";
+      } catch (failure) {
+        if (!dialog.open || !valid()) return;
+        const message = failure.name === "Error" ? failure.message : "Could not read this file. Choose another file.";
+        showError2(fileError, fromMac ? path : null, message, "file import failed");
+        if (fromMac) path.setAttribute("aria-describedby", fileError.id);
+      } finally {
+        reading = false;
+        text.readOnly = choose.disabled = path.disabled = false;
+        button.textContent = label;
+        validate();
+        if (dialog.open && valid()) {
+          if (fileError.hidden) text.scrollIntoView({ block: "nearest" });
+          else (fromMac ? path : choose).focus();
+        }
+      }
+    };
+    choose.onclick = () => {
+      picker.value = "";
+      picker.click();
+    };
+    picker.onchange = () => importFile(picker.files[0]);
+    load.onclick = () => importFile(path.value.trim());
+    path.oninput = () => {
+      dismissFileError();
+      validate();
+    };
+    path.onkeydown = (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        load.click();
+      }
     };
     remove.onclick = () => {
       retainedAgent = null;
@@ -20169,6 +20280,8 @@ class ThreadInstructions {
     };
     const view = this.doc.defaultView;
     text.addEventListener("input", () => {
+      if (verbatim !== void 0) verbatim = text.value;
+      dismissFileError();
       const wasValid = error.hidden;
       validate();
       if (wasValid && !error.hidden) feedback.scrollIntoView({ block: "nearest" });
@@ -20208,8 +20321,12 @@ class ThreadInstructions {
       };
       cancel.onclick = () => dialog.close();
       clear.onclick = () => commit({});
-      form.onsubmit = (event) => {
+      form.onsubmit = async (event) => {
         event.preventDefault();
+        if (path.value?.trim()) {
+          await importFile(path.value.trim());
+          if (path.value.trim()) return;
+        }
         const binding = validate();
         if (!save.disabled) commit(binding);
       };
@@ -20255,7 +20372,10 @@ class ThreadInstructions {
     again.type = "button";
     again.onclick = () => {
       dialog.close();
-      this.onNewThread?.({ client, binding: ThreadInstructions.normalized(binding) });
+      const copy = { ...binding };
+      if (binding.has_system_instructions && binding.system_instructions !== binding.system_instructions.trim().replace(/\r\n/g, "\n"))
+        copy.system_instructions = { verbatim: binding.system_instructions };
+      this.onNewThread?.({ client, binding: ThreadInstructions.normalized(copy) });
     };
     actions.append(close, again);
     form.append(actions);

@@ -282,6 +282,7 @@ def roles(client: str, cwd: str, store=None) -> dict:
         "client": client,
         "cwd": cwd,
         "supports_system_instructions": selected["supports_system_instructions"],
+        "supports_verbatim_instructions": selected["supports_system_instructions"],
         "supports_primary_agent": selected["supports_primary_agent"],
         "mechanism": selected["mechanism"],
         "summary": selected["summary"],
@@ -296,6 +297,13 @@ def roles(client: str, cwd: str, store=None) -> dict:
 def prepare(client: str, cwd: str, *, system_instructions=None, primary_agent=None, store=None,
             verbatim=False) -> PreparedBinding | None:
     """Validate a requested binding before any provider session starts."""
+    # The editor imports file contents, never a path. Preserve line endings and
+    # indentation for snapshots while retaining normalization for typed strings.
+    if isinstance(system_instructions, dict) and set(system_instructions) == {"verbatim"}:
+        system_instructions = system_instructions["verbatim"]
+        if not isinstance(system_instructions, str):
+            raise CoordinationError("System instructions must be text.")
+        verbatim = True
     text = normalize_text(system_instructions, verbatim=verbatim)
     if primary_agent is not None and not isinstance(primary_agent, str):
         raise CoordinationError("Primary agent must be a name.")
