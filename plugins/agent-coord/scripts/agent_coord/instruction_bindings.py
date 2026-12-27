@@ -283,6 +283,7 @@ def roles(client: str, cwd: str, store=None) -> dict:
         "cwd": cwd,
         "supports_system_instructions": selected["supports_system_instructions"],
         "supports_verbatim_instructions": selected["supports_system_instructions"],
+        "supports_linked_instruction_files": True,
         "supports_primary_agent": selected["supports_primary_agent"],
         "mechanism": selected["mechanism"],
         "summary": selected["summary"],

@@ -16,6 +16,7 @@ from . import claude_progress, stall_notifications
 from .claude_usage import native_id
 from .timeline_clock import seconds
 from .app_agent_failures import process_failure_followups
+from .store import CoordinationError
 
 
 TERMINAL = {"completed", "failed", "interrupted", "cancelled", "canceled"}
@@ -231,6 +232,21 @@ class TurnWatchdog:
         # Bound its probe so one silent thread cannot monopolize supervision.
         return rpc.request(method, params, timeout=5) if isinstance(rpc, CodexRPC) else rpc.request(method, params)
 
+    def _current_turns(self, tid):
+        """The thread with at least its newest turns; a probe never needs the whole conversation."""
+        from .codex_app_server import turn_pages_unsupported
+        if self.sessions._rpc(tid) is self.sessions.rpc:
+            thread = self._request(tid, "thread/read", {"threadId": tid, "includeTurns": False})["thread"]
+            try:
+                page = self._request(tid, "thread/turns/list", {
+                    "threadId": tid, "limit": 2, "itemsView": "full", "sortDirection": "desc"})
+                if isinstance(page.get("data"), list):
+                    return {**thread, "turns": page["data"][::-1]}
+            except CoordinationError as exc:
+                if not turn_pages_unsupported(exc):
+                    raise
+        return self._request(tid, "thread/read", {"threadId": tid, "includeTurns": True})["thread"]
+
     def _restore(self, tid, turn_id):
         state = self._new(turn_id)
         wall = self.store.clock()
@@ -357,7 +373,7 @@ class TurnWatchdog:
         error = None
         try:
             try:
-                thread = self._request(tid, "thread/read", {"threadId": tid, "includeTurns": True})["thread"]
+                thread = self._current_turns(tid)
             except Exception as exc:
                 if "list_turns is not supported" not in str(exc):
                     raise

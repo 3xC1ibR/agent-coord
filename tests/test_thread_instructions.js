@@ -370,3 +370,24 @@ test("cancel discards a file still loading and its eventual result", async () =>
   assert.equal(find("textarea").value, "Review.");
   assert.deepEqual(saved, []);
 });
+
+test("a pasted path follows a link only when the backend accepts it", async () => {
+  for (const supported of [true, undefined]) {
+    const {view, edit, find} = editorFixture();
+    const requests = [], catalog = view.api;
+    view.api = async (route, body) => {
+      if (route !== "files/preview") return {...await catalog(route), supports_verbatim_instructions: true,
+        supports_linked_instruction_files: supported};
+      requests.push(body);
+      return {text: "Shared rules", size: 12, truncated: false, binary: false};
+    };
+    const pending = edit();
+    await new Promise(setImmediate);
+    find("instruction-file-path").value = "/Users/me/.claude/CLAUDE.md";
+    await find("Load").onclick();
+    assert.equal(find("instruction-content").value, "Shared rules");
+    assert.deepEqual(requests, [{root: "/Users/me/.claude", path: "CLAUDE.md", ...(supported && {follow_link: true})}]);
+    find("Cancel").onclick();
+    await pending;
+  }
+});

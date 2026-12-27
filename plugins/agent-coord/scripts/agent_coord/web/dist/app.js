@@ -19385,7 +19385,7 @@ class ThreadInstructions {
     }
     return section;
   }
-  async readFile(source, limit) {
+  async readFile(source, limit, { followLink = false } = {}) {
     const tooLarge = "File too large. Choose a file of " + limit.toLocaleString() + " bytes or less.";
     const notText = "Choose a UTF-8 text file.";
     let content;
@@ -19393,7 +19393,11 @@ class ThreadInstructions {
       const slash = source.lastIndexOf("/");
       if (!source.startsWith("/") || slash === source.length - 1)
         throw new Error("Enter a full Mac file path starting with /.");
-      const preview = await this.api("files/preview", { root: source.slice(0, slash) || "/", path: source.slice(slash + 1) });
+      const preview = await this.api("files/preview", {
+        root: source.slice(0, slash) || "/",
+        path: source.slice(slash + 1),
+        ...followLink && { follow_link: true }
+      });
       if (preview.truncated || preview.size > limit) throw new Error(tooLarge);
       if (preview.binary || typeof preview.text !== "string") throw new Error(notText);
       content = preview.text;
@@ -19642,7 +19646,11 @@ class ThreadInstructions {
       button.textContent = "Loading…";
       validate();
       try {
-        const content2 = await this.readFile(source, roles.maximum_bytes);
+        const content2 = await this.readFile(
+          source,
+          roles.maximum_bytes,
+          { followLink: roles.supports_linked_instruction_files === true }
+        );
         if (!dialog.open || !valid()) return;
         verbatim = content2;
         text.value = content2;

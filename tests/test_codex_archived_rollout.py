@@ -19,6 +19,10 @@ from agent_coord.store import CoordinationError
 ROLLOUT_MISSING = "no rollout found for thread id "
 
 
+# A history read lists the turns, then fetches the newest page.
+HISTORY_PAGES = ["thread/turns/list", "thread/turns/list"]
+
+
 class ArchivedRolloutDiscoveryTests(unittest.TestCase):
     def test_plain_and_compressed_archived_rollouts_are_found_only_under_archived_sessions(self):
         plain, compressed, open_only, absent = (str(uuid.uuid4()) for _ in range(4))
@@ -385,7 +389,7 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
         since = len(self.sessions.rpc.calls)
         thread = self.sessions._read_thread(thread_id)
         self.assertEqual(len(thread["turns"]), 1)
-        self.assertEqual(self.methods(thread_id, since), ["thread/read", "thread/unarchive", "thread/read"])
+        self.assertEqual(self.methods(thread_id, since), ["thread/read", "thread/unarchive", "thread/read", *HISTORY_PAGES])
         self.assertFalse(state["archived"])
 
     def test_stored_history_read_restores_the_rollout_on_the_history_connection(self):
@@ -406,7 +410,7 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
         with patch.object(history, "request", side_effect=request), \
                 patch.object(session_close, "rollout_is_archived", return_value=True):
             self.assertEqual(len(self.sessions._stored_thread(thread_id)["turns"]), 1)
-        self.assertEqual([method for method, _ in history.calls], ["thread/read", "thread/unarchive", "thread/read"])
+        self.assertEqual([method for method, _ in history.calls], ["thread/read", "thread/unarchive", "thread/read", *HISTORY_PAGES])
         self.assertIs(self.sessions.history_rpc, history)
 
     def test_history_read_leaves_a_closed_conversation_archived(self):
@@ -420,7 +424,7 @@ class ArchivedRolloutRecoveryTests(unittest.TestCase):
         since = len(self.sessions.rpc.calls)
         thread = self.sessions._read_thread(thread_id)
         self.assertEqual(len(thread["turns"]), 1)
-        self.assertEqual(self.methods(thread_id, since), ["thread/read", "thread/unarchive", "thread/read", "thread/archive"])
+        self.assertEqual(self.methods(thread_id, since), ["thread/read", "thread/unarchive", "thread/read", *HISTORY_PAGES, "thread/archive"])
         self.assertTrue(state["archived"])
         self.assertEqual(self.record_archived(thread_id), 1)
 
