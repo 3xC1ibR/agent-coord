@@ -47,17 +47,24 @@
   min-height: var(--hit-target);
   padding: var(--space-2);
   border: 0;
-  margin-right: var(--space-2);
+  /* Keep the arrow inset inside the native hit area. */
+  border-inline-end: var(--space-2) solid transparent;
   background: transparent;
   color: inherit;
 }
-.search-filters label[for="search-mine"] { padding-inline: var(--space-3); }
+.search-filters label[for="search-mine"] {
+  --author-inset: var(--space-3);
+  --author-mark: var(--icon-md);
+  padding-inline: var(--author-inset);
+}
 .search-filters input[type="checkbox"] {
   flex: none;
   align-self: center;
-  width: var(--icon-md);
-  height: var(--icon-md);
-  margin: 0;
+  /* Extend the native target to the divider so touch adjustment cannot
+     redirect an adjacent tap to the select. Keep the square mark centered. */
+  width: calc(var(--author-mark) + 2 * var(--author-inset));
+  height: var(--author-mark);
+  margin: 0 calc(-1 * var(--author-inset));
   accent-color: var(--accent);
   cursor: pointer;
 }
@@ -75,15 +82,18 @@
 .search-filters :is(input, select):focus-visible { outline: none; }
 @media (forced-colors: active) {
   .search-filters { background: CanvasText; }
+  .search-filters select { border-inline-end-color: Canvas; }
   .search-filters > :has(:focus-visible) { outline-color: Highlight; }
 }
 /* Compact the pair only where smaller insets can save a row. */
 @container (360px <= width < 416px) {
   .search-filters { width: 100%; }
-  .search-filters input[type="checkbox"] { width: var(--icon-sm); height: var(--icon-sm); }
   .search-filters > * { font-size: var(--text-md); font-weight: 400; gap: var(--space-1); }
-  .search-filters select { padding-inline: var(--space-1); margin-right: var(--space-1); }
-  .search-filters label[for="search-mine"] { padding-inline: var(--space-2); }
+  .search-filters select { padding-inline: var(--space-1); border-inline-end-width: var(--space-1); }
+  .search-filters label[for="search-mine"] {
+    --author-inset: var(--space-2);
+    --author-mark: var(--icon-sm);
+  }
 }
 /* Account for the results summary's negative top margin on compact layouts. */
 @container (max-width: 639px) {

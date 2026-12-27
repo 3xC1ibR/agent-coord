@@ -14734,19 +14734,21 @@ body.activity-page {
   min-height: var(--hit-target);
   padding: var(--space-2);
   border: 0;
-  margin-right: var(--space-2);
+  border-inline-end: var(--space-2) solid transparent;
   background: transparent;
   color: inherit;
 }
 .search-filters label[for=search-mine] {
-  padding-inline: var(--space-3);
+  --author-inset: var(--space-3);
+  --author-mark: var(--icon-md);
+  padding-inline: var(--author-inset);
 }
 .search-filters input[type=checkbox] {
   flex: none;
   align-self: center;
-  width: var(--icon-md);
-  height: var(--icon-md);
-  margin: 0;
+  width: calc(var(--author-mark) + 2 * var(--author-inset));
+  height: var(--author-mark);
+  margin: 0 calc(-1 * var(--author-inset));
   accent-color: var(--accent);
   cursor: pointer;
 }
@@ -14770,6 +14772,9 @@ body.activity-page {
   .search-filters {
     background: CanvasText;
   }
+  .search-filters select {
+    border-inline-end-color: Canvas;
+  }
   .search-filters > :has(:focus-visible) {
     outline-color: Highlight;
   }
@@ -14778,10 +14783,6 @@ body.activity-page {
   .search-filters {
     width: 100%;
   }
-  .search-filters input[type=checkbox] {
-    width: var(--icon-sm);
-    height: var(--icon-sm);
-  }
   .search-filters > * {
     font-size: var(--text-md);
     font-weight: 400;
@@ -14789,10 +14790,11 @@ body.activity-page {
   }
   .search-filters select {
     padding-inline: var(--space-1);
-    margin-right: var(--space-1);
+    border-inline-end-width: var(--space-1);
   }
   .search-filters label[for=search-mine] {
-    padding-inline: var(--space-2);
+    --author-inset: var(--space-2);
+    --author-mark: var(--icon-sm);
   }
 }
 @container (max-width: 639px) {

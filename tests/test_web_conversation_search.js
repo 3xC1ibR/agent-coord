@@ -419,3 +419,13 @@ test("search controls label the native selector and explain the author restricti
     ["current", "Current view"],
   ]);
 });
+
+test("the native scope selector covers the arrow inset at every filter width", () => {
+  const css = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.css"), "utf8");
+  const rules = Array.from(css.matchAll(/\.search-filters select\s*\{([^}]*)\}/g), match => match[1]).join("\n");
+  assert.match(rules, /\bwidth:\s*100%/);
+  // Margins leave the visible end of the field targeting the wrapper.
+  assert.doesNotMatch(rules, /\bmargin(?:-[\w-]+)?\s*:/);
+  assert.match(rules, /border-inline-end:\s*var\(--space-2\) solid transparent/);
+  assert.match(rules, /border-inline-end-width:\s*var\(--space-1\)/);
+});
