@@ -1187,7 +1187,7 @@ test("filtered List counts one thread for a matching title and multiple passages
   ])};
   c.render([thread], {search});
   assert.equal(c.host.querySelectorAll(".tl-row").length, 1);
-  assert.equal(c.host.querySelectorAll("strong")[0].text, "1 thread shown");
+  assert.equal(c.host.querySelectorAll("strong")[0].text, "1 thread found");
   assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "The catalog includes <old> records.");
   assert.equal(c.host.querySelectorAll(".tl-source")[0].text, "Saved message");
   c.render([thread], {search: {...search, serial: 2, includesSaved: true,
@@ -1201,6 +1201,27 @@ test("filtered List counts one thread for a matching title and multiple passages
   assert.match(open.attrs["aria-description"], /Saved message: The catalog includes <old> records/);
 });
 
+test("filtered List announces all threads found as Quiet expands and collapses", () => {
+  const c = listSetup();
+  const threads = ["a", "b", "c"].map(id =>
+    listThread(id, {title: "Catalog " + id, quiet: id === "c", checkpoint: {id: 1}}));
+  const compactCoverage = "Searched 5 threads & saved messages";
+  c.render(threads, {search: {query: "catalog", status: "ready", items: new Map(), compactCoverage}});
+  function check(expanded) {
+    assert.equal(quietToggle(c).attrs["aria-expanded"], String(expanded));
+    assert.equal(c.host.querySelectorAll(".tl-row").length, expanded ? 3 : 2);
+    const feedback = c.host.querySelectorAll(".tl-search-feedback")[0];
+    assert.equal(feedback.attrs.role, "status");
+    assert.equal(feedback.querySelectorAll("strong")[0].text, "3 threads found");
+    assert.equal(feedback.querySelectorAll(".tl-coverage")[0].text, compactCoverage);
+  }
+  check(false);
+  quietToggle(c).onclick();
+  check(true);
+  quietToggle(c).onclick();
+  check(false);
+});
+
 test("filtered List labels only initial failures as local and keeps scope explicit when empty", () => {
   const c = listSetup();
   const thread = listThread("archive", {title: "Catalog", checkpoint: {id: 1}});
@@ -1212,7 +1233,7 @@ test("filtered List labels only initial failures as local and keeps scope explic
   search.coverage = "5 threads in scope";
   search.compactCoverage = "Searched 5 threads & saved messages";
   c.render([thread], {search});
-  assert.match(feedback(), /1 thread shown.*5 threads in scope.*failed.*incomplete/);
+  assert.match(feedback(), /1 thread found.*5 threads in scope.*failed.*incomplete/);
   assert.doesNotMatch(feedback(), /local/);
   c.render([], {search: {...search, status: "ready"}});
   assert.match(feedback(), /5 threads in scope/);
@@ -1230,7 +1251,7 @@ test("saved passage refreshes without changing thread identity and never displac
   assert.equal(c.host.querySelectorAll("img").length, 0);
   c.render([{...thread, open_ask: {question: "Approve export?"}}, listThread("b", {title: "catalog"})],
     {search: {...search, status: "failed"}});
-  assert.equal(c.host.querySelectorAll("strong")[0].text, "2 threads shown");
+  assert.equal(c.host.querySelectorAll("strong")[0].text, "2 threads found");
   assert.match(c.host.querySelectorAll(".tl-summary")[0].text, /Approve export/);
   assert.match(c.control("a", "open").attrs["aria-description"], /Saved message: A catalog/);
 });

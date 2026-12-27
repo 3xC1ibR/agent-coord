@@ -3743,7 +3743,7 @@ const WorkingSet = (() => {
       feedback.setAttribute("role", "status");
       const local = failed && pages === 0;
       const unit = count === 1 ? " thread" : " threads";
-      const total = local ? count + " local" + unit + " found" : count + unit + " shown";
+      const total = count + (local ? " local" : "") + unit + " found";
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
       const notice = {
