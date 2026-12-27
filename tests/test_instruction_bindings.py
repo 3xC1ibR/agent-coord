@@ -83,6 +83,16 @@ class CodexBindingTests(Fixture):
         self.assertEqual(row["instruction_text"], INSTRUCTIONS)
         self.assertEqual(row["content_digest"], instruction_bindings.content_digest(INSTRUCTIONS))
 
+    def test_imported_text_is_verbatim_and_subject_to_the_same_validation(self):
+        content = "  Review.\r\n\tKeep indentation.\n"
+        created = self.sessions.create({"system_instructions": {"verbatim": content}})
+        self.assertTrue(self.calls("thread/start")[-1]["developerInstructions"].endswith(HEADING + "\n" + content))
+        self.assertEqual(created["session"]["instruction_binding"]["system_instructions_bytes"], len(content.encode()))
+        for invalid in (None, 12, "a\0b", "é" * 16384 + "\n"):
+            with self.subTest(value=type(invalid)), self.assertRaises(CoordinationError):
+                self.sessions.create({"system_instructions": {"verbatim": invalid}})
+        self.assertEqual(len(self.calls("thread/start")), 1)
+
     def test_cold_resume_after_compaction_reapplies_the_same_developer_instructions(self):
         thread_id = self.sessions.create({"name": "Review", "system_instructions": INSTRUCTIONS})["session"]["thread_id"]
         self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))

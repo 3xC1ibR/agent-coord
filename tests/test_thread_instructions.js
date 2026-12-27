@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const ThreadInstructions = require("../plugins/agent-coord/scripts/agent_coord/web/thread-instructions.js");
 
 const roles = (overrides = {}) => ({client: "claude", supports_system_instructions: true, supports_primary_agent: true,
-  maximum_bytes: 32768, primary_agents: [{name: "reviewer"}], rule_files: [], summary: "", primary_agent_note: "", ...overrides});
+  supports_verbatim_instructions: true, maximum_bytes: 32768, primary_agents: [{name: "reviewer"}], rule_files: [], summary: "", primary_agent_note: "", ...overrides});
 
 test("selections are normalized and blank values mean a standard thread", () => {
   assert.deepEqual(ThreadInstructions.normalized({system_instructions: "  Review.  ", primary_agent: " "}), {system_instructions: "Review."});
@@ -305,4 +305,67 @@ test("Clear releases touch feedback without committing on pointer events", async
   }
   find("Cancel").onclick();
   assert.equal(await pending, null);
+});
+
+test("file imports use a bounded snapshot and preserve the chosen text when edited", async () => {
+  const {view, edit, find, saved} = editorFixture();
+  const pending = edit();
+  await new Promise(setImmediate);
+  const path = find("instruction-file-path"), save = find("Save");
+  path.value = "/work/.shared/review notes.md";
+  path.oninput();
+  assert.equal(save.disabled, true);
+  const source = "é".repeat(16383) + "\r\n";
+  let finish;
+  view.api = (route, body) => {
+    assert.equal(route, "files/preview");
+    assert.deepEqual(body, {root: "/work/.shared", path: "review notes.md"});
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const loading = find("Load").onclick();
+  assert.equal(find("textarea").readOnly, true);
+  assert.equal(find("Clear").disabled, true);
+  find("form").onsubmit(new Event("submit"));
+  assert.deepEqual(saved, []);
+  finish({text: source, size: 32768, binary: false, truncated: false});
+  await loading;
+  assert.equal(save.disabled, false);
+  assert.equal(find("textarea").value, source);
+  assert.equal(path.value, "");
+  const text = find("textarea");
+  text.value = "  Edited.\n";
+  text.dispatchEvent(new Event("input"));
+  find("form").onsubmit(new Event("submit"));
+  const selection = await pending;
+  assert.deepEqual(selection, {system_instructions: {verbatim: text.value}});
+  assert.deepEqual(ThreadInstructions.normalized(selection), selection);
+  assert.match(ThreadInstructions.problem(selection, roles({supports_verbatim_instructions: false})), /backend update/);
+});
+
+test("oversized, truncated and binary files cannot supply partial instructions", async () => {
+  const {view} = editorFixture();
+  await assert.rejects(view.readFile({size: 32769}, 32768), /too large/);
+  for (const preview of [{truncated: true}, {text: "é".repeat(16385)}, {size: 32769, text: "partial"}]) {
+    view.api = async () => preview;
+    await assert.rejects(view.readFile("/work/rules", 32768), /too large/);
+  }
+  view.api = async () => ({binary: true, text: "fallback"});
+  await assert.rejects(view.readFile("/work/rules", 32768), /UTF-8/);
+  await assert.rejects(view.readFile("relative.md", 32768), /full Mac file path/);
+});
+
+test("cancel discards a file still loading and its eventual result", async () => {
+  const {view, edit, find, saved} = editorFixture();
+  const pending = edit();
+  await new Promise(setImmediate);
+  let finish;
+  view.api = () => new Promise(resolve => { finish = resolve; });
+  find("instruction-file-path").value = "/work/file.md";
+  const loading = find("Load").onclick();
+  find("Cancel").onclick();
+  finish({text: "Discarded."});
+  await loading;
+  assert.equal(await pending, null);
+  assert.equal(find("textarea").value, "Review.");
+  assert.deepEqual(saved, []);
 });
