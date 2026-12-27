@@ -8,7 +8,7 @@ const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/a
 
 function setup() {
   const controls = Object.fromEntries(["filter-menu", "filter-toggle", "clear-filters", "view", "phase-filter", "repository", "project",
-    "groups-menu", "welcome", "filter-panel", "group-by-domain"]
+    "project-dialog", "groups-menu", "welcome", "filter-panel", "group-by-domain"]
     .map(id => [id, {value: "", open: false, listeners: {}, focusCount: 0,
       addEventListener(type, handler) { this.listeners[type] = handler; },
       dispatchEvent(event) { this.listeners[event.type]?.(event); },
@@ -75,6 +75,24 @@ test("outside pointer and Escape close the filter menu", () => {
   assert.equal(menu.open, false);
   assert.equal(controls["filter-toggle"].focusCount, 1);
   assert.equal(prevented, true);
+});
+
+test("New group owns Escape and pointer input until its native dialog closes", () => {
+  const {controls, document} = setup();
+  const menu = controls["filter-menu"], dialog = controls["project-dialog"];
+  const escape = {key: "Escape", preventDefault() { this.defaultPrevented = true; }};
+  menu.open = dialog.open = true;
+  document.listeners.pointerdown({target: dialog});
+  assert.equal(menu.open, true);
+  document.listeners.keydown(escape);
+  assert.equal(menu.open, true);
+  assert.equal(controls["filter-toggle"].focusCount, 0);
+  assert.ok(!escape.defaultPrevented);
+  dialog.open = false;
+  document.listeners.keydown(escape);
+  assert.equal(menu.open, false);
+  assert.equal(controls["filter-toggle"].focusCount, 1);
+  assert.equal(escape.defaultPrevented, true);
 });
 
 test("Escape leaves a nested Groups disclosure to its own dismissal handler", () => {

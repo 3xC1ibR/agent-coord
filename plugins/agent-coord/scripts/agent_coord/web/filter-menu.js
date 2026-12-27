@@ -9,6 +9,7 @@ function createFilterMenu(doc) {
   const repository = doc.getElementById("repository");
   const project = doc.getElementById("project");
 
+  const projectDialog = doc.getElementById("project-dialog");
   const groups = doc.getElementById("groups-menu");
   const win = doc.defaultView;
   const panel = menu.querySelector(".filter-panel");
@@ -86,11 +87,12 @@ function createFilterMenu(doc) {
     menu.open = false;
     toggle.focus();
   });
+  // Keep the New group opener available for native dialog focus restoration.
   doc.addEventListener("pointerdown", event => {
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
+    if (menu.open && !projectDialog.open && !menu.contains(event.target)) menu.open = false;
   });
   doc.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || !menu.open || event.defaultPrevented) return;
+    if (event.key !== "Escape" || !menu.open || projectDialog.open || event.defaultPrevented) return;
     if (groups.open && menu.contains(groups)) return;
     menu.open = false;
     toggle.focus();
