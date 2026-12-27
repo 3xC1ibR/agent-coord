@@ -31,12 +31,18 @@
     const uncertain = !known(threads) || ![saved, partial, missing].every(valid) ||
       saved + partial + missing < threads || Math.max(saved, partial) + missing > threads;
     const parts = [];
-    if (known(threads)) parts.push(threads + (threads === 1 ? " thread in scope" : " threads in scope"));
     if (!uncertain && saved) parts.push("Saved messages included");
     if (valid(partial) && partial) parts.push(partial + (partial === 1 ? " partial history" : " partial histories"));
     if (valid(missing) && missing) parts.push(missing + " without searchable messages");
     if (uncertain) parts.push("History coverage uncertain");
-    return {text: parts.join(" · "), limited: uncertain || partial > 0 || missing > 0};
+    const describe = unit => [
+      known(threads) && threads + unit + " in scope", ...parts,
+    ].filter(Boolean).join(" · ");
+    return {
+      text: describe(threads === 1 ? " thread" : " threads"),
+      compact: describe(threads === 0 ? " threads" : ""),
+      limited: uncertain || partial > 0 || missing > 0,
+    };
   }
   class Search {
     constructor({document, api, filters, presentation = () => "results", onMatches = () => {}}) {
@@ -135,6 +141,7 @@
           const coverage = listCoverage(result.coverage);
           if (list.coverage && list.coverage !== coverage.text) list.coverageChanged = true;
           list.coverage = coverage.text;
+          list.compactCoverage = coverage.compact;
           list.limited = coverage.limited || !!list.coverageChanged;
           if (!list.cursor) break;
         }

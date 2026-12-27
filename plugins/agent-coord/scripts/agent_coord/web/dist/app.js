@@ -3697,12 +3697,17 @@ const WorkingSet = (() => {
       if (index < 0) return;
       const end = index + query.length;
       if (value.slice(index, end).toLocaleLowerCase() !== query) return;
+      const mark = el("mark", "", value.slice(index, end));
       let prefix = value.slice(0, index);
+      if (node2.classList.contains("tl-open")) {
+        node2.replaceChildren(el("span", "", prefix), mark, el("span", "", value.slice(end)));
+        return;
+      }
       if (passage && index > 0) {
         if (index > 40) prefix = "…" + prefix.slice(-24).replace(/^\S*\s/, "");
         prefix = el("span", "tl-prefix", prefix);
       }
-      node2.replaceChildren(prefix, el("mark", "", value.slice(index, end)), value.slice(end));
+      node2.replaceChildren(prefix, mark, value.slice(end));
     }
     function evidenceFor(thread, search, shown2) {
       const item = search.items.get(thread.thread_id);
@@ -3728,14 +3733,16 @@ const WorkingSet = (() => {
       return { fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details" };
     }
     function searchFeedback(count) {
-      const { status, coverage, coverageChanged } = options.search;
+      const { status, coverageChanged, pages, compactCoverage } = options.search;
+      const coverage = count && compactCoverage ? compactCoverage : options.search.coverage;
       const pending = status === "pending", failed = status === "failed";
       const empty = !count && !pending && !failed;
       const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
       bar.dataset.status = status;
       const feedback = el("div", "tl-search-feedback");
       feedback.setAttribute("role", "status");
-      const total = count === 1 ? "1 match" : count + " matches";
+      const local = failed && pages === 0;
+      const total = count + (local ? " local" : "") + (count === 1 ? " thread found" : " threads found");
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
       const notice = {
@@ -13257,12 +13264,19 @@ else globalThis.PermissionMenu = PermissionMenu;
     const valid = (n) => known(n) && (!known(threads) || n <= threads);
     const uncertain = !known(threads) || ![saved, partial, missing].every(valid) || saved + partial + missing < threads || Math.max(saved, partial) + missing > threads;
     const parts = [];
-    if (known(threads)) parts.push(threads + (threads === 1 ? " thread in scope" : " threads in scope"));
     if (!uncertain && saved) parts.push("Saved messages included");
     if (valid(partial) && partial) parts.push(partial + (partial === 1 ? " partial history" : " partial histories"));
     if (valid(missing) && missing) parts.push(missing + " without searchable messages");
     if (uncertain) parts.push("History coverage uncertain");
-    return { text: parts.join(" · "), limited: uncertain || partial > 0 || missing > 0 };
+    const describe = (unit) => [
+      known(threads) && threads + unit + " in scope",
+      ...parts
+    ].filter(Boolean).join(" · ");
+    return {
+      text: describe(threads === 1 ? " thread" : " threads"),
+      compact: describe(threads === 0 ? " threads" : ""),
+      limited: uncertain || partial > 0 || missing > 0
+    };
   }
   class Search {
     constructor({ document: document2, api: api2, filters, presentation = () => "results", onMatches = () => {
@@ -13373,6 +13387,7 @@ else globalThis.PermissionMenu = PermissionMenu;
           const coverage = listCoverage(result.coverage);
           if (list.coverage && list.coverage !== coverage.text) list.coverageChanged = true;
           list.coverage = coverage.text;
+          list.compactCoverage = coverage.compact;
           list.limited = coverage.limited || !!list.coverageChanged;
           if (!list.cursor) break;
         }

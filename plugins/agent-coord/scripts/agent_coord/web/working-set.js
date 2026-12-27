@@ -591,13 +591,19 @@ const WorkingSet = (() => {
       const end = index + query.length;
       // Case conversion can change string length. Never mark an unrelated range.
       if (value.slice(index, end).toLocaleLowerCase() !== query) return;
+      const mark = el("mark", "", value.slice(index, end));
       let prefix = value.slice(0, index);
+      if (node.classList.contains("tl-open")) {
+        // Ellipsize the surrounding words before clipping the match itself.
+        node.replaceChildren(el("span", "", prefix), mark, el("span", "", value.slice(end)));
+        return;
+      }
       if (passage && index > 0) {
         // In a narrow summary cell reserve the first visible word for the match.
         if (index > 40) prefix = "…" + prefix.slice(-24).replace(/^\S*\s/, "");
         prefix = el("span", "tl-prefix", prefix);
       }
-      node.replaceChildren(prefix, el("mark", "", value.slice(index, end)), value.slice(end));
+      node.replaceChildren(prefix, mark, value.slice(end));
     }
     function evidenceFor(thread, search, shown) {
       const item = search.items.get(thread.thread_id);
@@ -616,14 +622,16 @@ const WorkingSet = (() => {
       return {fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details"};
     }
     function searchFeedback(count) {
-      const {status, coverage, coverageChanged} = options.search;
+      const {status, coverageChanged, pages, compactCoverage} = options.search;
+      const coverage = count && compactCoverage ? compactCoverage : options.search.coverage;
       const pending = status === "pending", failed = status === "failed";
       const empty = !count && !pending && !failed;
       const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
       bar.dataset.status = status;
       const feedback = el("div", "tl-search-feedback");
       feedback.setAttribute("role", "status");
-      const total = count === 1 ? "1 match" : count + " matches";
+      const local = failed && pages === 0;
+      const total = count + (local ? " local" : "") + (count === 1 ? " thread found" : " threads found");
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
       const notice = {

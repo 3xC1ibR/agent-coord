@@ -1177,3 +1177,68 @@ test("a provider's own subagent is listed beneath its parent and named a Subagen
   assert.match(row("pinned")[0].text, /Subagent of Lead/);
   assert.doesNotMatch(row("pinned")[0].text, /App agent of/);
 });
+
+test("filtered List counts one thread for a matching title and multiple passages", () => {
+  const c = listSetup();
+  const title = "Collection ".repeat(20) + "catalog";
+  const thread = listThread("archive", {title, checkpoint: {id: 1, summary: "Index verified."}});
+  const search = {query: "catalog", status: "ready", items: new Map([
+    ["archive", {matches: [{excerpt: "The catalog includes <old> records."}, {excerpt: "A catalog update."}]}],
+  ])};
+  c.render([thread], {search});
+  assert.equal(c.host.querySelectorAll(".tl-row").length, 1);
+  assert.equal(c.host.querySelectorAll("strong")[0].text, "1 thread found");
+  assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "The catalog includes <old> records.");
+  const open = c.control("archive", "open");
+  assert.equal(open.text, title);
+  assert.equal(open.title, title);
+  assert.equal(open.querySelectorAll("mark")[0].text, "catalog");
+  assert.match(open.attrs["aria-description"], /Saved message: The catalog includes <old> records/);
+});
+
+test("filtered List labels only initial failures as local and keeps scope explicit when empty", () => {
+  const c = listSetup();
+  const thread = listThread("archive", {title: "Catalog", checkpoint: {id: 1}});
+  const search = {query: "catalog", status: "failed", items: new Map(), pages: 0};
+  const feedback = () => c.host.querySelectorAll(".tl-search-feedback")[0].text;
+  c.render([thread], {search});
+  assert.match(feedback(), /1 local thread found.*failed.*incomplete/);
+  search.pages = 1;
+  search.coverage = "5 threads in scope";
+  search.compactCoverage = "5 in scope";
+  c.render([thread], {search});
+  assert.match(feedback(), /1 thread found.*5 in scope.*failed.*incomplete/);
+  assert.doesNotMatch(feedback(), /local/);
+  c.render([], {search: {...search, status: "ready"}});
+  assert.match(feedback(), /5 threads in scope/);
+});
+
+test("saved passage refreshes without changing thread identity and never displaces a request", () => {
+  const c = listSetup();
+  const thread = listThread("a", {checkpoint: {id: 1, summary: "Export verified."}});
+  const search = {query: "catalog", serial: 1, status: "pending", items: new Map()};
+  c.render([thread], {search, revision: 1});
+  search.status = "ready";
+  search.items.set("a", {matches: [{excerpt: "A catalog <img>"}]});
+  c.render([thread], {search, revision: 1});
+  assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "A catalog <img>");
+  assert.equal(c.host.querySelectorAll("img").length, 0);
+  c.render([{...thread, open_ask: {question: "Approve export?"}}, listThread("b", {title: "catalog"})],
+    {search: {...search, status: "failed"}});
+  assert.equal(c.host.querySelectorAll("strong")[0].text, "2 threads found");
+  assert.match(c.host.querySelectorAll(".tl-summary")[0].text, /Approve export/);
+  assert.match(c.control("a", "open").attrs["aria-description"], /Saved message: A catalog/);
+});
+
+test("filtered List keeps unread and stalled summaries ahead of historical passages", () => {
+  for (const state of [{unread_result: true}, {status: "stalled"}]) {
+    const c = listSetup();
+    const result = listThread("report", {...state, checkpoint: {id: 4, summary: "Review the export."}});
+    const search = {query: "catalog", status: "ready", items: new Map([
+      ["report", {matches: [{excerpt: "Old catalog entry."}]}],
+    ])};
+    c.render([result], {search});
+    assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "Review the export.");
+    assert.match(c.control("report", "open").attrs["aria-description"], /Saved message: Old catalog entry/);
+  }
+});
