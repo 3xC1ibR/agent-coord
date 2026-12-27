@@ -1190,7 +1190,9 @@ function overviewEmptyState() {
     (state.projectCwd || "").split("/").filter(Boolean).pop() || "";
   const root = node("section", null, "overview-empty");
   // An empty view can still have open conversations elsewhere in the inventory.
-  const emptyWorkspace = $("folder-welcome")?.hidden === false && !state.folders?.selected && !state.projectCwd &&
+  const chooser = $("folder-welcome");
+  const choosingProject = chooser?.hidden === false && !state.folders?.selected;
+  const emptyWorkspace = choosingProject && !state.projectCwd &&
     view?.id === "all" && $("view").value === "active" && state.viewThreads?.length === 0;
   const heading = filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope :
     emptyWorkspace ? "No open conversations" : "Nothing open";
@@ -1203,8 +1205,19 @@ function overviewEmptyState() {
   actions.append(start);
   const sendWork = $("send-work-mobile-open");
   if (sendWork?.onclick) {
-    const send = node("button", "Send work", "quiet"); send.type = "button";
-    send.onclick = () => sendWork.onclick();
+    const send = node("button", choosingProject ? "Choose a project to send work" : "Send work", "quiet");
+    send.type = "button";
+    if (choosingProject) {
+      send.setAttribute("aria-controls", chooser.id);
+      send.onclick = () => {
+        // Navigate only. Selection never queues a command or opens the palette.
+        const target = chooser.querySelector(".folder-welcome-project") || $("welcome-folder");
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: "center"});
+      };
+    } else {
+      send.onclick = () => sendWork.onclick();
+    }
     actions.append(send);
   }
   const closed = closedOverviewCount();

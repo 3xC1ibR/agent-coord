@@ -18,9 +18,11 @@
 .folder-welcome h2 { margin: 0 0 var(--space-4); font-size: var(--text-2xl); }
 .folder-welcome p { margin: 0 0 var(--space-5); color: var(--ink); }
 .folder-welcome button { min-height: var(--hit-target); white-space: normal; overflow-wrap: anywhere; }
-.folder-welcome button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The Send work prerequisite moves focus here on touch and pointer as well. */
+.folder-welcome button:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.folder-welcome .primary:focus { outline-offset: var(--space-1); }
 @media (forced-colors: active) {
-  .folder-welcome button:focus-visible { outline-color: Highlight; }
+  .folder-welcome button:focus { outline-color: Highlight; }
 }
 .folder-welcome-projects {
   margin-bottom: var(--space-3);

@@ -1115,14 +1115,48 @@ test("the inbox row Dismiss action and the row menu share one dismissible rule",
 });
 
 
-test("only the unfiltered project chooser labels an empty open conversation inventory", () => {
+function emptyOverviewFixture() {
   const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
   const controls = {"folder-welcome": {hidden: false}, view: {value: "active"}, search: {value: ""}};
   const state = {folders: {}, viewThreads: []};
-  let view = {id: "all"};
-  const context = {state, savedViews: {current: () => view}, $: id => controls[id], closedOverviewCount: () => 0,
-    node: (tag, textContent) => ({textContent, children: [], setAttribute() {}, append(...items) { this.children.push(...items); }})};
+  const context = {state, controls, view: {id: "all"}, savedViews: {current: () => context.view}, $: id => controls[id], closedOverviewCount: () => 0,
+    node: (tag, textContent) => ({textContent, children: [], setAttribute(key, value) { this[key] = value; }, append(...items) { this.children.push(...items); }})};
   vm.runInNewContext(source.slice(source.indexOf("function overviewEmptyState("), source.indexOf("function closedOverviewCount(")), context);
+  return context;
+}
+
+test("the Send work prerequisite focuses a project or the folder action without invoking the palette", () => {
+  const {state, controls, overviewEmptyState} = emptyOverviewFixture();
+  const calls = [];
+  const target = name => ({focus() { calls.push(name); }, scrollIntoView() { calls.push("scroll"); }});
+  const chooser = controls["folder-welcome"];
+  chooser.id = "folder-welcome";
+  chooser.querySelector = () => null;
+  controls["welcome-folder"] = target("folder");
+  controls["send-work-mobile-open"] = {onclick: () => calls.push("palette")};
+  const command = () => overviewEmptyState().children[1].children[1];
+  const prerequisite = command();
+  assert.equal(prerequisite.textContent, "Choose a project to send work");
+  assert.equal(prerequisite["aria-controls"], chooser.id);
+  prerequisite.onclick();
+  chooser.querySelector = () => target("project");
+  prerequisite.onclick();
+  assert.deepEqual(calls, ["folder", "scroll", "project", "scroll"]);
+  assert.equal(state.folders.selected, undefined);
+  state.folders.selected = {name: "Catalog"};
+  chooser.hidden = true;
+  assert.equal(command().textContent, "Send work");
+  command().onclick();
+  assert.equal(calls.at(-1), "palette");
+  state.folders.selected = null;
+  chooser.hidden = false;
+  command().onclick();
+  assert.deepEqual(calls.slice(-2), ["project", "scroll"]);
+});
+
+test("only the unfiltered project chooser labels an empty open conversation inventory", () => {
+  const context = emptyOverviewFixture();
+  const {state, controls} = context;
   const heading = () => context.overviewEmptyState().children[0].textContent;
   assert.equal(heading(), "No open conversations");
   controls.search.value = "release";
@@ -1134,9 +1168,9 @@ test("only the unfiltered project chooser labels an empty open conversation inve
   state.viewThreads = [thread("later", {attention: "later"})];
   assert.equal(heading(), "Nothing open");
   state.viewThreads = [];
-  view = {id: "group-1", kind: "group", name: "Research"};
+  context.view = {id: "group-1", kind: "group", name: "Research"};
   assert.equal(heading(), "Nothing open in Research");
-  view = {id: "all"};
+  context.view = {id: "all"};
   controls["folder-welcome"].hidden = true;
   assert.equal(heading(), "Nothing open");
   state.folders.selected = {name: "Catalog"};
