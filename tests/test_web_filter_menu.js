@@ -96,7 +96,7 @@ test("a short window reveals keyboard focus within the panel and leaves wheel sc
   menu.open = true;
   menu.getBoundingClientRect = () => ({top: 92, bottom: 124, right: 1143});
   Object.assign(panel, {
-    scrollTop: 0, clientTop: 1, offsetWidth: 360,
+    scrollTop: 0, clientTop: 1, offsetWidth: 360, matches: () => false,
     style: {setProperty(key, value) { properties[key] = value; }},
     classList: {toggle(key, value) { properties[key] = value; }},
     getBoundingClientRect: () => ({top: 132, bottom: document.defaultView.innerHeight - 8})
@@ -112,9 +112,46 @@ test("a short window reveals keyboard focus within the panel and leaves wheel sc
   panel.scrollTop = 0;
   panel.dispatchEvent(new Event("scroll"));
   assert.equal(panel.scrollTop, 0);
+  // Scrolling the last field below the panel should survive a resize too.
+  document.defaultView.innerHeight += 6;
+  document.resize();
+  assert.equal(panel.scrollTop, 0);
+  panel.dispatchEvent(new Event("focusin"));
+  assert.equal(panel.scrollTop, 178);
+  panel.scrollTop = 0;
   document.activeElement.matches = () => false;
   document.resize();
   assert.equal(panel.scrollTop, 0);
+});
+
+test("partial and full clipping of the first control survive incremental resizes", () => {
+  const {controls, document} = setup();
+  const menu = controls["filter-menu"], panel = controls["filter-panel"];
+  menu.open = true;
+  menu.getBoundingClientRect = () => ({top: 92, bottom: 124, right: 1143});
+  Object.assign(panel, {
+    scrollTop: 0, clientTop: 1, offsetWidth: 360, matches: () => false,
+    style: {setProperty() {}}, classList: {toggle() {}},
+    getBoundingClientRect: () => ({top: 132, bottom: document.defaultView.innerHeight - 8})
+  });
+  document.activeElement = {insideMenu: true, matches: selector => selector === ":focus-visible",
+    getBoundingClientRect: () => ({top: 141 - panel.scrollTop, bottom: 177 - panel.scrollTop})};
+  document.defaultView.innerHeight = 395;
+  panel.dispatchEvent(new Event("focusin"));
+  for (const offset of [23, 84]) {
+    panel.scrollTop = offset;
+    for (const height of [389, 388, 395]) {
+      document.defaultView.innerHeight = height;
+      document.resize();
+      assert.equal(panel.scrollTop, offset);
+    }
+  }
+  panel.matches = selector => selector === ":active";
+  panel.dispatchEvent(new Event("focusin"));
+  assert.equal(panel.scrollTop, 84);
+  panel.matches = () => false;
+  panel.dispatchEvent(new Event("focusin"));
+  assert.equal(panel.scrollTop, 8);
 });
 
 test("the lower toolbar opens upward inside the narrow overview", () => {

@@ -28849,19 +28849,27 @@ function createFilterMenu(doc) {
     const right = Math.min(bounds.right - gap, Math.max(anchor.right, bounds.left + gap + panel.offsetWidth));
     panel.style.setProperty("--filter-right", anchor.right - right + "px");
   }
-  function revealFocus() {
+  let focusRange;
+  function revealFocus(resizing = false) {
     const focused = doc.activeElement;
     if (!menu.open || !panel.contains(focused) || !focused.matches(":focus-visible")) return;
     const field = focused.getBoundingClientRect();
     const box = panel.getBoundingClientRect();
-    if (field.top < box.top) panel.scrollTop += field.top - box.top - panel.clientTop;
-    else if (field.bottom > box.bottom) panel.scrollTop += field.bottom - box.bottom + panel.clientTop;
+    const scroll = panel.scrollTop;
+    const wasVisible = focusRange?.focused === focused && scroll >= focusRange.min && scroll <= focusRange.max;
+    const min = Math.ceil(scroll + field.bottom - box.bottom + panel.clientTop);
+    const max = Math.floor(scroll + field.top - box.top - panel.clientTop);
+    focusRange = { focused, min, max };
+    if (resizing && !wasVisible || panel.matches(":active") || min > max) return;
+    if (scroll < min) panel.scrollTop = min;
+    else if (scroll > max) panel.scrollTop = max;
   }
   const resize = new win.ResizeObserver(() => {
     positionPanel();
-    revealFocus();
+    revealFocus(true);
   });
   menu.addEventListener("toggle", () => {
+    focusRange = null;
     resize.disconnect();
     win.removeEventListener("resize", positionPanel);
     if (!menu.open) {
@@ -28881,7 +28889,7 @@ function createFilterMenu(doc) {
     resize.observe(welcome);
     win.addEventListener("resize", positionPanel);
   });
-  panel.addEventListener("focusin", revealFocus);
+  panel.addEventListener("focusin", () => revealFocus());
   clear.addEventListener("click", () => {
     const reload = view.value !== "active";
     view.value = "active";
