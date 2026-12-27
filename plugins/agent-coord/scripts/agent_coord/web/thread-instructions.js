@@ -524,9 +524,9 @@ class ThreadInstructions {
     header.append(title, note);
     const agent = this.node("div", "", "thread-instructions-agent");
     agent.setAttribute("role", "group");
-    agent.setAttribute("aria-label", binding.primary_agent ? "Agent name" : "No agent");
-    agent.append(this.node("span", "Agent name"),
-      this.node(binding.primary_agent ? "strong" : "span", binding.primary_agent || "Not set"));
+    agent.setAttribute("aria-label", binding.primary_agent ? "Agent" : "No agent");
+    agent.append(this.node("span", "Agent"),
+      this.node(binding.primary_agent ? "strong" : "span", binding.primary_agent || "No agent"));
     const heading = this.node("h3", "System instructions");
     heading.id = "thread-instructions-text-title";
     const status = this.node("span", binding.has_system_instructions ? "" : "Not set");
@@ -553,11 +553,12 @@ class ThreadInstructions {
     }
     const actions = this.node("div", "", "dialog-actions");
     const close = this.node("button", "Close", "quiet"); close.value = "close"; close.autofocus = true;
-    const reuse = !binding.primary_agent ? "Reuse instructions in draft" :
-      binding.has_system_instructions ? "Reuse both in draft" : "Reuse agent in draft";
-    const again = this.node("button", reuse, "primary");
+    const both = binding.primary_agent && binding.has_system_instructions;
+    const reuse = both ? "both" : binding.primary_agent ? "agent" : "instructions";
+    const settings = both ? "agent and system instructions" : binding.primary_agent ? "agent" : "system instructions";
+    const again = this.node("button", "Reuse " + reuse + " in new draft", "primary");
     again.type = "button";
-    again.setAttribute("aria-description", "Opens a new draft without sending a message.");
+    again.setAttribute("aria-description", "Opens an unsent draft with the same " + settings + ".");
     again.onclick = () => {
       dialog.close();
       const copy = {...binding};
