@@ -110,17 +110,22 @@
           <button id="group-by-domain" type="button" class="quiet domain-toggle" aria-pressed="false">Group by domain</button>
           <details id="filter-menu" class="filter-menu">
             <summary id="filter-toggle"><span id="filter-label">Filters</span><span id="filter-count" hidden></span><span aria-hidden="true">⌄</span></summary>
-            <div class="filter-panel">
-              <label class="grouping-control" for="group-by"><span>Arrange by</span><select id="group-by"><option value="phase">Stage</option><option value="domain">Domain</option><option value="project">Group</option><option value="none">None</option></select></label>
+            <div id="filter-panel" class="filter-panel">
+              <div class="filter-heading"><strong>Filters</strong><button id="clear-filters" class="quiet" type="button">Clear filters</button></div>
               <div class="filter-fields">
                 <label for="view">Show<select id="view"><option value="active">Now</option><option value="attention">Attention</option><option value="completed">Done</option><option value="later">Later</option><option value="archived">Closed</option></select></label>
                 <label for="phase-filter">Stage<select id="phase-filter"><option value="">All stages</option><option value="new">New</option><option value="discussion" hidden>Investigating</option><option value="investigation">Investigating</option><option value="planning">Planning</option><option value="orchestrating">Orchestrating</option><option value="implementation">Implementing</option><option value="validation">Validating</option><option value="deployment">Deploying</option><option value="finished">Done</option></select></label>
                 <select id="repository" hidden aria-hidden="true"><option value=""></option></select>
-                <div class="filter-project"><div class="filter-project-heading"><label for="project">Group</label><button id="create-project" class="quiet" type="button">＋ New group</button></div><select id="project"><option value="">All groups</option></select></div>
+                <label for="project">Group<select id="project"><option value="">All groups</option></select></label>
               </div>
-              <label for="saved-filter">Saved filters<select id="saved-filter"><option value="">Choose saved filters…</option></select></label>
-              <button id="add-view" type="button" class="quiet">Save current filters…</button>
-              <button id="clear-filters" class="quiet" type="button">Clear filters</button>
+              <div class="filter-group-actions"><button id="create-project" class="quiet" type="button">＋ New group</button></div>
+              <div class="filter-arrangement">
+                <label for="group-by">Arrange by<select id="group-by"><option value="phase">Stage</option><option value="domain">Domain</option><option value="project">Group</option><option value="none">None</option></select></label>
+              </div>
+              <div class="filter-saved">
+                <label for="saved-filter"><span class="sr-only">Saved filters</span><select id="saved-filter"><option value="">Choose saved filters…</option></select></label>
+                <button id="add-view" type="button" class="quiet">Save current filters…</button>
+              </div>
             </div>
           </details>
           <div class="placement-switch" role="group" aria-label="Thread placement"><button id="show-now" type="button" class="quiet" aria-pressed="true">Now</button><button id="show-later" type="button" class="quiet" aria-pressed="false">Later</button><button id="show-closed" type="button" class="quiet closed-toggle" aria-pressed="false" title="Show closed threads">Closed</button></div>

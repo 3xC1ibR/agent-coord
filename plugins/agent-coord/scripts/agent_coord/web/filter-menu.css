@@ -3,21 +3,203 @@
 .closed-toggle[aria-pressed="true"] { border-color: var(--line-strong); color: var(--ink); background: var(--tint); }
 .domain-toggle { flex: none; min-height: var(--control-md); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }
 .domain-toggle[aria-pressed="true"] { border-color: var(--line-strong); color: var(--ink); background: var(--tint); }
-.filter-menu summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-md); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--ink); background: var(--surface); font-size: var(--text-sm); cursor: pointer; list-style: none; }
-.filter-menu summary::-webkit-details-marker { display: none; }
-.filter-menu summary:hover, .filter-menu[open] summary { border-color: var(--hover-line); }
-.filter-menu summary:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--ring-offset); }
-.filter-menu .filter-panel { position: absolute; z-index: var(--layer-floating); top: calc(100% + var(--space-2)); left: 0; width: min(var(--popover-sm), calc(100vw - var(--hit-target))); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-md); }
-.view-filters .filter-panel > .grouping-control { display: grid; gap: var(--space-1); padding-bottom: var(--space-4); margin-bottom: var(--space-4); border-bottom: 1px solid var(--line); }
-.filter-panel > .grouping-control select { width: 100%; min-height: var(--control-md); }
-.filter-fields { display: grid; gap: var(--space-3); }
-.view-filters .filter-fields label, .filter-project { display: grid; gap: var(--space-1); min-width: 0; margin: 0; color: var(--muted); font-size: var(--text-xs); }
-.view-filters .filter-fields label { flex: none; }
-.filter-fields select { width: 100%; min-height: var(--control-md); color: var(--ink); }
-.filter-project-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.filter-project-heading button { padding: var(--space-0-5) 0; border: 0; font-size: var(--text-xs); color: var(--ink); }
-.filter-panel > button { margin-top: var(--space-4); padding: var(--space-1) 0; border: 0; color: var(--ink); font-size: var(--text-xs); }
+.filter-menu > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-md); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--ink); background: var(--surface); font-size: var(--text-sm); cursor: pointer; list-style: none; }
+.filter-menu > summary::-webkit-details-marker { display: none; }
+.filter-menu > summary:hover, .filter-menu[open] > summary { border-color: var(--hover-line); }
+.filter-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--ring-offset); }
+
+#filter-menu {
+  --filter-target: var(--control-md);
+  --filter-type: var(--text-base);
+  --filter-gap: var(--space-2);
+}
 @media (max-width: 720px) {
-  .view-filters .filter-menu { flex: none; }
-  .view-filters .filter-menu summary { min-height: var(--hit-target); }
+  #filter-menu { --filter-max-width: var(--popover-lg); }
+}
+@media (any-pointer: coarse), (max-width: 720px) {
+  #filter-menu {
+    --filter-target: var(--hit-target);
+    --filter-type: var(--text-lg);
+  }
+  #filter-menu > #filter-toggle {
+    min-height: var(--hit-target);
+    min-width: var(--hit-target);
+  }
+}
+#filter-menu[open] {
+  z-index: var(--layer-popover);
+}
+#filter-menu #filter-count:not([hidden]) {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Avoid flashing the unpositioned panel before the native toggle event. */
+#filter-menu > #filter-panel:not([data-positioned]) { display: none; }
+
+/* Anchor inside the visible portion of the overview on either toolbar. */
+#welcome #filter-menu[open] > #filter-panel, #filter-menu[open] > #filter-panel {
+  position: absolute;
+  inset: calc(100% + var(--filter-gap)) var(--filter-right) auto auto;
+  width: min(var(--filter-max-width, var(--popover-md)), calc(var(--filter-width) - 2 * var(--filter-gap)));
+  max-height: calc(var(--filter-height) - 2 * var(--filter-gap));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: var(--filter-gap);
+  padding: var(--space-2) var(--space-3);
+  border: var(--rule-width) solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  color: var(--ink);
+  font-size: var(--filter-type);
+}
+#welcome #filter-menu[open] > #filter-panel.above, #filter-menu[open] > #filter-panel.above {
+  top: auto;
+  bottom: calc(100% + var(--filter-gap));
+}
+#filter-menu .filter-heading,
+#filter-menu .filter-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+#filter-menu .filter-heading {
+  padding-inline-start: var(--space-2);
+  margin-bottom: var(--space-1);
+  font-size: var(--text-lg);
+}
+#filter-menu .filter-heading strong { font-weight: 600; }
+#filter-menu .filter-arrangement,
+#filter-menu .filter-saved {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: var(--rule-width) solid var(--line);
+}
+#filter-menu .filter-fields {
+  display: grid;
+  gap: var(--space-1);
+}
+#filter-menu :is(label, .mobile-view-picker) {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-left: var(--space-2);
+  margin: 0;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  border-radius: var(--radius-md);
+}
+#filter-menu .mobile-view-label { font: inherit; color: inherit; }
+#filter-menu .filter-saved label { padding: 0; }
+#filter-menu .filter-panel select:not([hidden]) {
+  flex: 1 1 10em;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  min-height: var(--filter-target);
+  padding: var(--space-1) var(--space-2);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  text-align: right;
+  text-align-last: right;
+  text-overflow: ellipsis;
+  border: var(--rule-width) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+#filter-menu .filter-panel select option {
+  text-align: start;
+  color: var(--ink);
+  background: var(--surface);
+}
+#filter-menu .filter-panel #saved-filter {
+  text-align: left;
+  text-align-last: left;
+  border-color: var(--line-strong);
+}
+#filter-menu :is(label, .mobile-view-picker):hover { background: var(--hover-bg); }
+#filter-menu .filter-fields label:has(
+  #view :is([value="attention"], [value="completed"]):checked,
+  #phase-filter option:checked:not([value=""])
+),
+/* A group tab owns its scope. Only additional restrictions count as filters. */
+main:has(#group-rename[hidden]) #filter-menu label:has(#project option:checked:not([value=""])) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  box-shadow: inset var(--marker-width) 0 var(--accent);
+  font-weight: 600;
+  & select { color: var(--accent); font-weight: 600; }
+}
+#filter-menu #groups-menu > #groups-menu-toggle,
+#filter-menu :is(#clear-filters, .filter-saved > button, #create-project, #group-by-domain) {
+  min-height: var(--filter-target);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-md);
+  font-size: var(--filter-type);
+  font-weight: 500;
+  color: var(--accent);
+  white-space: normal;
+  cursor: pointer;
+}
+#filter-menu .filter-saved > button { width: 100%; margin-top: var(--space-1); }
+#filter-menu #create-project { margin-left: auto; }
+#filter-menu #group-by-domain {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  font-weight: 400;
+}
+#filter-menu #group-by-domain::after {
+  content: "Off";
+  min-width: var(--control-lg);
+  padding: var(--space-0-5) var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--hover-bg);
+  color: var(--ink);
+  text-align: center;
+  font-size: var(--text-md);
+}
+#filter-menu #group-by-domain[aria-pressed="true"]::after { content: "On"; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+#filter-menu #groups-menu { min-width: 0; max-width: 100%; margin: 0; }
+#filter-menu #groups-menu[open] { flex-basis: 100%; }
+#filter-menu #groups-menu > #groups-menu-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: auto;
+}
+#filter-menu #groups-menu > #groups-menu-toggle::before { content: none; }
+#filter-menu #groups-menu > #groups-menu-toggle::after {
+  content: "";
+  width: var(--space-2);
+  height: var(--space-2);
+  border: solid currentColor;
+  border-width: 0 var(--marker-width) var(--marker-width) 0;
+  transform: translateY(-25%) rotate(45deg);
+}
+#filter-menu #groups-menu[open] > #groups-menu-toggle::after { transform: translateY(25%) rotate(225deg); }
+#filter-menu :is(#group-by-domain, #groups-menu-toggle, button.quiet):hover { background: var(--hover-bg); }
+#filter-menu .filter-panel :focus-visible {
+  outline: var(--marker-width) solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+@media (forced-colors: active) {
+  #filter-menu .filter-panel select:not([hidden]) { border-color: ButtonText; }
+  #filter-menu .filter-panel :focus-visible { outline-color: Highlight; }
 }

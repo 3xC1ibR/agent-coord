@@ -7,7 +7,8 @@ const vm = require("node:vm");
 const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
 
 function setup() {
-  const controls = Object.fromEntries(["filter-menu", "filter-toggle", "clear-filters", "view", "phase-filter", "repository", "project"]
+  const controls = Object.fromEntries(["filter-menu", "filter-toggle", "clear-filters", "view", "phase-filter", "repository", "project",
+    "groups-menu", "welcome", "filter-panel", "group-by-domain"]
     .map(id => [id, {value: "", open: false, listeners: {}, focusCount: 0,
       addEventListener(type, handler) { this.listeners[type] = handler; },
       dispatchEvent(event) { this.listeners[event.type]?.(event); },
@@ -15,6 +16,18 @@ function setup() {
       contains(target) { return target.insideMenu === true; }}]));
   const document = {listeners: {}, getElementById: id => controls[id],
     addEventListener(type, handler) { this.listeners[type] = handler; }};
+  const panel = controls["filter-panel"];
+  controls["filter-menu"].querySelector = () => panel;
+  document.defaultView = {
+    innerWidth: 1280, innerHeight: 800,
+    getComputedStyle: () => ({paddingTop: "8px"}),
+    addEventListener() {}, removeEventListener() {},
+    ResizeObserver: class {
+      constructor(callback) { document.resize = callback; }
+      observe() {}
+      disconnect() {}
+    }
+  };
   createFilterMenu(document);
   return {controls, document};
 }
@@ -62,6 +75,63 @@ test("outside pointer and Escape close the filter menu", () => {
   assert.equal(menu.open, false);
   assert.equal(controls["filter-toggle"].focusCount, 1);
   assert.equal(prevented, true);
+});
+
+test("Escape leaves a nested Groups disclosure to its own dismissal handler", () => {
+  const {controls, document} = setup();
+  const menu = controls["filter-menu"], groups = controls["groups-menu"];
+  menu.open = groups.open = groups.insideMenu = true;
+  document.listeners.keydown({key: "Escape"});
+  assert.equal(menu.open, true);
+  groups.open = false;
+  document.listeners.keydown({key: "Escape", defaultPrevented: true});
+  assert.equal(menu.open, true);
+  assert.equal(controls["filter-toggle"].focusCount, 0);
+});
+
+test("a short window reveals keyboard focus within the panel and leaves wheel scrolling alone", () => {
+  const {controls, document} = setup();
+  const menu = controls["filter-menu"], panel = controls["filter-panel"];
+  const properties = {};
+  menu.open = true;
+  menu.getBoundingClientRect = () => ({top: 92, bottom: 124, right: 1143});
+  Object.assign(panel, {
+    scrollTop: 0, clientTop: 1, offsetWidth: 360,
+    style: {setProperty(key, value) { properties[key] = value; }},
+    classList: {toggle(key, value) { properties[key] = value; }},
+    getBoundingClientRect: () => ({top: 132, bottom: document.defaultView.innerHeight - 8})
+  });
+  document.activeElement = {insideMenu: true, matches: selector => selector === ":focus-visible",
+    getBoundingClientRect: () => ({top: 479 - panel.scrollTop, bottom: 515 - panel.scrollTop})};
+  document.resize();
+  assert.equal(panel.scrollTop, 0);
+  document.defaultView.innerHeight = 340;
+  document.resize();
+  assert.equal(panel.scrollTop, 184);
+  assert.equal(properties["--filter-height"], "216px");
+  panel.scrollTop = 0;
+  panel.dispatchEvent(new Event("scroll"));
+  assert.equal(panel.scrollTop, 0);
+  document.activeElement.matches = () => false;
+  document.resize();
+  assert.equal(panel.scrollTop, 0);
+});
+
+test("the lower toolbar opens upward inside the narrow overview", () => {
+  const {controls, document} = setup();
+  const menu = controls["filter-menu"], panel = controls["filter-panel"];
+  menu.open = menu.insideMenu = true;
+  menu.getBoundingClientRect = () => ({top: 518, bottom: 562, right: 264});
+  controls.welcome.getBoundingClientRect = () => ({top: 100, bottom: 568, left: 0, right: 320});
+  const properties = {};
+  panel.offsetWidth = 304;
+  panel.style = {setProperty(key, value) { properties[key] = value; }};
+  panel.classList = {toggle(key, value) { properties[key] = value; }};
+  document.activeElement = controls["filter-toggle"];
+  document.resize();
+  assert.equal(properties.above, true);
+  assert.equal(properties["--filter-height"], "418px");
+  assert.equal(properties["--filter-right"], "-48px");
 });
 
 function closedToggle() {

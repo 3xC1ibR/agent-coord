@@ -9,6 +9,62 @@ function createFilterMenu(doc) {
   const repository = doc.getElementById("repository");
   const project = doc.getElementById("project");
 
+  const groups = doc.getElementById("groups-menu");
+  const win = doc.defaultView;
+  const panel = menu.querySelector(".filter-panel");
+  const welcome = doc.getElementById("welcome");
+
+  function positionPanel() {
+    if (!menu.open) return;
+    const anchor = menu.getBoundingClientRect();
+    const bounds = welcome.contains(menu) ? welcome.getBoundingClientRect() :
+      {top: 0, bottom: win.innerHeight, left: 0, right: win.innerWidth};
+    const above = anchor.top - bounds.top;
+    const below = bounds.bottom - anchor.bottom;
+    panel.classList.toggle("above", above > below);
+    panel.style.setProperty("--filter-height", Math.max(above, below) + "px");
+    panel.style.setProperty("--filter-width", bounds.right - bounds.left + "px");
+    const gap = parseFloat(win.getComputedStyle(panel).paddingTop);
+    const right = Math.min(bounds.right - gap, Math.max(anchor.right, bounds.left + gap + panel.offsetWidth));
+    panel.style.setProperty("--filter-right", anchor.right - right + "px");
+  }
+
+  function revealFocus() {
+    const focused = doc.activeElement;
+    if (!menu.open || !panel.contains(focused) || !focused.matches(":focus-visible")) return;
+    const field = focused.getBoundingClientRect();
+    const box = panel.getBoundingClientRect();
+    if (field.top < box.top) panel.scrollTop += field.top - box.top - panel.clientTop;
+    else if (field.bottom > box.bottom) panel.scrollTop += field.bottom - box.bottom + panel.clientTop;
+  }
+
+  const resize = new win.ResizeObserver(() => {
+    positionPanel();
+    revealFocus();
+  });
+  menu.addEventListener("toggle", () => {
+    resize.disconnect();
+    win.removeEventListener("resize", positionPanel);
+    if (!menu.open) {
+      delete panel.dataset.positioned;
+      if (menu.contains(groups)) groups.open = false;
+      return;
+    }
+    // SavedViews moves these same controls between toolbars at its breakpoints.
+    const picker = panel.querySelector(".mobile-view-picker");
+    if (picker) panel.querySelector(".filter-fields").prepend(picker);
+    if (menu.contains(groups)) panel.querySelector(".filter-group-actions").prepend(groups);
+    panel.querySelector(".filter-arrangement").append(doc.getElementById("group-by-domain"));
+    panel.dataset.positioned = "";
+    positionPanel();
+    panel.scrollTop = 0;
+    resize.observe(menu);
+    resize.observe(panel);
+    resize.observe(welcome);
+    win.addEventListener("resize", positionPanel);
+  });
+  panel.addEventListener("focusin", revealFocus);
+
   clear.addEventListener("click", () => {
     const reload = view.value !== "active";
     view.value = "active";
@@ -23,7 +79,8 @@ function createFilterMenu(doc) {
     if (menu.open && !menu.contains(event.target)) menu.open = false;
   });
   doc.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || !menu.open) return;
+    if (event.key !== "Escape" || !menu.open || event.defaultPrevented) return;
+    if (groups.open && menu.contains(groups)) return;
     menu.open = false;
     toggle.focus();
     event.preventDefault();
