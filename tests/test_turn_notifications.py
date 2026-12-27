@@ -258,8 +258,11 @@ class TurnNotificationTests(unittest.TestCase):
     def test_upgrade_preserves_existing_threads_without_synthetic_completions(self):
         self.hook("SessionStart")
         with self.store._connection() as db:
+            db.execute("DROP INDEX threads_open_turns")
             db.execute("ALTER TABLE work_threads DROP COLUMN turn_key")
         reopened = CoordinationStore(self.store.database_path)
+        with reopened.reading(), reopened._connection() as db:
+            self.assertIn("threads_open_turns", {row[1] for row in db.execute("PRAGMA index_list(work_threads)")})
         self.assertEqual(reopened.threads.get("terminal")["title"], "New thread")
         reopened.threads.finish_turn("terminal")
         self.assertEqual(reopened.threads.completion_cursor(), 0)

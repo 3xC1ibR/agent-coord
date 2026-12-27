@@ -199,6 +199,9 @@ class ThreadStore:
                 if field not in columns:
                     db.execute(f"ALTER TABLE work_threads ADD COLUMN {field} TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS threads_fork_source_idx ON work_threads(forked_from_thread_id)")
+            # The family stamp reads the newest fork after any writer admission.
+            db.execute("""CREATE INDEX IF NOT EXISTS threads_fork_created
+                ON work_threads(created_at) WHERE forked_from_thread_id IS NOT NULL""")
             # Reading a response or finishing work never established that the
             # user handled it. Existing open responses therefore remain pending.
             for field in ("handled_checkpoint_id", "handled_completion_id"):
@@ -214,6 +217,10 @@ class ThreadStore:
                 db.execute("ALTER TABLE work_threads ADD COLUMN collapse_background_activity INTEGER NOT NULL DEFAULT 0")
             if "turn_key" not in columns:
                 db.execute("ALTER TABLE work_threads ADD COLUMN turn_key TEXT")
+            # Each inventory query needs the same live IDs and current turns.
+            # Keep archived rows and the large request text out of these scans.
+            db.execute("""CREATE INDEX IF NOT EXISTS threads_open_turns
+                ON work_threads(thread_id, turn_key, turn_id) WHERE attention IS NOT 'archived'""")
             if "seen_completion_id" not in columns:
                 db.execute("ALTER TABLE work_threads ADD COLUMN seen_completion_id INTEGER NOT NULL DEFAULT 0")
                 # Preserve the old read marker where a checkpoint was already

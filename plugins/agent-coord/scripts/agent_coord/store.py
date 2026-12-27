@@ -1378,17 +1378,19 @@ class CoordinationStore:
             for dependency in dependencies:
                 connection.execute(dependency["sql"])
 
+    def _session_presence(self, row: sqlite3.Row, now: float) -> str:
+        if row["ended_at"] is not None:
+            return "offline"
+        if now - row["last_seen_at"] > self.stale_after_seconds:
+            return "stale"
+        return "online"
+
     def _row_to_session(
         self, row: sqlite3.Row, now: float | None = None
     ) -> dict[str, Any]:
         current = self.clock() if now is None else now
         ended_at = row["ended_at"]
-        if ended_at is not None:
-            presence = "offline"
-        elif current - row["last_seen_at"] > self.stale_after_seconds:
-            presence = "stale"
-        else:
-            presence = "online"
+        presence = self._session_presence(row, current)
         return {
             "session_id": row["session_id"],
             "client": row["client"],

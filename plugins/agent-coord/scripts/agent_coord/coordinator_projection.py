@@ -61,6 +61,13 @@ BROWSER_FIELDS = (
     "permission_catalogs",
     "permission_effective",
 )
+# These maps and sets contain only IDs, names, counters, modes and times.
+# The remaining fields (notably requests and catalogs) have mutable children.
+_SCALAR_COLLECTIONS = frozenset({
+    "turn_revisions", "active", "loaded", "loaded_clients", "dirty_histories",
+    "history_revisions", "usage_recovery_attempts", "last_used", "permission_effective",
+})
+
 CLAUDE_FIELDS = (
     "options",
     "turns",
@@ -118,16 +125,22 @@ CLAUDE_STREAMING_TYPES = frozenset(
 
 def pack(value, encode_text=None):
     """Preserve integer keys and sets without accepting arbitrary object types."""
+    # Most entries are scalar metadata. Check those before the container
+    # cases and avoid a recursive call for ordinary string keys.
+    kind = type(value)
+    if kind is str:
+        if encode_text is not None and len(value) >= 16384:
+            return {"$text": encode_text(value)}
+        return value
+    if value is None or kind is int or kind is float or kind is bool:
+        return value
     if isinstance(value, dict):
-        return {"$map": [[pack(k, encode_text), pack(v, encode_text)] for k, v in value.items()]}
+        return {"$map": [[k if type(k) is str and len(k) < 16384 else pack(k, encode_text),
+                          pack(v, encode_text)] for k, v in value.items()]}
     if isinstance(value, set):
         return {"$set": [pack(v, encode_text) for v in value]}
     if isinstance(value, (tuple, list, deque)):
         return [pack(v, encode_text) for v in value]
-    if encode_text is not None and isinstance(value, str) and len(value) >= 16384:
-        return {"$text": encode_text(value)}
-    if value is None or type(value) in {str, int, float, bool}:
-        return value
     raise TypeError("Unsupported coordinator state: " + type(value).__name__)
 
 
@@ -311,7 +324,10 @@ class CoordinatorProjection:
                 if identity not in published_completions
             }
         with sessions.lock:
-            browser = {name: copy.deepcopy(getattr(sessions, name)) for name in BROWSER_FIELDS}
+            browser = {}
+            for name in BROWSER_FIELDS:
+                value = getattr(sessions, name)
+                browser[name] = value.copy() if name in _SCALAR_COLLECTIONS else copy.deepcopy(value)
             if not durable:
                 render_outputs = getattr(sessions, "_render_outputs_locked", None)
                 if render_outputs is not None:
@@ -325,8 +341,11 @@ class CoordinatorProjection:
                 }
                 for identity, observed in sessions.watchdog.observed.items()
             }
-            permissions = copy.deepcopy(sessions.execution.permissions)
-            turn_waits = copy.deepcopy(getattr(sessions.execution, "turn_waits", {}))
+            # RuntimeExecution publishes flat records by replacement. Copy
+            # each record for snapshot isolation without visiting every scalar.
+            permissions = {tid: record.copy() if type(record) is dict else copy.deepcopy(record)
+                           for tid, record in sessions.execution.permissions.items()}
+            turn_waits = {tid: record.copy() for tid, record in getattr(sessions.execution, "turn_waits", {}).items()}
             queue_owner = sessions.queue.owner
             schedule_start = sessions.schedules.started_at
             codex_state = {

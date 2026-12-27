@@ -85,9 +85,10 @@ class ThreadInventory:
             self.selected = "SELECT value FROM json_each(?)"
             self.params = (packed_ids,)
         else:
-            self._where = "(t.attention = 'archived') = ?"
-            self.selected = "SELECT thread_id FROM work_threads WHERE (attention = 'archived') = ?"
-            self.params = (int(archived),)
+            # A literal predicate lets SQLite use the partial open-turn index.
+            self._where = "t.attention = 'archived'" if archived else "t.attention IS NOT 'archived'"
+            self.selected = "SELECT t.thread_id FROM work_threads t WHERE " + self._where
+            self.params = ()
         # Status and placement can change between queries. Keep every batch on
         # one SQLite snapshot; a normal read does not acquire the writer lock.
         writing = db.in_transaction
@@ -115,8 +116,13 @@ class ThreadInventory:
                         db, thread_id, row["cwd"], creators=creators)
         # Start from visible threads, then seek each current turn or checkpoint.
         # A provider journal can have years of historical rows for these joins.
-        self.latest = {row["thread_id"]: dict(row) for row in db.execute("""
-            SELECT c.* FROM work_threads t CROSS JOIN thread_checkpoints c
+        # List cards omit the context lifecycle report. Avoid fetching and
+        # decoding that JSON just to discard it at serialization time.
+        checkpoint_fields = ("c.id, c.thread_id, c.phase, c.summary, c.next_action, c.next_actor, "
+                             "c.session_id, c.turn_id, c.author, c.created_at, c.refreshed_at"
+                             if cards_only else "c.*")
+        self.latest = {row["thread_id"]: dict(row) for row in db.execute(f"""
+            SELECT {checkpoint_fields} FROM work_threads t CROSS JOIN thread_checkpoints c
             ON c.id = (SELECT id FROM thread_checkpoints WHERE thread_id = t.thread_id ORDER BY id DESC LIMIT 1)
             WHERE """ + self._where, self.params)}
         self.notification_contexts = {row["thread_id"]: dict(row) for row in db.execute("""
@@ -199,8 +205,18 @@ class ThreadInventory:
     def load_runtime(self, db):
         """Load the app-only fields without starting or resuming providers."""
         self.notification_owners = available_owners(db, self.threads.store)
-        self.sessions = {row["session_id"]: self.threads.store._row_to_session(row) for row in db.execute(
-            "SELECT * FROM sessions WHERE session_id IN (" + self.selected + ")", self.params)}
+        # Cards need only presence, activity and the last tool. Leave scope
+        # decoding and ISO timestamp formatting to full session reads.
+        from .store import _json_object
+        store = self.threads.store
+        now = store.clock()
+        self.sessions = {
+            row["session_id"]: {"presence": store._session_presence(row, now),
+                                "turn_active": bool(row["turn_active"]),
+                                "last_tool": _json_object(row["last_tool_json"])}
+            for row in db.execute("""SELECT session_id, last_seen_at, ended_at, turn_active, last_tool_json
+                FROM sessions WHERE session_id IN (""" + self.selected + ")", self.params)
+        }
         self.browser = set(json.loads(db.execute(
             "SELECT json_group_array(thread_id) FROM browser_sessions WHERE thread_id IN (" + self.selected + ")",
             self.params).fetchone()[0]))
