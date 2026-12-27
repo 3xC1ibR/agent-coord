@@ -3277,6 +3277,30 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   border-radius: var(--response-action-radius);
 }
 .conversation #thread-context .context-actions button:hover { background: var(--hover-bg); }
+/* The shared phone sheet keeps the complete history inline. */
+.checkpoint-entry .current-checkpoint { display: none; }
+.conversation #thread-context .current-checkpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-right: var(--space-2);
+  padding: 0;
+  border-color: transparent;
+  font-weight: 500;
+  color: var(--ink);
+}
+.conversation #thread-context .current-checkpoint::before { content: "▸"; color: var(--muted); }
+.conversation #thread-context .current-checkpoint[aria-expanded="true"]::before { content: "▾"; }
+.conversation #thread-context .checkpoint-entry:has(.current-checkpoint) { margin-top: 0; }
+.conversation #thread-context .current-checkpoint[aria-expanded="false"] ~ p:first-of-type {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  margin: 0;
+  color: var(--muted);
+}
+.conversation #thread-context .current-checkpoint[aria-expanded="false"] ~ p + p { display: none; }
 .conversation #thread-context .thread-links { margin: 0; gap: 0; }
 .conversation #thread-context .thread-link {
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -3308,10 +3332,11 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   place-items: center;
   /* Center the multiplication sign within the system font line box. */
   padding: 0 0 var(--space-0-5);
-  font-size: var(--text-xl);
+  font-size: var(--text-lg);
   line-height: 1;
   color: var(--muted);
-  border-color: color-mix(in srgb, var(--muted) 80%, var(--paper));
+  border-radius: var(--radius-pill);
+  border-color: color-mix(in srgb, var(--muted) 76%, var(--paper));
 }
 .conversation #thread-context .thread-link button:is(:hover, :focus-visible):enabled {
   color: var(--ink);
@@ -3332,9 +3357,27 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
 .conversation #context-info .speech-controls { padding: 0 var(--space-3) var(--space-3); border: 0; }
 .conversation #context-info #speech-toggle {
   width: auto;
-  border-color: transparent;
-  padding: 0;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3);
   font-size: var(--text-sm);
+  border-color: color-mix(in srgb, var(--muted) 76%, var(--paper));
+  background: var(--surface);
+  color: var(--ink);
+}
+.conversation #context-info #speech-toggle[aria-pressed="false"]:hover:enabled:not(:active) {
+  border-color: var(--muted);
+  background: var(--hover-bg);
+}
+.conversation #context-info #speech-toggle[aria-pressed="true"],
+.conversation #context-info #speech-toggle:active:enabled {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+  transition: none;
+}
+.conversation #context-info #speech-toggle:focus-visible { outline-offset: var(--space-0-5); }
+@media (forced-colors: active) {
+  .conversation #context-info #speech-toggle[aria-pressed="true"] { border-width: var(--space-0-5); text-decoration: underline; }
 }
 @media (max-width: 1100px) {
   .conversation .context-panel:not(.agents-mode) { container: thread-context / inline-size; }
@@ -3349,7 +3392,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
   .conversation #thread-context { grid-row: 1 / span 2; }
   .conversation #context-info .thread-scratchpad { border: 0; padding-bottom: 0; }
   .conversation #context-info .context-secondary { grid-column: 1 / -1; grid-row: 3; }
-  .conversation #context-info .speech-controls { grid-column: 2; grid-row: 2; }
+  .conversation #context-info .speech-controls { grid-column: 2; grid-row: 2; padding-block: var(--space-2); }
 }
 @container thread-context (min-width: 480px) {
   .conversation #thread-context:not([hidden]) {

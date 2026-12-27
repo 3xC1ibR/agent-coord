@@ -21,7 +21,13 @@ function element(tag) {
     remove() { if (el.parent) el.parent.children = el.parent.children.filter(n => n !== el); },
     addEventListener(name, fn) { (el.listeners[name] ||= []).push(fn); },
     dispatch(name) { for (const fn of el.listeners[name] || []) fn(); },
-    querySelectorAll() { return []; }, setAttribute() {}, focus() {},
+    querySelector(selector) {
+      if (selector === ".checkpoint-history-loading") return el.children.find(child => child.className?.includes("checkpoint-history-loading"));
+      return el.all("button").find(button => button.className?.includes("current-checkpoint") && button.getAttribute("aria-expanded") === "true");
+    },
+    querySelectorAll() { return []; }, attributes: {}, focus() {},
+    setAttribute(name, value) { el.attributes[name] = value; },
+    getAttribute(name) { return el.attributes[name]; },
     all(tag) { const out = []; const walk = n => { for (const c of n.children) { if (c.tag === tag) out.push(c); walk(c); } }; walk(el); return out; }};
   return el;
 }
@@ -244,4 +250,79 @@ test("saved reference wrapping preserves literal text and keeps nonweb targets i
     ["/", "Users/", "reader/", "North_and_East/", "branch_", "comparison_", "report_", "2026-11-24.csv"]);
   assert.equal(destinations[1].all("#text")[0].textContent, "https://");
   assert.deepEqual(extras.all("a").map(a => a.title), [targets[1], targets[4]]);
+});
+
+test("only a verified, fresh first checkpoint gets a reversible disclosure", () => {
+  const current = {...base.checkpoint, next_actor: "user", next_action: "Review the original."};
+  const work = {...base, checkpoint: current, checkpoints: [{...current}, history[1], {...current}]};
+  const {c, extras} = setup(work);
+  c.renderThread();
+  assert.equal(extras.all("article").length, 3);
+  assert.equal(extras.all("button").length, 1);
+  const first = extras.all("article")[0];
+  const toggle = first.children[0];
+  assert.equal(toggle.textContent, "Current checkpoint");
+  assert.equal(toggle.dataset.checkpointId, String(current.id));
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  toggle.onclick();
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(first.children[2].textContent, current.summary);
+  assert.equal(first.children[3].textContent, "Next (user): Review the original.");
+  work.title = "Renamed";
+  c.renderThread();
+  const replacement = extras.all("button")[0];
+  assert.equal(replacement.getAttribute("aria-expanded"), "true");
+  replacement.onclick();
+  assert.equal(replacement.getAttribute("aria-expanded"), "false");
+  for (const difference of [{id: 6}, {id: undefined}, {phase: "planning"}, {summary: "Done. "},
+    {next_actor: "agent"}, {next_action: "Review."}, {created_at: current.created_at - 1}]) {
+    work.checkpoints[0] = {...current, ...difference};
+    c.renderThread();
+    assert.equal(extras.all("button").length, 0, JSON.stringify(difference));
+    assert.equal(extras.all("article").length, 3);
+  }
+  work.checkpoints[0] = {...current};
+  work.checkpoint_stale = true;
+  c.renderThread();
+  assert.equal(extras.all("button").length, 0);
+  work.checkpoint_stale = false;
+  work.checkpoint = undefined;
+  c.renderThread();
+  assert.equal(extras.all("button").length, 0);
+  work.checkpoint = work.checkpoints[0] = {...current, id: undefined};
+  c.renderThread();
+  assert.equal(extras.all("button").length, 0);
+});
+
+test("a refresh during a deferred history read shares the request and retries failures", async () => {
+  const work = {...base, checkpoints_deferred: true, checkpoint_count: history.length};
+  const {c, extras, panel} = setup(work);
+  let requests = 0, rejectRead;
+  c.api = () => {
+    requests++;
+    return new Promise((resolve, reject) => { rejectRead = reject; });
+  };
+  c.renderThread();
+  const first = extras.all("details")[0];
+  first.open = true;
+  first.dispatch("toggle");
+  panel.querySelectorAll = () => [first];
+  work.title = "Renamed";
+  c.renderThread();
+  const refreshed = extras.all("details")[0];
+  assert.equal(requests, 1);
+  rejectRead(new Error("offline"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(refreshed.children.at(-1).textContent, /offline/);
+  assert.equal(c.state.pendingCheckpointHistories.size, 0);
+  c.api = async () => { requests++; return {data: history}; };
+  refreshed.open = false;
+  refreshed.dispatch("toggle");
+  refreshed.open = true;
+  refreshed.dispatch("toggle");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 2);
+  assert.equal(refreshed.all("article").length, history.length);
+  assert.equal(refreshed.all("button").length, 1);
+  assert.equal(refreshed.children.some(el => el.textContent.includes("offline")), false);
 });
