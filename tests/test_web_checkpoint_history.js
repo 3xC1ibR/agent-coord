@@ -117,7 +117,12 @@ test("a refresh follows the focused destination and respects partial and full sc
   panel.closest = () => panel;
   panel.getBoundingClientRect = () => ({top: 10, bottom: 200});
   const other = link("#other", 40), replacement = link("#source", 320);
-  for (const top of [40, 175, 250]) {
+  // The viewport spans 10..200. A 32px control can start at 10..168,
+  // with up to half a pixel of scroll rounding at either boundary.
+  for (const [top, expectedScroll] of [
+    [40, 380], [9.5, 410], [168.203125, 252], [168.5, 252],
+    [9, 100], [169, 100], [175, 100], [250, 100]
+  ]) {
     panel.scrollTop = 100;
     const original = link("#source", top);
     c.document = {activeElement: original};
@@ -128,7 +133,7 @@ test("a refresh follows the focused destination and respects partial and full sc
     controls = [other, replacement];
     restore();
     assert.equal(c.document.activeElement, replacement);
-    assert.equal(panel.scrollTop, top === 40 ? 380 : 100);
+    assert.equal(panel.scrollTop, expectedScroll, "original control top " + top);
     const remove = c.captureContextFocus();
     c.$("thread-context").focus = () => { c.document.activeElement = c.$("thread-context"); };
     controls = [other];

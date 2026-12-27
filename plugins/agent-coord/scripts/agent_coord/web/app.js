@@ -2063,7 +2063,10 @@ function captureContextFocus() {
   const scroll = panel.scrollTop;
   const bounds = panel.getBoundingClientRect();
   const before = active.getBoundingClientRect();
-  const visible = before.height && before.top >= bounds.top && before.bottom <= bounds.bottom;
+  // Scroll alignment can round to a whole pixel while layout stays fractional.
+  // Allow only that rounding error, so a one-pixel scroll-away still wins.
+  const fits = (box, viewport) => box.top >= viewport.top - 0.5 && box.bottom <= viewport.bottom + 0.5;
+  const visible = before.height && fits(before, bounds);
   const key = contextActionKey(active);
   return () => {
     let target = active;
@@ -2077,7 +2080,7 @@ function captureContextFocus() {
     if (!visible || !target) return;
     const after = target.getBoundingClientRect();
     const viewport = panel.getBoundingClientRect();
-    if (after.top < viewport.top || after.bottom > viewport.bottom) {
+    if (!fits(after, viewport)) {
       const desired = Math.max(viewport.top, Math.min(before.top, viewport.bottom - after.height));
       panel.scrollTop += after.top - desired;
     }
