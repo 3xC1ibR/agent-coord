@@ -368,7 +368,7 @@ test("the chooser keeps distinct long directories in host order and opens the se
   const $ = id => f.document.getElementById(id);
   const shared = "/collections/" + "reference/".repeat(12);
   const hosts = ["central", "lakeside", ...Array.from({length: 7}, (_, i) => String(i))]
-    .map(id => ({id, name: "Catalog", default_cwd: shared + id + "/catalog"}));
+    .map(id => ({id, name: "Catalog", default_cwd: shared + id + "/archive/data/catalog"}));
   f.picker.hostProjects = () => hosts;
   f.picker.render(undefined, true);
   const rows = $("folder-welcome-projects").children;
@@ -376,6 +376,9 @@ test("the chooser keeps distinct long directories in host order and opens the se
   rows.forEach((row, index) => {
     assert.equal(row.children[0]["aria-hidden"], "true");
     assert.equal(row.children[1].textContent, "Catalog");
+    const [qualifier] = row.children[1].children;
+    assert.equal(qualifier.textContent, hosts[index].id);
+    assert.equal(qualifier["aria-hidden"], "true");
     assert.equal(row.children[2].textContent, hosts[index].default_cwd);
     assert.equal(row.title, hosts[index].default_cwd);
   });
@@ -383,6 +386,20 @@ test("the chooser keeps distinct long directories in host order and opens the se
   assert.equal(f.folders.selected.id, "lakeside");
   assert.equal(f.folders.selected.cwd, hosts[1].default_cwd);
   assert.equal(f.opened(), 1);
+});
+
+test("directory qualifiers distinguish long stems, preserve literal text and exclude similar labels", t => {
+  const f = welcomeFixture(t);
+  const stem = "a".repeat(120);
+  const hosts = [stem + "east", stem + "west", "<em>&", "north"].map((part, index) => ({
+    id: String(index), name: index === 3 ? "Catalogs" : "Catalog", cwd: "/library/" + part + "/data/catalog",
+  }));
+  f.picker.hostProjects = () => hosts;
+  f.picker.render(undefined, true);
+  const rows = f.document.getElementById("folder-welcome-projects").children;
+  assert.deepEqual(rows.map(row => row.children[1].children[0]?.textContent),
+    ["aaaaaaaa…aaaaeast", "aaaaaaaa…aaaawest", "<em>&", undefined]);
+  assert.deepEqual(rows.map(row => row.children[2].textContent), hosts.map(host => host.cwd));
 });
 
 test("project membership matches launch directory and subdirectories without false prefix collisions", () => {

@@ -48,6 +48,13 @@
 .folder-welcome-project:is(:hover, :focus-visible) { background: var(--tint); }
 .folder-welcome-icon { display: flex; color: var(--accent); grid-row: 1 / 3; }
 .folder-welcome-project-name { font-weight: 600; }
+.folder-welcome-directory {
+  margin-inline-start: var(--space-2);
+  color: var(--accent);
+  font-size: var(--text-md);
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
 .folder-welcome-project-path { color: color-mix(in srgb, var(--muted) 85%, var(--ink)); font-size: var(--text-md); white-space: pre-wrap; }
 .folder-welcome .quiet { color: var(--accent); border-color: transparent; }
 @container (min-width: 32rem) {
