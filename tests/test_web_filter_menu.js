@@ -329,3 +329,17 @@ test("expanded mobile List search stops before the Filters track during editing 
   assert.ok(search);
   assert.equal(search[1], track[1]);
 });
+
+test("compact List Filters keeps its open fill independent of the inset keyboard outline", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/filter-menu.css"), "utf8");
+  const mobile = css.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n\}/)[1];
+  const scope = "#welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools {";
+  assert.ok(mobile.includes(scope));
+  const trigger = mobile.split(scope)[1];
+  assert.match(trigger, /#filter-menu > #filter-toggle:focus-visible \{\s*outline-offset: calc\(-1 \* var\(--ring-offset\)\)/);
+  assert.match(trigger, /#filter-menu\[open\] > #filter-toggle \{\s*background: var\(--ink\);\s*color: var\(--paper\);/);
+  assert.match(trigger, /#filter-count \{ color: inherit; \}/);
+  assert.match(trigger, /&:focus-visible \{\s*outline-color: currentColor;\s*outline-offset: calc\(-1 \* var\(--space-1\)\)/);
+  assert.match(trigger, /#filter-toggle::before \{[^}]*background: CanvasText/);
+  assert.match(trigger, /forced-colors: active[^}]*background: CanvasText;\s*color: Canvas;/);
+});

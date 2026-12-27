@@ -9399,6 +9399,33 @@ details.background-activity[open] > .message {
   #welcome:not([hidden]):has(> #thread-list-overview:not([hidden])) > .workspace-tools > .search-field[for=search]:is(:focus-within, :has(input:not(:placeholder-shown))) {
     grid-column-end: 3;
   }
+  #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools #filter-menu > #filter-toggle:focus-visible {
+    outline-offset: calc(-1 * var(--ring-offset));
+  }
+  @media (forced-colors: active) {
+    #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools #filter-menu:not([open]) > #filter-toggle::before {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+  }
+  #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools #filter-menu[open] > #filter-toggle {
+    background: var(--ink);
+    color: var(--paper);
+  }
+  #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools #filter-menu[open] > #filter-toggle #filter-count {
+    color: inherit;
+  }
+  #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools #filter-menu[open] > #filter-toggle:focus-visible {
+    outline-color: currentColor;
+    outline-offset: calc(-1 * var(--space-1));
+  }
+  @media (forced-colors: active) {
+    #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools #filter-menu[open] > #filter-toggle {
+      forced-color-adjust: none;
+      background: CanvasText;
+      color: Canvas;
+    }
+  }
 }
 @media (any-pointer: coarse), (max-width: 720px) {
   #filter-menu {

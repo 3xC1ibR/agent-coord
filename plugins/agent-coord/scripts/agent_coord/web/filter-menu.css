@@ -19,6 +19,35 @@
   #welcome:not([hidden]):has(> #thread-list-overview:not([hidden])) > .workspace-tools > .search-field[for="search"]:is(:focus-within, :has(input:not(:placeholder-shown))) {
     grid-column-end: 3;
   }
+
+  /* Keep the open state visible when keyboard focus moves into the panel. */
+  #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools {
+    #filter-menu > #filter-toggle:focus-visible {
+      outline-offset: calc(-1 * var(--ring-offset));
+    }
+    @media (forced-colors: active) {
+      /* The mask needs a foreground fill even when backgrounds are suppressed. */
+      #filter-menu:not([open]) > #filter-toggle::before {
+        forced-color-adjust: none;
+        background: CanvasText;
+      }
+    }
+    #filter-menu[open] > #filter-toggle {
+      background: var(--ink);
+      color: var(--paper);
+
+      #filter-count { color: inherit; }
+      &:focus-visible {
+        outline-color: currentColor;
+        outline-offset: calc(-1 * var(--space-1));
+      }
+      @media (forced-colors: active) {
+        forced-color-adjust: none;
+        background: CanvasText;
+        color: Canvas;
+      }
+    }
+  }
 }
 @media (any-pointer: coarse), (max-width: 720px) {
   #filter-menu {
