@@ -16,13 +16,13 @@ function fixture(loadThreads = async () => [
       this.value = ""; this.open = false; this._text = ""; all.push(this);
     }
     get isConnected() { return this === document.body || this === document.head || !!this.parent?.isConnected; }
-    set textContent(value) { this._text = String(value); this.replaceChildren(); }
+    set textContent(value) { this.replaceChildren(); this._text = String(value); }
     get textContent() { return this._text + this.children.map(child => child.textContent).join(""); }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     removeAttribute(name) { this.attributes.delete(name); }
     append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
-    replaceChildren(...nodes) { for (const child of this.children) child.parent = null; this.children = []; this.append(...nodes); }
+    replaceChildren(...nodes) { this._text = ""; for (const child of this.children) child.parent = null; this.children = []; this.append(...nodes); }
     focus() { document.activeElement = this; }
     showModal() { this.open = true; }
     close() { this.open = false; }
@@ -247,4 +247,30 @@ test("Escape cancels a retry and its late success cannot populate a new palette"
   requests[2].resolve([{thread_id: "current", title: "Current"}]); await settle();
   requests[1].resolve([{thread_id: "stale", title: "Stale"}]); await settle();
   assert.deepEqual(f.palette.results.map(entry => entry.id), ["new", "sidebar", "thread:current"]);
+});
+
+test("only failure adds local Tab navigation between query, Retry and Close", async () => {
+  const f = fixture(async () => { throw new Error("offline"); });
+  const {palette, document} = f;
+  palette.toggle();
+  assert(!f.key("Tab").defaultPrevented);
+  await settle();
+  const close = palette.dialog.children[0].children[2];
+  const tab = (target, shiftKey = false) => {
+    const key = Object.assign(new Event("keydown", {cancelable: true}), {key: "Tab", shiftKey});
+    document.activeElement.dispatchEvent(key);
+    assert(key.defaultPrevented);
+    assert.equal(document.activeElement, target);
+  };
+  for (const modifier of ["altKey", "ctrlKey", "metaKey", "isComposing"]) {
+    assert(!f.key("Tab", {[modifier]: true}).defaultPrevented);
+  }
+  assert(!f.key("Tab", {keyCode: 229}).defaultPrevented);
+  f.search("session");
+  assert.equal(palette.status.textContent, "Threads could not load. Commands still work.");
+  assert.equal(palette.status.children[0].textContent, "Threads could not load.");
+  tab(palette.retry); tab(close); tab(palette.input);
+  tab(close, true); tab(palette.retry, true); tab(palette.input, true);
+  assert.equal(palette.input.value, "session");
+  assert.deepEqual(f.runs, []);
 });

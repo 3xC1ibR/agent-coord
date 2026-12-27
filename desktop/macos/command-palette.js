@@ -53,7 +53,11 @@
     #desktop-command-dialog p { margin: 0; font-size: var(--text-sm); color: var(--palette-secondary); }
     #desktop-command-dialog .palette-help:not([hidden]) { display: flex; align-items: center; gap: var(--space-2); }
     #desktop-command-dialog .palette-help kbd { color: var(--ink); }
-    #desktop-command-dialog #desktop-command-status.failure { color: var(--danger); }
+    #desktop-command-status .palette-error { color: var(--danger); }
+    #desktop-command-dialog .palette-retry kbd { display: inline-block; pointer-events: none; min-width: 3em; margin-left: var(--space-2); font-size: var(--text-sm); }
+    #desktop-command-dialog .palette-retry kbd::before { content: "Tab"; }
+    #desktop-command-dialog .palette-retry:focus kbd::before { content: "↵"; }
+    #desktop-command-dialog:has(.palette-close:focus) .palette-retry kbd { visibility: hidden; }
     #desktop-command-dialog .palette-feedback { display: flex; align-items: center; gap: var(--space-2); }
     #desktop-command-dialog .palette-retry { flex: none; min-height: var(--space-8); padding: var(--space-1) var(--space-3);
       color: var(--accent); font-size: var(--text-md); }
@@ -135,6 +139,9 @@
       this.list = element("ul", "desktop-command-results");
       this.list.setAttribute("role", "listbox"); this.list.setAttribute("aria-label", "Commands and threads");
       this.status = element("p", "desktop-command-status"); this.status.setAttribute("role", "status");
+      this.loadError = element("span", null, "Threads could not load.");
+      this.loadError.className = "palette-error";
+      this.assurance = element("span", null, " Commands still work.");
       heading.append(icon(document, "Search"), this.input, close);
       const footer = element("div"); footer.className = "palette-footer";
       const help = element("p"); help.className = "palette-help";
@@ -143,10 +150,26 @@
       help.append(element("kbd", null, "↑ ↓"), element("span", null, "Navigate"), element("kbd", null, "↵"), this.operation);
       const feedback = element("div"); feedback.className = "palette-feedback";
       this.retry = element("button", null, "Retry");
+      const hint = element("kbd");
+      hint.setAttribute("aria-hidden", "true");
+      this.retry.append(hint);
       this.retry.type = "button"; this.retry.className = "palette-retry";
       this.retry.addEventListener("click", () => {
         if (this.dialog.open && this.failure && !this.loading) this.requestThreads(false);
       });
+      // WebKit can skip buttons on Tab and leave the window. Only during
+      // failure, put Retry next to the query and keep Close in the sequence.
+      const recoveryOrder = [this.input, this.retry, close];
+      for (const [index, control] of recoveryOrder.entries()) {
+        control.addEventListener("keydown", event => {
+          if (!this.failure || event.key !== "Tab" || event.defaultPrevented || event.isComposing ||
+              event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey ||
+              this.document.activeElement !== control) return;
+          event.preventDefault();
+          const next = (index + (event.shiftKey ? -1 : 1) + recoveryOrder.length) % recoveryOrder.length;
+          recoveryOrder[next].focus({preventScroll: true});
+        });
+      }
       feedback.append(this.status, this.retry);
       footer.append(feedback, help);
       this.dialog.append(heading, this.list, footer);
@@ -267,10 +290,11 @@
       const count = matches.length > 60 ? "First 60 matches" :
         matches.length ? matches.length + " match" + (matches.length === 1 ? "" : "es") :
           query && this.searchConversations ? "No commands or threads" : "No matching commands or threads.";
-      this.status.textContent = this.loading ? "Loading threads…" : this.failure ? "Threads could not load. Commands still work." : count;
+      if (this.failure) {
+        if (this.status.firstChild !== this.loadError) this.status.replaceChildren(this.loadError, this.assurance);
+      } else this.status.textContent = this.loading ? "Loading threads…" : count;
       this.retry.hidden = this.retry.disabled = !this.failure;
       this.help.hidden = !this.results.length;
-      this.status.className = this.failure ? "failure" : "";
       this.setActive(Math.max(0, this.results.findIndex(entry => entry.id === selected)));
     }
 
