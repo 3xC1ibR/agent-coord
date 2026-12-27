@@ -200,6 +200,27 @@ test("brief hover makes no request; focus opens and Escape dismisses", async () 
   assert.equal(s.panel.hidden, true);
 });
 
+test("a focused List row reserves space above or below without covering its title", async () => {
+  for (const [top, available, previewTop] of [[216, 194, 12], [64, 259, 119]]) {
+    const s = setup();
+    s.window.innerWidth = 844;
+    s.window.innerHeight = 390;
+    // Model the browser applying the CSS height constraint to a tall preview.
+    Object.defineProperty(s.panel, "offsetHeight", {
+      get: () => Math.min(400, parseFloat(s.panel.style["--thread-hover-available-height"] ?? "400")),
+    });
+    s.first.matches = selector => selector === ".tl-row";
+    s.first.getBoundingClientRect = () => ({top, bottom: top + 45, left: 24, right: 820});
+    s.document.activeElement = s.first;
+    s.enter(s.first, "focusin");
+    await s.flush();
+    assert.equal(s.panel.style["--thread-hover-available-height"], available + "px");
+    assert.equal(s.panel.style.top, previewTop + "px");
+    s.document.handlers.keydown({key: "Escape"});
+    assert.equal(s.panel.style["--thread-hover-available-height"], undefined);
+  }
+});
+
 test("repeated card exits and unrelated Focus controls cannot cancel a new preview", async () => {
   const s = setup();
   s.enter(s.first);

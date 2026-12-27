@@ -92,6 +92,35 @@ class PhoneThreadListBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator("#tile-threads").count(), 1)
             self.assertEqual(failures, [], (width, failures))
 
+    def test_filtered_list_keeps_title_and_options_reachable(self):
+        origin, browser = self.start_workspace()
+        for width, height in [(360, 740), (844, 390)]:
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": height}, has_touch=True)
+                self.addCleanup(page.close)
+                page.goto(origin)
+                page.locator(".thread-list .tl-row").first.wait_for()
+                page.locator("#search").fill("rook")
+                page.locator('.tl-search:is([data-status="ready"], [data-status="limited"])').wait_for(timeout=5000)
+                row = page.locator(f".tl-row[data-thread='{self.supervisor}']")
+                options = row.locator(".tl-options")
+                title = row.locator(".tl-open")
+                hits = options.evaluate("""button => {
+                  const {x, y, width, height} = button.getBoundingClientRect();
+                  return [1, 22, 43].flatMap(dx => [1, 22, 43].map(dy =>
+                    width >= 44 && height >= 44 && button.contains(document.elementFromPoint(x + dx, y + dy))));
+                }""")
+                self.assertEqual(hits, [True] * 9)
+                title.focus()
+                page.locator("#thread-hover:not([hidden])").wait_for(timeout=5000)
+                page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                self.assertEqual(title.evaluate(PROBE_TITLE)["missed"], [])
+                page.keyboard.press("Alt+ArrowDown")
+                self.assertTrue(page.locator("#thread-hover").evaluate("panel => panel.contains(document.activeElement)"))
+                page.keyboard.press("Escape")
+                self.assertTrue(title.evaluate("button => button === document.activeElement"))
+                page.close()
+
     def test_title_line_opens_the_conversation_without_the_agent_sheet(self):
         origin, browser = self.start_workspace()
         context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)

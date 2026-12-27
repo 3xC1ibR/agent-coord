@@ -107,6 +107,7 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     if (!restoreAnchor()) return;
     const rect = anchor.getBoundingClientRect(), gap = 10;
     panel.style.maxHeight = "";
+    if (!openingPoint) panel.style.removeProperty("--thread-hover-available-height");
     const width = panel.offsetWidth;
     let height = panel.offsetHeight;
     if (openingPoint) {
@@ -144,8 +145,19 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
       }
     } else if (left + width > window.innerWidth - margin) {
       if (rect.left - width - gap >= margin) left = rect.left - width - gap;
-      else { left = rect.left; top = rect.bottom + gap;
-        if (top + height > window.innerHeight - margin) top = rect.top - height - gap; }
+      else if (anchor.matches(".tl-row")) {
+        // Keep the focused List row reachable even when neither side fits the full preview.
+        const above = rect.top - gap - margin;
+        const below = window.innerHeight - margin - rect.bottom - gap;
+        const useAbove = height > below && above > below;
+        panel.style.setProperty("--thread-hover-available-height", Math.max(0, useAbove ? above : below) + "px");
+        height = panel.offsetHeight;
+        left = rect.left;
+        top = useAbove ? rect.top - height - gap : rect.bottom + gap;
+      } else {
+        left = rect.left; top = rect.bottom + gap;
+        if (top + height > window.innerHeight - margin) top = rect.top - height - gap;
+      }
     }
     panel.style.left = Math.max(margin, Math.min(left, window.innerWidth - width - margin)) + "px";
     preferredTop = top;

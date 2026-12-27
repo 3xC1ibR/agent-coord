@@ -14915,6 +14915,9 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
   }
 }
 @media (max-width: 720px) {
+  .thread-list:has(> .tl-search) .tl-options {
+    border-radius: 0;
+  }
   .thread-list .tl-search[data-status=ready]:not(.tl-search-empty) {
     padding-block: var(--space-1);
     margin-right: var(--space-2);

@@ -28399,6 +28399,7 @@ function createThreadHover({
     if (!restoreAnchor()) return;
     const rect = anchor.getBoundingClientRect(), gap = 10;
     panel.style.maxHeight = "";
+    if (!openingPoint) panel.style.removeProperty("--thread-hover-available-height");
     const width = panel.offsetWidth;
     let height = panel.offsetHeight;
     if (openingPoint) {
@@ -28434,7 +28435,15 @@ function createThreadHover({
       }
     } else if (left + width > window2.innerWidth - margin) {
       if (rect.left - width - gap >= margin) left = rect.left - width - gap;
-      else {
+      else if (anchor.matches(".tl-row")) {
+        const above = rect.top - gap - margin;
+        const below = window2.innerHeight - margin - rect.bottom - gap;
+        const useAbove = height > below && above > below;
+        panel.style.setProperty("--thread-hover-available-height", Math.max(0, useAbove ? above : below) + "px");
+        height = panel.offsetHeight;
+        left = rect.left;
+        top = useAbove ? rect.top - height - gap : rect.bottom + gap;
+      } else {
         left = rect.left;
         top = rect.bottom + gap;
         if (top + height > window2.innerHeight - margin) top = rect.top - height - gap;

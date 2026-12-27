@@ -30,7 +30,7 @@
     "thread-tabs.css": "dc25922bf095a9a0feba04b361e254639aafde185225abdf66ac27f9039f18ff",
     "tokens.css": "d61a59d0ee144e1915275899315123350ec8e013c989005fc617f861868fc610",
     "views.css": "153d7402aff0e3296482a9c10cf6217eca482a3661998754c5003dbf0ae4f181",
-    "working-set.css": "f1acd086afb667a8cc3f70177b839921d92dfa34e992b5754167fa46073abaa2"
+    "working-set.css": "845b19bfb55db30afae607c75606a957acb3720c30cf5399bba02b0bb1b104b1"
   },
   "css_order": [
     "tokens.css",
@@ -110,7 +110,7 @@
     "speech.js": "fff304e8bbdf3ab496dc00beeabe0dfe022ab25564b21e2c415b200db759bfa5",
     "thread-actions.js": "d7528cc5eca43d2a29571fcfee6f7793bfca3dd5c95a08870429c2927b5d1ddc",
     "thread-groups.js": "a3c1a79c9d8d39e55d981e3ba4be087913ca144cf4ae7fc6e829c5f7662958d2",
-    "thread-hover.js": "f0510a054d6cd84316c7826412b0807f32a8937abd26c2db9b25c4bf36e31de3",
+    "thread-hover.js": "9e8122e6c9b2bd01b9d642f428ea46c5a07ae2e0fb6b26d98e3c4524049391c0",
     "thread-instructions.js": "849d3b8ac962ad629c8ddc7eda8adb2d603b918bfce9e5cc0a7827ebeaf26a8a",
     "thread-mentions.js": "22080b19f950042922199bab6c0b88aeb986323f1c85dac73388bb53b8d5964a",
     "thread-panes.js": "86c07dddcbaff810b800b7128792980bce4fb670f7a4dad4bbbc2d7ec252ba9b",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 551870,
-      "sha256": "62e8f1ad4627ce4229cf855437468be4c358a3d56faf5bc32fac99bf2996481f"
+      "bytes": 551943,
+      "sha256": "f802274a52a2edcb2f7e3e3b7be47dc03c0e68464d7eb96fef6e66e46b0973d9"
     },
     "dist/app.js": {
-      "bytes": 1413166,
-      "sha256": "1791c3fdc6857cc59112beb04279c368912df1a1b401bcb4c9c88967709af497"
+      "bytes": 1413722,
+      "sha256": "7785fb1cfa451ac2103a910fc765f029ad60334db5cf200ca8b8c432cdb97ab8"
     }
   },
   "version": 1
