@@ -11,6 +11,9 @@
       margin: var(--palette-offset) auto auto; padding: 0; overflow: hidden;
       background: var(--surface); color: var(--ink); font: var(--text-base)/var(--leading-snug) var(--font-sans);
     }
+    #desktop-command-dialog:has(#desktop-command-input:placeholder-shown) {
+      max-height: calc(100dvh - var(--palette-offset) - var(--space-6));
+    }
     #desktop-command-dialog[open] { display: flex; flex-direction: column; }
     #desktop-command-dialog .palette-heading, #desktop-command-dialog .palette-footer {
       display: flex; flex: none; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4);
@@ -25,22 +28,22 @@
     #desktop-command-results {
       list-style: none; margin: 0; padding: var(--space-2); /* drift-ok: clear browser list margins */ overscroll-behavior: contain;
       overflow-y: auto; min-height: 0; max-height: calc(var(--dialog-sm) + var(--space-2)); }
-    #desktop-command-results:has([data-kind=Search]) { padding-bottom: 0; }
+    #desktop-command-results:has([data-kind=Search]:not(:only-child)) { padding-bottom: 0; }
     #desktop-command-results [role=option] { display: flex; align-items: center; gap: var(--space-3);
       padding: var(--space-1) var(--space-3); min-height: var(--space-10); border-radius: var(--radius-md);
       cursor: pointer; background: var(--surface); }
     #desktop-command-dialog svg { flex: none; color: var(--palette-secondary); }
-    #desktop-command-results [data-kind=Search] { position: sticky; bottom: 0; border-top: 1px solid var(--line-strong);
-      border-radius: 0; color: var(--accent); padding-block: var(--space-2); }
+    #desktop-command-results [data-kind=Search] { position: sticky; bottom: 0; border-top: 1px solid transparent;
+      color: var(--accent); padding-block: var(--space-2); }
+    #desktop-command-results [data-kind=Search]:not(:only-child) { border-top-color: var(--line-strong); border-radius: 0; }
     #desktop-command-results [data-kind=Search] svg { color: inherit; }
     #desktop-command-results [role=option][aria-selected=true] {
       --palette-secondary: var(--on-accent); background: var(--accent); color: var(--on-accent);
-      border-radius: var(--radius-md);
     }
-    #desktop-command-results [data-kind=Search][aria-selected=true] { border-radius: 0; }
     #desktop-command-results .palette-copy { flex: 1; min-width: 0; }
     #desktop-command-results .palette-title { display: flex; gap: var(--space-2); align-items: baseline; }
-    #desktop-command-results .palette-title strong { flex: none; max-width: 45%; font-weight: 600; }
+    #desktop-command-results .palette-title strong { flex: none; width: min(45%, var(--qualifier-width));
+      font-weight: 600; font-variant-numeric: tabular-nums; }
     #desktop-command-results .palette-label, #desktop-command-results strong, #desktop-command-results .palette-detail {
       display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
@@ -48,8 +51,11 @@
     #desktop-command-results [data-kind=Search] .palette-detail { white-space: normal; }
     #desktop-command-dialog kbd { flex: none; font: 500 var(--text-md)/var(--leading-snug) var(--font-sans);
       color: inherit; letter-spacing: 0.06em; border-color: color-mix(in srgb, currentColor 24%, transparent); }
-    #desktop-command-dialog .palette-footer { flex-wrap: wrap; justify-content: space-between;
+    #desktop-command-dialog .palette-footer { container-type: inline-size; flex-wrap: wrap; justify-content: space-between;
       padding-block: var(--space-2); border-top: 1px solid var(--line); background: var(--paper); }
+    @container (max-width: 33em) {
+      #desktop-command-status .palette-refine { display: none; }
+    }
     #desktop-command-dialog p { margin: 0; font-size: var(--text-sm); color: var(--palette-secondary); }
     #desktop-command-dialog .palette-help:not([hidden]) { display: flex; align-items: center; gap: var(--space-2); }
     #desktop-command-dialog .palette-help kbd { color: var(--ink); }
@@ -140,6 +146,8 @@
       this.list = element("ul", "desktop-command-results");
       this.list.setAttribute("role", "listbox"); this.list.setAttribute("aria-label", "Commands and threads");
       this.status = element("p", "desktop-command-status"); this.status.setAttribute("role", "status");
+      this.refine = element("span", null, " · Type to narrow");
+      this.refine.className = "palette-refine";
       this.loadError = element("span", null, "Threads could not load.");
       this.loadError.className = "palette-error";
       this.assurance = element("span", null, " Commands still work.");
@@ -148,7 +156,9 @@
       const help = element("p"); help.className = "palette-help";
       this.help = help;
       this.operation = element("span");
-      help.append(element("kbd", null, "↑ ↓"), element("span", null, "Navigate"), element("kbd", null, "↵"), this.operation);
+      this.arrows = element("kbd", null, "↑ ↓");
+      this.navigate = element("span", null, "Navigate");
+      help.append(this.arrows, this.navigate, element("kbd", null, "↵"), this.operation);
       const feedback = element("div"); feedback.className = "palette-feedback";
       this.retry = element("button", null, "Retry");
       const hint = element("kbd");
@@ -257,6 +267,7 @@
           detail: "All projects, including closed conversations", run: () => this.searchConversations(text)});
       }
       this.list.replaceChildren();
+      let qualifierLength = 0;
       for (const [index, entry] of this.results.entries()) {
         const row = this.document.createElement("li"); row.id = "desktop-command-option-" + index;
         row.setAttribute("role", "option"); row.setAttribute("aria-selected", "false");
@@ -270,6 +281,7 @@
         const prefix = entry.kind === "Thread" && qualifier(entry, this.results);
         if (prefix) {
           const folder = this.document.createElement("strong"); folder.textContent = prefix;
+          qualifierLength = Math.max(qualifierLength, prefix.length);
           title.append(folder);
           row.setAttribute("aria-label", prefix + " · " + row.getAttribute("aria-label"));
         }
@@ -288,13 +300,19 @@
         row.addEventListener("click", () => { if (this.results[index] === entry && row.isConnected) this.activate(index); });
         this.list.append(row);
       }
+      // Size the shared column once from the displayed strings, without measuring each row.
+      if (qualifierLength) this.list.style.setProperty("--qualifier-width", Math.min(20, qualifierLength + 1) + "ch");
       const count = matches.length > 60 ? "First 60 matches" :
         matches.length ? matches.length + " match" + (matches.length === 1 ? "" : "es") :
           query && this.searchConversations ? "No commands or threads" : "No matching commands or threads.";
       if (this.failure) {
         if (this.status.firstChild !== this.loadError) this.status.replaceChildren(this.loadError, this.assurance);
-      } else this.status.textContent = this.loading ? "Loading threads…" : count;
+      } else {
+        this.status.textContent = this.loading ? "Loading threads…" : count;
+        if (!this.loading && matches.length > 60) this.status.append(this.refine);
+      }
       this.retry.hidden = this.retry.disabled = !this.failure;
+      this.arrows.hidden = this.navigate.hidden = this.results.length < 2;
       this.help.hidden = !this.results.length;
       this.setActive(Math.max(0, this.results.findIndex(entry => entry.id === selected)));
     }

@@ -26,6 +26,7 @@ function fixture(loadThreads = async () => [
     focus() { document.activeElement = this; }
     showModal() { this.open = true; }
     close() { this.open = false; }
+    style = {setProperty(name, value) { this[name] = value; }};
     scrollTop = 0;
     getBoundingClientRect() {
       if (this.tagName !== "li") return {left: 20, right: 620, top: 60, bottom: 500};
@@ -290,4 +291,50 @@ test("button focus suppresses query guidance without removing its layout space",
   }
   key("ArrowDown");
   assert.match(help.textContent, /Navigate.*Run command/);
+});
+
+test("navigation follows selectable count across filtering and delayed thread arrival", async () => {
+  let resolve;
+  const f = fixture(() => new Promise(done => { resolve = done; }));
+  const {palette} = f;
+  palette.toggle(); await settle();
+  f.search("sidebar");
+  assert(palette.navigate.hidden && palette.arrows.hidden);
+  assert(!palette.help.hidden);
+  assert.equal(palette.operation.textContent, "Run command");
+  palette.searchConversations = () => {};
+  f.search("notes");
+  assert(palette.navigate.hidden && palette.arrows.hidden);
+  assert.equal(palette.operation.textContent, "Search messages");
+  resolve([{thread_id: "one", title: "Notes"}]); await settle();
+  assert(!palette.navigate.hidden && !palette.arrows.hidden);
+  assert.equal(palette.results[palette.active].kind, "Search");
+  f.key("ArrowUp");
+  assert.equal(palette.operation.textContent, "Open thread");
+  f.search("missing");
+  assert(palette.navigate.hidden && palette.arrows.hidden);
+});
+
+test("duplicate qualifiers share bounded width and retain full destination identity", async () => {
+  const names = ["East", "West".repeat(40)];
+  const f = fixture(async () => names.map(name => ({thread_id: name, cwd: "/projects/" + name, title: "Notes"})));
+  f.palette.toggle(); await settle(); f.search("notes");
+  assert.equal(f.palette.list.style["--qualifier-width"], "20ch");
+  const row = f.palette.list.children[1];
+  assert(row.title.includes("/projects/" + names[1]));
+  assert(row.getAttribute("aria-label").includes(names[1]));
+  row.dispatchEvent(new Event("click")); await settle();
+  assert.deepEqual(f.runs, [names[1]]);
+});
+
+test("the narrowing prompt appears only when the ranked list exceeds the limit", async () => {
+  const f = fixture(async () => Array.from({length: 60}, (_, index) => ({
+    thread_id: String(index), title: "Record " + index,
+  })));
+  f.palette.toggle(); await settle();
+  assert.equal(f.palette.results.length, 60);
+  assert.match(f.palette.status.textContent, /60 matches · Type to narrow/);
+  f.search("record");
+  assert.equal(f.palette.results.length, 60);
+  assert.equal(f.palette.status.textContent, "60 matches");
 });
