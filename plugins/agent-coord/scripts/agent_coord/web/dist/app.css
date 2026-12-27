@@ -9470,6 +9470,30 @@ details.background-activity[open] > .message {
   top: auto;
   bottom: calc(100% + var(--filter-gap));
 }
+#welcome #filter-menu[open] > #filter-panel:popover-open {
+  position: fixed;
+  margin: 0;
+  inset: auto var(--filter-right) calc(var(--filter-bottom) + var(--filter-gap)) auto;
+  max-height: calc(var(--filter-height) - 2 * var(--filter-gap) - env(safe-area-inset-top));
+}
+#filter-menu #filter-panel.has-more::after {
+  content: "";
+  display: block;
+  position: sticky;
+  bottom: 0;
+  pointer-events: none;
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  margin: calc(-1 * var(--icon-xs)) calc(-1 * var(--space-3)) 0 auto;
+  background: var(--accent);
+  clip-path: polygon(8% 15%, 20% 3%, 50% 30%, 80% 3%, 92% 15%, 50% 53%, 8% 15%, 8% 58%, 20% 46%, 50% 73%, 80% 46%, 92% 58%, 50% 96%, 8% 58%);
+}
+@media (forced-colors: active) {
+  #filter-menu #filter-panel.has-more::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
 #filter-menu .filter-heading,
 #filter-menu .filter-group-actions {
   display: flex;
@@ -9514,7 +9538,7 @@ details.background-activity[open] > .message {
   color: inherit;
 }
 #filter-menu .filter-saved label {
-  padding: 0;
+  gap: var(--space-2);
 }
 #filter-menu .filter-panel select:not([hidden]) {
   flex: 1 1 10em;
@@ -9539,8 +9563,7 @@ details.background-activity[open] > .message {
   background: var(--surface);
 }
 #filter-menu .filter-panel #saved-filter {
-  text-align: left;
-  text-align-last: left;
+  flex-basis: 8em;
   border-color: var(--line-strong);
 }
 #filter-menu :is(label, .mobile-view-picker):hover {

@@ -17,6 +17,8 @@ function setup() {
   const document = {listeners: {}, getElementById: id => controls[id],
     addEventListener(type, handler) { this.listeners[type] = handler; }};
   const panel = controls["filter-panel"];
+  panel.children = [];
+  controls["filter-menu"].closest = () => null;
   controls["filter-menu"].querySelector = () => panel;
   document.defaultView = {
     innerWidth: 1280, innerHeight: 800,
@@ -342,4 +344,68 @@ test("compact List Filters keeps its open fill independent of the inset keyboard
   assert.match(trigger, /&:focus-visible \{\s*outline-color: currentColor;\s*outline-offset: calc\(-1 \* var\(--space-1\)\)/);
   assert.match(trigger, /#filter-toggle::before \{[^}]*background: CanvasText/);
   assert.match(trigger, /forced-colors: active[^}]*background: CanvasText;\s*color: Canvas;/);
+});
+
+test("bottom toolbar uses the top layer above its full height and tracks remaining scroll", () => {
+  const {controls, document} = setup();
+  const menu = controls["filter-menu"], panel = controls["filter-panel"];
+  const toolbar = {getBoundingClientRect: () => ({top: 319})};
+  const properties = {}, observed = [], placeholder = {value: ""};
+  let shown = false;
+  Object.assign(document.defaultView, {
+    innerWidth: 667, innerHeight: 375,
+    getComputedStyle: el => el === toolbar ? {position: "sticky"} : {paddingTop: "8px"}
+  });
+  menu.open = menu.insideMenu = true;
+  menu.closest = () => toolbar;
+  menu.getBoundingClientRect = () => ({top: 325, bottom: 369, right: 590});
+  controls.welcome.getBoundingClientRect = () => ({top: 100, bottom: 375, left: 0, right: 667});
+  document.activeElement = controls["filter-toggle"];
+  Object.assign(panel, {
+    offsetWidth: 420, clientHeight: 301, scrollHeight: 510, dataset: {},
+    querySelector(selector) {
+      if (selector === ".filter-arrangement") return {append() {}};
+      if (selector === '#saved-filter option[value=""]') return placeholder;
+    },
+    matches: selector => selector === ":popover-open" && shown,
+    showPopover() { assert.equal(this.popover, "manual"); shown = true; },
+    removeAttribute(name) { assert.equal(name, "popover"); shown = false; },
+    style: {setProperty(key, value) { properties[key] = value; }},
+    classList: {toggle(key, value) { properties[key] = value; }}
+  });
+  menu.dispatchEvent(new Event("toggle"));
+  document.resize();
+  assert.ok(shown);
+  assert.equal(placeholder.label, "Choose…");
+  assert.equal(properties["--filter-height"], "319px");
+  assert.equal(properties["--filter-bottom"], "56px");
+  assert.equal(properties["--filter-right"], "77px");
+  for (const offset of [0, 100, 209, 20]) {
+    panel.scrollTop = offset;
+    panel.dispatchEvent(new Event("scroll"));
+    observed.push(properties["has-more"]);
+  }
+  assert.deepEqual(observed, [true, true, false, true]);
+  panel.scrollTop = 0;
+  panel.scrollHeight = panel.clientHeight;
+  document.resize();
+  assert.equal(properties["has-more"], false);
+  menu.open = false;
+  menu.dispatchEvent(new Event("toggle"));
+  assert.equal(shown, false);
+});
+
+test("Saved filters keeps a visible native label beside the selector", () => {
+  const html = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/index.html"), "utf8");
+  assert.match(html, /<label for="saved-filter">Saved filters<select id="saved-filter">/);
+});
+
+test("bundled overflow cue remains visible in forced colors without intercepting input", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/dist/app.css"), "utf8");
+  const cue = "#filter-menu #filter-panel.has-more::after";
+  const rules = css.split(cue);
+  assert.match(rules[1], /^\s*\{[^}]*position: sticky;[^}]*pointer-events: none;/);
+  // Nested media rules on pseudo-elements can lose their selector during bundling.
+  assert.match(rules[1], /@media \(forced-colors: active\)\s*\{\s*$/);
+  assert.match(rules[2], /^\s*\{[^}]*forced-color-adjust: none;[^}]*background: CanvasText;/);
 });

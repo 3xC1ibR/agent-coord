@@ -22,14 +22,25 @@ function createFilterMenu(doc) {
     const anchor = menu.getBoundingClientRect();
     const bounds = welcome.contains(menu) ? welcome.getBoundingClientRect() :
       {top: 0, bottom: win.innerHeight, left: 0, right: win.innerWidth};
-    const above = anchor.top - bounds.top;
+    const toolbar = menu.closest(".workspace-tools");
+    // A sticky bottom toolbar sits inside the scrolling overview. Its panel
+    // needs the top layer to clear both that clip and the stacked tab bars.
+    const bottomBar = toolbar && panel.showPopover && win.getComputedStyle(toolbar).position === "sticky";
+    if (bottomBar && !panel.matches(":popover-open")) {
+      panel.popover = "manual";
+      panel.showPopover();
+    } else if (!bottomBar && panel.popover) {
+      panel.removeAttribute("popover");
+    }
+    const above = bottomBar ? toolbar.getBoundingClientRect().top : anchor.top - bounds.top;
     const below = bounds.bottom - anchor.bottom;
     panel.classList.toggle("above", above > below);
+    if (bottomBar) panel.style.setProperty("--filter-bottom", win.innerHeight - above + "px");
     panel.style.setProperty("--filter-height", Math.max(above, below) + "px");
     panel.style.setProperty("--filter-width", bounds.right - bounds.left + "px");
     const gap = parseFloat(win.getComputedStyle(panel).paddingTop);
     const right = Math.min(bounds.right - gap, Math.max(anchor.right, bounds.left + gap + panel.offsetWidth));
-    panel.style.setProperty("--filter-right", anchor.right - right + "px");
+    panel.style.setProperty("--filter-right", (bottomBar ? win.innerWidth : anchor.right) - right + "px");
   }
 
   // Store the scroll range that kept the field visible in the previous layout.
@@ -51,9 +62,16 @@ function createFilterMenu(doc) {
     else if (scroll > max) panel.scrollTop = max;
   }
 
+  function updateOverflow() {
+    if (!menu.open) return;
+    panel.classList.toggle("has-more", panel.scrollHeight - panel.clientHeight - panel.scrollTop > 1);
+  }
+
+  panel.addEventListener("scroll", updateOverflow);
   const resize = new win.ResizeObserver(() => {
     positionPanel();
     revealFocus(true);
+    updateOverflow();
   });
   menu.addEventListener("toggle", () => {
     focusRange = null;
@@ -64,11 +82,15 @@ function createFilterMenu(doc) {
     const label = embedded ? "Browse groups" : toolbarLabel;
     if (groupToggle.textContent !== label) groupToggle.textContent = label;
     if (!menu.open) {
+      if (panel.popover) panel.removeAttribute("popover");
       delete panel.dataset.positioned;
       if (menu.contains(groups)) groups.open = false;
       return;
     }
     // SavedViews moves these same controls between toolbars at its breakpoints.
+    // SavedViews rebuilds the options. The visible label already names this picker.
+    const placeholder = panel.querySelector('#saved-filter option[value=""]');
+    if (placeholder) placeholder.label = "Choose…";
     const picker = panel.querySelector(".mobile-view-picker");
     if (picker) panel.querySelector(".filter-fields").prepend(picker);
     if (embedded) panel.querySelector(".filter-group-actions").prepend(groups);
@@ -78,6 +100,8 @@ function createFilterMenu(doc) {
     panel.scrollTop = 0;
     resize.observe(menu);
     resize.observe(panel);
+    // Nested Groups can grow without changing the capped panel height.
+    for (const section of panel.children) resize.observe(section);
     resize.observe(welcome);
     win.addEventListener("resize", positionPanel);
   });

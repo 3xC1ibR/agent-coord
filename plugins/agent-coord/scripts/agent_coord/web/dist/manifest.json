@@ -10,7 +10,7 @@
     "conversation-search.css": "4d0462142bec151d5160ba419b17ce54956b31dbdb2dc8c1fccd9b9f957eca96",
     "dispatch.css": "34d845bcfd8ecd887271c6ac9ef6155daafe7e61f982eb17002fbbb54ba6ab25",
     "dispatcher-workspace.css": "155f5ca3074f556d275f677d1e21234965d72c0f337e56134ccef34518c4d83f",
-    "filter-menu.css": "358501454d71d3bbcd9ed718586d15aceace47273a531de656a2a749271a0637",
+    "filter-menu.css": "5cb1b3bab0730e367a8c2c82cd03fb9ba2c5e2b8d2e2e34b2cc67d1651881c71",
     "folders.css": "64c142ccd25f2cf89fb337763b71d8647a5edecd49cbc7d7678bd1e48fa1f4f1",
     "html-preview.css": "a760fb713aadb288cc204937f332c0e2c7e3de72c0ba5f788ae623a424f17fa3",
     "image-attachments.css": "05d82afba5e3fa33e7323a1d28e72816c328bf79b46ea3a487009d993f8ff405",
@@ -80,7 +80,7 @@
     "dispatch.js": "72d84a74b6cbf5d4615dd765bc00c48486f01851f56153d6332953357492eda2",
     "dispatcher-workspace.js": "92fff6246f518d5e15f5f68dbc142e82fce34cd89ef09cefdf026fe96ca158fa",
     "error-alerts.js": "cec98131aa27b62238ec6bb295199ca0293d1d8402569c4c8a1cadeb04a7dabe",
-    "filter-menu.js": "9fdf93dbcc64e4c42f71e1dd81b2ba909ca3765344334818047827552ba0238d",
+    "filter-menu.js": "641eeb3cf991b20071ea20c57716c97bbb9f8d95457b13fef2da973c0ba170f9",
     "folders.js": "31809cad31621997704893edd29f902cf472ba995decefadffd166bc2012c2a6",
     "frontend-refresh.js": "3b6c42a9f6c7552607792f630906f672a9f567f005e92ef9d01fab5a9426534d",
     "html-preview.js": "a2e246bc3772471f8f05c0a9c057958173f54d9e976a226041069cc0ac039769",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 551040,
-      "sha256": "1588401fc965f4ccffbc86385fd50e1c726109f753ea3f82b8f9720d17b08498"
+      "bytes": 551870,
+      "sha256": "62e8f1ad4627ce4229cf855437468be4c358a3d56faf5bc32fac99bf2996481f"
     },
     "dist/app.js": {
-      "bytes": 1412124,
-      "sha256": "56be3c5d85eecc2eed2b05de9ebaaddfe1cf6ea0bebe827838a17636bcfe2d6e"
+      "bytes": 1413166,
+      "sha256": "1791c3fdc6857cc59112beb04279c368912df1a1b401bcb4c9c88967709af497"
     }
   },
   "version": 1
