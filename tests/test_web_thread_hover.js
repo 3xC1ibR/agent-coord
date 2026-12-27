@@ -6,12 +6,14 @@ const {createThreadHover} = require("../plugins/agent-coord/scripts/agent_coord/
 class Element {
   constructor() { this.children = []; this.handlers = {}; this.attributes = {}; this.dataset = {}; this.style = {setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; }}; this.isConnected = true; this.offsetWidth = 420; this.offsetHeight = 400; }
   append(...items) { this.children.push(...items); for (const item of items) item.parent = this; }
+  prepend(item) { this.children.unshift(item); item.parent = this; }
   replaceChildren(...items) { this.children = []; this.append(...items); }
   setAttribute(key, value) { this.attributes[key] = value; }
   removeAttribute(key) { delete this.attributes[key]; }
   addEventListener(name, fn) { this.handlers[name] = fn; }
   contains(el) { return el === this || this.children.some(child => child.contains(el)); }
   closest(selector) {
+    if (selector === ".tl-options") return this.className === "tl-options" ? this : null;
     if (selector === '[hidden], [aria-hidden="true"]') return null;
     if (selector === '[data-action="peek"]') return this.dataset.action === "peek" ? this : this.parent?.closest(selector);
     return this.dataset.thread || this.dataset.threadTab !== undefined ? this : this.parent?.closest(selector);
@@ -220,8 +222,8 @@ test("late responses cannot overwrite another card and raw HTML is escaped", asy
   s.requests[1].resolve(response("second")); await Promise.resolve();
   s.requests[0].resolve(response("first")); await Promise.resolve();
   assert.match(s.panel.text, /second/); assert.doesNotMatch(s.panel.text, /first/);
-  assert.equal(s.panel.children[0].className, "hover-title");
-  assert.equal(s.panel.children.some(el => el.className === "hover-status"), false);
+  assert.equal(find(s.panel, "hover-reading").children[0].className, "hover-title");
+  assert.equal(find(s.panel, "hover-status"), undefined);
   assert.match(find(s.panel, "hover-message-text").text, /<script>literal message<\/script>/); // textContent, never HTML
   assert.doesNotMatch(s.panel.html, /<script>/);
   assert.equal(s.panel.style.left, "170px"); assert.equal(s.panel.style.top, "388px");
@@ -237,7 +239,8 @@ test("checkpoint bodies render safe Markdown; the message excerpt is plain text 
     latest_message: {role: "assistant", text: "#### Details\n\n**Bold** and `code`.\n\n```js\nconst ready = true;\n```\n\n[unsafe](javascript:alert(1))", truncated: true}
   });
   await Promise.resolve();
-  const summary = s.panel.children.find(el => el.className === "hover-summary markdown");
+  const summary = find(s.panel, "hover-summary");
+  assert.equal(summary.className, "hover-summary markdown");
   assert.match(summary.innerHTML, /<h2>Progress<\/h2>/);
   assert.match(summary.innerHTML, /<strong>Ready<\/strong> and <em>verified<\/em>/);
   assert.match(summary.innerHTML, /<ul><li><p>First<\/p><\/li><li><p>Second<\/p><\/li><\/ul>/);
@@ -312,8 +315,8 @@ test("the lens says what the agent is doing now, what came earlier, and lists it
     latest_message: null, previous_checkpoint: {phase: "planning", summary: "Planned the change.", created_at: 5},
     children: [{thread_id: "kid", title: "Explorer", client: "codex", status: "idle", response_state: "available", checkpoint: {summary: "Mapped the files.", phase: "finished"}, last_tool: null}]});
   await Promise.resolve();
-  assert.equal(s.panel.children[0].className, "hover-title");
-  assert.equal(find(s.panel, "hover-activity").textContent, "Running python3 -m unittest");
+  assert.equal(find(s.panel, "hover-reading").children[0].className, "hover-title");
+  assert.equal(find(s.panel, "hover-activity").textContent, "Running “python3 -m unittest”");
   assert.equal(find(s.panel, "hover-state-time").textContent, "· Just now");
   assert.equal(find(s.panel, "hover-earlier").textContent, "Earlier, planning Just now: Planned the change.");
   assert.equal(find(s.panel, "hover-agents").attributes["aria-label"], "1 agent"); assert.match(s.panel.text, /Explorer/);
@@ -324,7 +327,7 @@ test("the lens says what the agent is doing now, what came earlier, and lists it
   assert.match(s.panel.text, /Explorer/); assert.match(s.panel.html, /Mapped the files/); // Markdown bodies render into innerHTML
   const back = find(s.panel, "hover-back"); assert.match(back.textContent, /Parent/);
   back.onclick({stopPropagation() {}});
-  assert.equal(s.panel.children[0].textContent, "Parent");
+  assert.equal(find(s.panel, "hover-reading").children[0].textContent, "Parent");
 });
 
 test("clicking inside pins the lens, Peek opens it pinned, and a refresh re-renders fresh list data", async () => {
@@ -336,7 +339,7 @@ test("clicking inside pins the lens, Peek opens it pinned, and a refresh re-rend
   assert.equal(s.panel.hidden, false); assert.equal(s.panel.attributes.role, "dialog");
   assert.ok(find(s.panel, "hover-close"));
   s.threads.first = {thread_id: "first", title: "first", status: "running", response_state: "working", checkpoint: {summary: "Saved progress"}, last_tool: {kind: "edit", label: "app.js", at: 1}};
-  s.refresh(); assert.match(s.panel.text, /Editing app.js/);
+  s.refresh(); assert.match(s.panel.text, /Editing “app.js”/);
   find(s.panel, "hover-close").onclick({stopPropagation() {}});
   assert.equal(s.panel.hidden, true); assert.equal(s.isPinned(), false);
   const button = s.document.createElement("button"); button.dataset.thread = "second"; s.overview.append(button);
@@ -368,4 +371,68 @@ test("the lens states status once and omits an earlier checkpoint from the same 
   assert.doesNotMatch(s.panel.text, /Project:|Workspace:|Updated/);
   assert.equal(find(s.panel, "hover-path").textContent, "~/projects");
   assert.equal(find(s.panel, "hover-path").title, "/Users/someone/projects");
+});
+
+test("restoring List options focus after refresh leaves adjacent controls available", async () => {
+  const s = setup(), options = new Element(), title = new Element();
+  options.className = "tl-options";
+  s.first.append(options, title);
+  s.enter(options, "focusin"); await s.flush();
+  assert.equal(s.panel.hidden, true);
+  assert.equal(s.requests.length, 0);
+  s.enter(title, "focusin"); await s.flush();
+  assert.equal(s.panel.hidden, false);
+});
+
+test("pin and close share a target without closing on the first press", async () => {
+  const s = setup();
+  s.enter(s.first); await s.flush();
+  const toggle = find(s.panel, "hover-close");
+  assert.equal(toggle.textContent, "Pin preview");
+  s.panel.handlers.pointerdown({target: toggle});
+  toggle.onclick({stopPropagation() {}});
+  assert.equal(s.panel.attributes["aria-label"], "first");
+  assert.equal(s.panel.attributes.role, "dialog");
+  assert.equal(toggle.textContent, "Close");
+  toggle.onclick({stopPropagation() {}});
+  assert.equal(s.panel.hidden, true);
+});
+
+test("pinned refresh retains the reading offset and focused action under a revised name", async () => {
+  const s = setup();
+  s.open(s.first, "first");
+  s.requests[0].resolve(response("first")); await s.flush();
+  find(s.panel, "hover-reading").scrollTop = 93;
+  s.document.activeElement = find(s.panel, "hover-open");
+  s.panel.querySelectorAll = () => [find(s.panel, "hover-open")];
+  const create = s.document.createElement;
+  s.document.createElement = () => {
+    const el = create();
+    el.focus = () => { s.document.activeElement = el; };
+    return el;
+  };
+  s.threads.first = {thread_id: "first", title: "Revised"};
+  s.refresh();
+  assert.equal(s.panel.attributes["aria-label"], "Revised");
+  assert.equal(find(s.panel, "hover-reading").scrollTop, 93);
+  assert.equal(s.document.activeElement, find(s.panel, "hover-open"));
+});
+
+test("freshness precedes stale figures and attention survives a short reading area", async () => {
+  const s = setup();
+  s.open(s.first, "first");
+  s.requests[0].resolve({
+    thread: {checkpoint_stale: true, checkpoint: {summary: "Old total", next_action: "Publish", next_actor: "user"}},
+    children: [{thread_id: "review", title: "Check records", response_state: "input"}]
+  });
+  await s.flush();
+  const reading = find(s.panel, "hover-reading");
+  const summary = find(reading, "hover-summary");
+  assert.match(summary.innerHTML, /Old total/);
+  assert.ok(find(reading, "hover-stale"));
+  assert.ok(reading.children.indexOf(find(reading, "hover-stale")) < reading.children.indexOf(summary));
+  assert.equal(find(reading, "hover-next"), undefined);
+  assert.match(find(reading, "hover-family").text, /1 needs attention/);
+  assert.equal(reading.contains(find(s.panel, "hover-open")), false);
+  assert.equal(reading.contains(find(s.panel, "hover-close")), false);
 });

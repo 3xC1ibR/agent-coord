@@ -28293,7 +28293,13 @@ function createThreadHover({
   const anchors = ".session[data-thread], .agent-row[data-thread], .tl-row[data-thread], .conversation-tab-select[data-thread-tab]";
   const threadId = (el) => el.dataset.thread || el.dataset.threadTab;
   let anchor = null, anchorSurface = null, current = null, openTimer, closeTimer, request = 0, pointerInside = false, pinned = false, trail = [], pointer = null;
-  let openingPoint = null, placement = null;
+  let openingPoint = null, placement = null, trigger = null;
+  let reading, toggle;
+  function dismiss() {
+    const origin = trigger?.isConnected ? trigger : anchor;
+    if (panel.contains(document2.activeElement)) origin?.focus?.({ preventScroll: true });
+    hide();
+  }
   const cache = /* @__PURE__ */ new Map();
   const PROVIDERS = { muse: "Muse Code", codex: "Codex", claude: "Claude", kimi: "Kimi", antigravity: "Antigravity" };
   const VERBS = { run: "Running", edit: "Editing", read: "Reading", tool: "Using" };
@@ -28318,7 +28324,7 @@ function createThreadHover({
     const tool = thread.last_tool, last = Math.max(tool?.at || 0, thread.updated_at || 0);
     const when = last ? relativeTime2(last) : "";
     if (status.key === "running" && (tool?.label || tool?.name))
-      return { text: (VERBS[tool.kind] || "Using") + " " + (tool.label || tool.name), when: tool.at ? relativeTime2(tool.at) : when, live: true };
+      return { text: (VERBS[tool.kind] || "Using") + " “" + (tool.label || tool.name) + "”", when: tool.at ? relativeTime2(tool.at) : when, live: true };
     return { text: "", when, live: status.key === "running" };
   }
   function plainText(text) {
@@ -28333,6 +28339,7 @@ function createThreadHover({
     request++;
     openTimer = closeTimer = null;
     anchor?.removeAttribute("aria-describedby");
+    trigger = null;
     anchor = null;
     anchorSurface = null;
     current = null;
@@ -28348,7 +28355,8 @@ function createThreadHover({
   function restoreAnchor() {
     if (!anchor || anchor.isConnected) return !!anchor;
     const id = threadId(anchor);
-    const candidates = [...anchorSurface.querySelectorAll(anchors)].filter((el) => threadId(el) === id && !el.closest('[hidden], [aria-hidden="true"]'));
+    const selector = anchor.dataset.action === "peek" ? '[data-action="peek"][data-thread]' : anchors;
+    const candidates = [...anchorSurface.querySelectorAll(selector)].filter((el) => threadId(el) === id && !el.closest('[hidden], [aria-hidden="true"]'));
     const underPointer = pointer && document2.elementFromPoint?.(pointer.x, pointer.y);
     const replacement = candidates.find((el) => el.contains(underPointer) || el.matches(":hover") || el.contains(document2.activeElement)) || (pinned || pointerInside ? candidates[0] : null);
     if (!replacement) {
@@ -28357,6 +28365,7 @@ function createThreadHover({
     }
     anchor.removeAttribute("aria-describedby");
     anchor = replacement;
+    trigger = anchor.querySelector?.(".tl-open") || anchor;
     if (!panel.hidden) anchor.setAttribute("aria-describedby", panel.id);
     return true;
   }
@@ -28377,6 +28386,11 @@ function createThreadHover({
       panel.style.left = left2 + "px";
       panel.style.top = top2 + "px";
       panel.style.setProperty("--thread-hover-available-height", Math.max(0, window2.innerHeight - top2 - margin) + "px");
+      return;
+    }
+    if (pinned && window2.innerWidth <= 720) {
+      panel.style.left = (window2.innerWidth - width) / 2 + "px";
+      panel.style.top = Math.max(margin, window2.innerHeight - height - margin) + "px";
       return;
     }
     const tab = anchor.dataset.threadTab !== void 0;
@@ -28402,10 +28416,12 @@ function createThreadHover({
     panel.style.left = Math.max(margin, Math.min(left, window2.innerWidth - width - margin)) + "px";
     panel.style.top = Math.max(margin, Math.min(top, window2.innerHeight - height - margin)) + "px";
   }
-  function agentRow(child) {
-    const status = statusOf(child), activity = activityOf(child, status);
+  function agentRow(child, status) {
+    const activity = activityOf(child, status);
     const button = element("button", "", "hover-agent");
     button.type = "button";
+    button.dataset.agent = child.thread_id;
+    button.dataset.status = status.key;
     const dot = element("span", "", "dot " + status.key);
     dot.setAttribute("aria-hidden", "true");
     const copy = element("span", "", "hover-agent-copy");
@@ -28414,21 +28430,31 @@ function createThreadHover({
       element("small", activity.text || status.label || status.phase, "hover-agent-status")
     );
     button.append(dot, copy);
-    button.setAttribute("aria-label", "Peek at " + child.title);
+    button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label);
     button.onclick = (event) => {
       event?.stopPropagation?.();
-      if (current) trail.push(current.thread);
+      if (!current) return;
+      trail.push({ thread: current.thread, scroll: reading.scrollTop, child: child.thread_id });
       pinned = true;
       show(anchor, child.thread_id, { thread: child });
+      reading.scrollTop = 0;
+      reading.querySelector?.(".hover-back")?.focus({ preventScroll: true });
     };
     return button;
   }
   function render(thread, data, { loading = false, failed = false } = {}) {
-    const scrollTop = panel.scrollTop;
+    const scrollTop = panel.scrollTop, offset = reading?.scrollTop || 0;
+    const focused = panel.contains(document2.activeElement) ? document2.activeElement : null;
     panel.replaceChildren();
     panel.dataset.pinned = pinned ? "true" : "false";
     panel.setAttribute("role", pinned ? "dialog" : "tooltip");
-    panel.append(element("h3", thread.title, "hover-title"));
+    panel.setAttribute("aria-label", thread.title || "Thread preview");
+    reading = element("div", "", "hover-reading");
+    reading.tabIndex = 0;
+    reading.setAttribute("role", "group");
+    reading.setAttribute("aria-label", "Preview details");
+    panel.append(reading);
+    reading.append(element("h3", thread.title, "hover-title"));
     const status = statusOf(thread), activity = activityOf(thread, status);
     const state2 = element("div", "", "hover-state");
     const logo = providerLogo?.(thread.client, PROVIDERS[thread.client]);
@@ -28438,30 +28464,15 @@ function createThreadHover({
     state2.append(dot, element("span", status.label, "hover-state-label"));
     if (status.phase && status.phase !== status.label) state2.append(element("span", "· " + status.phase, "hover-state-phase"));
     if (activity.when) state2.append(element("span", "· " + activity.when, "hover-state-time"));
-    if (trail.length) {
-      const back = element("button", "← " + trail[trail.length - 1].title, "hover-back");
-      back.type = "button";
-      back.onclick = (event) => {
-        event?.stopPropagation?.();
-        const parent = trail.pop();
-        show(anchor, parent.thread_id, { thread: parent });
-      };
-      state2.append(back);
+    reading.append(state2);
+    if (activity.text) reading.append(element("p", activity.text, "hover-activity"));
+    const summary = thread.checkpoint?.summary && markdownBody(thread.checkpoint.summary, "hover-summary");
+    if (summary && thread.checkpoint_stale) {
+      const time = thread.checkpoint.refreshed_at;
+      reading.append(element("p", "New activity since this checkpoint" + (time ? " · " + relativeTime2(time) : ""), "hover-stale"));
     }
-    panel.append(state2);
-    const close = element("button", "×", "hover-close");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.onclick = (event) => {
-      event?.stopPropagation?.();
-      hide();
-    };
-    panel.append(close);
-    if (activity.text) panel.append(element("p", activity.text, "hover-activity"));
-    if (thread.checkpoint?.summary) {
-      panel.append(markdownBody(thread.checkpoint.summary, "hover-summary"));
-      if (thread.checkpoint_stale) panel.append(element("small", "New activity since this checkpoint", "hover-muted"));
-    }
+    const decision = thread.checkpoint?.next_actor === "user" && !thread.checkpoint_stale;
+    if (summary && !decision) reading.append(summary);
     if (!thread.checkpoint_stale && thread.checkpoint?.next_action) {
       const actor = thread.checkpoint.next_actor;
       const next = element("div", "", "hover-next");
@@ -28470,24 +28481,25 @@ function createThreadHover({
         element("small", { user: "Your next step", agent: "Agent’s next step", external: "Waiting on" }[actor] || "Next step", "hover-next-actor"),
         markdownBody(thread.checkpoint.next_action, "hover-next-text")
       );
-      panel.append(next);
+      reading.append(next);
     }
-    const earlier = data?.previous_checkpoint;
-    const phaseOf = (phase) => grouping ? grouping.phaseLabel({ checkpoint: { phase } }) : phase;
-    if (earlier?.summary && phaseOf(earlier.phase) !== phaseOf(thread.checkpoint?.phase)) {
-      const label = "Earlier, " + phaseOf(earlier.phase) + (earlier.created_at ? " " + relativeTime2(earlier.created_at) : "");
-      panel.append(element("p", label + ": " + plainText(earlier.summary), "hover-earlier"));
-    }
+    if (summary && decision) reading.append(summary);
     const children = data?.children || [];
     if (children.length) {
       const list = element("ul", "", "hover-agents");
-      list.setAttribute("aria-label", children.length === 1 ? "1 agent" : children.length + " agents");
+      const count = children.length === 1 ? "1 agent" : children.length + " agents";
+      list.setAttribute("aria-label", count);
+      const family = element("h4", count, "hover-family");
+      let waiting = 0;
       for (const child of children) {
+        const status2 = statusOf(child);
+        if (status2.key === "waiting" || status2.key === "failed") waiting++;
         const item = element("li", "");
-        item.append(agentRow(child));
+        item.append(agentRow(child, status2));
         list.append(item);
       }
-      panel.append(list);
+      if (waiting) family.append(element("span", " · " + waiting + (waiting === 1 ? " needs attention" : " need attention")));
+      reading.append(family, list);
     }
     const section = element("section", "", "hover-message");
     const message = data?.latest_message;
@@ -28500,32 +28512,64 @@ function createThreadHover({
       );
       section.append(body);
     } else section.append(element("p", loading ? "Loading latest message…" : failed ? "Latest message unavailable. Open the thread to try again." : "No conversation message available yet.", "hover-muted"));
-    panel.append(section);
+    reading.append(section);
+    const earlier = data?.previous_checkpoint;
+    const phaseOf = (phase) => grouping ? grouping.phaseLabel({ checkpoint: { phase } }) : phase;
+    if (earlier?.summary && phaseOf(earlier.phase) !== phaseOf(thread.checkpoint?.phase)) {
+      const label = "Earlier, " + phaseOf(earlier.phase) + (earlier.created_at ? " " + relativeTime2(earlier.created_at) : "");
+      reading.append(element("p", label + ": " + plainText(earlier.summary), "hover-earlier"));
+    }
     const path = thread.cwd || thread.project_cwd;
     const place = [thread.project_name, path && shortPath(path)].filter(Boolean).join(" · ");
-    if (place || select2) {
-      const foot = element("div", "", "hover-foot");
-      const where = element("small", place, "hover-path");
-      if (path) where.title = path;
-      foot.append(where);
-      if (select2) {
-        const open2 = element("button", "Open thread", "quiet");
-        open2.type = "button";
-        open2.onclick = (event) => {
-          event?.stopPropagation?.();
-          const id = thread.thread_id;
-          hide();
-          select2(id);
-        };
-        foot.append(open2);
-      }
-      panel.append(foot);
+    if (trail.length) {
+      const parent = trail[trail.length - 1];
+      const back = element("button", "← " + parent.thread.title, "hover-back");
+      back.type = "button";
+      back.onclick = (event) => {
+        event.stopPropagation();
+        trail.pop();
+        show(anchor, parent.thread.thread_id, { thread: parent.thread });
+        reading.scrollTop = parent.scroll;
+        const row = [...reading.querySelectorAll(".hover-agent")].find((el) => el.dataset.agent === parent.child);
+        (row || reading).focus?.({ preventScroll: true });
+      };
+      reading.prepend(back);
     }
+    const foot = element("div", "", "hover-foot");
+    const where = element("small", place, "hover-path");
+    if (path) where.title = path;
+    if (place) foot.append(where);
+    toggle = element("button", pinned ? "Close" : "Pin preview", "hover-close");
+    toggle.type = "button";
+    toggle.onclick = (event) => {
+      event.stopPropagation();
+      if (pinned) dismiss();
+      else pin();
+    };
+    foot.append(toggle);
+    if (select2) {
+      const open2 = element("button", "Open thread", "hover-open");
+      open2.type = "button";
+      open2.onclick = (event) => {
+        event?.stopPropagation?.();
+        const id = thread.thread_id;
+        hide();
+        select2(id);
+      };
+      foot.append(open2);
+    }
+    panel.append(foot);
     position();
     panel.scrollTop = scrollTop;
+    reading.scrollTop = offset;
+    if (focused) {
+      const replacement = focused.href ? [...reading.querySelectorAll("a")].find((el) => el.href === focused.href) : [...panel.querySelectorAll("button")].find((el) => el.className === focused.className && el.dataset.agent === focused.dataset.agent);
+      (replacement || reading).focus({ preventScroll: true });
+    }
   }
   async function show(button, id, { thread: given } = {}) {
     if (!button?.isConnected) return;
+    if (panel.hidden || current?.thread_id !== id) reading = null;
     anchor = button;
     panel.hidden = false;
     anchorSurface = surfaces.find((surface) => surface.contains(button));
@@ -28557,11 +28601,13 @@ function createThreadHover({
     panel.style.removeProperty("--thread-hover-available-height");
     pinned = true;
     trail = [];
+    trigger = button;
     button.removeAttribute?.("title");
     show(button, id, { thread });
   }
   function pin() {
     if (pinned || panel.hidden || !current) return;
+    toggle.textContent = "Close";
     pinned = true;
     panel.dataset.pinned = "true";
     panel.setAttribute("role", "dialog");
@@ -28582,7 +28628,7 @@ function createThreadHover({
     return button && surfaces.some((surface) => surface.contains(button)) && getThread(threadId(button)) ? button : null;
   }
   function enter(event) {
-    if (event.pointerType === "touch") return;
+    if (event.pointerType === "touch" || event.target.closest?.(".tl-options")) return;
     if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) pointer = { x: event.clientX, y: event.clientY };
     const button = target(event);
     if (!button) return;
@@ -28592,6 +28638,7 @@ function createThreadHover({
     hide();
     anchor = button;
     anchorSurface = surfaces.find((surface) => surface.contains(button));
+    trigger = event.type === "focusin" ? event.target : button.querySelector?.(".tl-open") || button;
     button.removeAttribute("title");
     for (const el of button.querySelectorAll("[title]")) el.removeAttribute("title");
     const pointerOpening = event.type !== "focusin" && Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && button.dataset.threadTab === void 0;
@@ -28636,11 +28683,21 @@ function createThreadHover({
     pointerInside = false;
     leave({ relatedTarget: null });
   });
-  panel.addEventListener("pointerdown", () => pin());
+  panel.addEventListener("pointerdown", (event) => {
+    if (event?.target !== toggle) pin();
+  });
   panel.addEventListener("focusin", () => cancel(closeTimer));
   panel.addEventListener("focusout", leave);
   document2.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") hide();
+    if (event.key === "Escape") dismiss();
+    if (event.key !== "Tab" || panel.hidden || event.defaultPrevented) return;
+    if (event.shiftKey && event.target === reading) {
+      event.preventDefault();
+      trigger?.focus({ preventScroll: true });
+    } else if (!event.shiftKey && event.target === trigger) {
+      event.preventDefault();
+      reading.focus({ preventScroll: true });
+    }
   });
   window2.addEventListener("resize", () => {
     if (pinned && !panel.hidden) position();

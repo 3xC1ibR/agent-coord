@@ -8579,13 +8579,13 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   }
 }
 .thread-hover {
+  --preview-secondary: color-mix(in srgb, var(--muted) 80%, var(--ink));
   position: fixed;
   z-index: var(--layer-drawer);
   width: min(var(--popover-lg), calc(100vw - var(--space-6)));
   max-height: min(var(--hover-max-h), calc(100dvh - var(--space-6)), var(--thread-hover-available-height, 100dvh));
-  overflow-y: auto;
+  overflow: hidden;
   box-sizing: border-box;
-  padding: var(--space-4) var(--space-5);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -8596,10 +8596,23 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   line-height: var(--leading-normal);
   overflow-wrap: anywhere;
 }
+.thread-hover:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.thread-hover .hover-reading {
+  padding: var(--space-4) var(--space-5);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.thread-hover :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .thread-hover .hover-title {
   margin: 0 0 var(--space-1);
   font-size: var(--text-lg);
-  line-height: var(--chat-title-leading);
+  line-height: var(--leading-snug);
   font-weight: 600;
 }
 .thread-hover p {
@@ -8609,7 +8622,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   white-space: normal;
 }
 .thread-hover .hover-muted {
-  color: var(--muted);
+  color: var(--preview-secondary);
   font-size: var(--text-xs);
 }
 .thread-hover .hover-summary {
@@ -8629,7 +8642,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   border-top: 1px solid var(--line);
 }
 .thread-hover .hover-message-text {
-  color: var(--muted);
+  color: var(--preview-secondary);
   font-size: var(--text-sm);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -8642,33 +8655,6 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
 .thread-hover[data-pinned=true] {
   z-index: var(--layer-dialog);
 }
-.thread-hover .hover-close {
-  position: absolute;
-  top: var(--space-2);
-  right: var(--space-2);
-  display: none;
-  width: var(--control-xs);
-  height: var(--control-xs);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--text-lg);
-  line-height: var(--leading-none);
-  cursor: pointer;
-}
-.thread-hover .hover-close:hover {
-  color: var(--ink);
-  background: var(--tint);
-}
-.thread-hover[data-pinned=true] .hover-close {
-  display: grid;
-  place-items: center;
-}
-.thread-hover[data-pinned=true] .hover-title {
-  padding-right: var(--space-7);
-}
 .thread-hover .hover-state {
   display: flex;
   flex-wrap: wrap;
@@ -8676,7 +8662,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   gap: var(--space-2);
   margin: 0;
   font-size: var(--text-xs);
-  color: var(--muted);
+  color: var(--preview-secondary);
 }
 .thread-hover .hover-state .provider-logo {
   width: var(--icon-xs);
@@ -8686,26 +8672,33 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   color: var(--ink);
 }
 .thread-hover .hover-back {
-  margin-left: auto;
+  display: block;
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--accent);
   font: inherit;
-  font-size: var(--text-xs);
   cursor: pointer;
 }
 .thread-hover .hover-back:hover {
-  color: var(--ink);
   text-decoration: underline;
 }
 .thread-hover .hover-activity {
   margin-top: var(--space-2);
-  color: var(--accent);
   font-size: var(--text-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.thread-hover .hover-stale,
+.thread-hover .hover-family {
+  margin: var(--space-3) 0 0;
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+.thread-hover .hover-family span,
+.thread-hover .hover-stale,
+.thread-hover .hover-agent:is([data-status=waiting], [data-status=failed]) .hover-agent-status {
+  color: var(--warm);
+  font-weight: 600;
 }
 .thread-hover .hover-next {
   margin-top: var(--space-3);
@@ -8713,21 +8706,21 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   border-left: 2px solid var(--line-strong);
 }
 .thread-hover .hover-next[data-actor=user] {
-  border-left-color: var(--accent);
+  border-left-color: var(--warm);
 }
 .thread-hover .hover-next-actor {
   display: block;
-  color: var(--muted);
+  color: var(--preview-secondary);
   font-size: var(--text-xs);
+}
+.thread-hover .hover-next[data-actor=user] .hover-next-actor {
+  color: var(--warm);
+  font-weight: 600;
 }
 .thread-hover .hover-earlier {
   margin-top: var(--space-2);
-  color: var(--muted);
+  color: var(--preview-secondary);
   font-size: var(--text-sm);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 .thread-hover .hover-agents {
   list-style: none;
@@ -8742,7 +8735,7 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   gap: var(--space-2);
   width: 100%;
   padding: var(--space-1) var(--space-2);
-  margin: 0 var(--offset-neg-md);
+  margin: 0;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -8757,7 +8750,10 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
 }
 .thread-hover .hover-agent-copy {
   display: flex;
-  flex-direction: column;
+  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
   min-width: 0;
 }
 .thread-hover .hover-agent-title {
@@ -8765,29 +8761,84 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   line-height: var(--leading-snug);
 }
 .thread-hover .hover-agent-status {
-  color: var(--muted);
+  flex: none;
+  max-width: 40%;
+  color: var(--preview-secondary);
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
 }
+.thread-hover .hover-agent::after {
+  content: "›";
+  color: var(--accent);
+  font-size: var(--text-lg);
+}
 .thread-hover .hover-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--line);
 }
 .thread-hover .hover-path {
-  min-width: 0;
-  color: var(--muted);
+  grid-column: 1 / -1;
+  color: var(--preview-secondary);
   font-size: var(--text-xs);
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.thread-hover button {
+  min-height: var(--hit-target);
+  cursor: pointer;
 }
 .thread-hover .hover-foot button {
-  flex-shrink: 0;
-  font-size: var(--text-sm);
   padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.thread-hover .hover-close:last-child {
+  grid-column: 1 / -1;
+}
+.thread-hover .hover-foot .hover-close:hover {
+  background: var(--tint);
+}
+.thread-hover .hover-foot .hover-open {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.thread-hover .hover-foot .hover-open:hover {
+  background: var(--accent-hover);
+}
+.thread-hover .hover-open:focus-visible {
+  outline-color: var(--on-accent);
+  outline-offset: -4px;
+}
+@media (max-width: 720px) {
+  .thread-hover .hover-reading,
+  .thread-hover .hover-foot {
+    padding-inline: var(--space-4);
+  }
+}
+@media (max-height: 480px) {
+  .thread-hover .hover-foot {
+    padding-block: var(--space-2);
+  }
+}
+@media (forced-colors: active) {
+  .thread-hover button {
+    border: 1px solid ButtonText;
+  }
+  .thread-hover :focus-visible {
+    outline-color: Highlight;
+  }
 }
 .card-actions .card-peek,
 .agent-rows .agent-peek {
