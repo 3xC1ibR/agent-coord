@@ -53,6 +53,7 @@
     #desktop-command-dialog p { margin: 0; font-size: var(--text-sm); color: var(--palette-secondary); }
     #desktop-command-dialog .palette-help:not([hidden]) { display: flex; align-items: center; gap: var(--space-2); }
     #desktop-command-dialog .palette-help kbd { color: var(--ink); }
+    #desktop-command-dialog:has(button:focus) .palette-help { visibility: hidden; }
     #desktop-command-status .palette-error { color: var(--danger); }
     #desktop-command-dialog .palette-retry kbd { display: inline-block; pointer-events: none; min-width: 3em; margin-left: var(--space-2); font-size: var(--text-sm); }
     #desktop-command-dialog .palette-retry kbd::before { content: "Tab"; }

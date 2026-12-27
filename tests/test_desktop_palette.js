@@ -274,3 +274,20 @@ test("only failure adds local Tab navigation between query, Retry and Close", as
   assert.equal(palette.input.value, "session");
   assert.deepEqual(f.runs, []);
 });
+
+test("button focus suppresses query guidance without removing its layout space", async () => {
+  const {palette, document, key} = fixture(async () => { throw new Error("offline"); });
+  palette.toggle(); await settle();
+  const styles = document.head.children.find(node => node.id === "desktop-command-style").textContent;
+  assert.match(styles, /#desktop-command-dialog:has\(button:focus\) \.palette-help\s*\{\s*visibility: hidden;/);
+  const help = palette.help;
+  const close = palette.dialog.children[0].children.find(node => node.className === "palette-close");
+  for (const target of [palette.retry, close, palette.input]) {
+    document.activeElement.dispatchEvent(Object.assign(new Event("keydown"), {key: "Tab"}));
+    assert.equal(document.activeElement, target);
+    assert.equal(help.hidden, false);
+    assert(help.isConnected);
+  }
+  key("ArrowDown");
+  assert.match(help.textContent, /Navigate.*Run command/);
+});
