@@ -28294,7 +28294,7 @@ function createThreadHover({
   const threadId = (el) => el.dataset.thread || el.dataset.threadTab;
   let anchor = null, anchorSurface = null, current = null, openTimer, closeTimer, request = 0, pointerInside = false, pinned = false, trail = [], pointer = null;
   let openingPoint = null, placement = null, trigger = null;
-  let reading, toggle;
+  let reading, toggle, pressedAgent;
   function dismiss() {
     const origin = trigger?.isConnected ? trigger : anchor;
     if (panel.contains(document2.activeElement)) origin?.focus?.({ preventScroll: true });
@@ -28433,7 +28433,7 @@ function createThreadHover({
     button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label);
     button.onclick = (event) => {
       event?.stopPropagation?.();
-      if (!current) return;
+      if (!current || !panel.contains(button)) return;
       trail.push({ thread: current.thread, scroll: reading.scrollTop, child: child.thread_id });
       pinned = true;
       show(anchor, child.thread_id, { thread: child });
@@ -28441,6 +28441,16 @@ function createThreadHover({
       reading.querySelector?.(".hover-back")?.focus({ preventScroll: true });
     };
     return button;
+  }
+  function agentList(entries, label) {
+    const list = element("ul", "", "hover-agents");
+    list.setAttribute("aria-label", label);
+    for (const { child, status } of entries) {
+      const item = element("li", "");
+      item.append(agentRow(child, status));
+      list.append(item);
+    }
+    return list;
   }
   function visibleOffset(control) {
     if (!reading || control === reading || !reading.contains(control)) return null;
@@ -28471,14 +28481,30 @@ function createThreadHover({
     state2.append(dot, element("span", status.label, "hover-state-label"));
     if (status.phase && status.phase !== status.label) state2.append(element("span", "· " + status.phase, "hover-state-phase"));
     if (activity.when) state2.append(element("span", "· " + activity.when, "hover-state-time"));
+    const decision = thread.checkpoint?.next_actor === "user" && !thread.checkpoint_stale;
+    const parentAction = decision && thread.checkpoint.next_action;
+    const children = data?.children || [];
+    const attention = [], other = [];
+    for (const child of children) {
+      const status2 = statusOf(child);
+      const group = status2.key === "waiting" || status2.key === "failed" ? attention : other;
+      group.push({ child, status: status2 });
+    }
+    let exceptions;
+    if (attention.length) {
+      const label = attention.length === 1 ? "1 agent needs attention" : attention.length + " agents need attention";
+      state2.append(element("span", label, "hover-family hover-attention"));
+      exceptions = agentList(attention, label);
+      exceptions.className += " hover-exceptions";
+    }
     reading.append(state2);
+    if (exceptions && !parentAction) reading.append(exceptions);
     if (activity.text) reading.append(element("p", activity.text, "hover-activity"));
     const summary = thread.checkpoint?.summary && markdownBody(thread.checkpoint.summary, "hover-summary");
     if (summary && thread.checkpoint_stale) {
       const time = thread.checkpoint.refreshed_at;
       reading.append(element("p", "New activity since this checkpoint" + (time ? " · " + relativeTime2(time) : ""), "hover-stale"));
     }
-    const decision = thread.checkpoint?.next_actor === "user" && !thread.checkpoint_stale;
     if (summary && !decision) reading.append(summary);
     if (!thread.checkpoint_stale && thread.checkpoint?.next_action) {
       const actor = thread.checkpoint.next_actor;
@@ -28491,22 +28517,10 @@ function createThreadHover({
       reading.append(next);
     }
     if (summary && decision) reading.append(summary);
-    const children = data?.children || [];
-    if (children.length) {
-      const list = element("ul", "", "hover-agents");
-      const count = children.length === 1 ? "1 agent" : children.length + " agents";
-      list.setAttribute("aria-label", count);
-      const family = element("h4", count, "hover-family");
-      let waiting = 0;
-      for (const child of children) {
-        const status2 = statusOf(child);
-        if (status2.key === "waiting" || status2.key === "failed") waiting++;
-        const item = element("li", "");
-        item.append(agentRow(child, status2));
-        list.append(item);
-      }
-      if (waiting) family.append(element("span", " · " + waiting + (waiting === 1 ? " needs attention" : " need attention")));
-      reading.append(family, list);
+    if (exceptions && parentAction) reading.append(exceptions);
+    if (other.length) {
+      const count = other.length + (exceptions ? " other" : "") + (other.length === 1 ? " agent" : " agents");
+      reading.append(element("h4", count, "hover-family"), agentList(other, count));
     }
     const section = element("section", "", "hover-message");
     const message = data?.latest_message;
@@ -28696,8 +28710,23 @@ function createThreadHover({
     leave({ relatedTarget: null });
   });
   panel.addEventListener("pointerdown", (event) => {
+    pressedAgent = event?.target?.closest?.(".hover-agent")?.dataset.agent ?? null;
     if (event?.target !== toggle) pin();
   });
+  panel.addEventListener("pointercancel", () => {
+    pressedAgent = void 0;
+  });
+  panel.addEventListener("click", (event) => {
+    const original = pressedAgent;
+    pressedAgent = void 0;
+    if (!event.detail || original === void 0) return;
+    const selected = event.target.closest(".hover-agent")?.dataset.agent ?? null;
+    if (original === selected) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const row = [...reading.querySelectorAll(".hover-agent")].find((el) => el.dataset.agent === original);
+    (row || reading).focus();
+  }, true);
   panel.addEventListener("focusin", () => cancel(closeTimer));
   panel.addEventListener("focusout", leave);
   document2.addEventListener("keydown", (event) => {

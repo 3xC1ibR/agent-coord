@@ -8694,7 +8694,11 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   font-weight: 600;
   font-size: var(--text-sm);
 }
-.thread-hover .hover-family span,
+.thread-hover .hover-attention {
+  margin: 0 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--warm);
+}
 .thread-hover .hover-stale,
 .thread-hover .hover-agent:is([data-status=waiting], [data-status=failed]) .hover-agent-status {
   color: var(--warm);
@@ -8743,6 +8747,17 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   text-align: left;
   font: inherit;
   cursor: pointer;
+}
+.thread-hover .hover-exceptions {
+  margin-top: var(--space-1);
+  border-bottom: 1px solid var(--line);
+}
+.thread-hover .hover-exceptions .hover-agent {
+  border-left: 2px solid var(--warm);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+.thread-hover .hover-exceptions .dot {
+  display: none;
 }
 .thread-hover .hover-agent:hover,
 .thread-hover .hover-agent:focus-visible {

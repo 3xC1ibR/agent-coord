@@ -432,7 +432,7 @@ test("freshness precedes stale figures and attention survives a short reading ar
   assert.ok(find(reading, "hover-stale"));
   assert.ok(reading.children.indexOf(find(reading, "hover-stale")) < reading.children.indexOf(summary));
   assert.equal(find(reading, "hover-next"), undefined);
-  assert.match(find(reading, "hover-family").text, /1 needs attention/);
+  assert.match(find(reading, "hover-family").text, /1 agent needs attention/);
   assert.equal(reading.contains(find(s.panel, "hover-open")), false);
   assert.equal(reading.contains(find(s.panel, "hover-close")), false);
 });
@@ -498,4 +498,80 @@ test("refresh follows visible agent focus through growth and respects partial or
     assert.equal(s.document.activeElement, agent());
     assert.equal(reading().scrollTop, offset);
   }
+});
+
+test("child exceptions precede routine progress without changing the parent or duplicating rows", async () => {
+  const s = setup();
+  const parent = s.threads.first = {
+    thread_id: "first", title: "Parent", status: "running", last_tool: {name: "Check", kind: "run"},
+    checkpoint: {summary: "Progress", next_actor: "agent", next_action: "Compare"}
+  };
+  const children = [
+    {thread_id: "running", title: "Import", status: "running"},
+    {thread_id: "waiting", title: "<Review>", response_state: "input"},
+    {thread_id: "failed", title: "Export", response_state: "failed"}
+  ];
+  s.open(s.first, "first");
+  s.requests[0].resolve({children}); await s.flush();
+  const position = name => {
+    const reading = find(s.panel, "hover-reading");
+    const index = reading.children.indexOf(find(reading, name));
+    assert.ok(index >= 0, name);
+    return index;
+  };
+  assert.equal(find(s.panel, "hover-state-label").textContent, "Working");
+  assert.equal(find(s.panel, "hover-attention").textContent, "2 agents need attention");
+  assert.deepEqual(findAll(s.panel, "hover-agent").map(el => el.dataset.agent), ["waiting", "failed", "running"]);
+  assert.equal(find(s.panel, "hover-agent-title").textContent, "<Review>");
+  assert.ok(position("hover-exceptions") < position("hover-activity"));
+  assert.ok(position("hover-exceptions") < position("hover-summary"));
+  parent.checkpoint.next_actor = "user";
+  s.refresh();
+  assert.ok(position("hover-next") < position("hover-exceptions"));
+  parent.checkpoint_stale = true;
+  s.refresh();
+  assert.equal(find(s.panel, "hover-next"), undefined);
+  assert.ok(position("hover-exceptions") < position("hover-stale"));
+  children[1].response_state = "available";
+  children.pop();
+  s.refresh();
+  assert.equal(find(s.panel, "hover-attention"), undefined);
+  assert.equal(find(s.panel, "hover-family").textContent, "2 agents");
+  assert.ok(position("hover-summary") < position("hover-agents"));
+  children.length = 0;
+  s.refresh();
+  assert.equal(find(s.panel, "hover-family"), undefined);
+  assert.equal(find(s.panel, "hover-agents"), undefined);
+});
+
+test("a replacement child cannot inherit a press in progress across refresh", async () => {
+  const s = setup();
+  s.document.createElement = () => {
+    const el = new Element();
+    el.focus = () => { s.document.activeElement = el; };
+    return el;
+  };
+  const children = ["first-child", "second-child"].map(thread_id => ({thread_id, title: "Review", response_state: "input"}));
+  s.open(s.first, "first");
+  s.requests[0].resolve({children}); await s.flush();
+  const reading = () => find(s.panel, "hover-reading");
+  const rows = () => findAll(s.panel, "hover-agent");
+  const target = row => ({closest: () => row});
+  const original = rows()[0];
+  s.panel.handlers.pointerdown({target: target(original)});
+  children.reverse();
+  s.refresh();
+  reading().querySelectorAll = rows;
+  const [replacement] = rows();
+  let stopped = false, prevented = false;
+  s.panel.handlers.click({detail: 1, target: target(replacement),
+    preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }});
+  assert.ok(stopped && prevented);
+  assert.equal(s.document.activeElement.dataset.agent, "first-child");
+  original.onclick();
+  assert.equal(s.requests.length, 1);
+  s.panel.handlers.pointerdown({target: target(replacement)});
+  s.panel.handlers.click({detail: 1, target: target(replacement)});
+  replacement.onclick();
+  assert.equal(s.requests[1].id, "second-child");
 });
