@@ -21836,7 +21836,9 @@ function overviewEmptyState() {
   const view = savedViews?.current?.();
   const scope = view?.kind === "group" && view.name || state.folders?.selected?.name || (state.projectCwd || "").split("/").filter(Boolean).pop() || "";
   const root = node("section", null, "overview-empty");
-  const title = node("h2", filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : "Nothing open", "overview-empty-title");
+  const emptyWorkspace = $("folder-welcome")?.hidden === false && !state.folders?.selected && !state.projectCwd && view?.id === "all" && $("view").value === "active" && state.viewThreads?.length === 0;
+  const heading = filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : emptyWorkspace ? "No open conversations" : "Nothing open";
+  const title = node("h2", heading, "overview-empty-title");
   title.id = "overview-empty-title-" + ++overviewEmptyState.sequence;
   root.setAttribute("aria-labelledby", title.id);
   const actions = node("div", null, "overview-empty-actions");

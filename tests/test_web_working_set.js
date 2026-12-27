@@ -1115,6 +1115,34 @@ test("the inbox row Dismiss action and the row menu share one dismissible rule",
 });
 
 
+test("only the unfiltered project chooser labels an empty open conversation inventory", () => {
+  const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+  const controls = {"folder-welcome": {hidden: false}, view: {value: "active"}, search: {value: ""}};
+  const state = {folders: {}, viewThreads: []};
+  let view = {id: "all"};
+  const context = {state, savedViews: {current: () => view}, $: id => controls[id], closedOverviewCount: () => 0,
+    node: (tag, textContent) => ({textContent, children: [], setAttribute() {}, append(...items) { this.children.push(...items); }})};
+  vm.runInNewContext(source.slice(source.indexOf("function overviewEmptyState("), source.indexOf("function closedOverviewCount(")), context);
+  const heading = () => context.overviewEmptyState().children[0].textContent;
+  assert.equal(heading(), "No open conversations");
+  controls.search.value = "release";
+  assert.equal(heading(), "No conversations match these filters");
+  controls.search.value = "";
+  controls.view.value = "archived";
+  assert.equal(heading(), "Nothing open");
+  controls.view.value = "active";
+  state.viewThreads = [thread("later", {attention: "later"})];
+  assert.equal(heading(), "Nothing open");
+  state.viewThreads = [];
+  view = {id: "group-1", kind: "group", name: "Research"};
+  assert.equal(heading(), "Nothing open in Research");
+  view = {id: "all"};
+  controls["folder-welcome"].hidden = true;
+  assert.equal(heading(), "Nothing open");
+  state.folders.selected = {name: "Catalog"};
+  assert.equal(heading(), "Nothing open in Catalog");
+});
+
 test("an empty active list shows the app's overview empty state; parked lists keep their messages", () => {
   const c = listSetup();
   const statement = {tagName: "section", className: "overview-empty", children: [], dataset: {}, textContent: "Nothing open in work",
