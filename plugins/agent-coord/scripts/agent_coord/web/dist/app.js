@@ -3874,7 +3874,9 @@ const WorkingSet = (() => {
       }
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (evidence?.label) {
-        const compact = evidence.label === "Saved message" && search.includesSaved;
+        const saved = evidence.label === "Saved message";
+        if (saved) summary.classList.add("tl-saved-passage");
+        const compact = saved && search.includesSaved;
         summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
       }
       if (shown2) {
@@ -3949,6 +3951,8 @@ const WorkingSet = (() => {
       node2.dataset.section = name;
       node2.setAttribute("aria-label", label);
       const count = el("span", "tl-count", String(items.length)), folds = FOLDED.has(name) && items.length > 0;
+      if (!folds && options.search?.status === "ready" && items.length === data.byId.size)
+        count.classList.add("sr-only");
       const heading = el("h3", "tl-heading", folds ? null : label);
       if (folds) {
         const open = shown.has(name), toggle = button("", "tl-heading-toggle", () => {

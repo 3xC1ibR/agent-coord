@@ -1201,6 +1201,40 @@ test("filtered List counts one thread for a matching title and multiple passages
   assert.match(open.attrs["aria-description"], /Saved message: The catalog includes <old> records/);
 });
 
+test("only successful single-section results move a redundant heading count to accessible text", () => {
+  const c = listSetup();
+  const thread = listThread("a", {title: "Catalog", checkpoint: {id: 1}});
+  const search = {query: "catalog", status: "ready", items: new Map()};
+  const count = () => c.host.querySelectorAll(".tl-count")[0];
+  c.render([thread], {search});
+  assert.equal(count().text, "1");
+  assert.ok(count().classList.contains("sr-only"));
+  for (const status of ["limited", "failed", "pending", "truncated"]) {
+    c.render([thread], {search: {...search, status}});
+    assert.ok(!count().classList.contains("sr-only"));
+  }
+  c.render([{...thread, quiet: true}], {search});
+  assert.ok(!count().classList.contains("sr-only"));
+  assert.equal(quietToggle(c).text, "Quiet1");
+  c.render([thread]);
+  assert.ok(!count().classList.contains("sr-only"));
+});
+
+test("matching saved passages retain distinct subjects and accessible text under identical titles", () => {
+  const c = listSetup();
+  const passages = ["The accessibility audit of the new catalog found missing labels.", "The library catalog export includes <North>."];
+  const threads = passages.map((_, i) => listThread(String(i), {title: "Release", checkpoint: {id: i + 1}}));
+  const items = new Map(passages.map((excerpt, i) => [String(i), {matches: [{excerpt}]}]));
+  c.render(threads, {search: {query: "catalog", status: "ready", items}});
+  assert.equal(c.host.querySelectorAll(".tl-saved-passage").length, 2);
+  for (const t of threads) {
+    const text = passages[t.thread_id];
+    const row = c.host.querySelectorAll(".tl-row").find(row => row.dataset.thread === t.thread_id);
+    assert.equal(row.querySelectorAll(".tl-text")[0].text, text);
+    assert.equal(c.control(t.thread_id, "open").attrs["aria-description"], "Saved message: " + text);
+  }
+});
+
 test("filtered List announces all threads found as Quiet expands and collapses", () => {
   const c = listSetup();
   const threads = ["a", "b", "c"].map(id =>
@@ -1209,6 +1243,7 @@ test("filtered List announces all threads found as Quiet expands and collapses",
   c.render(threads, {search: {query: "catalog", status: "ready", items: new Map(), compactCoverage}});
   function check(expanded) {
     assert.equal(quietToggle(c).attrs["aria-expanded"], String(expanded));
+    assert.ok(c.host.querySelectorAll(".tl-count").every(n => !n.classList.contains("sr-only")));
     assert.equal(c.host.querySelectorAll(".tl-row").length, expanded ? 3 : 2);
     const feedback = c.host.querySelectorAll(".tl-search-feedback")[0];
     assert.equal(feedback.attrs.role, "status");

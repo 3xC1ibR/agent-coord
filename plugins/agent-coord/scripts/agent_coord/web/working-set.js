@@ -765,7 +765,9 @@ const WorkingSet = (() => {
       // Keep the running state available to screen readers and on otherwise empty rows.
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
       if (evidence?.label) {
-        const compact = evidence.label === "Saved message" && search.includesSaved;
+        const saved = evidence.label === "Saved message";
+        if (saved) summary.classList.add("tl-saved-passage");
+        const compact = saved && search.includesSaved;
         summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
       }
       if (shown) {
@@ -829,6 +831,9 @@ const WorkingSet = (() => {
     function section(data, name, label, items, empty) {
       const node = el("section", "tl-section"); node.dataset.section = name; node.setAttribute("aria-label", label);
       const count = el("span", "tl-count", String(items.length)), folds = FOLDED.has(name) && items.length > 0;
+      // Keep the count in the heading's accessible name and on every disclosure.
+      if (!folds && options.search?.status === "ready" && items.length === data.byId.size)
+        count.classList.add("sr-only");
       const heading = el("h3", "tl-heading", folds ? null : label);
       if (folds) {
         // The heading is the disclosure; its name reads as the title and count.
