@@ -105,3 +105,55 @@ test("a complete history from an older or full open renders without a fetch", ()
   assert.equal(details.all("article").length, 3);
   assert.equal(calls.length, 0);
 });
+
+test("a refresh follows the focused destination and respects partial and full scroll-away", () => {
+  const {c, panel} = setup({...base});
+  const link = (href, top) => ({
+    closest: () => null, matches: () => false, dataset: {}, getAttribute: () => href,
+    getClientRects: () => [1], getBoundingClientRect: () => ({top, bottom: top + 32, height: 32}),
+    focus(options) { assert.equal(options.preventScroll, true); c.document.activeElement = this; }
+  });
+  c.getComputedStyle = () => ({overflowY: "auto"});
+  panel.closest = () => panel;
+  panel.getBoundingClientRect = () => ({top: 10, bottom: 200});
+  const other = link("#other", 40), replacement = link("#source", 320);
+  for (const top of [40, 175, 250]) {
+    panel.scrollTop = 100;
+    const original = link("#source", top);
+    c.document = {activeElement: original};
+    let controls = [original, other];
+    panel.contains = el => controls.includes(el);
+    panel.querySelectorAll = () => controls;
+    const restore = c.captureContextFocus();
+    controls = [other, replacement];
+    restore();
+    assert.equal(c.document.activeElement, replacement);
+    assert.equal(panel.scrollTop, top === 40 ? 380 : 100);
+    const remove = c.captureContextFocus();
+    c.$("thread-context").focus = () => { c.document.activeElement = c.$("thread-context"); };
+    controls = [other];
+    remove();
+    assert.equal(c.document.activeElement, c.$("thread-context"));
+  }
+});
+
+test("a pointer press cannot cross a refresh, movement or replacement", () => {
+  const {c, panel} = setup({...base});
+  panel.closest = () => panel;
+  c.guardContextPress(panel);
+  let top = 10;
+  const control = {closest: () => control, contains: target => target === control,
+    getBoundingClientRect: () => ({top})};
+  const press = () => panel.listeners.pointerdown[0]({target: control});
+  const click = (target, detail = 1) => {
+    let prevented = false, stopped = false;
+    panel.listeners.click[0]({target, detail, preventDefault() { prevented = true; }, stopImmediatePropagation() { stopped = true; }});
+    assert.equal(prevented, stopped);
+    return prevented;
+  };
+  press(); assert.equal(click(control), false);
+  press(); top++; assert.equal(click(control), true);
+  press(); c.$("checkpoint").dataset.signature = "updated"; assert.equal(click(control), true);
+  press(); assert.equal(click({}), true);
+  press(); top++; assert.equal(click(control, 0), false, "keyboard activation is independent");
+});

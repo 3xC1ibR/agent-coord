@@ -1890,22 +1890,15 @@ html.conversation-window .conversation-head:has(> .conversation-tab-strip) { --o
 .conversation .context-panel { background: var(--paper); }
 .conversation .thread-context, .conversation .thread-scratchpad { padding: var(--chat-reference-inset); }
 .conversation #checkpoint h3, .conversation .thread-context h3 { font-size: var(--chat-reference-title-size); font-weight: 600; margin: 0; }
-.conversation .context-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--chat-menu-gap); margin-bottom: var(--chat-reference-inset); }
+.conversation .context-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-3); }
 .conversation .context-phase { color: var(--muted); font-size: var(--chat-meta-size); }
 .conversation .thread-context p { font-size: var(--chat-meta-size); margin: var(--chat-toolbar-gap) 0 0; }
-.conversation .checkpoint-next { margin-top: var(--chat-reference-inset); }
-.conversation .original-request-section { margin-top: var(--chat-reference-inset); }
-.conversation #checkpoint .original-request-section > summary { min-height: var(--chat-header-control); display: list-item; padding-block: var(--chat-menu-gap); color: var(--muted); font-size: var(--chat-meta-size); }
 .conversation .thread-scratchpad { border-top: var(--chat-rule) solid var(--line); border-bottom: 0; }
 .conversation .scratchpad-heading { margin-bottom: var(--chat-toolbar-gap); }
 .conversation .scratchpad-heading label { font-size: var(--chat-reference-title-size); font-weight: 600; }
 .conversation .thread-scratchpad textarea { min-height: var(--chat-note-height); height: var(--chat-note-height); padding: var(--chat-toolbar-gap); font-size: var(--chat-meta-size); background: var(--surface); border-color: var(--line); border-radius: var(--response-action-radius); }
 .conversation .thread-scratchpad textarea:focus { min-height: var(--chat-note-active-height); }
 .conversation .context-secondary { border-top: var(--chat-rule) solid var(--line); }
-.conversation #context-reuse:empty + #checkpoint-extras { border: 0; padding: 0; margin: 0; }
-.conversation .context-actions { gap: var(--chat-menu-gap); }
-.conversation .context-actions button { font-size: var(--chat-meta-size); padding: var(--chat-menu-gap) 0; border: 0; }
-.conversation .context-actions button + button { margin-left: var(--chat-menu-gap); }
 .conversation .session-statusbar { background: var(--paper); font-family: inherit; font-size: var(--chat-meta-size); }
 .conversation .thread-usage > summary, .conversation .session-settings > button { font-family: inherit; }
 body.chat-expanded .conversation .timeline { padding-inline: max(var(--chat-reading-inset), calc((100% - var(--chat-reading-width)) / 2)); }
@@ -1950,8 +1943,6 @@ body.mobile-chat .mobile-chat-status:not(:is([data-status="running"], [data-stat
 .conversation .turn-work .work-state { margin-left: 0; }
 .conversation .turn-work > summary::after { content: ""; flex-shrink: 0; width: var(--chat-chevron-size); height: var(--chat-chevron-size); margin-left: auto; margin-right: var(--chat-menu-gap); border-right: var(--chat-chevron-stroke) solid currentColor; border-bottom: var(--chat-chevron-stroke) solid currentColor; transform: rotate(-45deg); }
 .conversation .turn-work[open] > summary::after { transform: rotate(45deg); }
-.conversation .context-actions button { border: var(--chat-rule) solid var(--line); border-radius: var(--response-action-radius); padding-inline: var(--chat-menu-gap); color: var(--ink); }
-.conversation .context-actions button + button { margin-left: 0; }
 .composer > .jump-to-latest-anchor { position: absolute; inset-inline: 0; top: 0; }
 body.mobile-chat .conversation .message:has(+ .turn-work),
 body.mobile-chat .conversation .turn-work { margin-bottom: var(--chat-message-padding); }
@@ -3215,4 +3206,118 @@ body.mobile-chat .session-draft #composer .composer-toolbar { margin: 0; }
 @media (forced-colors: active) {
   .list-options-section button:disabled { color: GrayText; }
   .list-options-section button:focus-visible { outline-color: Highlight; }
+}
+
+/* Thread progress stays in the dock or above the transcript. The phone sheet
+   has its own spacing and scroll container. */
+.conversation #context-info {
+  --context-target: var(--control-sm);
+  overflow-anchor: none;
+}
+@media (any-pointer: coarse) {
+  .conversation #context-info { --context-target: var(--hit-target); }
+}
+.conversation #context-info :is(.thread-context, .thread-scratchpad) {
+  padding: var(--space-4) var(--space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.conversation #checkpoint .checkpoint-summary,
+.conversation #checkpoint .checkpoint-next { font-size: var(--text-md); margin: 0 0 var(--space-3); }
+.conversation #checkpoint .checkpoint-next {
+  padding-left: var(--space-3);
+  border-left: var(--space-0-5) solid var(--line-strong);
+}
+.conversation #checkpoint .stale-checkpoint {
+  color: var(--warm);
+  font-weight: 600;
+  margin-bottom: var(--space-3);
+}
+.conversation #thread-context details { margin: 0; }
+.conversation #thread-context :is(summary, a, button, .checkpoint-saved) {
+  min-height: var(--context-target);
+  min-width: var(--context-target);
+  outline-offset: var(--offset-neg-xs);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.conversation #thread-context details > summary {
+  display: list-item;
+  font-size: var(--text-md);
+  color: var(--ink);
+  font-weight: 500;
+  padding-block: var(--space-2);
+  border-top: var(--chat-rule) solid var(--line);
+}
+.conversation #thread-context summary::marker { color: var(--muted); }
+.conversation #thread-context summary:hover { background: var(--hover-bg); }
+.conversation #checkpoint-extras:not(:empty) { margin: 0; padding: 0; border: 0; }
+.conversation #checkpoint-extras .checkpoint-saved {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  cursor: help;
+  text-wrap: balance;
+}
+.conversation .checkpoint-saved:focus-visible .checkpoint-time { display: none; }
+.conversation .checkpoint-saved:focus-visible > span::after { content: attr(data-precise); }
+.conversation #thread-context .context-actions { margin-top: var(--space-1); gap: var(--space-2); }
+.conversation #thread-context .context-actions button {
+  background: var(--surface);
+  padding: var(--space-1) var(--space-2);
+  color: var(--ink);
+  font-size: var(--chat-meta-size);
+  border: var(--chat-rule) solid var(--line-strong);
+  border-radius: var(--response-action-radius);
+}
+.conversation #thread-context .context-actions button:hover { background: var(--hover-bg); }
+.conversation #thread-context .thread-links { margin: 0; gap: 0; }
+.conversation #thread-context .thread-link {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0 var(--space-1);
+  border: 0;
+  border-top: var(--chat-rule) solid var(--line);
+  border-radius: 0;
+  padding: var(--space-1) 0 var(--space-2);
+}
+.conversation #thread-context .thread-link > :is(span, a) {
+  grid-area: 1 / 1;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.conversation #thread-context a { display: inline-flex; align-items: center; max-width: 100%; }
+.conversation #thread-context .thread-link small { grid-area: 1 / 2; max-width: 8ch; }
+.conversation #thread-context .thread-link code { grid-column: 1 / -1; text-wrap: balance; }
+.conversation #thread-context .thread-link button { grid-area: 1 / 3; border-color: transparent; color: var(--muted); padding: 0; }
+.conversation #context-info .speech-controls { padding: 0 var(--space-3) var(--space-3); border: 0; }
+.conversation #context-info #speech-toggle {
+  width: auto;
+  border-color: transparent;
+  padding: 0;
+  font-size: var(--text-sm);
+}
+@media (max-width: 1100px) {
+  .conversation .context-panel:not(.agents-mode) { container: thread-context / inline-size; }
+}
+@container thread-context (min-width: 680px) {
+  .conversation #context-info:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    align-items: start;
+  }
+  .conversation #thread-context { grid-row: 1 / span 2; }
+  .conversation #context-info .thread-scratchpad { border: 0; padding-bottom: 0; }
+  .conversation #context-info .context-secondary { grid-column: 1 / -1; grid-row: 3; }
+  .conversation #context-info .speech-controls { grid-column: 2; grid-row: 2; }
+}
+@container thread-context (min-width: 480px) {
+  .conversation #thread-context:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    column-gap: var(--space-4);
+    align-items: start;
+  }
+  .conversation #checkpoint { grid-row: 1 / span 2; }
 }
