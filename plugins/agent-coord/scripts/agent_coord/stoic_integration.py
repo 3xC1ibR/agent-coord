@@ -90,6 +90,8 @@ class StoicClient:
         return result
 
 
+# Shorter than the 15 seconds that the command-line client waits for a reply.
+CONFIGURE_WAIT_SECONDS = 10
 INSTRUCTION_KEYS = {"job": "job_instructions", "review": "review_instructions"}
 
 
@@ -245,8 +247,9 @@ class StoicIntegration:
                         raise CoordinationError("Stoic notice_session_id does not name a known conversation.")
             policy_changes["notice_session_id"] = recipient
         # Configuration never changes underneath an in-flight authenticated request.
-        if not self.processing.acquire(blocking=False):
-            raise CoordinationError("Stoic is synchronizing. Retry the connection change shortly.")
+        # One pass usually ends within seconds, so wait for it before refusing.
+        if not self.processing.acquire(timeout=CONFIGURE_WAIT_SECONDS):
+            raise BrowserBusyError("Stoic is synchronizing. Retry the connection change shortly.")
         try:
             config = self._configuration()
             origin = body.get("base_url", config["base_url"])
