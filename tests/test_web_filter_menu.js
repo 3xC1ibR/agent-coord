@@ -247,3 +247,22 @@ test("Now and Later controls retain view scope and reload the selected placement
   assert.equal(controls.project.value, "project-1");
   assert.deepEqual(calls, [["persist", "later"], ["refresh", "later"], ["persist", "active"], ["refresh", "active"]]);
 });
+
+test("Group by domain keeps its native button and indicates pressed state by position and text", () => {
+  const web = "../plugins/agent-coord/scripts/agent_coord/web/";
+  const html = fs.readFileSync(require.resolve(web + "index.html"), "utf8");
+  const css = fs.readFileSync(require.resolve(web + "filter-menu.css"), "utf8");
+  assert.match(html, /<button id="group-by-domain" type="button"[^>]*aria-pressed="false">Group by domain<\/button>/);
+  const control = "#filter-menu #group-by-domain";
+  function rule(selector) {
+    const start = css.indexOf(selector + " {");
+    assert.notEqual(start, -1, selector);
+    return css.slice(start, css.indexOf("}", start));
+  }
+  const pressed = control + '[aria-pressed="true"]';
+  assert.match(rule(control + "::before"), /background:[^;]*\bleft\b/);
+  assert.match(rule(pressed + "::before"), /background-position:\s*right\b/);
+  assert.match(rule(control + "::after"), /content: "Off"/);
+  assert.match(rule(pressed + "::after"), /content: "On"/);
+  assert.match(css, /@media \(forced-colors: active\)\s*\{\s*#filter-menu #group-by-domain::before\s*\{[^}]*ButtonText[^}]*ButtonFace/);
+});

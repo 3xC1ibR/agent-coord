@@ -9547,6 +9547,8 @@ main:has(#group-rename[hidden]) #filter-menu label:has(#project option:checked:n
   margin-left: auto;
 }
 #filter-menu #group-by-domain {
+  --track-width: var(--control-md);
+  position: relative;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -9558,21 +9560,45 @@ main:has(#group-rename[hidden]) #filter-menu label:has(#project option:checked:n
   text-align: start;
   font-weight: 400;
 }
+#filter-menu #group-by-domain::before {
+  content: "";
+  position: absolute;
+  right: var(--space-2);
+  box-sizing: border-box;
+  width: var(--track-width);
+  height: calc(var(--icon-md) + 2 * var(--rule-width));
+  border: var(--rule-width) solid var(--muted);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background:
+    radial-gradient(
+      circle closest-side,
+      currentColor 92%,
+      transparent 100%) left var(--space-0-5) center / var(--icon-sm) var(--icon-sm) no-repeat var(--surface);
+}
+#filter-menu #group-by-domain[aria-pressed=true]::before {
+  border-color: var(--accent);
+  color: var(--on-accent);
+  background-color: var(--accent);
+  background-position: right var(--space-0-5) center;
+}
 #filter-menu #group-by-domain::after {
   content: "Off";
-  min-width: var(--control-lg);
-  padding: var(--space-0-5) var(--space-1);
-  border-radius: var(--radius-pill);
-  background: var(--hover-bg);
-  color: var(--ink);
-  text-align: center;
+  margin-right: calc(var(--track-width) + var(--space-2));
   font-size: var(--text-md);
+  font-weight: 500;
 }
 #filter-menu #group-by-domain[aria-pressed=true]::after {
   content: "On";
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 600;
+}
+@media (forced-colors: active) {
+  #filter-menu #group-by-domain::before {
+    forced-color-adjust: none;
+    --muted: ButtonText;
+    --surface: ButtonFace;
+    --accent: ButtonText;
+    --on-accent: ButtonFace;
+  }
 }
 #filter-menu #groups-menu {
   min-width: 0;
