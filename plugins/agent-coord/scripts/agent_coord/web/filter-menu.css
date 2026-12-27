@@ -212,16 +212,31 @@ main:has(#group-rename[hidden]) #filter-menu label:has(#project option:checked:n
   gap: var(--space-2);
   width: auto;
 }
-#filter-menu #groups-menu > #groups-menu-toggle::before { content: none; }
-#filter-menu #groups-menu > #groups-menu-toggle::after {
+#filter-menu #groups-menu > #groups-menu-toggle,
+#filter-menu #create-project {
+  font-size: var(--text-md);
+  color: color-mix(in srgb, var(--muted) 72%, var(--ink));
+}
+@media (any-pointer: coarse), (max-width: 720px) {
+  #filter-menu #groups-menu > #groups-menu-toggle,
+  #filter-menu #create-project { font-size: var(--text-base); }
+}
+#filter-menu #groups-menu > #groups-menu-toggle::before {
   content: "";
+  flex: none;
   width: var(--space-2);
   height: var(--space-2);
-  border: solid currentColor;
-  border-width: 0 var(--marker-width) var(--marker-width) 0;
-  transform: translateY(-25%) rotate(45deg);
+  background: currentColor;
+  mask: none;
+  clip-path: polygon(12% 0, 100% 50%, 12% 100%);
 }
-#filter-menu #groups-menu[open] > #groups-menu-toggle::after { transform: translateY(25%) rotate(225deg); }
+#filter-menu #groups-menu[open] > #groups-menu-toggle::before { transform: rotate(90deg); }
+@media (forced-colors: active) {
+  #filter-menu #groups-menu > #groups-menu-toggle::before {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+}
 #filter-menu :is(#group-by-domain, #groups-menu-toggle, button.quiet):hover { background: var(--hover-bg); }
 #filter-menu .filter-panel :focus-visible {
   outline: var(--marker-width) solid var(--accent);

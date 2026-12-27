@@ -11,6 +11,8 @@ function createFilterMenu(doc) {
 
   const projectDialog = doc.getElementById("project-dialog");
   const groups = doc.getElementById("groups-menu");
+  const groupToggle = doc.getElementById("groups-menu-toggle");
+  const toolbarLabel = groupToggle.textContent;
   const win = doc.defaultView;
   const panel = menu.querySelector(".filter-panel");
   const welcome = doc.getElementById("welcome");
@@ -57,6 +59,10 @@ function createFilterMenu(doc) {
     focusRange = null;
     resize.disconnect();
     win.removeEventListener("resize", positionPanel);
+    // Layout changes can move the shared disclosure before this toggle fires.
+    const embedded = menu.open && menu.contains(groups);
+    const label = embedded ? "Browse groups" : toolbarLabel;
+    if (groupToggle.textContent !== label) groupToggle.textContent = label;
     if (!menu.open) {
       delete panel.dataset.positioned;
       if (menu.contains(groups)) groups.open = false;
@@ -65,7 +71,7 @@ function createFilterMenu(doc) {
     // SavedViews moves these same controls between toolbars at its breakpoints.
     const picker = panel.querySelector(".mobile-view-picker");
     if (picker) panel.querySelector(".filter-fields").prepend(picker);
-    if (menu.contains(groups)) panel.querySelector(".filter-group-actions").prepend(groups);
+    if (embedded) panel.querySelector(".filter-group-actions").prepend(groups);
     panel.querySelector(".filter-arrangement").append(doc.getElementById("group-by-domain"));
     panel.dataset.positioned = "";
     positionPanel();

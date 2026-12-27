@@ -8,7 +8,7 @@ const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/a
 
 function setup() {
   const controls = Object.fromEntries(["filter-menu", "filter-toggle", "clear-filters", "view", "phase-filter", "repository", "project",
-    "project-dialog", "groups-menu", "welcome", "filter-panel", "group-by-domain"]
+    "project-dialog", "groups-menu", "groups-menu-toggle", "welcome", "filter-panel", "group-by-domain"]
     .map(id => [id, {value: "", open: false, listeners: {}, focusCount: 0,
       addEventListener(type, handler) { this.listeners[type] = handler; },
       dispatchEvent(event) { this.listeners[event.type]?.(event); },
@@ -28,6 +28,7 @@ function setup() {
       disconnect() {}
     }
   };
+  controls["groups-menu-toggle"].textContent = "Groups";
   createFilterMenu(document);
   return {controls, document};
 }
@@ -93,6 +94,33 @@ test("New group owns Escape and pointer input until its native dialog closes", (
   assert.equal(menu.open, false);
   assert.equal(controls["filter-toggle"].focusCount, 1);
   assert.equal(escape.defaultPrevented, true);
+});
+
+test("Browse groups names only the disclosure embedded in Filters, including after rotation", () => {
+  const {controls} = setup();
+  const menu = controls["filter-menu"], panel = controls["filter-panel"];
+  const groups = controls["groups-menu"], summary = controls["groups-menu-toggle"];
+  const actions = [];
+  Object.assign(panel, {
+    dataset: {}, offsetWidth: 304, style: {setProperty() {}}, classList: {toggle() {}},
+    querySelector(selector) {
+      if (selector === ".filter-group-actions") return {prepend(group) { actions.push(group); }};
+      if (selector === ".filter-arrangement") return {append() {}};
+    }
+  });
+  menu.getBoundingClientRect = () => ({top: 518, bottom: 562, right: 264});
+  menu.open = groups.insideMenu = true;
+  menu.dispatchEvent(new Event("toggle"));
+  assert.deepEqual(actions, [groups]);
+  assert.equal(summary.textContent, "Browse groups");
+  // The toolbar can reclaim Groups before the native close event arrives.
+  groups.insideMenu = menu.open = false;
+  menu.dispatchEvent(new Event("toggle"));
+  assert.equal(summary.textContent, "Groups");
+  menu.open = true;
+  menu.dispatchEvent(new Event("toggle"));
+  assert.equal(summary.textContent, "Groups");
+  assert.equal(actions.length, 1);
 });
 
 test("Escape leaves a nested Groups disclosure to its own dismissal handler", () => {
