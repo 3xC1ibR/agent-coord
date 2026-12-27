@@ -90,10 +90,13 @@ class StoicClient:
         return result
 
 
+INSTRUCTION_KEYS = {"job": "job_instructions", "review": "review_instructions"}
+
+
 def _job_instructions(current, changes):
     """Merge local snapshots by job ID. Never interpret paths supplied by a run."""
     if not isinstance(changes, dict):
-        raise CoordinationError("Stoic job_instructions must be a mapping by job ID.")
+        raise CoordinationError("Stoic instructions must be a mapping by definition ID.")
     result = dict(current)
     for job_id, entry in changes.items():
         if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}", job_id):
@@ -122,8 +125,9 @@ def _instruction_summary(entry):
 
 
 def _job_entry(config, run):
-    if run.get("source") == "job" and isinstance(run.get("source_id"), str):
-        return config.get("job_instructions", {}).get(run["source_id"])
+    key = INSTRUCTION_KEYS.get(run.get("source")) if isinstance(run.get("source"), str) else None
+    if key and isinstance(run.get("source_id"), str):
+        return config.get(key, {}).get(run["source_id"])
     return None
 
 
@@ -193,8 +197,8 @@ class StoicIntegration:
                 "allowed_roots": config.get("allowed_roots", []),
                 "allowed_permission_modes": config.get("allowed_permission_modes", {}),
                 "allowed_models": config.get("allowed_models", {}),
-                "job_instructions": {key: _instruction_summary(entry)
-                                     for key, entry in config.get("job_instructions", {}).items()},
+                **{field: {key: _instruction_summary(entry) for key, entry in config.get(field, {}).items()}
+                   for field in INSTRUCTION_KEYS.values()},
                 "credential_configured": Path(config["token_file"]).is_file(),
                 "last_connected_at": self.last_connected_at, "last_error": self.last_error,
                 "runs": counts, "denied_runs": denied,
@@ -203,7 +207,7 @@ class StoicIntegration:
                 "preflights": dict(self.preflights)}
 
     def configure(self, body):
-        policy_keys = {"allowed_roots", "allowed_permission_modes", "allowed_models", "job_instructions"}
+        policy_keys = {"allowed_roots", "allowed_permission_modes", "allowed_models", *INSTRUCTION_KEYS.values()}
         if not isinstance(body, dict) or set(body) - {"enabled", "base_url", "token_file", "max_concurrent_runs",
                                                       "notice_session_id"} - policy_keys:
             raise CoordinationError("Unknown Stoic connection setting.")
@@ -262,11 +266,13 @@ class StoicIntegration:
             changed_identity = origin != config["base_url"] or token_file != config["token_file"]
             policy = {key: config[key] for key in policy_keys | {"notice_session_id"} if key in config}
             policy.update(policy_changes)
-            if changed_identity:
-                policy.pop("job_instructions", None)
-            if "job_instructions" in body:
-                policy["job_instructions"] = _job_instructions(policy.get("job_instructions", {}),
-                                                                body["job_instructions"])
+            for field in INSTRUCTION_KEYS.values():
+                if changed_identity:
+                    policy.pop(field, None)
+                if field in body:
+                    policy[field] = _job_instructions(policy.get(field, {}), body[field])
+            if sum(len(policy.get(field, {})) for field in INSTRUCTION_KEYS.values()) > 128:
+                raise CoordinationError("At most 128 Stoic definitions can have system instructions.")
             encoded_policy = json.dumps(policy)
             with self.store._connection() as db:
                 active = db.execute("SELECT 1 FROM stoic_execution_bindings WHERE state NOT IN ('published','denied') LIMIT 1").fetchone()

@@ -264,7 +264,13 @@ behavior. Stoic cannot supply system instructions or select a file on this Mac.
 Updates merge by ID. Use `{"job_instructions":{"daily-brief":null}}` to remove
 one association. Changing the connection origin or credential path clears the
 previous registrations. The limits are 32,768 UTF-8 bytes per instruction,
-128 jobs per connection and 128 KiB per configuration request.
+128 definitions per connection and 128 KiB per configuration request.
+
+For scheduled reviews that create a fresh conversation, use
+`review_instructions` with the review schedule ID and the same entry format.
+Job and review IDs are independent. Each registration applies only to its own
+source and ID. A role-routed review uses its holder's existing instructions.
+Remove a fresh review's registration before changing it to an owner route.
 
 ### Role-routed Stoic runs
 

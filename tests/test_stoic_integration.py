@@ -164,6 +164,28 @@ class StoicIntegrationTests(unittest.TestCase):
         self.assertEqual(rows["run-1"]["binding"].text, "Local role.")
         self.assertNotIn("Local role.", json.dumps(self.remote.calls))
 
+    def test_separate_review_and_job_with_same_id(self):
+        entry = self.register_job()
+        run = self.remote.runs["run-1"]
+        self.remote.runs["run-2"] = {**run, "source": "review", "id": "run-2"}
+        status = self.connector.configure({"review_instructions": {"brief": {**entry, "text": "Review role."}}})
+        self.assertNotIn("Review role.", json.dumps(status))
+        self.assertEqual(status["review_instructions"]["brief"]["bytes"], 12)
+        self.launch()
+        rows = {key: row for (_, key), row in self.engine.rows.items()}
+        self.assertEqual(rows["run-1"]["binding"].text, "Local role.")
+        self.assertEqual(rows["run-2"]["binding"].text, "Review role.")
+        self.assertNotIn("Review role.", json.dumps(self.remote.calls))
+
+    def test_review_instructions_follow_connection_identity_and_limits(self):
+        entry = self.register_job()
+        with self.assertRaises(CoordinationError):
+            self.connector.configure({"review_instructions": {str(i): entry for i in range(128)}})
+        self.connector.configure({"review_instructions": {"brief": entry}})
+        status = self.connector.configure({"base_url": "https://example.org"})
+        self.assertEqual(status["review_instructions"], {})
+        self.assertEqual(status["job_instructions"], {})
+
     def test_changed_prompt_rejected_before_launch(self):
         self.register_job()
         self.remote.runs["run-1"]["prompt"] += " Extra."
