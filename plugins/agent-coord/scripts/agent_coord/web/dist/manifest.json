@@ -7,7 +7,7 @@
     "asks.css": "c68f8205da1867021317867a5a6b69ab76c67d9492ae0d25839fa69cc0fa7fbe",
     "atlas.css": "c7497dc5f121640b4e13a6a7282a68320507304b56863cbdf4fa3335f76c3d2f",
     "context-lifecycle.css": "c6b92bb26fd4f7758b14bf31865923f162f4a4e10e9c59c0ead3290ad02ff8cc",
-    "conversation-search.css": "f79404f30c207ee41f2249a1dd9b42b8ff36c6534f7693ecac42f20cce6efb93",
+    "conversation-search.css": "4d0462142bec151d5160ba419b17ce54956b31dbdb2dc8c1fccd9b9f957eca96",
     "dispatch.css": "34d845bcfd8ecd887271c6ac9ef6155daafe7e61f982eb17002fbbb54ba6ab25",
     "dispatcher-workspace.css": "155f5ca3074f556d275f677d1e21234965d72c0f337e56134ccef34518c4d83f",
     "filter-menu.css": "cca0ce2216c5ce57845f3be0daede5f65c5c2e9ccaf1f6db5a7a542dbb9d5d41",
@@ -182,8 +182,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 526523,
-      "sha256": "9a92215f350a28795f52106152fa9b67d4fdab9b41dd6fc5b10a4c8d546185f6"
+      "bytes": 526613,
+      "sha256": "b2416b80401d784a4e0696217c692a4d40d937779f527679816e086dddd0c090"
     },
     "dist/app.js": {
       "bytes": 1383276,

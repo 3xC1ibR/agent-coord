@@ -14841,6 +14841,11 @@ body.activity-page {
     margin-bottom: var(--space-9);
   }
 }
+@container (width < 360px) {
+  .search-options {
+    margin-bottom: var(--space-7);
+  }
+}
 @media (max-height: 440px) {
   .search-options {
     margin-top: calc(-1 * var(--space-3));

@@ -441,3 +441,16 @@ test("the phone scope caption repeats the native name without intercepting selec
   assert.match(css, /\.search-scope-inset\s*\{[^}]*pointer-events:\s*none/);
   assert.match(css, /@container search-scope \(min-width: [\d.]+em\)\s*\{\s*\.search-filters select\s*\{[^}]*border-inline-start:/);
 });
+
+test("only stacked phone filters reclaim space above results and keep Refresh clear", () => {
+  const {readFileSync} = require("node:fs");
+  const css = readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.css"), "utf8");
+  const tokens = readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/tokens.css"), "utf8");
+  const pixels = token => Number(tokens.match(new RegExp(token + ":\\s*(\\d+)px"))[1]);
+  const margin = rule => pixels(css.match(rule)[1]);
+  const compact = margin(/@container \(max-width: 639px\)\s*\{\s*\.search-options\s*\{[^}]*margin-bottom: var\((--space-\d+)\)/);
+  const stacked = margin(/@container \(width < 360px\)\s*\{\s*\.search-options\s*\{[^}]*margin-bottom: var\((--space-\d+)\)/);
+  const overlap = margin(/@container \(max-width: 639px\)\s*\{\s*\.conversation-results\s*\{[^}]*margin-top: calc\(-1 \* var\((--space-\d+)\)/);
+  assert.equal(compact - stacked, 8);
+  assert.ok(stacked - overlap >= 4);
+});
