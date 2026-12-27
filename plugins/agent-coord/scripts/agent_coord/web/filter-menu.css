@@ -150,6 +150,16 @@ main:has(#group-rename[hidden]) #filter-menu label:has(#project option:checked:n
   white-space: normal;
   cursor: pointer;
 }
+/* The count excludes the active group scope. Clear also returns Later and Closed to Now. */
+#filter-menu #clear-filters {
+  color: color-mix(in srgb, var(--muted) 72%, var(--ink));
+  font-weight: 400;
+}
+#filter-menu:has(#filter-count:not([hidden]), #view option:checked:not([value="active"])) #clear-filters {
+  color: var(--accent);
+  font-weight: 600;
+  @media (forced-colors: active) { text-decoration: underline; }
+}
 #filter-menu .filter-saved > button { width: 100%; margin-top: var(--space-1); }
 #filter-menu #create-project { margin-left: auto; }
 #filter-menu #group-by-domain {

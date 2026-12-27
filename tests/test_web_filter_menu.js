@@ -294,3 +294,25 @@ test("Group by domain keeps its native button and indicates pressed state by pos
   assert.match(rule(pressed + "::after"), /content: "On"/);
   assert.match(css, /@media \(forced-colors: active\)\s*\{\s*#filter-menu #group-by-domain::before\s*\{[^}]*ButtonText[^}]*ButtonFace/);
 });
+
+test("Clear filters emphasizes counted restrictions and every placement it returns to Now", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/filter-menu.css"), "utf8");
+  assert.match(css, /#filter-menu #clear-filters\s*\{[^}]*font-weight: 400/);
+  const reset = css.match(/#filter-menu:has\(([^{}]+)\) #clear-filters\s*\{([^}]+)/);
+  assert.ok(reset);
+  assert.deepEqual(reset[1].split(/,\s*/), ['#filter-count:not([hidden])', '#view option:checked:not([value="active"])']);
+  assert.match(reset[2], /font-weight: 600/);
+  assert.match(reset[2], /forced-colors: active[^}]*underline/);
+
+  // Later and Closed have no count of their own, but Clear still changes placement.
+  for (const placement of ["active", "later", "archived", "attention", "completed"]) {
+    const {controls} = setup();
+    controls.view.value = placement;
+    const changes = [];
+    for (const id of ["view", "phase-filter"]) controls[id].addEventListener("change", () => changes.push(id));
+    controls["clear-filters"].dispatchEvent(new Event("click"));
+    assert.equal(controls.view.value, "active");
+    assert.deepEqual(changes, [placement === "active" ? "phase-filter" : "view"]);
+    assert.equal(controls["filter-toggle"].focusCount, 1);
+  }
+});
