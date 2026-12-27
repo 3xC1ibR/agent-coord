@@ -765,14 +765,16 @@ test("family navigation accepts the child below Close and excludes the gap throu
   const [select, close] = row.children;
   select.getBoundingClientRect = () => ({left: 0, right: 420, top: 0, bottom: 120});
   const child = select.byClass("list-tab-child")[0];
-  document.elementFromPoint = (x, y) => y >= 52 ? child : x >= 376 && y < 44 ? close : row;
+  close.getBoundingClientRect = () => ({left: 376, bottom: 44});
+  document.defaultView.getComputedStyle = () => ({columnGap: "8px"});
+  document.elementFromPoint = (x, y) => y >= 52 ? child : x <= 368 ? select : x >= 376 && y < 44 ? close : row;
   const trailing = {clientX: 400, clientY: 70};
   const press = (start, end) => {
     select.onpointerdown(start);
     select.onpointerup(end);
     select.onclick({detail: 1});
   };
-  for (const outside of [{clientX: 372, clientY: 20}, {clientX: 400, clientY: 48}, {clientX: 400, clientY: 20}]) {
+  for (const outside of [{clientX: 368, clientY: 20}, {clientX: 372, clientY: 20}, {clientX: 400, clientY: 48}, {clientX: 400, clientY: 20}]) {
     press(outside, trailing);
     press(trailing, outside);
     assert.ok(dialog.open);
@@ -795,4 +797,37 @@ test("only the switcher prefix is secondary when a child title also starts with 
   assert.equal(status.dataset.state, "working");
   assert.equal(row.byTag("current").length, 0);
   assert.equal(row.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · Thread root");
+});
+
+test("the only tab has an explicit Close tab label that follows inventory and root title changes", async () => {
+  const {tabs, open, document} = mobileSwitcher();
+  tabs.scratchpad();
+  const dialog = open(), close = dialog.byClass("list-tab-close")[0];
+  const check = (button, label, title) => {
+    assert.equal(button.text, label);
+    assert.equal(button.title, "Close tab · " + title);
+    assert.equal(button.getAttribute("aria-label"), button.title);
+  };
+  check(close, "Close tab", "Scratchpad");
+  close.focus();
+  tabs.items.push(thread("root"));
+  tabs.render();
+  check(close, "×", "Scratchpad");
+  assert.equal(document.activeElement, close);
+  const root = dialog.byClass("list-tab-close")[0];
+  check(root, "×", "Thread root");
+  await tabs.close("project-scratchpad");
+  check(root, "Close tab", "Thread root");
+  tabs.update([{...thread("root"), title: "New <name>"}]);
+  check(root, "Close tab", "New <name>");
+  tabs.items[0].conversation_id = "child";
+  tabs.update([thread("child")]);
+  assert.equal(dialog.byClass("list-tab-child").length, 1);
+  check(dialog.byClass("list-tab-close")[0], "Close tab", "New <name>");
+});
+
+test("short landscape saves space outside families without shrinking switcher targets", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
+  assert.match(css, /@media \(orientation: landscape\) and \(max-height: 480px\)\s*\{\s*\.list-tab-row \.list-tab-select:not\(:has\(\.list-tab-child\)\)\s*\{\s*padding-block: var\(--space-1\);/);
+  assert.match(css, /\.list-tab-row button\s*\{\s*min-height: var\(--hit-target\);/);
 });

@@ -309,8 +309,6 @@ class ThreadTabs {
       const row = element("div", "list-tab-row");
       const select = element("button", "quiet list-tab-select");
       const close = element("button", "quiet list-tab-close");
-      close.title = "Close tab";
-      close.append(element("span", "", "×"));
       const perform = action => {
         if (!dialog.open || project !== this.cwd || this.selected !== null || !list.contains(row)) return;
         if (id === scratchpad.thread_id ? !this.scratchpadOpen :
@@ -325,6 +323,11 @@ class ThreadTabs {
         const inside = event => {
           // The family navigation button has a cutout around the close control.
           if (button === select && destination !== id) {
+            // The clip polygon includes its boundary. Exclude the first pixel
+            // of the gap just as the rectangular hit test below does.
+            const corner = close.getBoundingClientRect();
+            const gap = parseFloat(this.document.defaultView.getComputedStyle(row).columnGap);
+            if (event.clientX >= corner.left - gap && event.clientY < corner.bottom + gap) return false;
             return button.contains(this.document.elementFromPoint(event.clientX, event.clientY));
           }
           const bounds = button.getBoundingClientRect();
@@ -362,8 +365,10 @@ class ThreadTabs {
       }
       return node;
     };
-    const describe = ({select, close}, item, shown) => {
-      close.setAttribute("aria-label", "Close tab · " + item.title);
+    const describe = ({select, close}, item, shown, single) => {
+      close.title = "Close tab · " + item.title;
+      close.setAttribute("aria-label", close.title);
+      close.replaceChildren(element("span", "", single ? "Close tab" : "×"));
       const title = titleText("list-tab-title", item.title);
       let owner = title;
       const status = (state, label) => {
@@ -413,7 +418,7 @@ class ThreadTabs {
           entry = createEntry(id, shown.thread_id);
           entries.set(id, entry);
         }
-        describe(entry, item, shown);
+        describe(entry, item, shown, items.length === 1);
         const current = list.children[index];
         if (current !== entry.row) list.insertBefore(entry.row, current || null);
       });

@@ -13500,11 +13500,15 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   padding-bottom: env(safe-area-inset-bottom);
 }
 .list-tab-row {
+  --tab-close-width: var(--hit-target);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--hit-target);
+  grid-template-columns: minmax(0, 1fr) var(--tab-close-width);
   gap: var(--space-2);
   align-items: center;
   padding-inline-end: var(--space-2);
+}
+.list-tab-row:only-child {
+  --tab-close-width: max(var(--hit-target), calc(6 * var(--text-md)));
 }
 .list-tab-row + .list-tab-row {
   border-top: 1px solid var(--line);
@@ -13526,6 +13530,11 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   font-size: var(--text-base);
   line-height: var(--leading-snug);
   color: var(--ink);
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  .list-tab-row .list-tab-select:not(:has(.list-tab-child)) {
+    padding-block: var(--space-1);
+  }
 }
 .list-tab-select .provider-logo,
 .list-tab-note {
@@ -13558,12 +13567,13 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   font-weight: 400;
 }
 .list-tab-row:has(.list-tab-child) {
-  --tab-clearance: calc(var(--hit-target) + var(--space-2));
+  --tab-clearance: calc(var(--tab-close-width) + var(--space-2));
+  --tab-depth: calc(var(--hit-target) + var(--space-2));
   --tab-edge: calc(100% - var(--tab-clearance));
 }
 .list-tab-select:has(.list-tab-child) {
   grid-area: 1 / 1 / 2 / -1;
-  clip-path: polygon(0 0, var(--tab-edge) 0, var(--tab-edge) var(--tab-clearance), 100% var(--tab-clearance), 100% 100%, 0 100%);
+  clip-path: polygon(0 0, var(--tab-edge) 0, var(--tab-edge) var(--tab-depth), 100% var(--tab-depth), 100% 100%, 0 100%);
 }
 .list-tab-title:has(.list-tab-child) {
   padding-inline-end: var(--tab-clearance);
@@ -13626,6 +13636,14 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   background: var(--hover-bg);
   font-size: var(--icon-md);
   line-height: var(--leading-none);
+}
+.list-tab-row:only-child .list-tab-close span {
+  width: 100%;
+  height: auto;
+  min-height: var(--space-7);
+  font-size: var(--text-md);
+  line-height: var(--leading-snug);
+  font-weight: 600;
 }
 .list-tab-sheet button:is(:active, :focus-visible),
 .list-tab-sheet .list-tab-select:hover {
