@@ -197,7 +197,6 @@
       this.$("search-total").textContent = count ? total : "No matching conversations";
       const area = this.$("search-hits");
       if (!count) {
-        area.append(this.node("p", "Try fewer words.", "search-guidance"));
         if (this.$("search-scope").value !== "all_projects") {
           const expand = this.node("button", "Search all projects", "primary"); expand.type = "button";
           expand.onclick = () => {
@@ -208,6 +207,11 @@
           };
           area.append(expand);
         }
+        const terms = new Set(this.query.toLowerCase().split(/\s+/));
+        const advice = this.$("search-mine").checked
+          ? "Turn off My messages to include replies."
+          : terms.size > 1 ? "Try fewer words." : "Try a different word.";
+        area.append(this.node("p", advice, "search-guidance"));
       }
       for (const item of additions) {
         const card = this.node("article", null, "search-hit");

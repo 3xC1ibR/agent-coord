@@ -14586,7 +14586,10 @@ body.activity-page {
   margin: var(--space-4) 0 0;
 }
 .search-guidance {
-  margin: 0 0 var(--space-2);
+  margin: 0;
+}
+#search-hits > button + .search-guidance {
+  margin-top: var(--space-2);
 }
 .search-pagination {
   display: flex;
@@ -14701,8 +14704,11 @@ body.activity-page {
 @container (min-width: 640px) {
   .search-hit {
     display: grid;
-    grid-template-columns: minmax(0, 31fr) minmax(0, 69fr);
-    gap: var(--space-6);
+    grid-template-columns: min(20em, max(30%, 100% - 38em)) minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+  .search-hit a {
+    text-wrap: pretty;
   }
 }
 @container (max-width: 360px) {

@@ -330,3 +330,28 @@ test("message jumps belong to their conversation and preserve the supplied best 
   assert.equal(context.children[1].querySelector("a"), null);
   assert.doesNotMatch(context.textContent, /Go to message/);
 });
+
+test("empty results suggest a change that can broaden the current search", async () => {
+  for (const scope of ["current", "all", "all_projects"]) {
+    for (const mine of [false, true]) {
+      for (const [query, advice] of [
+        ["  microfilm  ", "Try a different word."],
+        ["   catalog  CATALOG ", "Try a different word."],
+        ["  catalog   index  ", "Try fewer words."],
+      ]) {
+        const {search, $} = setup();
+        $("search").value = query;
+        $("search-mine").checked = mine;
+        $("search-scope").value = scope;
+        search.update(); clearTimeout(search.timer);
+        await search.fetch(search.signature, search.serial);
+        const children = $("search-hits").children;
+        assert.equal(children.at(-1).textContent, mine ? "Turn off My messages to include replies." : advice);
+        assert.equal(children[0].tag === "button", scope !== "all_projects");
+        assert.equal($("search").value, query);
+        assert.equal($("search-scope").value, scope);
+        assert.equal($("search-mine").checked, mine);
+      }
+    }
+  }
+});
