@@ -13853,21 +13853,20 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  min-height: var(--hit-target);
   margin-inline: var(--tl-pad);
-  padding-block: var(--space-1);
+  padding-block: var(--space-2);
   border-bottom: 1px solid var(--line);
 }
 .thread-list .tl-search-feedback {
   display: flex;
-  flex: 1 1 auto;
+  min-width: 0;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
+  gap: var(--space-1) var(--space-2);
   overflow-wrap: anywhere;
 }
 .thread-list .tl-search strong {
-  font-size: var(--text-lg);
+  font-size: var(--text-base);
   font-weight: 600;
 }
 .thread-list .tl-coverage {
@@ -13875,6 +13874,7 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
   color: var(--muted);
 }
 .thread-list .tl-search button {
+  scroll-margin-block: var(--space-2);
   min-height: var(--hit-target);
   min-width: var(--hit-target);
   max-width: 100%;
@@ -13894,8 +13894,8 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
 .thread-list .tl-search-empty strong {
   font-size: var(--text-xl);
 }
-.thread-list .tl-search-empty .tl-coverage {
-  font-size: var(--text-base);
+.thread-list .tl-search:not(.tl-search-empty):has(button) {
+  padding-block: var(--space-1);
 }
 .thread-list .tl-row mark {
   color: var(--ink);
@@ -13923,14 +13923,23 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
   .thread-list .tl-source {
     margin-right: var(--space-1);
   }
-  .thread-list .tl-search-feedback {
-    flex-basis: 100%;
-  }
-  .thread-list .tl-search {
-    padding-block: var(--space-3);
+}
+@media (max-width: 720px) {
+  .thread-list:not([hidden]):has(> .tl-search-empty) {
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+    padding-bottom: 0;
   }
   .thread-list .tl-search-empty {
-    padding-block: var(--space-10);
+    margin-top: auto;
+    padding-block: var(--space-6);
+  }
+  .thread-list .tl-search-empty button {
+    flex: 1 1 8em;
+  }
+  .thread-list .tl-search-empty .tl-coverage {
+    text-wrap: balance;
   }
 }
 .thread-list .tl-search[data-status=failed] .tl-coverage {

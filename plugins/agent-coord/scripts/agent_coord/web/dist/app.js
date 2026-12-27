@@ -3728,24 +3728,23 @@ const WorkingSet = (() => {
       return { fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details" };
     }
     function searchFeedback(count) {
-      const { status } = options.search;
+      const { status, coverage, coverageChanged } = options.search;
       const pending = status === "pending", failed = status === "failed";
       const empty = !count && !pending && !failed;
       const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
       bar.dataset.status = status;
       const feedback = el("div", "tl-search-feedback");
       feedback.setAttribute("role", "status");
-      const total = count === 1 ? "1 matching thread" : count + " matching threads";
+      const total = count === 1 ? "1 match" : count + " matches";
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
-      const description = {
+      const notice = {
         pending: "Searching saved messages…",
         failed: "Saved message search failed. Results are incomplete.",
-        truncated: "More matches may exist. Narrow your search.",
-        limited: "Some message history may be unavailable.",
-        ready: empty ? "Try another word or a shorter phrase." : "Thread details and saved messages"
-      };
-      feedback.append(el("span", "tl-coverage", description[status]));
+        truncated: "More matches may exist. Narrow your search."
+      }[status];
+      const description = [coverage, coverageChanged && "Coverage changed. Results may be incomplete.", notice].filter(Boolean);
+      feedback.append(el("span", "tl-coverage", description.join(" · ")));
       bar.append(feedback);
       function action2(name, label, fn, primary = false) {
         const control = button(label, primary ? "primary" : "quiet", fn);
@@ -13252,6 +13251,19 @@ else globalThis.PermissionMenu = PermissionMenu;
       element.append(child);
     }
   }
+  function listCoverage(coverage) {
+    const { threads, saved_histories: saved, partial_histories: partial, missing_histories: missing } = coverage || {};
+    const known = (n) => Number.isSafeInteger(n) && n >= 0;
+    const valid = (n) => known(n) && (!known(threads) || n <= threads);
+    const uncertain = !known(threads) || ![saved, partial, missing].every(valid) || saved + partial + missing < threads || Math.max(saved, partial) + missing > threads;
+    const parts = [];
+    if (known(threads)) parts.push(threads + (threads === 1 ? " thread in scope" : " threads in scope"));
+    if (!uncertain && saved) parts.push("Saved messages included");
+    if (valid(partial) && partial) parts.push(partial + (partial === 1 ? " partial history" : " partial histories"));
+    if (valid(missing) && missing) parts.push(missing + " without searchable messages");
+    if (uncertain) parts.push("History coverage uncertain");
+    return { text: parts.join(" · "), limited: uncertain || partial > 0 || missing > 0 };
+  }
   class Search {
     constructor({ document: document2, api: api2, filters, presentation = () => "results", onMatches = () => {
     } }) {
@@ -13358,8 +13370,10 @@ else globalThis.PermissionMenu = PermissionMenu;
           }
           list.pages++;
           list.cursor = result.next_cursor;
-          const coverage = result.coverage;
-          if (!Number.isSafeInteger(coverage?.threads) || coverage.threads < 0 || coverage.saved_histories !== coverage.threads || coverage.partial_histories !== 0 || coverage.missing_histories !== 0) list.limited = true;
+          const coverage = listCoverage(result.coverage);
+          if (list.coverage && list.coverage !== coverage.text) list.coverageChanged = true;
+          list.coverage = coverage.text;
+          list.limited = coverage.limited || !!list.coverageChanged;
           if (!list.cursor) break;
         }
         list.status = list.cursor ? "truncated" : list.limited ? "limited" : "ready";

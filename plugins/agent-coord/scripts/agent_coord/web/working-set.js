@@ -616,24 +616,23 @@ const WorkingSet = (() => {
       return {fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details"};
     }
     function searchFeedback(count) {
-      const {status} = options.search;
+      const {status, coverage, coverageChanged} = options.search;
       const pending = status === "pending", failed = status === "failed";
       const empty = !count && !pending && !failed;
       const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
       bar.dataset.status = status;
       const feedback = el("div", "tl-search-feedback");
       feedback.setAttribute("role", "status");
-      const total = count === 1 ? "1 matching thread" : count + " matching threads";
+      const total = count === 1 ? "1 match" : count + " matches";
       if (count) feedback.append(el("strong", "", total));
       else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
-      const description = {
+      const notice = {
         pending: "Searching saved messages…",
         failed: "Saved message search failed. Results are incomplete.",
         truncated: "More matches may exist. Narrow your search.",
-        limited: "Some message history may be unavailable.",
-        ready: empty ? "Try another word or a shorter phrase." : "Thread details and saved messages",
-      };
-      feedback.append(el("span", "tl-coverage", description[status]));
+      }[status];
+      const description = [coverage, coverageChanged && "Coverage changed. Results may be incomplete.", notice].filter(Boolean);
+      feedback.append(el("span", "tl-coverage", description.join(" · ")));
       bar.append(feedback);
       function action(name, label, fn, primary = false) {
         const control = button(label, primary ? "primary" : "quiet", fn);

@@ -111,3 +111,37 @@ test("a List lookup distinguishes unknown and partial history from a complete em
     assert.equal(search.listResult, null);
   }
 });
+
+test("List coverage names the backend scope independently of local match counts", async () => {
+  const cases = [
+    [{...coverage, threads: 1, saved_histories: 1}, "1 thread in scope · Saved messages included"],
+    [{...coverage, threads: 0, saved_histories: 0}, "0 threads in scope"],
+    [{...coverage, partial_histories: 1}, "2 threads in scope · Saved messages included · 1 partial history"],
+    [{...coverage, saved_histories: 0, missing_histories: 2}, "2 threads in scope · 2 without searchable messages"],
+    [{threads: 4}, "4 threads in scope · History coverage uncertain"],
+    [null, "History coverage uncertain"],
+    [{...coverage, missing_histories: -1}, "2 threads in scope · History coverage uncertain"],
+    [{...coverage, saved_histories: 1}, "2 threads in scope · History coverage uncertain"],
+    [{...coverage, saved_histories: 3}, "2 threads in scope · History coverage uncertain"],
+  ];
+  for (const [value, text] of cases) {
+    const search = listLookup(async () => ({items: [], coverage: value}));
+    await search.collect(search.signature.slice(5), search.serial);
+    assert.equal(search.listResult.coverage, text);
+  }
+});
+
+test("earlier List coverage remains qualified after a failed page and a changed retry", async () => {
+  let calls = 0;
+  const search = listLookup(async () => {
+    if (++calls === 1) return {items: [], coverage: {...coverage, partial_histories: 1}, next_cursor: "second"};
+    if (calls === 2) throw new Error("offline");
+    return {items: [], coverage};
+  });
+  await search.collect(search.signature.slice(5), search.serial);
+  assert.match(search.listResult.coverage, /1 partial history/);
+  assert.equal(search.listResult.status, "failed");
+  await search.retryList();
+  assert.equal(search.listResult.status, "limited");
+  assert.equal(search.listResult.coverageChanged, true);
+});
