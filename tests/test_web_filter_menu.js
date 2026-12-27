@@ -316,3 +316,16 @@ test("Clear filters emphasizes counted restrictions and every placement it retur
     assert.equal(controls["filter-toggle"].focusCount, 1);
   }
 });
+
+test("expanded mobile List search stops before the Filters track during editing and after blur", () => {
+  const web = "../plugins/agent-coord/scripts/agent_coord/web/";
+  const css = fs.readFileSync(require.resolve(web + "filter-menu.css"), "utf8");
+  const toolbar = fs.readFileSync(require.resolve(web + "working-set.css"), "utf8");
+  const track = toolbar.match(/\.welcome \.filter-menu \{[^}]*grid-column: (\d+);/);
+  assert.ok(track);
+  const mobile = css.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n\}/);
+  assert.ok(mobile);
+  const search = mobile[1].match(/#welcome:not\(\[hidden\]\):has\(> #thread-list-overview:not\(\[hidden\]\)\) > \.workspace-tools > \.search-field.*:is\(:focus-within, :has\(input:not\(:placeholder-shown\)\)\) \{\s*grid-column-end: (\d+);/);
+  assert.ok(search);
+  assert.equal(search[1], track[1]);
+});

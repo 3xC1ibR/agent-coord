@@ -15,6 +15,10 @@
 }
 @media (max-width: 720px) {
   #filter-menu { --filter-max-width: var(--popover-lg); }
+  /* Expanded List search can span placement, but Filters owns the third track. */
+  #welcome:not([hidden]):has(> #thread-list-overview:not([hidden])) > .workspace-tools > .search-field[for="search"]:is(:focus-within, :has(input:not(:placeholder-shown))) {
+    grid-column-end: 3;
+  }
 }
 @media (any-pointer: coarse), (max-width: 720px) {
   #filter-menu {

@@ -10,7 +10,7 @@
     "conversation-search.css": "4d0462142bec151d5160ba419b17ce54956b31dbdb2dc8c1fccd9b9f957eca96",
     "dispatch.css": "34d845bcfd8ecd887271c6ac9ef6155daafe7e61f982eb17002fbbb54ba6ab25",
     "dispatcher-workspace.css": "155f5ca3074f556d275f677d1e21234965d72c0f337e56134ccef34518c4d83f",
-    "filter-menu.css": "c00a21a6208b277c94f335dc2e8fc254be4b2cff7dbc6e28e3eb3b3ed5d34e26",
+    "filter-menu.css": "b9d921f474e6b107dc70849c17239ff717129a1afa1f92d33fc9d5aca3d47cf1",
     "folders.css": "64c142ccd25f2cf89fb337763b71d8647a5edecd49cbc7d7678bd1e48fa1f4f1",
     "html-preview.css": "a760fb713aadb288cc204937f332c0e2c7e3de72c0ba5f788ae623a424f17fa3",
     "image-attachments.css": "05d82afba5e3fa33e7323a1d28e72816c328bf79b46ea3a487009d993f8ff405",
@@ -182,8 +182,8 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 549675,
-      "sha256": "d15c16166247dae57b0054e7dd5ad7d00d8ca395e2db83867394f7b91c5b3d54"
+      "bytes": 549875,
+      "sha256": "1eba7fee2abafa3cb52a0f231425a18d758d5038e5e0a689afb79c829acfc4d2"
     },
     "dist/app.js": {
       "bytes": 1412124,
