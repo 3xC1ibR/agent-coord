@@ -7874,7 +7874,11 @@ class FolderPicker {
       name.textContent = project.name || cwd.split("/").filter(Boolean).pop() || "/";
       path.className = "folder-welcome-project-path";
       path.textContent = cwd;
-      button.append(name, path);
+      const icon = this.doc.createElement("span");
+      icon.className = "folder-welcome-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 6V5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6Z"/><path d="M2 8.5h16"/></svg>';
+      button.append(icon, name, path);
       button.onclick = () => this.openHostProject(project).catch(this.onError);
       return button;
     }));

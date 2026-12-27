@@ -319,12 +319,21 @@ test("dropdown chooses a native folder from first use and retains it on cancella
 });
 
 
-test("the welcome explains projects only on first use and otherwise offers the host's projects", async t => {
+function welcomeFixture(t) {
   const previous = global.Option;
   global.Option = class { constructor(text, value) { Object.assign(this, {text, value}); } };
   t.after(() => { global.Option = previous; });
   const f = pickerFixture();
-  f.document.createElement = () => ({children: [], append(...items) { this.children.push(...items); }});
+  f.document.createElement = () => ({
+    children: [],
+    setAttribute(key, value) { this[key] = value; },
+    append(...items) { this.children.push(...items); },
+  });
+  return f;
+}
+
+test("the welcome explains projects only on first use and otherwise offers the host's projects", async t => {
+  const f = welcomeFixture(t);
   let hosts = [], threads = false;
   f.picker.hostProjects = () => hosts; f.picker.hasThreads = () => threads;
   const $ = id => f.document.getElementById(id);
@@ -344,7 +353,7 @@ test("the welcome explains projects only on first use and otherwise offers the h
   assert.equal($("folder-welcome-title").textContent, "Choose a project");
   assert.equal($("folder-welcome-description").hidden, true);
   const choices = $("folder-welcome-projects").children;
-  assert.deepEqual(choices.map(button => button.children.map(part => part.textContent)), [["Agent Coord", rig.root], ["notes", "/notes"]]);
+  assert.deepEqual(choices.map(button => button.children.slice(1).map(part => part.textContent)), [["Agent Coord", rig.root], ["notes", "/notes"]]);
   assert.deepEqual([$("welcome-folder").textContent, $("welcome-folder").className], ["Open another folder…", "quiet"]);
   await choices[0].onclick();
   assert.equal(f.folders.selected.cwd, rig.root);
@@ -352,6 +361,28 @@ test("the welcome explains projects only on first use and otherwise offers the h
   assert.equal(f.opened(), 1);
   assert.equal($("folder-welcome").hidden, true);
   assert.deepEqual(f.errors, []);
+});
+
+test("the chooser keeps distinct long directories in host order and opens the selected record", async t => {
+  const f = welcomeFixture(t);
+  const $ = id => f.document.getElementById(id);
+  const shared = "/collections/" + "reference/".repeat(12);
+  const hosts = ["central", "lakeside", ...Array.from({length: 7}, (_, i) => String(i))]
+    .map(id => ({id, name: "Catalog", default_cwd: shared + id + "/catalog"}));
+  f.picker.hostProjects = () => hosts;
+  f.picker.render(undefined, true);
+  const rows = $("folder-welcome-projects").children;
+  assert.equal(rows.length, 8);
+  rows.forEach((row, index) => {
+    assert.equal(row.children[0]["aria-hidden"], "true");
+    assert.equal(row.children[1].textContent, "Catalog");
+    assert.equal(row.children[2].textContent, hosts[index].default_cwd);
+    assert.equal(row.title, hosts[index].default_cwd);
+  });
+  await rows[1].onclick();
+  assert.equal(f.folders.selected.id, "lakeside");
+  assert.equal(f.folders.selected.cwd, hosts[1].default_cwd);
+  assert.equal(f.opened(), 1);
 });
 
 test("project membership matches launch directory and subdirectories without false prefix collisions", () => {

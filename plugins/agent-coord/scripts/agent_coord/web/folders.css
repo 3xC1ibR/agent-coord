@@ -2,14 +2,76 @@
 .folder-control label { color: var(--muted); font-size: var(--text-sm); margin: 0; }
 .folder-control select { width: 100%; min-width: 0; text-overflow: ellipsis; color-scheme: dark; color: var(--sb-ink); background: var(--sb-bg); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-2); font-size: var(--text-sm); }
 .folder-control button { justify-self: start; }
-.folder-welcome { padding: var(--space-6); margin-bottom: var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); }
-.folder-welcome h2 { margin: 0 0 var(--space-2); }
-.folder-welcome p { color: var(--muted); max-width: 48ch; }
-.folder-welcome-projects { display: grid; gap: var(--space-1); max-width: 48ch; margin: var(--space-3) 0; }
-.folder-welcome-project { display: grid; gap: 0; justify-items: start; min-height: var(--control-lg); padding: var(--space-2) var(--space-3); text-align: left; border: 1px solid var(--line); border-radius: var(--radius-md); background: transparent; color: var(--ink); }
-.folder-welcome-project:hover { background: var(--tint); }
+/* The project list and the empty List commands share a reading column. */
+.folder-welcome,
+.no-project .folder-welcome:not([hidden]) ~ .thread-list .overview-empty {
+  width: min(100%, 38rem); /* drift-ok: Keep project names and paths close enough to scan as pairs. */
+  margin-inline: auto;
+  padding-inline: var(--space-4);
+}
+.folder-welcome {
+  flex: none;
+  padding-block: clamp(var(--space-5), 8vh, var(--space-24)) var(--space-5);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.folder-welcome h2 { margin: 0 0 var(--space-4); font-size: var(--text-2xl); }
+.folder-welcome p { margin: 0 0 var(--space-5); color: var(--ink); }
+.folder-welcome button { min-height: var(--hit-target); white-space: normal; overflow-wrap: anywhere; }
+.folder-welcome button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (forced-colors: active) {
+  .folder-welcome button:focus-visible { outline-color: Highlight; }
+}
+.folder-welcome-projects {
+  margin-bottom: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.folder-welcome-project {
+  display: grid;
+  grid-template-columns: var(--icon-md) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-0-5) var(--space-3);
+  width: 100%;
+  padding: var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  line-height: var(--leading-snug);
+}
+.folder-welcome-project:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.folder-welcome-project:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.folder-welcome-project + .folder-welcome-project { border-top: 1px solid var(--line); }
+.folder-welcome-project:is(:hover, :focus-visible) { background: var(--tint); }
+.folder-welcome-icon { display: flex; color: var(--accent); grid-row: 1 / 3; }
 .folder-welcome-project-name { font-weight: 600; }
-.folder-welcome-project-path { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-sm); }
+.folder-welcome-project-path { color: color-mix(in srgb, var(--muted) 85%, var(--ink)); font-size: var(--text-md); white-space: pre-wrap; }
+.folder-welcome .quiet { color: var(--accent); border-color: transparent; }
+@container (min-width: 32rem) {
+  .folder-welcome-project { grid-template-columns: var(--icon-md) minmax(0, 2fr) minmax(0, 3fr); }
+  .folder-welcome-icon { grid-row: auto; }
+}
+@container (max-width: 32rem) {
+  #welcome-folder { width: 100%; }
+}
+.no-project .folder-welcome:not([hidden]) ~ .thread-list .overview-empty {
+  padding-top: var(--space-5);
+  gap: var(--space-2);
+}
+.no-project .folder-welcome:not([hidden]) ~ .thread-list .overview-empty-title {
+  font-size: var(--text-base);
+  color: var(--muted);
+}
+.no-project .folder-welcome:not([hidden]) ~ .thread-list .overview-empty-actions .primary {
+  flex: initial;
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line);
+}
+.no-project .folder-welcome:not([hidden]) ~ .thread-list .overview-empty-actions .primary:hover { background: var(--tint); }
 .projects-bar { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: 0 var(--space-10); border-bottom: 1px solid var(--line); flex-shrink: 0; }
 main:has(> .conversation:not([hidden])) > .projects-bar { display: none; }
 .project-tab { display: flex; align-items: center; flex-shrink: 0; min-width: 0; }
