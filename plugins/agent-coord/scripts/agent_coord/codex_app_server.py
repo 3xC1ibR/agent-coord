@@ -99,6 +99,11 @@ def turn_pages_unsupported(error: CoordinationError) -> bool:
             or "experimentalApi" in message or "is not supported" in message)
 
 
+def before_first_message(error: CoordinationError) -> bool:
+    """Whether Codex has not saved this conversation yet, so it has no turns to list."""
+    return "is not materialized yet" in str(error) and "before first user message" in str(error)
+
+
 def turn_pages(request, thread_id: str, *, limit: int, items: str):
     """Pages of a Codex conversation's turns, newest first."""
     cursor, seen = None, set()
@@ -2502,6 +2507,12 @@ class BrowserSessions:
                     if required <= fetched.keys():
                         break
         except CoordinationError as exc:
+            if before_first_message(exc):
+                # A new conversation without paginated history. A turn may already
+                # be under way here, so keep what this runtime holds.
+                with self.lock:
+                    thread["turns"] = copy.deepcopy(self.histories.get(thread_id, {}).get("turns", []))
+                return thread
             if not turn_pages_unsupported(exc):
                 raise
             return self._query_thread(rpc, thread_id, include_turns=True)

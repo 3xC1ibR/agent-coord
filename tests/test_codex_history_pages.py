@@ -68,6 +68,26 @@ class CodexHistoryPageTests(base.BrowserSessionTests):
         self.assertEqual(len(self.full_pages()), 1)
         self.assertEqual(self.full_pages()[0]["limit"], HISTORY_PAGE_TURNS)
 
+    def test_first_message_reaches_a_new_conversation_codex_has_not_saved(self):
+        thread_id = self.create()
+        request = self.sessions.rpc.request
+
+        def unsaved(method, params=None):
+            if method == "thread/turns/list" or method == "thread/read" and params.get("includeTurns"):
+                feature = "thread/turns/list" if method == "thread/turns/list" else "includeTurns"
+                raise CoordinationError(f"thread {thread_id} is not materialized yet; {feature} is unavailable "
+                                        "before first user message")
+            return request(method, params)
+
+        with patch.object(self.sessions.rpc, "request", unsaved):
+            self.assertEqual(self.sessions.read(thread_id)["thread"]["turns"], [])
+            self.sessions.loaded.discard(thread_id)
+            self.sessions.histories.pop(thread_id, None)
+            sent = self.sessions.send(thread_id, {"message": "Begin"})["turn"]
+            self.assertEqual(sent["status"], "inProgress")
+            # A read during that first turn keeps it.
+            self.assertEqual([entry["id"] for entry in self.sessions.read(thread_id)["thread"]["turns"]], [sent["id"]])
+
     def test_message_reaches_an_unloaded_long_conversation(self):
         thread_id = self.long_conversation()
         self.sessions.loaded.discard(thread_id)
