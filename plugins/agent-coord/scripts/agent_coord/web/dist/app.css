@@ -13941,6 +13941,11 @@ body:has(.overview-empty) #welcome-new:not(:disabled) {
   }
 }
 @media (max-width: 720px) {
+  .thread-list:has(> .tl-search):not(:has(.tl-row:is(.tl-request, .tl-reply, .tl-working, .tl-failed, .tl-related, .tl-agent))) .tl-row {
+    --tl-mark: 0;
+    --tl-title-x: calc(var(--tl-pad) + var(--tl-logo) + var(--tl-gap));
+    padding-left: calc(var(--tl-pad) - var(--tl-gap));
+  }
   .thread-list:not([hidden]):has(> .tl-search-empty) {
     display: flex;
     flex-direction: column;

@@ -1242,3 +1242,29 @@ test("filtered List keeps unread and stalled summaries ahead of historical passa
     assert.match(c.control("report", "open").attrs["aria-description"], /Saved message: Old catalog entry/);
   }
 });
+
+test("phone search reserves the shared column for every rendered mark and folded family", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
+  const rule = css.match(/\.thread-list:has\(> \.tl-search\):not\(:has\(\.tl-row:is\(([^)]+)\)\)\) \.tl-row\s*\{([^}]+)\}/);
+  assert.ok(rule);
+  assert.match(rule[2], /--tl-mark: 0/);
+  const protectedClasses = rule[1].split(",").map(selector => selector.trim().slice(1));
+  const c = listSetup();
+  const root = listThread("root", {pinned: true, checkpoint: {id: 1}});
+  const search = {query: "thread", status: "ready", items: new Map()};
+  const render = extra => {
+    c.render([root, listThread("other", {checkpoint: {id: 2}, ...extra})], {search});
+    return c.host.querySelectorAll(".tl-row").filter(row => protectedClasses.some(cls => row.classList.contains(cls)));
+  };
+  assert.equal(render({}).length, 0);
+  for (const state of [{response_state: "working"}, {response_state: "failed"}, {unread_result: true},
+    {open_ask: {question: "Approve?"}}, {status: "stalled"}]) {
+    assert.deepEqual(render(state).map(row => row.dataset.thread), ["other"]);
+  }
+  assert.deepEqual(render({supervisor_thread_id: "root"}).map(row => row.dataset.thread), ["root"]);
+  c.control("root", "agents").onclick();
+  assert.ok(c.host.querySelectorAll(".tl-agent").some(row => protectedClasses.some(cls => row.classList.contains(cls))));
+  assert.equal(render({}).length, 0);
+  c.render([root]);
+  assert.equal(c.host.querySelectorAll(".tl-search").length, 0);
+});

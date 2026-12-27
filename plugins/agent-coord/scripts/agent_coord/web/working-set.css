@@ -602,6 +602,14 @@ body:has(.overview-empty) #welcome-new:not(:disabled) { background: transparent;
   .thread-list .tl-source { margin-right: var(--space-1); }
 }
 @media (max-width: 720px) {
+  /* The whole filtered List shares one leading edge. A visible family or
+     status in any section reserves the column, including after a fold opens. */
+  .thread-list:has(> .tl-search):not(:has(.tl-row:is(.tl-request, .tl-reply, .tl-working, .tl-failed, .tl-related, .tl-agent))) .tl-row {
+    --tl-mark: 0;
+    --tl-title-x: calc(var(--tl-pad) + var(--tl-logo) + var(--tl-gap));
+    padding-left: calc(var(--tl-pad) - var(--tl-gap));
+  }
+
   /* Grow into unused space above the sticky query field. Short screens scroll normally. */
   .thread-list:not([hidden]):has(> .tl-search-empty) {
     display: flex;
