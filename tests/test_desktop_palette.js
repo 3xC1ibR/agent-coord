@@ -9,7 +9,7 @@ function fixture(loadThreads = async () => [
   {thread_id: "two", title: "Café notes", cwd: "/projects/writing", project_name: "Ideas", repository_name: "journal"},
 ]) {
   const all = [], runs = [], errors = [];
-  const document = {activeElement: null};
+  const document = {activeElement: null, hasFocus: () => true};
   class Element extends EventTarget {
     constructor(tag) {
       super(); this.tagName = tag; this.children = []; this.attributes = new Map(); this.dataset = {};
@@ -26,10 +26,15 @@ function fixture(loadThreads = async () => [
     focus() { document.activeElement = this; }
     showModal() { this.open = true; }
     close() { this.open = false; }
-    scrollIntoView() {}
-    getBoundingClientRect() { return {left: 20, right: 620, top: 60, bottom: 500}; }
+    scrollTop = 0;
+    getBoundingClientRect() {
+      if (this.tagName !== "li") return {left: 20, right: 620, top: 60, bottom: 500};
+      const top = 60 + this.parent.children.indexOf(this) * 40 - this.parent.scrollTop;
+      return {top, bottom: top + 40};
+    }
   }
   document.createElement = tag => new Element(tag);
+  document.createElementNS = (_, tag) => new Element(tag);
   document.querySelector = selector => selector === "dialog[open]" ? all.find(node => node.tagName === "dialog" && node.open && node.isConnected) : null;
   document.head = new Element("head"); document.body = new Element("body");
   const draft = new Element("textarea"); draft.value = "Keep this draft"; draft.selectionStart = 4; draft.selectionEnd = 8;
@@ -115,7 +120,7 @@ test("duplicate thread IDs are removed and untrusted titles remain literal text"
   f.palette.toggle(); await settle(); f.search("img");
   assert.equal(f.palette.list.children.length, 1);
   assert.match(f.palette.list.textContent, /<img src=x onerror=alert\(1\)>/);
-  assert.equal(f.palette.list.children[0].children[0].children[0].tagName, "span");
+  assert.equal(f.palette.list.children[0].children[1].children[0].tagName, "span");
 });
 
 test("message search carries the original query and remains available without title matches", async () => {
@@ -141,4 +146,50 @@ test("message search preserves quick thread selection and follows title matches"
   f.palette.toggle(); await settle();
   f.search("native"); f.key("ArrowDown"); f.key("Enter"); await settle();
   assert.deepEqual(queries, ["native"]);
+});
+
+test("hidden Enter reveals, then only a fresh focused press executes", async () => {
+  const f = fixture();
+  f.palette.toggle(); await settle();
+  f.palette.list.scrollTop = 80;
+  f.key("Enter");
+  assert.equal(f.palette.list.scrollTop, 0);
+  f.key("Enter", {repeat: true});
+  f.key("Enter", {keyCode: 229});
+  f.document.hasFocus = () => false;
+  f.key("Enter");
+  f.document.hasFocus = () => true;
+  f.draft.focus(); f.key("Enter");
+  await settle(); assert.deepEqual(f.runs, []);
+  f.palette.input.focus(); f.key("Enter"); await settle();
+  assert.deepEqual(f.runs, ["new"]);
+});
+
+test("pinned search obscuring a row requires confirmation and stale clicks are ignored", async () => {
+  const f = fixture();
+  f.palette.searchConversations = query => f.runs.push(query);
+  f.palette.toggle(); await settle();
+  const stale = f.palette.list.children[0];
+  f.search("sidebar");
+  stale.dispatchEvent(new Event("click"));
+  const [action, search] = f.palette.list.children;
+  action.getBoundingClientRect = () => ({top: 440, bottom: 480});
+  search.getBoundingClientRect = () => ({top: 450, bottom: 500});
+  f.key("Enter"); await settle();
+  assert.deepEqual(f.runs, []);
+  assert.equal(f.palette.list.scrollTop, 30);
+  action.dispatchEvent(new Event("click")); await settle();
+  assert.deepEqual(f.runs, ["sidebar"]);
+});
+
+test("duplicate titles lead with distinct directory suffixes without changing bindings", async () => {
+  const common = "/work".repeat(80);
+  const f = fixture(async () => ["east", "west"].map(branch => ({
+    title: "Notes", thread_id: branch, cwd: common + "/" + branch + "/src",
+  })));
+  f.palette.toggle(); await settle(); f.search("notes");
+  assert.match(f.palette.list.children[0].textContent, /^east\/srcNotes/);
+  assert.match(f.palette.list.children[1].textContent, /^west\/srcNotes/);
+  f.key("ArrowDown"); f.key("Enter"); await settle();
+  assert.deepEqual(f.runs, ["west"]);
 });
