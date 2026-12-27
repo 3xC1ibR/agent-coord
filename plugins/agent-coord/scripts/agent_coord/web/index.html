@@ -133,11 +133,17 @@
       </div>
       <section id="conversation-results" class="conversation-results" aria-label="Conversation search results" hidden>
         <div class="search-summary">
-          <h2 id="search-total"></h2>
+          <div class="search-outcome">
+            <h2 id="search-total"></h2>
+            <span id="search-limitations" role="status"></span>
+          </div>
           <button id="search-retry" type="button" class="quiet" hidden>Refresh results</button>
         </div>
         <div id="search-hits"></div>
-        <button id="search-more" type="button" hidden>More results</button>
+        <div class="search-pagination">
+          <button id="search-more" type="button" hidden>More results</button>
+          <span id="search-page-status" role="status"></span>
+        </div>
         <p id="search-status" role="status" aria-live="polite"></p>
       </section>
       <div id="overview" aria-label="Thread overview"></div>

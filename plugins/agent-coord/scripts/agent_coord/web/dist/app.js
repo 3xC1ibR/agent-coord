@@ -13220,6 +13220,8 @@ else globalThis.PermissionMenu = PermissionMenu;
       retry.hidden = this.document.activeElement !== retry;
       retry.ariaDisabled = "true";
       this.$("search-total").textContent = "";
+      this.$("search-limitations").textContent = "";
+      this.$("search-page-status").textContent = "";
       this.$("search-status").textContent = "Searching saved conversations…";
       this.$("results-count").textContent = "";
       this.timer = setTimeout(() => this.fetch(signature, serial), 200);
@@ -13250,7 +13252,10 @@ else globalThis.PermissionMenu = PermissionMenu;
       const more = this.$("search-more"), retry = this.$("search-retry");
       this.pending = true;
       more.ariaDisabled = retry.ariaDisabled = "true";
-      if (cursor) more.textContent = "Loading results…";
+      if (cursor) {
+        this.$("search-page-status").textContent = "";
+        more.textContent = "Loading results…";
+      }
       try {
         const page = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
         if (serial !== this.serial) return;
@@ -13264,6 +13269,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.items.push(...additions);
         this.cursor = page.next_cursor;
         this.render(page.coverage, additions);
+        more.textContent = "More results";
         if (cursor && this.document.activeElement === more) {
           const first = this.$("search-hits").children[offset];
           const target = first?.querySelector("a") || (this.cursor ? more : retry);
@@ -13273,10 +13279,12 @@ else globalThis.PermissionMenu = PermissionMenu;
         more.hidden = !this.cursor;
       } catch (error) {
         if (serial !== this.serial) return;
-        const status = this.$("search-status");
         const message = error.message || "Search failed. Try again.";
-        status.textContent = cursor ? message + " " + this.coverageText : message;
-        if (!cursor) {
+        if (cursor) {
+          this.$("search-page-status").textContent = message;
+          more.textContent = "Retry loading results";
+        } else {
+          this.$("search-status").textContent = message;
           retry.textContent = "Try again";
           retry.hidden = false;
         }
@@ -13284,18 +13292,25 @@ else globalThis.PermissionMenu = PermissionMenu;
         if (serial === this.serial) {
           this.pending = false;
           more.ariaDisabled = retry.ariaDisabled = "false";
-          more.textContent = "More results";
         }
       }
     }
-    render(coverage, additions) {
+    renderCoverage(coverage) {
       const scope = { all: "This project, including closed", all_projects: "All projects, including closed", current: "Current view" }[this.$("search-scope").value];
-      let text = scope + " · " + coverage.saved_histories + " of " + coverage.threads + (coverage.threads === 1 ? " conversation" : " conversations") + (coverage.saved_histories === 1 ? " has" : " have") + " saved history.";
-      if (coverage.partial_histories) text += " " + coverage.partial_histories + (coverage.partial_histories === 1 ? " has" : " have") + " partial history.";
-      if (coverage.missing_histories) text += " " + coverage.missing_histories + (coverage.missing_histories === 1 ? " has" : " have") + " no searchable saved history.";
-      text += " Sessions outside Ribbon Field are not included.";
-      this.coverageText = text;
-      this.$("search-status").textContent = text;
+      const { threads, saved_histories: saved, partial_histories: partial, missing_histories: missing } = coverage || {};
+      const known = (value) => Number.isInteger(value) && value >= 0;
+      const limits = [];
+      if (known(partial) && partial) limits.push(partial + (partial === 1 ? " partial history" : " partial histories"));
+      if (known(missing) && missing) limits.push(missing + (missing === 1 ? " missing history" : " missing histories"));
+      if (![threads, saved, partial, missing].every(known) || saved + partial + missing !== threads) {
+        limits.push("History coverage uncertain");
+      }
+      this.$("search-limitations").textContent = limits.join(" · ");
+      const totals = known(saved) && known(threads) ? " · Saved history for " + saved + " of " + threads + (threads === 1 ? " conversation" : " conversations") : "";
+      this.$("search-status").textContent = scope + totals + ". Sessions outside Ribbon Field are not included.";
+    }
+    render(coverage, additions) {
+      this.renderCoverage(coverage);
       const count = this.items.length;
       const total = count + (this.cursor ? "+" : "") + " matching conversation" + (count === 1 && !this.cursor ? "" : "s");
       this.$("results-count").textContent = total;
@@ -13307,9 +13322,9 @@ else globalThis.PermissionMenu = PermissionMenu;
           const expand = this.node("button", "Search all projects", "primary");
           expand.type = "button";
           expand.onclick = () => {
-            const scope2 = this.$("search-scope");
-            scope2.value = "all_projects";
-            scope2.focus();
+            const scope = this.$("search-scope");
+            scope.value = "all_projects";
+            scope.focus();
             this.update();
           };
           area.append(expand);

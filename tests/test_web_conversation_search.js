@@ -70,7 +70,7 @@ test("results expose coverage, message links, escaped excerpts and pagination", 
   $("search").value = "jev"; search.update(); clearTimeout(search.timer);
   await search.fetch(search.signature, search.serial);
   assert.match($("search-status").textContent, /including closed/);
-  assert.match($("search-status").textContent, /1 has partial history/);
+  assert.equal($("search-limitations").textContent, "1 partial history · 1 missing history");
   assert.equal($("search-more").hidden, false);
   const card = $("search-hits").children[0];
   const messages = card.children.at(-1);
@@ -196,5 +196,68 @@ test("retry remains reachable and respects focus moved during the request", asyn
   assert.equal(document.activeElement, $("search"));
   assert.equal($("search-total").textContent, "1 matching conversation");
   assert.equal($("results-count").textContent, "1 matching conversation");
-  assert.match($("search-status").textContent, /1 of 1 conversation has saved history/);
+  assert.match($("search-status").textContent, /Saved history for 1 of 1 conversation\./);
+});
+
+test("history limits distinguish partial and missing counts without assuming complete coverage", () => {
+  const {search, $} = setup();
+  for (const [saved, partial, missing, expected] of [
+    [2, 1, 0, "1 partial history"],
+    [0, 0, 1, "1 missing history"],
+    [0, 2, 3, "2 partial histories · 3 missing histories"],
+    [4, 0, 0, ""],
+    [0, 0, 0, ""],
+  ]) {
+    const threads = saved + partial + missing;
+    search.renderCoverage({threads, saved_histories: saved, partial_histories: partial, missing_histories: missing});
+    assert.equal($("search-limitations").textContent, expected);
+    const noun = threads === 1 ? "conversation" : "conversations";
+    assert.equal($("search-status").textContent,
+      `This project, including closed · Saved history for ${saved} of ${threads} ${noun}. Sessions outside Ribbon Field are not included.`);
+  }
+  for (const coverage of [null, {}, {threads: 3, saved_histories: 2, partial_histories: 0, missing_histories: 0}]) {
+    search.renderCoverage(coverage);
+    assert.match($("search-limitations").textContent, /uncertain/);
+    assert.doesNotMatch($("search-status").textContent, /undefined|null/);
+  }
+});
+
+test("page failure, delayed retry and a new query keep feedback and coverage separate", async () => {
+  const requests = [];
+  const {search, $, document} = setup(path => new Promise((resolve, reject) => requests.push({path, resolve, reject})));
+  const coverage = {threads: 3, saved_histories: 1, partial_histories: 0, missing_histories: 2};
+  const item = {thread_id: "a", title: "A", matches: [], summary: "result"};
+  $("search").value = "result"; search.update(); clearTimeout(search.timer);
+  const first = search.fetch(search.signature, search.serial);
+  requests[0].resolve({items: [item], coverage, next_cursor: "next page"});
+  await first;
+  const detail = $("search-status").textContent;
+  const more = $("search-more");
+  more.focus();
+  const page = more.onclick();
+  requests[1].reject(Error("Page unavailable"));
+  await page;
+  assert.equal(document.activeElement, more);
+  assert.equal($("search-page-status").textContent, "Page unavailable");
+  assert.match(more.textContent, /Retry/);
+  assert.equal($("search-status").textContent, detail);
+  const retry = more.onclick();
+  assert.equal(requests[1].path, requests[2].path);
+  assert.equal($("search-page-status").textContent, "");
+  assert.match(more.textContent, /Loading/);
+  assert.equal($("search-limitations").textContent, "2 missing histories");
+  $("search").focus();
+  requests[2].resolve({items: [{...item, thread_id: "b"}], coverage: {...coverage, partial_histories: 2, missing_histories: 0}});
+  await retry;
+  assert.equal(document.activeElement, $("search"));
+  assert.equal($("search-limitations").textContent, "2 partial histories");
+  assert.equal($("search-hits").children.length, 2);
+  $("search").value = "different"; search.update(); clearTimeout(search.timer);
+  assert.equal($("search-limitations").textContent, "");
+  assert.match($("search-status").textContent, /Searching/);
+  const failed = search.fetch(search.signature, search.serial);
+  requests[3].reject(Error("Search failed"));
+  await failed;
+  assert.equal($("search-status").textContent, "Search failed");
+  assert.equal($("search-limitations").textContent, "");
 });
