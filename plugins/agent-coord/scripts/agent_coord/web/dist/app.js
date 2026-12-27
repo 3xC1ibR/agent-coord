@@ -19167,6 +19167,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     if (!response.ok) throw Error("Could not load Settings. Reload to try again.");
     const config = await response.json();
     token = config.token;
+    if (config.devicePauseReceipts) $2("device-pause-setting").hidden = false;
     async function request(prefix, path, body) {
       const options = { cache: "no-store" };
       if (body !== void 0) Object.assign(options, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Coord-Token": config.token }, body: JSON.stringify(body) });
