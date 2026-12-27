@@ -652,7 +652,8 @@ test("removed tabs, replaced child destinations and other projects invalidate ol
   tabs.open(thread("child"), {rootThread: thread("a")}); tabs.open(thread("b"));
   const dialog = open(), [family, other] = dialog.byClass("list-tab-row");
   tabs.update([{...thread("child"), title: "Updated child"}]);
-  assert.match(family.text, /Showing Updated child/);
+  assert.equal(family.byClass("list-tab-prefix")[0].textContent + family.byClass("list-tab-child-title")[0].textContent,
+    "Showing Updated child");
   tabs.items[0].conversation_id = "replacement";
   tabs.update([thread("replacement")]);
   for (const button of family.children) button.onclick({detail: 0});
@@ -747,12 +748,14 @@ test("switcher provides optional breaks between identifier components without ch
     child.tagName === "wbr" ? "|" : child.tagName === "#text" ? child.textContent : "")].join("");
   const title = row.byClass("list-tab-title")[0];
   assert.equal(parts(title), "  Catalog___|export_|2026/|東京  <b>&  ");
-  assert.equal(parts(row.byClass("list-tab-child")[0].children[0]), "Showing Inventory__|approved.csv");
+  assert.equal(row.byClass("list-tab-prefix")[0].textContent + parts(row.byClass("list-tab-child-title")[0]),
+    "Showing Inventory__|approved.csv");
   assert.equal(row.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · " + root);
   assert.equal(row.byTag("b").length, 0);
   tabs.update([{...thread("root"), title: "Annual report"}, {...thread("child"), title: "Current review"}]);
   assert.equal(row.byTag("wbr").length, 0);
-  assert.match(row.text, /Showing Current review/);
+  assert.equal(row.byClass("list-tab-prefix")[0].textContent + row.byClass("list-tab-child-title")[0].textContent,
+    "Showing Current review");
 });
 
 test("family navigation accepts the child below Close and excludes the gap throughout a press", () => {
@@ -778,4 +781,18 @@ test("family navigation accepts the child below Close and excludes the gap throu
   press(trailing, trailing);
   assert.deepEqual(visits, ["root"]);
   assert.equal(tabs.conversationFor("root"), "child");
+});
+
+test("only the switcher prefix is secondary when a child title also starts with Showing", () => {
+  const {tabs, open} = mobileSwitcher();
+  const title = "Showing  <current> & previous";
+  tabs.open({...thread("child"), title}, {rootThread: thread("root")});
+  const row = open().byClass("list-tab-row")[0];
+  const [prefix, name, status] = row.byClass("list-tab-child")[0].children[0].children;
+  assert.equal(prefix.className, "list-tab-prefix");
+  assert.equal(prefix.textContent, "Showing ");
+  assert.equal(name.textContent, title);
+  assert.equal(status.dataset.state, "working");
+  assert.equal(row.byTag("current").length, 0);
+  assert.equal(row.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · Thread root");
 });

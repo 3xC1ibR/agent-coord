@@ -376,7 +376,9 @@ class ThreadTabs {
         const child = element("span", "list-tab-child");
         const logo = globalThis.providerLogo?.(shown.client, shown.client);
         if (logo) child.append(logo);
-        owner = titleText("", "Showing " + (shown.title || shown.thread_id));
+        owner = element("span", "");
+        owner.append(element("span", "list-tab-prefix", "Showing "),
+          titleText("list-tab-child-title", shown.title || shown.thread_id));
         child.append(owner);
         title.append(child);
       }
