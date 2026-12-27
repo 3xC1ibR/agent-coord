@@ -275,6 +275,27 @@ class ThreadInventoryTests(unittest.TestCase):
         with self.store._connection() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM thread_organization WHERE thread_id = 'legacy'").fetchone())
 
+    def test_open_inventory_uses_partial_index_and_reopened_result_keeps_receipts(self):
+        self.register("history", browser=True)
+        threads = self.store.threads
+        threads.start_turn("history", prompt="Old request", turn_id="old")
+        threads.checkpoint("history", {"phase": "finished", "summary": "Old result"})
+        threads.finish_turn("history")
+        threads.update("history", attention="archived")
+        self.assertEqual(self.runtime.list_work_threads(), [])
+        archived, = self.runtime.list_work_threads(archived=True)
+        self.now += 86400
+        threads.update("history", attention="now")
+        with self.store.reading(), self.store._connection() as db:
+            inventory = ThreadInventory(threads, db, cards_only=True)
+            plan = db.execute("EXPLAIN QUERY PLAN " + inventory.selected, inventory.params).fetchall()
+            self.assertTrue(any("threads_open_turns" in row[3] for row in plan), [row[3] for row in plan])
+        reopened, = self.runtime.list_work_threads(cards_only=True)
+        for key in ("thread_id", "checkpoint", "turn_completion", "unread", "unread_result"):
+            self.assertEqual(reopened[key], archived[key])
+        self.assertEqual(reopened["attention"], "now")
+        self.assertEqual(self.runtime.list_work_threads(archived=True), [])
+
     def test_due_snoozes_still_wake_before_filtering_the_inventory(self):
         self.register("later")
         self.store.threads.update("later", snoozed_until=self.now + 10)

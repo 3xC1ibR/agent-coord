@@ -1111,7 +1111,7 @@ class BrowserSessions:
         if owner:
             try:
                 threads = self.list_work_threads(archived=archived, cards_only=True)
-                encoded = json.dumps({"data": [list_card(thread) for thread in threads]}).encode()
+                encoded = json.dumps({"data": [list_card(thread) for thread in threads]}, separators=(",", ":")).encode()
             except BaseException as exc:
                 build.finished = time.monotonic()
                 build.set_exception(exc)
@@ -3009,7 +3009,11 @@ class BrowserSessions:
             from .asks import AskStore
             with self.store.reading(), self.store._connection() as db:
                 thread["browser_session"] = db.execute("SELECT thread_id FROM browser_sessions WHERE thread_id = ?", (thread_id,)).fetchone() is not None
-                owners = notification_policy.available_owners(db, self.store)
+                # A detail read can route only to the response owner or the
+                # legacy orchestration creator, including a silent prior turn.
+                context = thread.get("prior_response", thread).get("notification_context") or {}
+                owners = notification_policy.available_owners(
+                    db, self.store, candidates=(context.get("owner_thread_id"), thread["created_by_thread_id"]))
                 open_ask = AskStore.open_blocking(db, [thread_id]).get(thread_id)
                 wake_pause = (db.execute(WAKE_PAUSES + " AND w.thread_id = ?", (thread_id,)).fetchone()
                               if has_table(db, "browser_inbox_wake") else None)

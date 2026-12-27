@@ -55,6 +55,7 @@ BUDGETS = {
     "send_event_visible": {"p50": 150, "p95": 400},
     "list": {"p50": 300, "p95": 800},
     "background_list": {"p50": 300, "p95": 800},
+    "open_target": {"p50": 300, "p95": 800},
     "read_target": {"p50": 300, "p95": 800},
     "thread_target": {"p50": 100, "p95": 300},
     "background_thread": {"p50": 100, "p95": 300},
@@ -93,20 +94,31 @@ def check_database_health(metrics):
         if value != 0:
             failures.append(f"{name} must be zero, observed {value}")
     search = metrics.get("search")
+    # The separate FTS store exposes queue depth and totals instead of
+    # the legacy in-database backfill worker's operation counters.
+    separate = isinstance(search, dict) and "pending_tasks" in search
+    if separate:
+        if search["pending_tasks"] != 0:
+            failures.append("Search writes have not drained")
+        for field in ("size_bytes", "indexed_turns", "indexed_metadata"):
+            if type(search.get(field)) is not int or search[field] < 0:
+                failures.append(f"Invalid search metric {field}")
     if search is not None:
         if not isinstance(search, dict):
             failures.append("Search metrics are malformed")
         else:
             for operation, values in search.items():
+                if separate and operation in {"database_path", "size_bytes", "pending_tasks", "indexed_turns", "indexed_metadata"}:
+                    continue
                 if not isinstance(values, dict) or values.get("failures", 0) != 0:
                     failures.append(f"Search operation {operation} reported failures or malformed metrics")
     index = search.get("substring_index") if isinstance(search, dict) else None
     if not isinstance(index, dict):
         failures.append("Substring index coverage metrics are unavailable")
     elif (index.get("supported") is not True or index.get("state") != "complete"
-          or index.get("remaining_sources") != 0 or index.get("failures") != 0
-          or index.get("backfill_running") is not False
-          or index.get("backfill_completed") is not True):
+          or index.get("remaining_sources") != 0 or index.get("failures", 0 if separate else None) != 0
+          or index.get("backfill_running", False if separate else None) is not False
+          or index.get("backfill_completed", True if separate else None) is not True):
         failures.append("Substring index must complete without failures before acceptance")
     checkpoint = metrics.get("checkpoint")
     if checkpoint is not None:
@@ -319,6 +331,8 @@ def finish_report(report, root, output):
                                  + check_database_health(report.get("database_metrics"))
                                  + check_stream_workload(report)
                                  + report.get("drain_errors", []) + report.get("cleanup_errors", []))
+    if len(report["samples"].get("send_accepted", [])) != len(report["samples"].get("send_event_visible", [])):
+        report["budget_failures"].append("Every accepted send must reach the event stream")
     if "database_metrics_unavailable" in report:
         report["budget_failures"].append("Database performance metrics unavailable: " + report["database_metrics_unavailable"])
     if not report.get("drain_completed"):
@@ -545,6 +559,12 @@ class SyntheticProvider:
 
     def close(self):
         self.closed = True
+
+    def background_active(self, thread_id):
+        return False
+
+    def report_lost_background_work(self):
+        pass
 
     def steering_supported(self, thread_id):
         # Model adapters report conditional steering per connection; the
@@ -915,6 +935,9 @@ def main():
             # The saved transcript store beside the snapshot makes conversation
             # opens representative; an APFS clone costs no additional space.
             subprocess.run(["cp", "-cR", str(transcripts), str(root / "transcripts")], check=True)
+        search = Path(arguments.snapshot).resolve().parent / "search.sqlite3"
+        if search.is_file():
+            subprocess.run(["cp", "-c", str(search), str(root / "search.sqlite3")], check=True)
         threads = pick_threads(database, arguments.agents + 1)
         if not threads:
             raise RuntimeError("The snapshot contains no eligible conversations")

@@ -239,10 +239,17 @@ def automatic_context(store, thread_id):
         return {"origin": "coordination", "owner_thread_id": owner if owner != thread_id or is_owner else None}
 
 
-def available_owners(db, store):
+def available_owners(db, store, *, candidates=None):
     # Filter in SQLite and return one row. Python's sqlite3 releases and
     # reacquires the GIL for every result row, which convoys behind other
     # request threads when thousands of rows are filtered here.
+    restriction, parameters = "", ()
+    if candidates is not None:
+        ids = [identity for identity in candidates if identity]
+        if not ids:
+            return set()
+        restriction = "AND t.thread_id IN (SELECT value FROM json_each(?))"
+        parameters = (json.dumps(ids),)
     tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type = 'table'
         AND name IN ('browser_inbox_wake', 'browser_sessions')""")}
     paused = ("NOT EXISTS (SELECT 1 FROM browser_inbox_wake w WHERE w.thread_id = t.thread_id AND w.paused = 1)"
@@ -252,10 +259,10 @@ def available_owners(db, store):
     owners = db.execute(f"""SELECT json_group_array(t.thread_id) FROM work_threads t
         JOIN sessions s ON s.session_id = t.thread_id
         LEFT JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
-        WHERE t.attention IS NOT 'archived' AND {paused}
+        WHERE t.attention IS NOT 'archived' {restriction} AND {paused}
         AND (s.turn_active OR c.status IS NULL OR c.status NOT IN ('failed', 'interrupted'))
         AND ({browser} OR s.ended_at IS NULL AND s.last_seen_at >= ?)""",
-        (store.clock() - store.stale_after_seconds,)).fetchone()[0]
+        (*parameters, store.clock() - store.stale_after_seconds)).fetchone()[0]
     return set(json.loads(owners))
 
 
