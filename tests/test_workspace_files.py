@@ -74,6 +74,39 @@ class WorkspaceFilesTests(unittest.TestCase):
         with self.assertRaises(CoordinationError):
             self.call("preview", path="loop")
 
+    def test_a_file_named_by_its_full_path_may_be_a_link(self):
+        project = self.root / "folder" / "project"
+        project.mkdir()
+        target = self.root / "shared.md"
+        target.write_text("Shared rules")
+        (project / "CLAUDE.md").symlink_to(target)
+
+        def preview(workspace=None, **values):
+            return workspace_files("preview", {"root": str(project), "path": "CLAUDE.md", **values}, workspace)
+
+        self.assertEqual(preview(follow_link=True)["text"], "Shared rules")
+        self.assertEqual(preview(str(self.root), follow_link=True)["text"], "Shared rules")
+        for values in ({}, {"follow_link": False}):
+            with self.assertRaisesRegex(CoordinationError, "outside this folder"):
+                preview(**values)
+        # A server limited to a workspace does not read beyond it through a link.
+        with self.assertRaisesRegex(CoordinationError, "outside this workspace"):
+            preview(str(project), follow_link=True)
+        with self.assertRaises(CoordinationError):
+            preview(follow_link="yes")
+        with self.assertRaises(CoordinationError):
+            workspace_files("list", {"root": str(project), "follow_link": True})
+        # The remaining rules apply to the file the link names.
+        target.write_bytes(b"\xff\x00")
+        self.assertTrue(preview(follow_link=True)["binary"])
+        target.unlink()
+        target.mkdir()
+        with self.assertRaisesRegex(CoordinationError, "Only regular files|Cannot access"):
+            preview(follow_link=True)
+        target.rmdir()
+        with self.assertRaisesRegex(CoordinationError, "Cannot access"):
+            preview(follow_link=True)
+
     def without_ripgrep(self):
         """Search through the fallback walk, as on a host with no ripgrep."""
         self.addCleanup(files.ripgrep_path, refresh=True)

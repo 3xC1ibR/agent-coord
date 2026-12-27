@@ -102,18 +102,22 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
         origin, browser = self.start_workspace()
         source = self.root / ".shared" / "review notes.md"
         source.parent.mkdir()
+        # A link beside its folder's other files, as ~/.claude/CLAUDE.md can be.
+        link = self.root / ".client" / "CLAUDE.md"
+        link.parent.mkdir()
+        link.symlink_to(source)
         tablet = {"viewport": {"width": 834, "height": 1194}, "is_mobile": True, "has_touch": True}
         self.sessions.rpc.fast_turn = True
         for device in ("mac", "ipad"):
-            for method in ("path", "path and save", "picker"):
+            for method in ("path", "path and save", "linked path", "picker"):
                 with self.subTest(device=device, method=method):
                     content = f"  Review {device} {method}.\r\n\tUse café examples.\n"
                     page, failures = self.open_editor(browser, origin, tablet if device == "ipad" else VIEWPORTS["desktop"])
                     dialog = page.locator(".instruction-editor")
-                    if method.startswith("path"):
+                    if method != "picker":
                         source.write_bytes(content.encode())
-                        dialog.get_by_label("Mac file path").fill(str(source))
-                        if method == "path":
+                        dialog.get_by_label("Mac file path").fill(str(link if method == "linked path" else source))
+                        if method != "path and save":
                             dialog.get_by_role("button", name="Load").click()
                     else:
                         self.choose_device_file(page, content.encode())

@@ -5,6 +5,7 @@ threads with repositories; coordination state continues to live in the store.
 """
 from __future__ import annotations
 
+import functools
 import json
 import copy
 import logging
@@ -89,6 +90,34 @@ class BrowserTurnChangedError(BrowserBusyError):
 
 class BrowserNotSubmittedError(CoordinationError):
     """Input failed before crossing the provider submission boundary."""
+
+
+def turn_pages_unsupported(error: CoordinationError) -> bool:
+    """Whether this Codex build, or its store for this thread, cannot list turns in pages."""
+    message = str(error)
+    return ("unknown variant" in message or "Method not found" in message
+            or "experimentalApi" in message or "is not supported" in message)
+
+
+def turn_pages(request, thread_id: str, *, limit: int, items: str):
+    """Pages of a Codex conversation's turns, newest first."""
+    cursor, seen = None, set()
+    while True:
+        page = request("thread/turns/list", {
+            "threadId": thread_id, "limit": limit, "itemsView": items, "sortDirection": "desc",
+            **({"cursor": cursor} if cursor else {})})
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+            raise CoordinationError("thread/turns/list is not supported by this Codex version.")
+        for turn in page["data"]:
+            if turn.get("metadata", "") is None:
+                del turn["metadata"]  # Absent from a complete read; the saved turn stays equal.
+        yield page["data"]
+        cursor = page.get("nextCursor")
+        if not cursor:
+            return
+        if cursor in seen:
+            raise CoordinationError("Codex repeated a page of this conversation. Refresh before retrying.")
+        seen.add(cursor)
 
 
 class CodexRPC:
@@ -336,6 +365,11 @@ CONVERSATION_ONLY_EVENTS = frozenset({"thread/usage/updated", "thread/tokenUsage
                                       "turn/plan/updated", "account/rateLimits/updated", "deprecationNotice",
                                       "mcpServer/startupStatus/updated", "warning", "turn/wait/updated", "turn/retry"})
 INVENTORY_REUSE_SECONDS = 1.0
+# The provider transport discards a reply above 64 MiB, and a complete long
+# conversation exceeds that. One turn has reached 19 MB, so request few at a time.
+HISTORY_PAGE_TURNS = 5
+HISTORY_INDEX_TURNS = 100  # Without items, about 270 bytes a turn. Codex allows no more.
+TERMINAL_TURNS = frozenset({"completed", "failed", "interrupted"})
 # Composer commands that change or report saved session settings only. They
 # take the same path as the session pickers, without loading the provider thread.
 SETTINGS_COMMANDS = frozenset({"/model", "/effort", "/permissions", "/yolo", "/fast", "/ultrafast", "/utrafast", "/help"})
@@ -2420,21 +2454,74 @@ class BrowserSessions:
             return
 
     @staticmethod
-    def _query_thread(rpc: CodexRPC, thread_id: str, *, include_turns: bool) -> dict:
+    def _request_rollout(rpc: CodexRPC, method: str, params: dict) -> dict:
         # Codex can acknowledge the first turn after creating the rollout but
         # before writing its metadata. Retry only that read failure, for at most
         # 750 ms of backoff; never replay the accepted turn or mask a lasting error.
         for delay in (0.05, 0.1, 0.2, 0.4, None):
             try:
-                return rpc.request("thread/read", {"threadId": thread_id, "includeTurns": include_turns})["thread"]
+                return rpc.request(method, params)
             except CoordinationError as exc:
                 message = str(exc)
-                empty_rollout = (message.startswith("failed to read thread:")
-                                 and "failed to read session metadata " in message
+                empty_rollout = ("failed to read session metadata " in message
                                  and ": rollout at " in message and message.endswith(" is empty"))
                 if delay is None or not empty_rollout:
                     raise
                 time.sleep(delay)
+
+    @classmethod
+    def _query_thread(cls, rpc: CodexRPC, thread_id: str, *, include_turns: bool) -> dict:
+        return cls._request_rollout(rpc, "thread/read", {"threadId": thread_id, "includeTurns": include_turns})["thread"]
+
+    def _query_history(self, rpc, thread_id: str) -> dict:
+        """Read a Codex conversation, requesting only the turns not already saved here.
+
+        An index without items names every turn and its outcome. The newest page
+        and each turn whose saved copy is absent, unfinished or different come
+        from Codex; the rest are the saved copies. No reply grows with the
+        length of the conversation.
+        """
+        thread = self._query_thread(rpc, thread_id, include_turns=False)
+        saved = {}
+        if self.store.threads.is_browser_session(thread_id):
+            self._load_history_unlocked(thread_id)
+            with self.lock:
+                # Finished turns are replaced, never edited, so references suffice.
+                saved = {turn.get("id"): turn for turn in self.histories[thread_id].get("turns", [])
+                         if turn.get("id") != self.active.get(thread_id)}
+        request = functools.partial(self._request_rollout, rpc)
+        try:
+            index = [turn for page in turn_pages(request, thread_id, limit=HISTORY_INDEX_TURNS, items="notLoaded")
+                     for turn in page]
+            required = {turn["id"] for turn in index if not self._saved_turn_current(saved.get(turn["id"]), turn)}
+            fetched = {}
+            if index:
+                for page in turn_pages(request, thread_id, limit=HISTORY_PAGE_TURNS, items="full"):
+                    for turn in page:
+                        fetched.setdefault(turn["id"], turn)
+                    if required <= fetched.keys():
+                        break
+        except CoordinationError as exc:
+            if not turn_pages_unsupported(exc):
+                raise
+            return self._query_thread(rpc, thread_id, include_turns=True)
+        indexed = {turn["id"] for turn in index}
+        if missing := required - fetched.keys():
+            # Reverted between the two requests. Never present it as an empty turn.
+            index = [turn for turn in index if turn["id"] not in missing]
+        # A turn that began after the index was read is newer than all of it.
+        began = [turn for identity, turn in fetched.items() if identity not in indexed]
+        thread["turns"] = [fetched.get(turn["id"]) or saved[turn["id"]] for turn in reversed(index)] + began[::-1]
+        return thread
+
+    @staticmethod
+    def _saved_turn_current(saved: dict | None, native: dict) -> bool:
+        if (saved is None or saved.get("status") not in TERMINAL_TURNS or native.get("status") not in TERMINAL_TURNS
+                or saved.get("recoveredFromLiveJournal")):
+            return False
+        # A diagnostic-only turn is recorded here as failed and by Codex as completed.
+        return saved["status"] == native["status"] or (
+            native["status"] == "completed" and saved.get("termination") == NOTICE_TERMINATION)
 
     def _archive_provider_thread(self, thread_id: str) -> None:
         """Archive the provider's thread; an archive Codex already made is success."""
@@ -2516,8 +2603,13 @@ class BrowserSessions:
         A conversation this runtime records as closed is archived again after
         the read, so the two records continue to agree.
         """
+        def query():
+            if include_turns:
+                return self._query_history(rpc, thread_id)
+            return self._query_thread(rpc, thread_id, include_turns=False)
+
         try:
-            return self._query_thread(rpc, thread_id, include_turns=include_turns)
+            return query()
         except CoordinationError as exc:
             if not archived_rollout_reported_missing(exc, thread_id):
                 raise
@@ -2525,7 +2617,7 @@ class BrowserSessions:
             row = db.execute("SELECT archived FROM browser_sessions WHERE thread_id = ?", (thread_id,)).fetchone()
         rpc.request("thread/unarchive", {"threadId": thread_id})
         try:
-            return self._query_thread(rpc, thread_id, include_turns=include_turns)
+            return query()
         finally:
             if row is not None and row["archived"]:
                 try:
@@ -3713,7 +3805,8 @@ class BrowserSessions:
                                 baseline = self.store.usage.raw_snapshot(thread_id, provider="codex", native_id=thread_id)
                 except Exception:
                     pass
-            result = self._rpc(thread_id).request("thread/fork", params)
+            rpc = self._rpc(thread_id)
+            result = rpc.request("thread/fork", {**params, "excludeTurns": True} if source["client"] == "codex" else params)
             child_id = result["thread"]["id"]
             # thread.sessionId may identify the shared Codex tree root. Only the
             # new thread.id is an independent Agent Coord checkpoint identity.
@@ -3735,7 +3828,14 @@ class BrowserSessions:
                             result.get("serviceTier") or record.get("service_tier"), selected_mode(record)))
                 instruction_bindings.copy_to_fork(db, self.store, thread_id, child_id, now)
             self._capture_settings(child_id, result)
-            self._remember_thread(result["thread"])
+            forked = result["thread"]
+            if source["client"] == "codex" and not forked.get("turns"):
+                try:
+                    forked = self._query_history(rpc, child_id)
+                except CoordinationError:
+                    # The fork exists. Its first open reads the turns again.
+                    logging.getLogger(__name__).warning("Could not read the turns of new fork %s", child_id, exc_info=True)
+            self._remember_thread(forked)
             self.store.end_session(child_id)
             # Leave the fork saved locally. Opening/sending uses read() to resume
             # with the fork hook identity before any turn. A failed resume

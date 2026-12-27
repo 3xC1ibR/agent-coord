@@ -228,7 +228,7 @@ def _search(root_path: Path, query: str) -> dict:
 
 
 def workspace_files(operation, body, workspace_root=None):
-    if operation not in {"list", "preview", "search"} or set(body) - {"root", "path", "hidden", "query"}:
+    if operation not in {"list", "preview", "search"} or set(body) - {"root", "path", "hidden", "query", "follow_link"}:
         raise CoordinationError("Unknown file operation or fields.")
     root, relative = body.get("root"), body.get("path", "")
     query = body.get("query", "")
@@ -242,7 +242,8 @@ def workspace_files(operation, body, workspace_root=None):
     if (not isinstance(root, str) or not os.path.isabs(root) or "\0" in root
             or not isinstance(relative, str) or "\0" in relative or "\\" in relative
             or PurePosixPath(relative).is_absolute() or ".." in relative.split("/")
-            or type(body.get("hidden", False)) is not bool):
+            or type(body.get("hidden", False)) is not bool
+            or type(body.get("follow_link", False)) is not bool or "follow_link" in body and operation != "preview"):
         raise CoordinationError("Choose a workspace and a relative file path.")
     try:
         root_path = Path(root).resolve(strict=True)
@@ -255,7 +256,12 @@ def workspace_files(operation, body, workspace_root=None):
         if operation == "search":
             return _search(root_path, query)
         path = root_path.joinpath(*PurePosixPath(relative).parts).resolve(strict=True)
-        if not path.is_relative_to(root_path):
+        # A file named by its full path may be a link, as a mention inside a folder
+        # may not. The file it names stays within the workspace this server is given.
+        linked = body.get("follow_link", False)
+        if linked and workspace_root and not path.is_relative_to(Path(workspace_root).resolve()):
+            raise CoordinationError("Symbolic link points outside this workspace.")
+        if not linked and not path.is_relative_to(root_path):
             raise CoordinationError("Symbolic link points outside this folder.")
         if operation == "list":
             entries, truncated = [], False

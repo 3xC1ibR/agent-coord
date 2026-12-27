@@ -83,6 +83,20 @@ class FakeCodex:
                     settings["serviceTier"] = "priority" if params["serviceTier"] == "fast" else params["serviceTier"]
                 return {"thread": thread, **settings}
             return {"thread": thread}
+        if method == "thread/turns/list":
+            if self.empty_rollout_reads.get(True, 0):
+                self.empty_rollout_reads[True] -= 1
+                raise CoordinationError(EMPTY_ROLLOUT_ERROR)
+            if self.no_history:
+                raise CoordinationError("list_turns is not supported yet")
+            if thread_id not in self.threads:
+                raise CoordinationError("Thread not found.")
+            turns = copy.deepcopy(self.threads[thread_id]["turns"])[::-1]
+            start = int(params.get("cursor") or 0)
+            end = start + min(params["limit"], 100)
+            if params["itemsView"] == "notLoaded":
+                turns = [{**turn, "items": []} for turn in turns]
+            return {"data": turns[start:end], "nextCursor": str(end) if end < len(turns) else None}
         if method == "turn/start":
             if self.fail_turn:
                 raise CoordinationError("Provider unavailable.")
@@ -1737,7 +1751,7 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(result["thread"]["turns"], turns)
         self.assertFalse(result["thread"]["historyUnavailable"])
         self.assertEqual(result["thread"]["status"], {"type": "idle"})
-        self.assertEqual(reader.calls, [("thread/read", {"threadId": thread_id, "includeTurns": True})] * 2)
+        self.assertEqual({method for method, _ in reader.calls}, {"thread/read", "thread/turns/list"})
         self.assertTrue(self.sessions.persistence.flush(timeout=3, key=thread_id))
         saved = read_history(self.store, thread_id)
         self.assertEqual(saved["turns"], turns)
@@ -1864,7 +1878,7 @@ class BrowserSessionTests(unittest.TestCase):
         result = self.sessions.read(thread_id)
         self.assertEqual(result["thread"]["turns"][-1]["status"], "completed")
         self.assertFalse(result["running"])
-        self.assertTrue(all(method == "thread/read" for method, _ in reader.calls))
+        self.assertTrue(all(method in {"thread/read", "thread/turns/list"} for method, _ in reader.calls))
 
     def test_archived_history_recovery_does_not_resume_or_reopen_thread(self):
         thread_id = self.create()
@@ -1877,7 +1891,7 @@ class BrowserSessionTests(unittest.TestCase):
         result = self.sessions.read(thread_id)
         self.assertEqual(result["thread"]["turns"], turns)
         self.assertEqual(result["work_thread"]["attention"], "archived")
-        self.assertTrue(all(method == "thread/read" for method, _ in self.sessions.rpc.calls + reader.calls))
+        self.assertTrue(all(method in {"thread/read", "thread/turns/list"} for method, _ in self.sessions.rpc.calls + reader.calls))
 
     def test_fast_turn_completion_is_not_overwritten_by_start_response(self):
         thread_id = self.create()
@@ -2160,7 +2174,7 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertNotIn("terminal", self.sessions.loaded)
         self.assertNotIn("terminal", self.sessions.histories)
         self.assertEqual(self.sessions.rpc.calls, [])
-        self.assertTrue(all(method == "thread/read" for method, _ in reader.calls))
+        self.assertTrue(all(method in {"thread/read", "thread/turns/list"} for method, _ in reader.calls))
 
     def test_external_history_failure_preserves_the_thread_and_explains_missing_content(self):
         self.store.register(session_id="terminal", client="codex", cwd=str(self.root))

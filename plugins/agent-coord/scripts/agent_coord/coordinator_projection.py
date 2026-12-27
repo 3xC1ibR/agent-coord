@@ -1396,6 +1396,11 @@ class CoordinatorProjection:
                     logging.getLogger(__name__).warning(
                         "Ignoring malformed provider frame at sequence %s", event["sequence"]
                     )
+            elif event["stream"] == "error":
+                # The request that was waiting for this output can only time out.
+                logging.getLogger(__name__).error(
+                    "Provider output was discarded on channel %s at sequence %s: %s",
+                    event["channel"], event["sequence"], event["data"])
             decoded.append((event, message))
         while decoded:
             decoded = self._process_decoded_slice(decoded)
