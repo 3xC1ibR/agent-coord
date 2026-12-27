@@ -364,18 +364,32 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .list-tab-title { white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; font-weight: 500; }
 .list-tab-title small { display: block; font-size: var(--text-md); font-weight: 400; }
-.list-tab-child {
-  display: flex; gap: var(--space-2); margin-top: var(--space-1); border-inline-start: var(--space-0-5) solid var(--line-strong);
-  /* Put the branch and provider in the leading column, keeping the close gap clear. */
-  margin-inline-start: calc(-1 * (var(--icon-sm) + var(--space-3)));
-  padding-inline-start: var(--space-1);
+/* Leave the tab close target and its gap outside the navigation hit area.
+   Below it the child can use the full row, including the trailing edge. */
+.list-tab-row:has(.list-tab-child) {
+  --tab-clearance: calc(var(--hit-target) + var(--space-2));
+  --tab-edge: calc(100% - var(--tab-clearance));
 }
+.list-tab-select:has(.list-tab-child) {
+  grid-area: 1 / 1 / 2 / -1;
+  clip-path: polygon(0 0, var(--tab-edge) 0, var(--tab-edge) var(--tab-clearance),
+    100% var(--tab-clearance), 100% 100%, 0 100%);
+}
+.list-tab-title:has(.list-tab-child) { padding-inline-end: var(--tab-clearance); }
+/* Clear the close target even for a one-line parent without a status. */
+.list-tab-title:has(.list-tab-child)::before { content: ""; float: left; height: var(--hit-target); }
+.list-tab-child {
+  clear: both; display: flex; gap: var(--space-2); margin-top: var(--space-1);
+  margin-inline-end: calc(-1 * var(--tab-clearance)); padding-inline-start: var(--space-2);
+  border-inline-start: var(--space-0-5) solid var(--line-strong);
+}
+.list-tab-child > span { flex: 1; min-width: 0; }
 .list-tab-child .provider-logo { flex: none; }
 .list-tab-title [data-state="attention"] { color: color-mix(in srgb, var(--warm) 90%, var(--ink)); font-weight: 600; }
 .list-tab-title [data-state="unread"] { color: var(--tl-unread-label); }
 .list-tab-title [data-state="working"] { color: var(--accent); }
 .list-tab-row .list-tab-close { display: grid; place-items: center; color: color-mix(in srgb, var(--muted) 80%, var(--ink)); }
-.list-tab-row:has(.list-tab-child) > .list-tab-close { align-self: start; }
+.list-tab-row:has(.list-tab-child) > .list-tab-close { align-self: start; grid-area: 1 / 2; }
 .list-tab-close span {
   display: grid; place-items: center; width: var(--space-7); height: var(--space-7); border-radius: var(--radius-pill);
   background: var(--hover-bg); font-size: var(--icon-md); line-height: var(--leading-none);

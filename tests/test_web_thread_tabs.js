@@ -754,3 +754,28 @@ test("switcher provides optional breaks between identifier components without ch
   assert.equal(row.byTag("wbr").length, 0);
   assert.match(row.text, /Showing Current review/);
 });
+
+test("family navigation accepts the child below Close and excludes the gap throughout a press", () => {
+  const {tabs, document, open, visits} = mobileSwitcher();
+  tabs.open(thread("child"), {rootThread: thread("root")});
+  const dialog = open(), row = dialog.byClass("list-tab-row")[0];
+  const [select, close] = row.children;
+  select.getBoundingClientRect = () => ({left: 0, right: 420, top: 0, bottom: 120});
+  const child = select.byClass("list-tab-child")[0];
+  document.elementFromPoint = (x, y) => y >= 52 ? child : x >= 376 && y < 44 ? close : row;
+  const trailing = {clientX: 400, clientY: 70};
+  const press = (start, end) => {
+    select.onpointerdown(start);
+    select.onpointerup(end);
+    select.onclick({detail: 1});
+  };
+  for (const outside of [{clientX: 372, clientY: 20}, {clientX: 400, clientY: 48}, {clientX: 400, clientY: 20}]) {
+    press(outside, trailing);
+    press(trailing, outside);
+    assert.ok(dialog.open);
+    assert.deepEqual(visits, []);
+  }
+  press(trailing, trailing);
+  assert.deepEqual(visits, ["root"]);
+  assert.equal(tabs.conversationFor("root"), "child");
+});

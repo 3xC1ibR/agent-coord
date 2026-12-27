@@ -10037,6 +10037,9 @@ class ThreadTabs {
       for (const [button, action2] of [[select2, this.activate], [close, this.close]]) {
         let pressed = false;
         const inside = (event) => {
+          if (button === select2 && destination !== id) {
+            return button.contains(this.document.elementFromPoint(event.clientX, event.clientY));
+          }
           const bounds = button.getBoundingClientRect();
           return event.clientX >= bounds.left && event.clientX < bounds.right && event.clientY >= bounds.top && event.clientY < bounds.bottom;
         };

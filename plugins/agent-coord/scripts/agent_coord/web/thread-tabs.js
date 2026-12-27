@@ -323,6 +323,10 @@ class ThreadTabs {
       for (const [button, action] of [[select, this.activate], [close, this.close]]) {
         let pressed = false;
         const inside = event => {
+          // The family navigation button has a cutout around the close control.
+          if (button === select && destination !== id) {
+            return button.contains(this.document.elementFromPoint(event.clientX, event.clientY));
+          }
           const bounds = button.getBoundingClientRect();
           return event.clientX >= bounds.left && event.clientX < bounds.right &&
             event.clientY >= bounds.top && event.clientY < bounds.bottom;

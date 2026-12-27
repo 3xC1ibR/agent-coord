@@ -13557,13 +13557,34 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   font-size: var(--text-md);
   font-weight: 400;
 }
+.list-tab-row:has(.list-tab-child) {
+  --tab-clearance: calc(var(--hit-target) + var(--space-2));
+  --tab-edge: calc(100% - var(--tab-clearance));
+}
+.list-tab-select:has(.list-tab-child) {
+  grid-area: 1 / 1 / 2 / -1;
+  clip-path: polygon(0 0, var(--tab-edge) 0, var(--tab-edge) var(--tab-clearance), 100% var(--tab-clearance), 100% 100%, 0 100%);
+}
+.list-tab-title:has(.list-tab-child) {
+  padding-inline-end: var(--tab-clearance);
+}
+.list-tab-title:has(.list-tab-child)::before {
+  content: "";
+  float: left;
+  height: var(--hit-target);
+}
 .list-tab-child {
+  clear: both;
   display: flex;
   gap: var(--space-2);
   margin-top: var(--space-1);
+  margin-inline-end: calc(-1 * var(--tab-clearance));
+  padding-inline-start: var(--space-2);
   border-inline-start: var(--space-0-5) solid var(--line-strong);
-  margin-inline-start: calc(-1 * (var(--icon-sm) + var(--space-3)));
-  padding-inline-start: var(--space-1);
+}
+.list-tab-child > span {
+  flex: 1;
+  min-width: 0;
 }
 .list-tab-child .provider-logo {
   flex: none;
@@ -13585,6 +13606,7 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 .list-tab-row:has(.list-tab-child) > .list-tab-close {
   align-self: start;
+  grid-area: 1 / 2;
 }
 .list-tab-close span {
   display: grid;
