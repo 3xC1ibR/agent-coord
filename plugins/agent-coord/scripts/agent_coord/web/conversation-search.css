@@ -42,6 +42,8 @@
   cursor: pointer;
 }
 .search-filters select {
+  /* WebKit caps a centered native select at its intrinsic height despite min-height. */
+  align-self: stretch;
   width: 100%;
   min-width: 0;
   min-height: var(--hit-target);

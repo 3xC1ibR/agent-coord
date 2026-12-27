@@ -420,9 +420,11 @@ test("search controls label the native selector and explain the author restricti
   ]);
 });
 
-test("the native scope selector covers the arrow inset at every filter width", () => {
+test("the native scope selector fills the filter cell vertically and includes the arrow inset", () => {
   const css = require("node:fs").readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.css"), "utf8");
   const rules = Array.from(css.matchAll(/\.search-filters select\s*\{([^}]*)\}/g), match => match[1]).join("\n");
+  // WebKit ignores min-height alone on the native popup control.
+  assert.match(rules, /align-self:\s*stretch/);
   assert.match(rules, /\bwidth:\s*100%/);
   // Margins leave the visible end of the field targeting the wrapper.
   assert.doesNotMatch(rules, /\bmargin(?:-[\w-]+)?\s*:/);
