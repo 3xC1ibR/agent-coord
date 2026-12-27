@@ -8562,6 +8562,26 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
   padding-left: var(--space-3);
   border-left: var(--space-0-5) solid var(--line-strong);
 }
+#checkpoint .previous-instruction {
+  display: none;
+}
+.conversation #checkpoint .checkpoint-next:has(.previous-instruction) {
+  border: 0;
+  padding: 0;
+}
+.conversation #checkpoint .previous-instruction {
+  display: inline;
+  color: var(--muted);
+}
+.conversation #checkpoint .previous-instruction + strong {
+  display: none;
+}
+.conversation #checkpoint .previous-instruction ~ span::before {
+  content: open-quote;
+}
+.conversation #checkpoint .previous-instruction ~ span::after {
+  content: close-quote;
+}
 .conversation #checkpoint .stale-checkpoint {
   color: var(--warm);
   font-weight: 600;

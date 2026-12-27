@@ -1974,7 +1974,12 @@ function renderThread() {
   if (checkpoint?.summary) $("checkpoint").append(node("p", checkpoint.summary, "checkpoint-summary"));
   if (checkpoint?.next_action) {
     const next = node("p", null, "checkpoint-next");
-    const owner = {user: "You", agent: "Agent", external: "External"}[checkpoint.next_actor];
+    const owner = {__proto__: null, user: "You", agent: "Agent", external: "External"}[checkpoint.next_actor];
+    // The shared panel moves into the mobile sheet without a new render.
+    if (work.checkpoint_stale) {
+      const label = owner ? "Previous instruction (" + owner + ") " : "Previous instruction ";
+      next.append(node("span", label, "previous-instruction"));
+    }
     next.append(node("strong", owner ? owner + " next: " : "Next: "), node("span", checkpoint.next_action));
     $("checkpoint").append(next);
   }

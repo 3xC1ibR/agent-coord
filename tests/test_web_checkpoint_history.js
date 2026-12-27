@@ -162,3 +162,35 @@ test("a pointer press cannot cross a refresh, movement or replacement", () => {
   press(); assert.equal(click({}), true);
   press(); top++; assert.equal(click(control, 0), false, "keyboard activation is independent");
 });
+
+test("same-thread updates identify the saved instruction and owner only while stale", () => {
+  const work = {...base, checkpoint: {...base.checkpoint}};
+  const {c} = setup(work);
+  const checkpoint = c.$("checkpoint");
+  const instruction = "<strong>Do not publish</strong>\n" + "A".repeat(500);
+  for (const [stale, actor, owner, action] of [
+    [true, "user", "You", instruction],
+    [false, "agent", "Agent", "Check the catalog."],
+    [true, "external", "External", "Return the draft."],
+    [true, "agent", "Agent", instruction],
+    [true, "constructor", null, instruction],
+    [true, undefined, null, instruction],
+    [true, "user", "You", ""],
+    [false, "user", "You", "Approve."],
+  ]) {
+    work.checkpoint_stale = stale;
+    Object.assign(work.checkpoint, {next_actor: actor, next_action: action});
+    c.renderThread();
+    const rows = checkpoint.children.filter(el => el.className === "checkpoint-next");
+    assert.equal(rows.length, action ? 1 : 0);
+    const warning = checkpoint.children.findIndex(el => el.className === "stale-checkpoint");
+    assert.equal(warning, stale ? 1 : -1);
+    if (!action) continue;
+    const labels = rows[0].children.filter(el => el.className === "previous-instruction");
+    assert.deepEqual(labels.map(el => el.textContent.trim()),
+      stale ? [owner ? "Previous instruction (" + owner + ")" : "Previous instruction"] : []);
+    if (!stale) assert.equal(rows[0].children[0].textContent, owner + " next: ");
+    assert.equal(rows[0].children.at(-1).textContent, action);
+    assert.equal(rows[0].children.filter(el => el.textContent === action).length, 1);
+  }
+});
