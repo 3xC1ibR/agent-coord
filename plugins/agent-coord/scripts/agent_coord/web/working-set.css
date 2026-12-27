@@ -366,7 +366,9 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 .list-tab-title small { display: block; font-size: var(--text-md); font-weight: 400; }
 .list-tab-child {
   display: flex; gap: var(--space-2); margin-top: var(--space-1); border-inline-start: var(--space-0-5) solid var(--line-strong);
-  padding-inline-start: var(--space-2);
+  /* Put the branch and provider in the leading column, keeping the close gap clear. */
+  margin-inline-start: calc(-1 * (var(--icon-sm) + var(--space-3)));
+  padding-inline-start: var(--space-1);
 }
 .list-tab-child .provider-logo { flex: none; }
 .list-tab-title [data-state="attention"] { color: color-mix(in srgb, var(--warm) 90%, var(--ink)); font-weight: 600; }

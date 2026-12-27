@@ -598,6 +598,7 @@ test("opening delegated child threads reuses the root family tab and preserves t
 function mobileSwitcher() {
   const {makeDocument, Element} = require("./web_dom_stub.js");
   const document = makeDocument(["conversation-tabs"]), container = document.getElementById("conversation-tabs");
+  document.createTextNode = textContent => Object.assign(new Element("#text"), {textContent});
   document.defaultView = {matchMedia: () => ({addEventListener() {}, removeEventListener() {}})};
   document.createElement = tag => {
     const node = new Element(tag);
@@ -735,4 +736,21 @@ test("family switcher anchors its single close control to the root tab above the
   close.onclick({detail: 0});
   assert.deepEqual(tabs.items.map(item => item.thread_id), ["other"]);
   assert.deepEqual(visits, []);
+});
+
+test("switcher provides optional breaks between identifier components without changing literal names", () => {
+  const {tabs, open} = mobileSwitcher();
+  const root = "  Catalog___export_2026/東京  <b>&  ", child = "Inventory__approved.csv";
+  tabs.open({...thread("child"), title: child}, {rootThread: {...thread("root"), title: root}});
+  const row = open().byClass("list-tab-row")[0];
+  const parts = node => [node.textContent, ...node.children.map(child =>
+    child.tagName === "wbr" ? "|" : child.tagName === "#text" ? child.textContent : "")].join("");
+  const title = row.byClass("list-tab-title")[0];
+  assert.equal(parts(title), "  Catalog___|export_|2026/|東京  <b>&  ");
+  assert.equal(parts(row.byClass("list-tab-child")[0].children[0]), "Showing Inventory__|approved.csv");
+  assert.equal(row.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · " + root);
+  assert.equal(row.byTag("b").length, 0);
+  tabs.update([{...thread("root"), title: "Annual report"}, {...thread("child"), title: "Current review"}]);
+  assert.equal(row.byTag("wbr").length, 0);
+  assert.match(row.text, /Showing Current review/);
 });

@@ -10065,9 +10065,19 @@ class ThreadTabs {
       row.append(select2, close);
       return { row, select: select2, close, destination };
     };
+    const titleText = (className, text) => {
+      const parts = text.split(/([_/]+)/);
+      const node2 = element("span", className, parts[0]);
+      for (let i = 1; i < parts.length; i += 2) {
+        node2.append(this.document.createTextNode(parts[i]));
+        if (/^\S/.test(parts[i + 1])) node2.append(this.document.createElement("wbr"));
+        node2.append(this.document.createTextNode(parts[i + 1]));
+      }
+      return node2;
+    };
     const describe = ({ select: select2, close }, item, shown) => {
       close.setAttribute("aria-label", "Close tab · " + item.title);
-      const title = element("span", "list-tab-title", item.title);
+      const title = titleText("list-tab-title", item.title);
       let owner = title;
       const status = (state2, label) => {
         const detail = element("small", "", label);
@@ -10079,7 +10089,7 @@ class ThreadTabs {
         const child = element("span", "list-tab-child");
         const logo = globalThis.providerLogo?.(shown.client, shown.client);
         if (logo) child.append(logo);
-        owner = element("span", "", "Showing " + (shown.title || shown.thread_id));
+        owner = titleText("", "Showing " + (shown.title || shown.thread_id));
         child.append(owner);
         title.append(child);
       }

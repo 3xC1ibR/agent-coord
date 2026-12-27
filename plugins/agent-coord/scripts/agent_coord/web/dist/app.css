@@ -13562,7 +13562,8 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
   gap: var(--space-2);
   margin-top: var(--space-1);
   border-inline-start: var(--space-0-5) solid var(--line-strong);
-  padding-inline-start: var(--space-2);
+  margin-inline-start: calc(-1 * (var(--icon-sm) + var(--space-3)));
+  padding-inline-start: var(--space-1);
 }
 .list-tab-child .provider-logo {
   flex: none;
