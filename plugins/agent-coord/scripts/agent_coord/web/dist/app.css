@@ -14550,16 +14550,34 @@ body.activity-page {
   font-size: var(--text-md);
   line-height: var(--leading-tight);
 }
-#search-limitations {
+#search-limitations strong {
   color: var(--warm);
-  font-weight: 500;
+  font-weight: 600;
 }
 @container (max-width: 639px) {
   .conversation-results {
     margin-top: calc(-1 * var(--space-6));
   }
   .search-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
     padding-bottom: var(--space-1);
+  }
+  .search-outcome {
+    display: contents;
+  }
+  .search-coverage {
+    display: grid;
+    grid-area: 2 / 1 / 4 / -1;
+    grid-template-columns: subgrid;
+    grid-template-rows: subgrid;
+  }
+  #search-retry {
+    grid-area: 1 / 2 / 3 / 3;
+  }
+  #search-limitations {
+    grid-column: 1 / -1;
   }
   .search-scope-noun {
     display: none;
@@ -14567,11 +14585,8 @@ body.activity-page {
   #search-hits > button {
     margin-top: var(--space-2);
   }
-  #search-limitations > span {
-    display: block;
-  }
-  #search-limitations .search-separator {
-    display: none;
+  #search-limitations > span:not(.search-separator) {
+    display: inline-block;
   }
 }
 #search-total {
@@ -14693,7 +14708,18 @@ body.activity-page {
   color: var(--ink);
   font-weight: 650;
 }
+.search-title mark {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: var(--space-0-5);
+}
 @container (max-width: 639px) {
+  .search-excerpt .search-meta {
+    column-gap: var(--space-4);
+  }
+  .search-jump {
+    margin-inline-start: auto;
+  }
   .search-hit {
     padding-top: 0;
   }
@@ -14709,7 +14735,7 @@ body.activity-page {
 @container (min-width: 640px) {
   .search-hit {
     display: grid;
-    grid-template-columns: min(20em, max(30%, 100% - 38em)) minmax(0, 1fr);
+    grid-template-columns: min(20em, max(33%, 100% - 38em)) minmax(0, 1fr);
     gap: var(--space-4);
   }
   .search-hit a {
@@ -14717,12 +14743,6 @@ body.activity-page {
   }
 }
 @container (max-width: 360px) {
-  .search-summary {
-    flex-wrap: wrap;
-  }
-  .search-outcome {
-    flex: 1 1 12em;
-  }
   #search-retry {
     padding-inline: var(--space-1);
   }

@@ -168,13 +168,13 @@
       const {threads, saved_histories: saved, partial_histories: partial, missing_histories: missing} = coverage || {};
       const known = value => Number.isSafeInteger(value) && value >= 0;
       const limits = [];
-      if (known(partial) && partial) limits.push(partial + " with partial history");
-      if (known(missing) && missing) limits.push(missing + " without searchable messages");
+      if (known(partial) && partial) limits.push([partial, partial === 1 ? "partial history" : "partial histories"]);
+      if (known(missing) && missing) limits.push([missing, "without searchable messages"]);
       // Live turns can contribute to both saved and partial counts. Never derive
       // missing histories by subtraction or treat the categories as exclusive.
       if (!known(threads) || ![saved, partial, missing].every(n => known(n) && n <= threads)
           || saved + partial + missing < threads) {
-        limits.push("History coverage uncertain");
+        limits.push([null, "History coverage uncertain"]);
       }
       // Coverage describes the entire scope, including conversations matching only by context.
       const count = this.$("search-scope-count");
@@ -187,9 +187,12 @@
         ? " · " + saved + " with saved history" : "";
       const notices = this.$("search-limitations");
       notices.replaceChildren();
-      for (const text of limits) {
+      for (const [value, label] of limits) {
         if (notices.children.length) notices.append(this.node("span", " · ", "search-separator"));
-        notices.append(this.node("span", text));
+        const notice = this.node("span");
+        if (value !== null) notice.append(this.node("strong", value), " ");
+        notice.append(label);
+        notices.append(notice);
       }
       this.$("search-status").textContent = scope + ". Sessions outside Ribbon Field are not included.";
     }
