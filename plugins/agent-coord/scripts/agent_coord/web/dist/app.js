@@ -28320,6 +28320,13 @@ function createThreadHover({
   function markdownBody(text, className) {
     const el = element("div", "", className + " markdown");
     el.innerHTML = markdown.render(text);
+    for (const code of el.querySelectorAll("code")) {
+      if (code.closest("pre") || code.childElementCount) continue;
+      const parts = code.textContent.split(/(?<=[_./-])(?![_./-])/);
+      if (parts.length < 2) continue;
+      code.textContent = parts[0];
+      for (const part of parts.slice(1)) code.append(element("wbr", ""), document2.createTextNode(part));
+    }
     return el;
   }
   function statusOf(thread) {
@@ -28448,7 +28455,7 @@ function createThreadHover({
     if (template.content.querySelector("del, table")) return "";
     return template.content.textContent.replace(/\s+/g, " ").trim();
   }
-  function agentRow(child, status, requestText) {
+  function agentRow(child, status, requestText, needsAttention) {
     const activity = activityOf(child, status);
     const button = element("button", "", "hover-agent");
     button.type = "button";
@@ -28465,8 +28472,9 @@ function createThreadHover({
       copy.className += " hover-agent-with-request";
       copy.append(element("span", requestText, "hover-agent-request"));
     }
+    if (needsAttention) copy.append(element("span", "View agent", "hover-agent-cue"));
     button.append(dot, copy);
-    button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label + (requestText ? " · " + requestText : ""));
+    button.setAttribute("aria-label", (needsAttention ? "View agent " : "Peek at ") + child.title + " · " + status.label + (requestText ? " · " + requestText : ""));
     button.onclick = (event) => {
       event?.stopPropagation?.();
       if (!current || !panel.contains(button)) return;
@@ -28478,12 +28486,12 @@ function createThreadHover({
     };
     return button;
   }
-  function agentList(entries, label) {
+  function agentList(entries, label, needsAttention = false) {
     const list = element("ul", "", "hover-agents");
     list.setAttribute("aria-label", label);
     for (const { child, status, requestText } of entries) {
       const item = element("li", "");
-      item.append(agentRow(child, status, requestText));
+      item.append(agentRow(child, status, requestText, needsAttention));
       list.append(item);
     }
     return list;
@@ -28529,8 +28537,11 @@ function createThreadHover({
     let exceptions;
     if (attention.length) {
       const label = attention.length === 1 ? "1 agent needs attention" : attention.length + " agents need attention";
-      state2.append(element("span", label, "hover-family hover-attention"));
-      exceptions = agentList(attention, label);
+      const family = element("span", "", "hover-family");
+      family.append(element("span", label, "hover-attention"));
+      if (other.length) family.append(element("span", " · " + children.length + " total", "hover-total"));
+      state2.append(family);
+      exceptions = agentList(attention, label, true);
       exceptions.className += " hover-exceptions";
     }
     reading.append(state2);

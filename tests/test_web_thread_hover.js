@@ -681,3 +681,48 @@ test("touch previews stay bottom aligned and a press cannot transfer to Open aft
   s.panel.handlers.pointerdown({target: {closest: () => open}});
   s.panel.handlers.click({detail: 1, target: {closest: () => open}});
 });
+
+test("the attention count includes family context and only exceptions offer View agent", async () => {
+  const s = setup(), children = [{thread_id: "review", title: "Review", response_state: "input"}];
+  s.open(s.first, "first");
+  s.requests[0].resolve({children}); await s.flush();
+  assert.equal(find(s.panel, "hover-attention").textContent, "1 agent needs attention");
+  assert.equal(find(s.panel, "hover-agent-cue").textContent, "View agent");
+  assert.match(find(s.panel, "hover-agent").attributes["aria-label"], /^View agent Review · /);
+  children.push({thread_id: "audit", title: "Audit"}, {thread_id: "export", title: "Export"});
+  s.refresh();
+  assert.equal(find(s.panel, "hover-total").textContent, " · 3 total");
+  assert.equal(findAll(s.panel, "hover-agent-cue").length, 1);
+  assert.equal(findAll(s.panel, "hover-agent").length, 3);
+  assert.equal(find(s.panel, "hover-open").textContent, "Open thread");
+  children[1].response_state = "failed";
+  s.refresh();
+  assert.equal(find(s.panel, "hover-attention").textContent, "2 agents need attention");
+  assert.equal(find(s.panel, "hover-total").textContent, " · 3 total");
+  assert.equal(findAll(s.panel, "hover-agent-cue").length, 2);
+  children.length = 0;
+  s.refresh();
+  assert.equal(find(s.panel, "hover-total"), undefined);
+  assert.equal(find(s.panel, "hover-agent-cue"), undefined);
+});
+
+test("optional breaks preserve literal inline code and leave preformatted blocks alone", () => {
+  const s = setup(), create = s.document.createElement;
+  const literal = "first__part/path-to/file.ext";
+  const inline = new Element(), block = new Element();
+  inline.textContent = block.textContent = literal;
+  block.closest = selector => selector === "pre" ? new Element() : null;
+  s.document.createElement = tag => {
+    const node = create(tag);
+    node.tag = tag;
+    if (tag === "div") node.querySelectorAll = selector => selector === "code" ? [inline, block] : [];
+    return node;
+  };
+  s.document.createTextNode = textContent => ({textContent});
+  s.open(s.first, "first");
+  assert.equal(inline.textContent, "first__");
+  assert.equal(inline.children.filter(node => node.tag === "wbr").length, 5);
+  assert.equal(inline.textContent + inline.children.map(node => node.textContent).join(""), literal);
+  assert.equal(block.textContent, literal);
+  assert.equal(block.children.length, 0);
+});
