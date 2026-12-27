@@ -13158,8 +13158,11 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.items = [];
       this.matched = null;
       this.$("search-scope").onchange = this.$("search-mine").onchange = () => this.update();
-      this.$("search-more").onclick = () => this.fetch(this.signature, this.serial, this.cursor);
+      this.$("search-more").onclick = () => {
+        if (!this.pending && this.cursor) return this.fetch(this.signature, this.serial, this.cursor);
+      };
       this.$("search-retry").onclick = () => {
+        if (this.pending) return;
         this.signature = "";
         this.update();
       };
@@ -13211,7 +13214,12 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.items = [];
       this.cursor = null;
       this.$("search-hits").replaceChildren();
-      this.$("search-more").hidden = this.$("search-retry").hidden = true;
+      this.pending = true;
+      this.$("search-more").hidden = true;
+      const retry = this.$("search-retry");
+      retry.hidden = this.document.activeElement !== retry;
+      retry.ariaDisabled = "true";
+      this.$("search-total").textContent = "";
       this.$("search-status").textContent = "Searching saved conversations…";
       this.$("results-count").textContent = "";
       this.timer = setTimeout(() => this.fetch(signature, serial), 200);
@@ -13239,79 +13247,119 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.onMatches();
     }
     async fetch(signature, serial, cursor = null) {
-      this.$("search-more").disabled = true;
+      const more = this.$("search-more"), retry = this.$("search-retry");
+      this.pending = true;
+      more.ariaDisabled = retry.ariaDisabled = "true";
+      if (cursor) more.textContent = "Loading results…";
       try {
         const page = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
         if (serial !== this.serial) return;
         const known = new Set(this.items.map((item) => item.thread_id));
-        this.items.push(...page.items.filter((item) => !known.has(item.thread_id)));
+        const offset = this.items.length;
+        const additions = page.items.filter((item) => {
+          if (known.has(item.thread_id)) return false;
+          known.add(item.thread_id);
+          return true;
+        });
+        this.items.push(...additions);
         this.cursor = page.next_cursor;
-        this.render(page.coverage);
+        this.render(page.coverage, additions);
+        if (cursor && this.document.activeElement === more) {
+          const first = this.$("search-hits").children[offset];
+          const target = first?.querySelector("a") || (this.cursor ? more : retry);
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: "center" });
+        }
+        more.hidden = !this.cursor;
       } catch (error) {
         if (serial !== this.serial) return;
-        this.$("search-status").textContent = error.message || "Search failed. Try again.";
-        this.$("search-retry").hidden = false;
+        const status = this.$("search-status");
+        const message = error.message || "Search failed. Try again.";
+        status.textContent = cursor ? message + " " + this.coverageText : message;
+        if (!cursor) {
+          retry.textContent = "Try again";
+          retry.hidden = false;
+        }
       } finally {
-        if (serial === this.serial) this.$("search-more").disabled = false;
+        if (serial === this.serial) {
+          this.pending = false;
+          more.ariaDisabled = retry.ariaDisabled = "false";
+          more.textContent = "More results";
+        }
       }
     }
-    render(coverage) {
+    render(coverage, additions) {
       const scope = { all: "This project, including closed", all_projects: "All projects, including closed", current: "Current view" }[this.$("search-scope").value];
-      let text = scope + " · " + coverage.saved_histories + " of " + coverage.threads + " conversations have saved history.";
+      let text = scope + " · " + coverage.saved_histories + " of " + coverage.threads + (coverage.threads === 1 ? " conversation" : " conversations") + (coverage.saved_histories === 1 ? " has" : " have") + " saved history.";
       if (coverage.partial_histories) text += " " + coverage.partial_histories + (coverage.partial_histories === 1 ? " has" : " have") + " partial history.";
       if (coverage.missing_histories) text += " " + coverage.missing_histories + (coverage.missing_histories === 1 ? " has" : " have") + " no searchable saved history.";
       text += " Sessions outside Ribbon Field are not included.";
+      this.coverageText = text;
       this.$("search-status").textContent = text;
-      this.$("results-count").textContent = this.items.length + (this.cursor ? "+" : "") + " matching conversations";
+      const count = this.items.length;
+      const total = count + (this.cursor ? "+" : "") + " matching conversation" + (count === 1 && !this.cursor ? "" : "s");
+      this.$("results-count").textContent = total;
+      this.$("search-total").textContent = count ? total : "No matching conversations";
       const area = this.$("search-hits");
-      area.replaceChildren();
-      if (!this.items.length) {
-        area.append(this.node("p", "No matching conversations in this scope. Try fewer words.", "empty"));
+      if (!count) {
+        area.append(this.node("p", "Try fewer words.", "search-guidance"));
         if (this.$("search-scope").value !== "all_projects") {
-          const expand = this.node("button", "Search all projects", "quiet");
+          const expand = this.node("button", "Search all projects", "primary");
           expand.type = "button";
           expand.onclick = () => {
-            this.$("search-scope").value = "all_projects";
+            const scope2 = this.$("search-scope");
+            scope2.value = "all_projects";
+            scope2.focus();
             this.update();
           };
           area.append(expand);
         }
       }
-      for (const item of this.items) {
+      for (const item of additions) {
         const card = this.node("article", null, "search-hit");
+        const identity = this.node("header");
         const title = this.node("a", null, "search-title");
         title.href = item.url;
-        highlight(this.document, title, item.title, this.query);
-        const heading = this.node("h2");
-        heading.append(title);
-        card.append(heading);
-        const location2 = this.node("p", [
-          item.cwd?.split("/").filter(Boolean).pop(),
-          item.client === "muse" ? "Muse Code" : item.client === "kimi" ? "Kimi" : item.client === "antigravity" ? "Antigravity" : item.client === "claude" ? "Claude" : "Codex",
-          { now: "Now", later: "Later", archived: "Closed" }[item.attention]
-        ].filter(Boolean).join(" · "), "search-meta");
+        const name = this.node("span");
+        highlight(this.document, name, item.title, this.query);
+        const location2 = this.node("span", null, "search-meta");
+        const folder = item.cwd?.split("/").filter(Boolean).pop();
+        if (folder) location2.append(this.node("strong", folder), " · ");
+        const provider = { muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude" }[item.client] || "Codex";
+        location2.append([provider, { now: "Now", later: "Later", archived: "Closed" }[item.attention]].filter(Boolean).join(" · "));
         location2.title = item.cwd || "";
-        card.append(location2);
+        title.append(this.node("span", "Open conversation ", "sr-only"), name, location2);
+        const heading = this.node("h3");
+        heading.append(title);
+        identity.append(heading);
+        const messages = this.node("div", null, "search-messages");
+        card.append(identity, messages);
         for (const match of item.matches) {
           const link = this.node("a", null, "search-excerpt");
           link.href = match.url;
           const when = match.timestamp == null ? "Date unavailable" : new Date(match.timestamp * 1e3).toLocaleString();
-          link.append(this.node("span", (match.role === "user" ? "You" : "Assistant") + " · " + when, "search-meta"));
+          const byline = this.node("span", null, "search-meta");
+          byline.append(this.node("strong", match.role === "user" ? "You" : "Assistant"), " · " + when);
+          link.append(this.node("span", "Open message ", "sr-only"), byline);
           const excerpt = this.node("span");
           highlight(this.document, excerpt, match.excerpt, this.query);
           link.append(excerpt);
-          card.append(link);
+          messages.append(link);
         }
         if (!item.matches.length) {
           const context = this.node("p", null, "search-context");
           highlight(this.document, context, item.summary || item.original_request, this.query);
-          card.append(context);
+          messages.append(context);
         }
-        if (item.context_match) card.append(this.node("small", (item.matches.length ? "Also matches" : "Matches") + " saved thread information.", "search-meta"));
-        if (item.message_count > item.matches.length) card.append(this.node("small", item.message_count + " matching messages · showing the best " + item.matches.length, "search-meta"));
+        if (item.context_match) messages.append(this.node("small", (item.matches.length ? "Also matches" : "Matches") + " saved thread information.", "search-meta"));
+        if (item.message_count > item.matches.length) {
+          const total2 = item.message_count + (item.message_count === 1 ? " matching message" : " matching messages");
+          const shown = item.matches.length ? " · showing the best " + item.matches.length : "";
+          messages.append(this.node("small", total2 + shown, "search-meta"));
+        }
         area.append(card);
       }
-      this.$("search-more").hidden = !this.cursor;
+      this.$("search-retry").textContent = count ? "Refresh results" : "Refresh";
       this.$("search-retry").hidden = false;
     }
   }

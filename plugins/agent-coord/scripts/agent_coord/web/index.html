@@ -132,10 +132,13 @@
         <label for="search-mine"><input id="search-mine" type="checkbox">My messages</label>
       </div>
       <section id="conversation-results" class="conversation-results" aria-label="Conversation search results" hidden>
-        <p id="search-status" role="status" aria-live="polite"></p>
+        <div class="search-summary">
+          <h2 id="search-total"></h2>
+          <button id="search-retry" type="button" class="quiet" hidden>Refresh results</button>
+        </div>
         <div id="search-hits"></div>
-        <button id="search-more" type="button" class="quiet" hidden>More results</button>
-        <button id="search-retry" type="button" class="quiet" hidden>Refresh results</button>
+        <button id="search-more" type="button" hidden>More results</button>
+        <p id="search-status" role="status" aria-live="polite"></p>
       </section>
       <div id="overview" aria-label="Thread overview"></div>
       <section id="atlas-overview" aria-label="Atlas overview" hidden></section>

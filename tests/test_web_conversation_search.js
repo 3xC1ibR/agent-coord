@@ -3,13 +3,22 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const {Search, parameters, highlight} = require("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.js");
 class Element {
   constructor(tag = "div") { this.tag = tag; this.children = []; this.hidden = false; this.value = ""; this.textContent = ""; }
+  focus() { this.ownerDocument.activeElement = this; }
+  scrollIntoView(options) { this.scrolled = options; }
+  querySelector(tag) {
+    for (const child of this.children) {
+      const result = child.tag === tag ? child : child.querySelector?.(tag);
+      if (result) return result;
+    }
+    return null;
+  }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
 }
 function setup(api = async () => ({items: [], coverage: {saved_histories: 0, threads: 0}})) {
   const elements = new Map();
-  const document = {getElementById: id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); },
-    createElement: tag => new Element(tag), createTextNode: text => Object.assign(new Element("#text"), {textContent: text})};
+  const document = {getElementById: id => { if (!elements.has(id)) elements.set(id, Object.assign(new Element(), {ownerDocument: document})); return elements.get(id); },
+    createElement: tag => Object.assign(new Element(tag), {ownerDocument: document}), createTextNode: text => Object.assign(new Element("#text"), {textContent: text})};
   const $ = document.getElementById;
   $("search-scope").value = "all";
   const search = new Search({document, api, filters: () => ({show: "active", repository: "repo"})});
@@ -64,18 +73,22 @@ test("results expose coverage, message links, escaped excerpts and pagination", 
   assert.match($("search-status").textContent, /1 has partial history/);
   assert.equal($("search-more").hidden, false);
   const card = $("search-hits").children[0];
-  assert.equal(card.children.find(c => c.className === "search-excerpt").href, match.url);
+  const messages = card.children.at(-1);
+  assert.equal(messages.children.find(c => c.className === "search-excerpt").href, match.url);
+  assert.equal($("search-total").textContent, "1+ matching conversations");
   await search.fetch(search.signature, search.serial, "next");
+  assert.equal($("search-hits").children[0], card);
   assert.equal(search.items.length, 1);
-  assert.match(card.children.at(-1).textContent, /showing the best 1/);
+  assert.match(messages.children.at(-1).textContent, /showing the best 1/);
 });
 test("empty project results offer an all-project search with the same query", async () => {
-  const {search, $} = setup();
+  const {search, $, document} = setup();
   $("search").value = "remember this"; search.update(); clearTimeout(search.timer);
   await search.fetch(search.signature, search.serial);
   const expand = $("search-hits").children.find(child => child.tag === "button");
   assert.equal(expand.textContent, "Search all projects");
   expand.onclick(); clearTimeout(search.timer);
+  assert.equal(document.activeElement, $("search-scope"));
   assert.equal($("search").value, "remember this");
   assert.equal($("search-scope").value, "all_projects");
   await search.fetch(search.signature, search.serial);
@@ -135,4 +148,53 @@ test("leaving the List restores result cards for the same query", () => {
   assert.equal(search.update(), true); clearTimeout(search.timer);
   assert.equal($("conversation-results").hidden, false);
   assert.equal($("overview").hidden, true);
+});
+
+test("paging advances to the first new conversation only while More results owns focus", async () => {
+  const item = id => ({thread_id: id, title: id, url: "agentcoord://thread/" + id, matches: [], summary: "text"});
+  const coverage = {threads: 1, saved_histories: 1};
+  for (const moved of [true, false]) {
+    const requests = [];
+    const {search, $, document} = setup(() => new Promise(resolve => requests.push(resolve)));
+    $("search").value = "text"; search.update(); clearTimeout(search.timer);
+    const first = search.fetch(search.signature, search.serial);
+    requests[0]({items: [item("a")], next_cursor: "more", coverage});
+    await first;
+    const more = $("search-more");
+    more.focus();
+    const page = more.onclick();
+    more.onclick();
+    assert.equal(requests.length, 2);
+    const original = $("search-hits").querySelector("a");
+    if (moved) original.focus();
+    requests[1]({items: [item("a"), item("b"), item("b")], coverage});
+    await page;
+    const cards = $("search-hits").children;
+    assert.equal(cards.length, 2);
+    const added = cards[1].querySelector("a");
+    assert.equal(added.href, item("b").url);
+    assert.equal(document.activeElement, moved ? original : added);
+    assert.equal(Boolean(added.scrolled), !moved);
+    assert.equal(more.hidden, true);
+  }
+});
+
+test("retry remains reachable and respects focus moved during the request", async () => {
+  let attempts = 0;
+  const {search, $, document} = setup(async () => {
+    if (!attempts++) throw Error("Unavailable");
+    return {items: [{thread_id: "a", title: "A", matches: [], summary: "result"}], coverage: {threads: 1, saved_histories: 1}};
+  });
+  $("search").value = "result"; search.update(); clearTimeout(search.timer);
+  await search.fetch(search.signature, search.serial);
+  const retry = $("search-retry");
+  retry.focus(); retry.onclick(); clearTimeout(search.timer);
+  assert.equal(retry.hidden, false);
+  const response = search.fetch(search.signature, search.serial);
+  $("search").focus();
+  await response;
+  assert.equal(document.activeElement, $("search"));
+  assert.equal($("search-total").textContent, "1 matching conversation");
+  assert.equal($("results-count").textContent, "1 matching conversation");
+  assert.match($("search-status").textContent, /1 of 1 conversation has saved history/);
 });
