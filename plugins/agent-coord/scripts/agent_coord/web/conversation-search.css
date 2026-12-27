@@ -16,8 +16,19 @@
 .conversation-results button[aria-disabled="true"] { cursor: progress; color: var(--muted); }
 .search-summary { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
 .search-outcome { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-4); }
-#search-limitations { color: var(--warm); font-size: var(--text-md); font-weight: 500; }
-#search-limitations:empty { display: none; }
+.search-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: var(--leading-tight);
+}
+#search-limitations { color: var(--warm); font-weight: 500; }
+@container (max-width: 639px) {
+  .conversation-results { margin-top: calc(-1 * var(--space-6)); }
+  .search-summary { padding-bottom: var(--space-1); }
+}
 #search-total { margin: 0; font-size: var(--text-lg); line-height: var(--leading-tight); }
 #search-retry { flex: none; border-color: transparent; color: var(--accent); font-size: var(--text-md); padding-inline: var(--space-2); }
 #search-status { color: var(--muted); font-size: var(--text-md); margin: var(--space-4) 0 0; }

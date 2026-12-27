@@ -14542,13 +14542,25 @@ body.activity-page {
   align-items: baseline;
   column-gap: var(--space-4);
 }
+.search-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: var(--leading-tight);
+}
 #search-limitations {
   color: var(--warm);
-  font-size: var(--text-md);
   font-weight: 500;
 }
-#search-limitations:empty {
-  display: none;
+@container (max-width: 639px) {
+  .conversation-results {
+    margin-top: calc(-1 * var(--space-6));
+  }
+  .search-summary {
+    padding-bottom: var(--space-1);
+  }
 }
 #search-total {
   margin: 0;

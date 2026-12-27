@@ -205,6 +205,8 @@ test("history limits distinguish partial and missing counts without assuming com
     [2, 1, 0, "1 partial history"],
     [0, 0, 1, "1 missing history"],
     [0, 2, 3, "2 partial histories · 3 missing histories"],
+    [79, 2, 3, "2 partial histories · 3 missing histories"],
+    [123456, 7890, 1234, "7890 partial histories · 1234 missing histories"],
     [4, 0, 0, ""],
     [0, 0, 0, ""],
   ]) {
@@ -212,6 +214,7 @@ test("history limits distinguish partial and missing counts without assuming com
     search.renderCoverage({threads, saved_histories: saved, partial_histories: partial, missing_histories: missing});
     assert.equal($("search-limitations").textContent, expected);
     const noun = threads === 1 ? "conversation" : "conversations";
+    assert.equal($("search-scope-count").textContent, expected ? `${threads} ${noun} searched` : "");
     assert.equal($("search-status").textContent,
       `This project, including closed · Saved history for ${saved} of ${threads} ${noun}. Sessions outside Ribbon Field are not included.`);
   }
@@ -219,6 +222,7 @@ test("history limits distinguish partial and missing counts without assuming com
     search.renderCoverage(coverage);
     assert.match($("search-limitations").textContent, /uncertain/);
     assert.doesNotMatch($("search-status").textContent, /undefined|null/);
+    assert.equal($("search-scope-count").textContent, coverage?.threads ? "3 conversations searched" : "");
   }
 });
 
@@ -245,6 +249,7 @@ test("page failure, delayed retry and a new query keep feedback and coverage sep
   assert.equal(requests[1].path, requests[2].path);
   assert.equal($("search-page-status").textContent, "");
   assert.match(more.textContent, /Loading/);
+  assert.equal($("search-scope-count").textContent, "3 conversations searched");
   assert.equal($("search-limitations").textContent, "2 missing histories");
   $("search").focus();
   requests[2].resolve({items: [{...item, thread_id: "b"}], coverage: {...coverage, partial_histories: 2, missing_histories: 0}});
@@ -254,10 +259,37 @@ test("page failure, delayed retry and a new query keep feedback and coverage sep
   assert.equal($("search-hits").children.length, 2);
   $("search").value = "different"; search.update(); clearTimeout(search.timer);
   assert.equal($("search-limitations").textContent, "");
+  assert.equal($("search-scope-count").textContent, "");
   assert.match($("search-status").textContent, /Searching/);
   const failed = search.fetch(search.signature, search.serial);
   requests[3].reject(Error("Search failed"));
   await failed;
   assert.equal($("search-status").textContent, "Search failed");
   assert.equal($("search-limitations").textContent, "");
+});
+
+test("scope size is independent of matches, even without any saved messages", async () => {
+  const coverage = {threads: 84, saved_histories: 0, partial_histories: 0, missing_histories: 84};
+  const item = {thread_id: "example", title: "Library", url: "agentcoord://thread/example",
+    context_match: true, matches: [], summary: "Library hours"};
+  for (const items of [[], [item]]) {
+    const {search, $} = setup(async () => ({items, coverage}));
+    $("search").value = "Library"; search.update(); clearTimeout(search.timer);
+    await search.fetch(search.signature, search.serial);
+    assert.equal($("search-total").textContent, items.length ? "1 matching conversation" : "No matching conversations");
+    assert.equal($("search-scope-count").textContent, "84 conversations searched");
+    assert.equal($("search-limitations").textContent, "84 missing histories");
+    if (items.length) assert.equal($("search-hits").querySelector("a").href, item.url);
+  }
+});
+
+test("invalid history counts never display impossible totals as known coverage", () => {
+  const {search, $} = setup();
+  search.renderCoverage({threads: 2, saved_histories: 3, partial_histories: 1, missing_histories: -2});
+  assert.equal($("search-scope-count").textContent, "2 conversations searched");
+  assert.equal($("search-limitations").textContent, "1 partial history · History coverage uncertain");
+  assert.doesNotMatch($("search-status").textContent, /3 of 2/);
+  search.renderCoverage({threads: -1, partial_histories: 2, missing_histories: 3});
+  assert.equal($("search-scope-count").textContent, "");
+  assert.equal($("search-limitations").textContent, "2 partial histories · 3 missing histories · History coverage uncertain");
 });

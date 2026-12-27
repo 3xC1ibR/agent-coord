@@ -13220,6 +13220,7 @@ else globalThis.PermissionMenu = PermissionMenu;
       retry.hidden = this.document.activeElement !== retry;
       retry.ariaDisabled = "true";
       this.$("search-total").textContent = "";
+      this.$("search-scope-count").textContent = "";
       this.$("search-limitations").textContent = "";
       this.$("search-page-status").textContent = "";
       this.$("search-status").textContent = "Searching saved conversations…";
@@ -13298,15 +13299,17 @@ else globalThis.PermissionMenu = PermissionMenu;
     renderCoverage(coverage) {
       const scope = { all: "This project, including closed", all_projects: "All projects, including closed", current: "Current view" }[this.$("search-scope").value];
       const { threads, saved_histories: saved, partial_histories: partial, missing_histories: missing } = coverage || {};
-      const known = (value) => Number.isInteger(value) && value >= 0;
+      const known = (value) => Number.isSafeInteger(value) && value >= 0;
       const limits = [];
       if (known(partial) && partial) limits.push(partial + (partial === 1 ? " partial history" : " partial histories"));
       if (known(missing) && missing) limits.push(missing + (missing === 1 ? " missing history" : " missing histories"));
       if (![threads, saved, partial, missing].every(known) || saved + partial + missing !== threads) {
         limits.push("History coverage uncertain");
       }
+      const conversations = threads + (threads === 1 ? " conversation" : " conversations");
+      this.$("search-scope-count").textContent = limits.length && known(threads) ? conversations + " searched" : "";
       this.$("search-limitations").textContent = limits.join(" · ");
-      const totals = known(saved) && known(threads) ? " · Saved history for " + saved + " of " + threads + (threads === 1 ? " conversation" : " conversations") : "";
+      const totals = known(saved) && known(threads) && saved <= threads ? " · Saved history for " + saved + " of " + conversations : "";
       this.$("search-status").textContent = scope + totals + ". Sessions outside Ribbon Field are not included.";
     }
     render(coverage, additions) {
