@@ -110,7 +110,7 @@
     "speech.js": "fff304e8bbdf3ab496dc00beeabe0dfe022ab25564b21e2c415b200db759bfa5",
     "thread-actions.js": "d7528cc5eca43d2a29571fcfee6f7793bfca3dd5c95a08870429c2927b5d1ddc",
     "thread-groups.js": "a3c1a79c9d8d39e55d981e3ba4be087913ca144cf4ae7fc6e829c5f7662958d2",
-    "thread-hover.js": "ef4acb56a6c925edfe2d947d055305332315297c00626a54e06ca5e0af2e4610",
+    "thread-hover.js": "c80dbd43f9f5eaad19659bc3b8295c4179c509a887c113fe653ccf43fff01ed8",
     "thread-instructions.js": "629460d7970d2de8bf9610c88a743e0eacdd3d1df1646dd418b1a8f0fef4bc94",
     "thread-mentions.js": "22080b19f950042922199bab6c0b88aeb986323f1c85dac73388bb53b8d5964a",
     "thread-panes.js": "86c07dddcbaff810b800b7128792980bce4fb670f7a4dad4bbbc2d7ec252ba9b",
@@ -186,8 +186,8 @@
       "sha256": "fd9ad0b23a9c07c4cff88a14a01e8039e46a737388a0c614a2efb267a2acd997"
     },
     "dist/app.js": {
-      "bytes": 1403802,
-      "sha256": "aac0c88f1acef3e913ac4785cacd14c7f016edd5b3fbc252ccb963bf11310d42"
+      "bytes": 1404915,
+      "sha256": "caf0af1ff1cf0256c194dba9d7b55b220ce6c7115b368d1fd42004b0d3612b4c"
     }
   },
   "version": 1

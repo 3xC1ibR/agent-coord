@@ -28442,15 +28442,22 @@ function createThreadHover({
     };
     return button;
   }
+  function visibleOffset(control) {
+    if (!reading || control === reading || !reading.contains(control)) return null;
+    const bounds = reading.getBoundingClientRect(), rect = control.getBoundingClientRect();
+    return rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5 ? rect.top - bounds.top : null;
+  }
   function render(thread, data, { loading = false, failed = false } = {}) {
     const scrollTop = panel.scrollTop, offset = reading?.scrollTop || 0;
     const focused = panel.contains(document2.activeElement) ? document2.activeElement : null;
+    const focusOffset = focused && visibleOffset(focused);
     panel.replaceChildren();
     panel.dataset.pinned = pinned ? "true" : "false";
     panel.setAttribute("role", pinned ? "dialog" : "tooltip");
     panel.setAttribute("aria-label", thread.title || "Thread preview");
     reading = element("div", "", "hover-reading");
     reading.tabIndex = 0;
+    reading.setAttribute("aria-keyshortcuts", "Alt+ArrowDown");
     reading.setAttribute("role", "group");
     reading.setAttribute("aria-label", "Preview details");
     panel.append(reading);
@@ -28564,6 +28571,11 @@ function createThreadHover({
     reading.scrollTop = offset;
     if (focused) {
       const replacement = focused.href ? [...reading.querySelectorAll("a")].find((el) => el.href === focused.href) : [...panel.querySelectorAll("button")].find((el) => el.className === focused.className && el.dataset.agent === focused.dataset.agent);
+      if (focusOffset !== null && replacement && reading.contains(replacement)) {
+        const rect = replacement.getBoundingClientRect(), bounds = reading.getBoundingClientRect();
+        const target2 = Math.min(focusOffset, Math.max(0, bounds.height - rect.height));
+        reading.scrollTop += rect.top - bounds.top - target2;
+      }
       (replacement || reading).focus({ preventScroll: true });
     }
   }
@@ -28690,13 +28702,17 @@ function createThreadHover({
   panel.addEventListener("focusout", leave);
   document2.addEventListener("keydown", (event) => {
     if (event.key === "Escape") dismiss();
-    if (event.key !== "Tab" || panel.hidden || event.defaultPrevented) return;
-    if (event.shiftKey && event.target === reading) {
-      event.preventDefault();
-      trigger?.focus({ preventScroll: true });
-    } else if (!event.shiftKey && event.target === trigger) {
+    if (panel.hidden || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
+    if (event.key === "ArrowDown" && event.altKey && !event.shiftKey && event.target === trigger) {
       event.preventDefault();
       reading.focus({ preventScroll: true });
+    }
+    if (event.key !== "Tab" || event.altKey || !trigger?.isConnected) return;
+    if (event.shiftKey && event.target === reading) {
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+    } else if (!event.shiftKey && panel.contains(event.target) && event.target === toggle.parentElement.lastElementChild) {
+      trigger.focus({ preventScroll: true });
     }
   });
   window2.addEventListener("resize", () => {

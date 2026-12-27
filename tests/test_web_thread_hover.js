@@ -436,3 +436,66 @@ test("freshness precedes stale figures and attention survives a short reading ar
   assert.equal(reading.contains(find(s.panel, "hover-open")), false);
   assert.equal(reading.contains(find(s.panel, "hover-close")), false);
 });
+
+test("plain Tab follows the workspace and Alt+Down enters the preview deliberately", async () => {
+  const s = setup();
+  s.enter(s.first, "focusin"); await s.flush();
+  const reading = find(s.panel, "hover-reading"), open = find(s.panel, "hover-open");
+  find(s.panel, "hover-close").parentElement = {lastElementChild: open};
+  for (const el of [s.first, reading, open]) el.focus = () => { s.document.activeElement = el; };
+  const key = (key, modifiers = {}) => {
+    let prevented = false;
+    s.document.handlers.keydown({key, target: s.document.activeElement, ...modifiers, preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  for (const pinned of [false, true]) {
+    if (pinned) s.pin();
+    s.first.focus();
+    assert.equal(key("Tab"), false);
+    assert.equal(key("Tab", {shiftKey: true}), false);
+    assert.equal(key("ArrowDown"), false);
+    assert.equal(key("ArrowDown", {altKey: true}), true);
+    assert.equal(s.document.activeElement, reading);
+    assert.equal(key("Tab", {shiftKey: true}), true);
+    assert.equal(s.document.activeElement, s.first);
+    open.focus();
+    assert.equal(key("Tab"), false);
+    assert.equal(s.document.activeElement, s.first);
+  }
+});
+
+test("refresh follows visible agent focus through growth and respects partial or full scrolling away", async () => {
+  const s = setup();
+  const reading = () => find(s.panel, "hover-reading"), agent = () => find(s.panel, "hover-agent");
+  let contentTop = 200;
+  s.panel.querySelectorAll = () => [agent()];
+  s.document.createElement = () => {
+    const el = new Element();
+    el.focus = () => { s.document.activeElement = el; };
+    el.getBoundingClientRect = () => {
+      if (el === reading()) return {top: 0, bottom: 180, height: 180};
+      const top = el.contentTop - reading().scrollTop;
+      return {top, bottom: top + 44, height: 44};
+    };
+    el.contentTop = contentTop;
+    return el;
+  };
+  s.open(s.first, "first");
+  s.requests[0].resolve({children: [{thread_id: "child", title: "Review"}]});
+  await s.flush();
+  reading().scrollTop = 120;
+  agent().focus();
+  for (const growth of [210, 110]) {
+    contentTop += growth;
+    s.refresh();
+    assert.equal(s.document.activeElement, agent());
+    assert.equal(agent().getBoundingClientRect().top, 80);
+  }
+  for (const top of [145, 270, -9, -120]) {
+    const offset = contentTop - top;
+    reading().scrollTop = offset;
+    s.refresh();
+    assert.equal(s.document.activeElement, agent());
+    assert.equal(reading().scrollTop, offset);
+  }
+});
