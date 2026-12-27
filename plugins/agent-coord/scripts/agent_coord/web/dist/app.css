@@ -10313,6 +10313,30 @@ details.background-activity[open] > .message {
 .no-project .folder-welcome:not([hidden]) ~ .thread-list .overview-empty-actions .primary:hover {
   background: var(--tint);
 }
+.no-project .overview-empty-actions .send-work-project {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5) var(--space-3);
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  line-height: var(--leading-tight);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.no-project .send-work-project:is(:hover, :focus-visible) {
+  background: var(--tint);
+}
+.send-work-project span:first-child {
+  font-weight: 600;
+  text-decoration: underline;
+}
+.send-work-project span:last-child {
+  font-weight: 400;
+  color: var(--muted);
+}
 .projects-bar {
   display: flex;
   align-items: center;

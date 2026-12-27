@@ -1205,9 +1205,10 @@ function overviewEmptyState() {
   actions.append(start);
   const sendWork = $("send-work-mobile-open");
   if (sendWork?.onclick) {
-    const send = node("button", choosingProject ? "Choose a project to send work" : "Send work", "quiet");
+    const send = node("button", null, choosingProject ? "send-work-project" : "quiet");
     send.type = "button";
     if (choosingProject) {
+      send.append(node("span", "Choose a project"), node("span", "to send work"));
       send.setAttribute("aria-controls", chooser.id);
       send.onclick = () => {
         // Navigate only. Selection never queues a command or opens the palette.
@@ -1216,6 +1217,7 @@ function overviewEmptyState() {
         target.scrollIntoView({block: "center"});
       };
     } else {
+      send.textContent = "Send work";
       send.onclick = () => sendWork.onclick();
     }
     actions.append(send);

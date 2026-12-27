@@ -1136,7 +1136,7 @@ test("the Send work prerequisite focuses a project or the folder action without 
   controls["send-work-mobile-open"] = {onclick: () => calls.push("palette")};
   const command = () => overviewEmptyState().children[1].children[1];
   const prerequisite = command();
-  assert.equal(prerequisite.textContent, "Choose a project to send work");
+  assert.deepEqual(prerequisite.children.map(part => part.textContent), ["Choose a project", "to send work"]);
   assert.equal(prerequisite["aria-controls"], chooser.id);
   prerequisite.onclick();
   chooser.querySelector = () => target("project");
