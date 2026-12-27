@@ -8676,9 +8676,35 @@ body.mobile-chat .session-draft #composer .composer-toolbar {
 }
 .conversation #thread-context .thread-link button {
   grid-area: 1 / 3;
-  border-color: transparent;
+  display: grid;
+  place-items: center;
+  padding: 0 0 var(--space-0-5);
+  font-size: var(--text-xl);
+  line-height: 1;
   color: var(--muted);
-  padding: 0;
+  border-color: color-mix(in srgb, var(--muted) 80%, var(--paper));
+}
+.conversation #thread-context .thread-link button:is(:hover, :focus-visible):enabled {
+  color: var(--ink);
+  border-color: currentColor;
+  background: var(--hover-bg);
+}
+.conversation #thread-context .thread-link button:focus-visible {
+  outline-offset: 0;
+}
+.conversation #thread-context .thread-link button:active:enabled {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+  transition: none;
+}
+@media (forced-colors: active) {
+  .conversation #thread-context .thread-link button:hover:enabled {
+    border-color: Highlight;
+  }
+  .conversation #thread-context .thread-link button:active:enabled {
+    border-style: dashed;
+  }
 }
 .conversation #context-info .speech-controls {
   padding: 0 var(--space-3) var(--space-3);

@@ -194,3 +194,24 @@ test("same-thread updates identify the saved instruction and owner only while st
     assert.equal(rows[0].children.filter(el => el.textContent === action).length, 1);
   }
 });
+
+test("same-label reference controls keep their removal identity after reordering", async () => {
+  const file = {id: 41, kind: "file", label: "Branch report", target: "/Reports/catalog.csv"};
+  const url = {id: 42, kind: "document", label: file.label, target: "https://example.org/report"};
+  const work = {...base, links: [file, url]};
+  const {c, extras} = setup(work);
+  const create = c.node, removals = [];
+  c.node = (...args) => {
+    const el = create(...args);
+    el.setAttribute = (name, value) => { el[name] = value; };
+    return el;
+  };
+  c.api = async (path, body) => removals.push([path, body.remove]);
+  c.renderThread();
+  work.links.reverse();
+  c.renderThread();
+  const buttons = extras.all("button");
+  assert.deepEqual(buttons.map(button => button["aria-label"]), ["Remove Branch report", "Remove Branch report"]);
+  for (const button of buttons) await button.onclick();
+  assert.deepEqual(removals, [["threads/thread/links", url.id], ["threads/thread/links", file.id]]);
+});
