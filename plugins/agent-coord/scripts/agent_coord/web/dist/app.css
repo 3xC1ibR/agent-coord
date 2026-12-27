@@ -5501,6 +5501,17 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   overflow: auto;
   outline-offset: var(--offset-neg-xs);
 }
+.instruction-viewer header .thread-instructions-agent {
+  margin-top: var(--space-2);
+  padding: 0;
+  border: 0;
+}
+.instruction-viewer header .thread-instructions-agent span {
+  color: var(--muted);
+}
+.instruction-viewer header strong {
+  font-weight: 600;
+}
 .instruction-viewer strong {
   white-space: pre-wrap;
   -webkit-user-select: text;
@@ -5571,6 +5582,9 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   }
 }
 @media (max-width: 600px) {
+  .instruction-viewer:has(header strong) .primary {
+    padding-block: var(--space-1);
+  }
   .instruction-viewer .primary {
     flex: 1 1 0;
     text-wrap: balance;

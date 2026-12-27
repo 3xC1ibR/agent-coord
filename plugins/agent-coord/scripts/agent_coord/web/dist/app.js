@@ -20388,7 +20388,10 @@ class ThreadInstructions {
     const status = this.node("span", binding.has_system_instructions ? "" : "Not set");
     const row = this.node("div", "", "thread-instructions-heading");
     row.append(heading, status);
-    form.append(header, agent, row);
+    const both = binding.primary_agent && binding.has_system_instructions;
+    form.append(header);
+    (both ? header : form).append(agent);
+    form.append(row);
     if (binding.has_system_instructions) {
       const text = this.node("pre", binding.system_instructions, "thread-instructions-text");
       if (/\t|^ {2,}\S/m.test(binding.system_instructions)) text.classList.add("indented");
@@ -20409,8 +20412,7 @@ class ThreadInstructions {
     const close = this.node("button", "Close", "quiet");
     close.value = "close";
     close.autofocus = true;
-    const both = binding.primary_agent && binding.has_system_instructions;
-    const reuse = both ? "settings" : binding.primary_agent ? "agent" : "instructions";
+    const reuse = both ? "agent and instructions" : binding.primary_agent ? "agent" : "instructions";
     const settings = both ? "agent and system instructions" : binding.primary_agent ? "agent" : "system instructions";
     const again = this.node("button", "New draft with " + reuse, "primary");
     again.type = "button";

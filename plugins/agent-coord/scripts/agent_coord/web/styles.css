@@ -1404,6 +1404,13 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   overflow: auto;
   outline-offset: var(--offset-neg-xs);
 }
+.instruction-viewer header .thread-instructions-agent {
+  margin-top: var(--space-2);
+  padding: 0;
+  border: 0;
+}
+.instruction-viewer header .thread-instructions-agent span { color: var(--muted); }
+.instruction-viewer header strong { font-weight: 600; }
 .instruction-viewer strong { white-space: pre-wrap; user-select: text; }
 .instruction-viewer h3 { margin: 0; font: inherit; }
 .instruction-viewer:has(pre) h3 { font-weight: 600; }
@@ -1448,6 +1455,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   .instruction-viewer button { padding-inline: var(--space-3); }
 }
 @media (max-width: 600px) {
+  .instruction-viewer:has(header strong) .primary { padding-block: var(--space-1); }
   .instruction-viewer .primary {
     flex: 1 1 0;
     text-wrap: balance;

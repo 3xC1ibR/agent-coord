@@ -208,10 +208,10 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
         origin, browser = self.start_workspace()
         cases = (
             (None, "  Café\r\n\t<literal>\r\n", True, "New draft with instructions"),
-            ("None", "  Café\r\n\t<literal>\r\n", True, "New draft with settings"),
-            ("reviewer", "Café\n  <literal>", True, "New draft with settings"),
+            ("None", "  Café\r\n\t<literal>\r\n", True, "New draft with agent and instructions"),
+            ("reviewer", "Café\n  <literal>", True, "New draft with agent and instructions"),
             (None, "Café\n\t<literal>", True, "New draft with instructions"),
-            ("reviewer", "Café  guide\n<literal>", False, "New draft with settings"),
+            ("reviewer", "Café  guide\n<literal>", False, "New draft with agent and instructions"),
             ("None", None, False, "New draft with agent"),
         )
         for agent, content, fixed_width, action in cases:
@@ -309,7 +309,7 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator(".thread-instructions-text").text_content(), TEXT)
                     self.assertEqual(dialog.locator("textarea, input, select").count(), 0)
                     self.capture(page, f"{layout}-{scheme}-bound-dialog")
-                    reuse = dialog.get_by_role("button", name="New draft with settings", exact=True)
+                    reuse = dialog.get_by_role("button", name="New draft with agent and instructions", exact=True)
                     self.assertEqual(reuse.get_attribute("aria-description"),
                                      "Opens an unsent draft with the same agent and system instructions.")
                     reuse.click()
