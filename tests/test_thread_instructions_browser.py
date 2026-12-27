@@ -207,12 +207,12 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
     def test_bound_agent_identity_and_verbatim_reuse(self):
         origin, browser = self.start_workspace()
         cases = (
-            (None, "  Café\r\n\t<literal>\r\n", True, "Reuse instructions in new draft"),
-            ("None", "  Café\r\n\t<literal>\r\n", True, "Reuse both in new draft"),
-            ("reviewer", "Café\n  <literal>", True, "Reuse both in new draft"),
-            (None, "Café\n\t<literal>", True, "Reuse instructions in new draft"),
-            ("reviewer", "Café  guide\n<literal>", False, "Reuse both in new draft"),
-            ("None", None, False, "Reuse agent in new draft"),
+            (None, "  Café\r\n\t<literal>\r\n", True, "New draft with instructions"),
+            ("None", "  Café\r\n\t<literal>\r\n", True, "New draft with settings"),
+            ("reviewer", "Café\n  <literal>", True, "New draft with settings"),
+            (None, "Café\n\t<literal>", True, "New draft with instructions"),
+            ("reviewer", "Café  guide\n<literal>", False, "New draft with settings"),
+            ("None", None, False, "New draft with agent"),
         )
         for agent, content, fixed_width, action in cases:
             with self.subTest(agent=agent, action=action, fixed_width=fixed_width):
@@ -243,7 +243,7 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(text.evaluate("""element => {
                         const style = getComputedStyle(element);
                         return [style.fontSize, style.lineHeight, element.textContent];
-                    }"""), ["14px", "21px", content] if fixed_width else ["16px", "24px", content])
+                    }"""), ["16px", "24px", content])
                     expected["system_instructions"] = {"verbatim": content} if content != content.strip() else content
                 else:
                     self.assertEqual(text.count(), 0)
@@ -251,6 +251,7 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                 reuse = dialog.get_by_role("button", name=action, exact=True)
                 settings = "agent and system instructions" if agent and content else (
                     "agent" if agent else "system instructions")
+                self.assertEqual(reuse.inner_text(), action)
                 self.assertEqual(reuse.get_attribute("aria-description"),
                                  f"Opens an unsent draft with the same {settings}.")
                 reuse.click()
@@ -308,8 +309,23 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator(".thread-instructions-text").text_content(), TEXT)
                     self.assertEqual(dialog.locator("textarea, input, select").count(), 0)
                     self.capture(page, f"{layout}-{scheme}-bound-dialog")
-                    dialog.get_by_role("button", name="Reuse both in new draft", exact=True).click()
-                    page.locator("#draft-instructions", has_text="reviewer + instructions").wait_for()
+                    reuse = dialog.get_by_role("button", name="New draft with settings", exact=True)
+                    self.assertEqual(reuse.get_attribute("aria-description"),
+                                     "Opens an unsent draft with the same agent and system instructions.")
+                    reuse.click()
+                    page.locator("#draft-instructions", has_text="reviewer + instructions").click()
+                    editor = page.locator(".instruction-editor")
+                    self.assertEqual(editor.locator("textarea").input_value(), TEXT)
+                    self.assertEqual(editor.locator("select").input_value(), "reviewer")
+                    editor.locator("select").select_option("")
+                    editor.locator("textarea").fill("Draft only")
+                    editor.get_by_role("button", name="Save", exact=True).click()
+                    self.assertEqual(page.evaluate("state.newSessionDraft.binding"),
+                                     {"system_instructions": "Draft only"})
+                    self.assertFalse(page.evaluate("state.newSessionDraft.createdId"))
+                    original = instruction_bindings.detail(self.store, self.bound)
+                    self.assertEqual(original["system_instructions"], TEXT)
+                    self.assertEqual(original["primary_agent"], "reviewer")
                     self.assertEqual(failures, [])
 
 

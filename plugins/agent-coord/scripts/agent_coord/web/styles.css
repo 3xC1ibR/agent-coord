@@ -1448,10 +1448,8 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
   .instruction-viewer button { padding-inline: var(--space-3); }
 }
 @media (max-width: 600px) {
-  .instruction-viewer .thread-instructions-text.indented { font-size: var(--text-base); }
   .instruction-viewer .primary {
     flex: 1 1 0;
-    padding-inline: var(--space-2);
     text-wrap: balance;
   }
   .instruction-viewer {
@@ -1461,7 +1459,7 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   }
   .instruction-viewer form { max-height: calc(var(--viewer-height) - var(--rule-width)); }
-  .instruction-viewer .dialog-actions { padding-inline: var(--space-3); padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
+  .instruction-viewer .dialog-actions { padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
 }
 /* Draft instructions share the working folder dialog's viewport and action layout. */
 .instruction-editor {

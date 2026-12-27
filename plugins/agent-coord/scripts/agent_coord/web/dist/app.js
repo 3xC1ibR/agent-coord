@@ -20371,7 +20371,7 @@ class ThreadInstructions {
     form.method = "dialog";
     const title = this.node("h2", "Thread instructions");
     title.id = "thread-instructions-title";
-    const note = this.node("p", "Fixed when this thread was created.", "muted");
+    const note = this.node("p", "Fixed in this thread. Editable in a new draft.", "muted");
     note.id = "instruction-viewer-note";
     dialog.setAttribute("aria-describedby", note.id);
     const header = this.node("header");
@@ -20410,9 +20410,9 @@ class ThreadInstructions {
     close.value = "close";
     close.autofocus = true;
     const both = binding.primary_agent && binding.has_system_instructions;
-    const reuse = both ? "both" : binding.primary_agent ? "agent" : "instructions";
+    const reuse = both ? "settings" : binding.primary_agent ? "agent" : "instructions";
     const settings = both ? "agent and system instructions" : binding.primary_agent ? "agent" : "system instructions";
-    const again = this.node("button", "Reuse " + reuse + " in new draft", "primary");
+    const again = this.node("button", "New draft with " + reuse, "primary");
     again.type = "button";
     again.setAttribute("aria-description", "Opens an unsent draft with the same " + settings + ".");
     again.onclick = () => {
