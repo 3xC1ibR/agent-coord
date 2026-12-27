@@ -319,12 +319,41 @@ test("dropdown chooses a native folder from first use and retains it on cancella
 });
 
 
-test("the welcome explains projects only on first use and otherwise offers the host's projects", async t => {
+function welcomeFixture(t) {
   const previous = global.Option;
   global.Option = class { constructor(text, value) { Object.assign(this, {text, value}); } };
   t.after(() => { global.Option = previous; });
   const f = pickerFixture();
-  f.document.createElement = () => ({children: [], append(...items) { this.children.push(...items); }});
+  f.document.createElement = () => ({
+    children: [],
+    setAttribute(key, value) { this[key] = value; },
+    append(...items) { this.children.push(...items); },
+  });
+  return f;
+}
+
+test("responsive chooser keeps the folder command last and complete paths available before selection", () => {
+  const {readFileSync} = require("node:fs");
+  const web = "../plugins/agent-coord/scripts/agent_coord/web/";
+  const html = readFileSync(require.resolve(web + "index.html"), "utf8");
+  const css = readFileSync(require.resolve(web + "folders.css"), "utf8");
+  const welcome = html.slice(html.indexOf('id="folder-welcome"'), html.indexOf('id="overview-title"'));
+  assert.match(welcome, /id="folder-welcome-description"[^>]*>[^<]*[Cc]onversations[^<]*agents[^<]*folder/);
+  assert.match(welcome, /id="folder-welcome-projects"[^>]*aria-labelledby="folder-welcome-title"[\s\S]*<button id="welcome-folder"/);
+  assert.doesNotMatch(welcome, /tabindex=/);
+  const rules = [...css.matchAll(/([^{}]*\.folder-welcome[^{]*)\{([^{}]*)\}/g)];
+  assert.ok(rules.some(([_, selector, body]) => selector.includes(".folder-welcome-projects") &&
+    /grid-template-columns:\s*repeat\(2,/.test(body)));
+  for (const [, selector, body] of rules) {
+    assert.doesNotMatch(body, /\border:|grid-auto-flow:\s*column/);
+    if (selector.includes(".folder-welcome-project-path")) {
+      assert.doesNotMatch(body, /line-clamp|text-overflow|white-space:\s*nowrap|overflow:\s*hidden/);
+    }
+  }
+});
+
+test("the welcome explains projects only on first use and otherwise offers the host's projects", async t => {
+  const f = welcomeFixture(t);
   let hosts = [], threads = false;
   f.picker.hostProjects = () => hosts; f.picker.hasThreads = () => threads;
   const $ = id => f.document.getElementById(id);
@@ -344,7 +373,7 @@ test("the welcome explains projects only on first use and otherwise offers the h
   assert.equal($("folder-welcome-title").textContent, "Choose a project");
   assert.equal($("folder-welcome-description").hidden, true);
   const choices = $("folder-welcome-projects").children;
-  assert.deepEqual(choices.map(button => button.children.map(part => part.textContent)), [["Agent Coord", rig.root], ["notes", "/notes"]]);
+  assert.deepEqual(choices.map(button => button.children.slice(1).map(part => part.textContent)), [["Agent Coord", rig.root], ["notes", "/notes"]]);
   assert.deepEqual([$("welcome-folder").textContent, $("welcome-folder").className], ["Open another folder…", "quiet"]);
   await choices[0].onclick();
   assert.equal(f.folders.selected.cwd, rig.root);
@@ -352,6 +381,45 @@ test("the welcome explains projects only on first use and otherwise offers the h
   assert.equal(f.opened(), 1);
   assert.equal($("folder-welcome").hidden, true);
   assert.deepEqual(f.errors, []);
+});
+
+test("the chooser keeps distinct long directories in host order and opens the selected record", async t => {
+  const f = welcomeFixture(t);
+  const $ = id => f.document.getElementById(id);
+  const shared = "/collections/" + "reference/".repeat(12);
+  const hosts = ["central", "lakeside", ...Array.from({length: 7}, (_, i) => String(i))]
+    .map(id => ({id, name: "Catalog", default_cwd: shared + id + "/archive/data/catalog"}));
+  f.picker.hostProjects = () => hosts;
+  f.picker.render(undefined, true);
+  const rows = $("folder-welcome-projects").children;
+  assert.equal(rows.length, 8);
+  rows.forEach((row, index) => {
+    assert.equal(row.children[0]["aria-hidden"], "true");
+    assert.equal(row.children[1].textContent, "Catalog");
+    const [qualifier] = row.children[1].children;
+    assert.equal(qualifier.textContent, hosts[index].id);
+    assert.equal(qualifier["aria-hidden"], "true");
+    assert.equal(row.children[2].textContent, hosts[index].default_cwd);
+    assert.equal(row.title, hosts[index].default_cwd);
+  });
+  await rows[1].onclick();
+  assert.equal(f.folders.selected.id, "lakeside");
+  assert.equal(f.folders.selected.cwd, hosts[1].default_cwd);
+  assert.equal(f.opened(), 1);
+});
+
+test("directory qualifiers distinguish long stems, preserve literal text and exclude similar labels", t => {
+  const f = welcomeFixture(t);
+  const stem = "a".repeat(120);
+  const hosts = [stem + "east", stem + "west", "<em>&", "north"].map((part, index) => ({
+    id: String(index), name: index === 3 ? "Catalogs" : "Catalog", cwd: "/library/" + part + "/data/catalog",
+  }));
+  f.picker.hostProjects = () => hosts;
+  f.picker.render(undefined, true);
+  const rows = f.document.getElementById("folder-welcome-projects").children;
+  assert.deepEqual(rows.map(row => row.children[1].children[0]?.textContent),
+    ["aaaaaaaa…aaaaeast", "aaaaaaaa…aaaawest", "<em>&", undefined]);
+  assert.deepEqual(rows.map(row => row.children[2].textContent), hosts.map(host => host.cwd));
 });
 
 test("project membership matches launch directory and subdirectories without false prefix collisions", () => {

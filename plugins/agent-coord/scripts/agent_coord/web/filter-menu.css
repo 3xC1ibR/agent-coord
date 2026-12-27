@@ -3,21 +3,316 @@
 .closed-toggle[aria-pressed="true"] { border-color: var(--line-strong); color: var(--ink); background: var(--tint); }
 .domain-toggle { flex: none; min-height: var(--control-md); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }
 .domain-toggle[aria-pressed="true"] { border-color: var(--line-strong); color: var(--ink); background: var(--tint); }
-.filter-menu summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-md); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--ink); background: var(--surface); font-size: var(--text-sm); cursor: pointer; list-style: none; }
-.filter-menu summary::-webkit-details-marker { display: none; }
-.filter-menu summary:hover, .filter-menu[open] summary { border-color: var(--hover-line); }
-.filter-menu summary:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--ring-offset); }
-.filter-menu .filter-panel { position: absolute; z-index: var(--layer-floating); top: calc(100% + var(--space-2)); left: 0; width: min(var(--popover-sm), calc(100vw - var(--hit-target))); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-md); }
-.view-filters .filter-panel > .grouping-control { display: grid; gap: var(--space-1); padding-bottom: var(--space-4); margin-bottom: var(--space-4); border-bottom: 1px solid var(--line); }
-.filter-panel > .grouping-control select { width: 100%; min-height: var(--control-md); }
-.filter-fields { display: grid; gap: var(--space-3); }
-.view-filters .filter-fields label, .filter-project { display: grid; gap: var(--space-1); min-width: 0; margin: 0; color: var(--muted); font-size: var(--text-xs); }
-.view-filters .filter-fields label { flex: none; }
-.filter-fields select { width: 100%; min-height: var(--control-md); color: var(--ink); }
-.filter-project-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.filter-project-heading button { padding: var(--space-0-5) 0; border: 0; font-size: var(--text-xs); color: var(--ink); }
-.filter-panel > button { margin-top: var(--space-4); padding: var(--space-1) 0; border: 0; color: var(--ink); font-size: var(--text-xs); }
+.filter-menu > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-md); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--ink); background: var(--surface); font-size: var(--text-sm); cursor: pointer; list-style: none; }
+.filter-menu > summary::-webkit-details-marker { display: none; }
+.filter-menu > summary:hover, .filter-menu[open] > summary { border-color: var(--hover-line); }
+.filter-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--ring-offset); }
+
+#filter-menu {
+  --filter-target: var(--control-md);
+  --filter-type: var(--text-base);
+  --filter-gap: var(--space-2);
+}
 @media (max-width: 720px) {
-  .view-filters .filter-menu { flex: none; }
-  .view-filters .filter-menu summary { min-height: var(--hit-target); }
+  #filter-menu { --filter-max-width: var(--popover-lg); }
+  /* Expanded List search can span placement, but Filters owns the third track. */
+  #welcome:not([hidden]):has(> #thread-list-overview:not([hidden])) > .workspace-tools > .search-field[for="search"]:is(:focus-within, :has(input:not(:placeholder-shown))) {
+    grid-column-end: 3;
+  }
+
+  /* Keep the open state visible when keyboard focus moves into the panel. */
+  #welcome:has(> #thread-list-overview:not([hidden])) .workspace-tools {
+    #filter-menu > #filter-toggle:focus-visible {
+      outline-offset: calc(-1 * var(--ring-offset));
+    }
+    @media (forced-colors: active) {
+      /* The mask needs a foreground fill even when backgrounds are suppressed. */
+      #filter-menu:not([open]) > #filter-toggle::before {
+        forced-color-adjust: none;
+        background: CanvasText;
+      }
+    }
+    #filter-menu[open] > #filter-toggle {
+      background: var(--ink);
+      color: var(--paper);
+
+      #filter-count { color: inherit; }
+      &:focus-visible {
+        outline-color: currentColor;
+        outline-offset: calc(-1 * var(--space-1));
+      }
+      @media (forced-colors: active) {
+        forced-color-adjust: none;
+        background: CanvasText;
+        color: Canvas;
+      }
+    }
+  }
+}
+@media (any-pointer: coarse), (max-width: 720px) {
+  #filter-menu {
+    --filter-target: var(--hit-target);
+    --filter-type: var(--text-lg);
+  }
+  #filter-menu > #filter-toggle {
+    min-height: var(--hit-target);
+    min-width: var(--hit-target);
+  }
+}
+#filter-menu[open] {
+  z-index: var(--layer-popover);
+}
+#filter-menu #filter-count:not([hidden]) {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Avoid flashing the unpositioned panel before the native toggle event. */
+#filter-menu > #filter-panel:not([data-positioned]) { display: none; }
+
+/* Anchor inside the visible portion of the overview on either toolbar. */
+#welcome #filter-menu[open] > #filter-panel, #filter-menu[open] > #filter-panel {
+  position: absolute;
+  inset: calc(100% + var(--filter-gap)) var(--filter-right) auto auto;
+  width: min(var(--filter-max-width, var(--popover-md)), calc(var(--filter-width) - 2 * var(--filter-gap)));
+  max-height: calc(var(--filter-height) - 2 * var(--filter-gap));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: var(--filter-gap);
+  padding: var(--space-2) var(--space-3);
+  border: var(--rule-width) solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  color: var(--ink);
+  font-size: var(--filter-type);
+}
+#welcome #filter-menu[open] > #filter-panel.above, #filter-menu[open] > #filter-panel.above {
+  top: auto;
+  bottom: calc(100% + var(--filter-gap));
+}
+#welcome #filter-menu[open] > #filter-panel:popover-open {
+  position: fixed;
+  margin: 0;
+  inset: auto var(--filter-right) calc(var(--filter-bottom) + var(--filter-gap)) auto;
+  max-height: calc(var(--filter-height) - 2 * var(--filter-gap) - env(safe-area-inset-top));
+}
+
+/* Leave the scroll cue in the padding, outside every field and focus ring. */
+#filter-menu #filter-panel.has-more::after {
+  content: "";
+  display: block;
+  position: sticky;
+  bottom: 0;
+  pointer-events: none;
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  margin: calc(-1 * var(--icon-xs)) calc(-1 * var(--space-3)) 0 auto;
+  background: var(--accent);
+  clip-path: polygon(8% 15%, 20% 3%, 50% 30%, 80% 3%, 92% 15%, 50% 53%, 8% 15%,
+    8% 58%, 20% 46%, 50% 73%, 80% 46%, 92% 58%, 50% 96%, 8% 58%);
+}
+@media (forced-colors: active) {
+  #filter-menu #filter-panel.has-more::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+#filter-menu .filter-heading,
+#filter-menu .filter-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+#filter-menu .filter-heading {
+  padding-inline-start: var(--space-2);
+  margin-bottom: var(--space-1);
+  font-size: var(--text-lg);
+}
+#filter-menu .filter-heading strong { font-weight: 600; }
+#filter-menu .filter-arrangement,
+#filter-menu .filter-saved {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: var(--rule-width) solid var(--line);
+}
+#filter-menu .filter-fields {
+  display: grid;
+  gap: var(--space-1);
+}
+#filter-menu :is(label, .mobile-view-picker) {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-left: var(--space-2);
+  margin: 0;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  border-radius: var(--radius-md);
+}
+#filter-menu .mobile-view-label { font: inherit; color: inherit; }
+#filter-menu .filter-saved label { gap: var(--space-2); }
+#filter-menu .filter-panel select:not([hidden]) {
+  flex: 1 1 10em;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  min-height: var(--filter-target);
+  padding: var(--space-1) var(--space-2);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  text-align: right;
+  text-align-last: right;
+  text-overflow: ellipsis;
+  border: var(--rule-width) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+#filter-menu .filter-panel select option {
+  text-align: start;
+  color: var(--ink);
+  background: var(--surface);
+}
+#filter-menu .filter-panel #saved-filter {
+  flex-basis: 8em;
+  border-color: var(--line-strong);
+}
+#filter-menu :is(label, .mobile-view-picker):hover { background: var(--hover-bg); }
+#filter-menu .filter-fields label:has(
+  #view :is([value="attention"], [value="completed"]):checked,
+  #phase-filter option:checked:not([value=""])
+),
+/* A group tab owns its scope. Only additional restrictions count as filters. */
+main:has(#group-rename[hidden]) #filter-menu label:has(#project option:checked:not([value=""])) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  box-shadow: inset var(--marker-width) 0 var(--accent);
+  font-weight: 600;
+  & select { color: var(--accent); font-weight: 600; }
+}
+#filter-menu #groups-menu > #groups-menu-toggle,
+#filter-menu :is(#clear-filters, .filter-saved > button, #create-project, #group-by-domain) {
+  min-height: var(--filter-target);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-md);
+  font-size: var(--filter-type);
+  font-weight: 500;
+  color: var(--accent);
+  white-space: normal;
+  cursor: pointer;
+}
+/* The count excludes the active group scope. Clear also returns Later and Closed to Now. */
+#filter-menu #clear-filters {
+  color: color-mix(in srgb, var(--muted) 72%, var(--ink));
+  font-weight: 400;
+}
+#filter-menu:has(#filter-count:not([hidden]), #view option:checked:not([value="active"])) #clear-filters {
+  color: var(--accent);
+  font-weight: 600;
+  @media (forced-colors: active) { text-decoration: underline; }
+}
+#filter-menu .filter-saved > button { width: 100%; margin-top: var(--space-1); }
+#filter-menu #create-project { margin-left: auto; }
+#filter-menu #group-by-domain {
+  --track-width: var(--control-md);
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  font-weight: 400;
+}
+/* The entire row remains the button. Thumb position and text follow aria-pressed. */
+#filter-menu #group-by-domain::before {
+  content: "";
+  position: absolute;
+  right: var(--space-2);
+  box-sizing: border-box;
+  width: var(--track-width);
+  height: calc(var(--icon-md) + 2 * var(--rule-width));
+  border: var(--rule-width) solid var(--muted);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background: radial-gradient(circle closest-side, currentColor 92%, transparent 100%)
+    left var(--space-0-5) center / var(--icon-sm) var(--icon-sm) no-repeat var(--surface);
+}
+#filter-menu #group-by-domain[aria-pressed="true"]::before {
+  border-color: var(--accent);
+  color: var(--on-accent);
+  background-color: var(--accent);
+  background-position: right var(--space-0-5) center;
+}
+#filter-menu #group-by-domain::after {
+  content: "Off";
+  margin-right: calc(var(--track-width) + var(--space-2));
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+#filter-menu #group-by-domain[aria-pressed="true"]::after { content: "On"; }
+@media (forced-colors: active) {
+  #filter-menu #group-by-domain::before {
+    /* Keep the thumb visible when background images are suppressed. */
+    forced-color-adjust: none;
+    --muted: ButtonText;
+    --surface: ButtonFace;
+    --accent: ButtonText;
+    --on-accent: ButtonFace;
+  }
+}
+#filter-menu #groups-menu { min-width: 0; max-width: 100%; margin: 0; }
+#filter-menu #groups-menu[open] { flex-basis: 100%; }
+#filter-menu #groups-menu > #groups-menu-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: auto;
+}
+#filter-menu #groups-menu > #groups-menu-toggle,
+#filter-menu #create-project {
+  font-size: var(--text-md);
+  color: color-mix(in srgb, var(--muted) 72%, var(--ink));
+}
+@media (any-pointer: coarse), (max-width: 720px) {
+  #filter-menu #groups-menu > #groups-menu-toggle,
+  #filter-menu #create-project { font-size: var(--text-base); }
+}
+#filter-menu #groups-menu > #groups-menu-toggle::before {
+  content: "";
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  background: currentColor;
+  mask: none;
+  clip-path: polygon(12% 0, 100% 50%, 12% 100%);
+}
+#filter-menu #groups-menu[open] > #groups-menu-toggle::before { transform: rotate(90deg); }
+@media (forced-colors: active) {
+  #filter-menu #groups-menu > #groups-menu-toggle::before {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+}
+#filter-menu :is(#group-by-domain, #groups-menu-toggle, button.quiet):hover { background: var(--hover-bg); }
+#filter-menu .filter-panel :focus-visible {
+  outline: var(--marker-width) solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+@media (forced-colors: active) {
+  #filter-menu .filter-panel select:not([hidden]) { border-color: ButtonText; }
+  #filter-menu .filter-panel :focus-visible { outline-color: Highlight; }
 }

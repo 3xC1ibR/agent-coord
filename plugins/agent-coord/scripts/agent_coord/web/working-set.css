@@ -333,20 +333,97 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) {
 }
 
 .list-tab-switcher { display: none; }
-.list-tab-choices { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.list-tab-row { display: flex; align-items: center; border-top: 1px solid var(--line); }
-.list-tab-row button { min-height: var(--hit-target); padding: var(--space-2); border: 0; background: none; }
-.list-tab-row .list-tab-select {
-  display: flex; flex: 1; min-width: 0; gap: var(--space-3); align-items: center;
-  text-align: left; font-size: var(--text-base); color: var(--ink);
+.list-tab-sheet .mobile-sheet-heading {
+  flex-wrap: wrap; row-gap: 0; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
 }
-.list-tab-select .provider-logo { flex: none; width: var(--icon-sm); height: var(--icon-sm); fill: currentColor; color: var(--muted); }
-.list-tab-title { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.list-tab-title small { display: block; font-size: var(--text-sm); color: var(--muted); }
-.list-tab-title [data-state="attention"] { color: var(--warm); font-weight: 600; }
+.list-tab-sheet .mobile-sheet-heading h2 { white-space: normal; overflow-wrap: anywhere; }
+.list-tab-sheet .mobile-sheet-heading button {
+  flex: none; margin-inline-start: auto; border: 0; background: none; color: var(--accent); font-size: var(--text-lg); font-weight: 600;
+}
+.list-tab-choices {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+/* Allow for whole-pixel scroll rounding when the viewport shrinks
+   with keyboard focus at the end of the list. */
+.list-tab-choices:has(> .list-tab-row:last-child :focus-visible) {
+  padding-bottom: max(env(safe-area-inset-bottom), var(--space-0-5));
+  scroll-padding-bottom: var(--space-0-5);
+}
+.list-tab-row {
+  --tab-close-width: var(--hit-target);
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--tab-close-width); gap: var(--space-2);
+  align-items: center; padding-inline-end: var(--space-2);
+}
+.list-tab-row:only-child { --tab-close-width: max(var(--hit-target), calc(6 * var(--text-md))); }
+.list-tab-row + .list-tab-row { border-top: 1px solid var(--line); }
+.list-tab-row button { min-height: var(--hit-target); padding: 0; border: 0; background: none; }
+.list-tab-row .list-tab-select {
+  display: grid; grid-template-columns: var(--icon-sm) minmax(0, 1fr); gap: var(--space-3);
+  align-items: start; align-content: center; padding: var(--space-2) 0 var(--space-2) var(--space-4);
+  text-align: start; font-size: var(--text-base); line-height: var(--leading-snug); color: var(--ink);
+}
+/* Ease back to normal spacing as height grows or the viewport approaches
+   square. A step across every row can push keyboard focus out of view. */
+.list-tab-row .list-tab-select:not(:has(.list-tab-child)) {
+  padding-block: clamp(var(--space-1),
+    max(3dvh - var(--space-2), var(--space-2) + 3dvh - 3dvw), var(--space-2));
+}
+.list-tab-select .provider-logo, .list-tab-note {
+  width: var(--icon-sm); height: var(--icon-sm); margin-top: var(--space-0-5); fill: currentColor; color: var(--muted);
+}
+.list-tab-note { border: 1px solid; border-radius: var(--radius-sm); padding: var(--space-1) var(--space-0-5); }
+.list-tab-note::before {
+  content: ""; display: block; height: var(--space-1); border-block: 1px solid;
+}
+.list-tab-title { white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; font-weight: 500; }
+.list-tab-title small { display: block; font-size: var(--text-md); font-weight: 400; }
+/* Leave the tab close target and its gap outside the navigation hit area.
+   Below it the child can use the full row, including the trailing edge. */
+.list-tab-row:has(.list-tab-child) {
+  --tab-clearance: calc(var(--tab-close-width) + var(--space-2));
+  --tab-depth: calc(var(--hit-target) + var(--space-2));
+  --tab-edge: calc(100% - var(--tab-clearance));
+}
+.list-tab-select:has(.list-tab-child) {
+  grid-area: 1 / 1 / 2 / -1;
+  clip-path: polygon(0 0, var(--tab-edge) 0, var(--tab-edge) var(--tab-depth),
+    100% var(--tab-depth), 100% 100%, 0 100%);
+}
+.list-tab-title:has(.list-tab-child) { padding-inline-end: var(--tab-clearance); }
+/* Clear the close target even for a one-line parent without a status. */
+.list-tab-title:has(.list-tab-child)::before { content: ""; float: left; height: var(--hit-target); }
+.list-tab-child {
+  clear: both; display: flex; gap: var(--space-2); margin-top: var(--space-1);
+  margin-inline-end: calc(-1 * var(--tab-clearance)); padding-inline-start: var(--space-2);
+  border-inline-start: var(--space-0-5) solid var(--line-strong);
+}
+.list-tab-child > span { flex: 1; min-width: 0; }
+.list-tab-child .provider-logo { flex: none; }
+.list-tab-prefix { color: color-mix(in srgb, var(--muted) 90%, var(--ink)); font-weight: 400; }
+@media (forced-colors: active) {
+  .list-tab-prefix { font-style: italic; }
+}
+.list-tab-title [data-state="attention"] { color: color-mix(in srgb, var(--warm) 90%, var(--ink)); font-weight: 600; }
 .list-tab-title [data-state="unread"] { color: var(--tl-unread-label); }
 .list-tab-title [data-state="working"] { color: var(--accent); }
-.list-tab-row .list-tab-close { min-width: var(--hit-target); color: var(--muted); font-size: var(--text-sm); }
+.list-tab-row .list-tab-close { display: grid; place-items: center; color: color-mix(in srgb, var(--muted) 80%, var(--ink)); }
+.list-tab-row:has(.list-tab-child) > .list-tab-close { align-self: start; grid-area: 1 / 2; }
+.list-tab-close span {
+  display: grid; place-items: center; width: var(--space-7); height: var(--space-7); border-radius: var(--radius-pill);
+  background: var(--hover-bg); font-size: var(--icon-md); line-height: var(--leading-none);
+}
+.list-tab-row:only-child .list-tab-close span {
+  width: 100%; height: auto; min-height: var(--space-7); font-size: var(--text-md);
+  line-height: var(--leading-snug); font-weight: 600;
+}
+.list-tab-sheet button:is(:active, :focus-visible), .list-tab-sheet .list-tab-select:hover { background: var(--hover-bg); }
+.list-tab-close:is(:hover, :active, :focus-visible) span { color: var(--ink); background: var(--line); }
+.list-tab-sheet button:focus-visible { outline: var(--space-0-5) solid var(--accent); outline-offset: var(--offset-neg-xs); }
+@media (forced-colors: active) {
+  .list-tab-sheet button:focus-visible { outline-color: Highlight; }
+  .list-tab-close span { border: 1px solid ButtonText; }
+}
 
 /* Inbox chrome, scoped to the List overview so Cards, Focus, Atlas and conversations keep theirs. */
 /* Scrolling a row into view (keyboard focus, links) clears the sticky section heading. */
@@ -532,3 +609,173 @@ main:has(> #welcome:not([hidden]) > #thread-list-overview:not([hidden])) .placem
 }
 /* While the empty overview offers New session, the header's copy steps back so one primary action remains. */
 body:has(.overview-empty) #welcome-new:not(:disabled) { background: transparent; border-color: var(--line); color: var(--ink); }
+
+/* Filtered List. Keep coverage and recovery together above the sticky sections. */
+.thread-list .tl-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-inline: var(--tl-pad);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+.thread-list .tl-search-feedback {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  overflow-wrap: anywhere;
+}
+.thread-list .tl-search strong { font-size: var(--text-base); font-weight: 600; }
+.thread-list .tl-coverage { font-size: var(--text-md); color: var(--muted); }
+.thread-list .tl-search button {
+  scroll-margin-block: var(--space-2);
+  min-height: var(--hit-target);
+  min-width: var(--hit-target);
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-inline: var(--space-4);
+}
+.thread-list .tl-search-empty { padding-block: var(--space-10); border: none; }
+.thread-list .tl-search-empty .tl-search-feedback {
+  flex-basis: 100%;
+  flex-direction: column;
+  margin-bottom: var(--space-3);
+}
+.thread-list .tl-search-empty strong { font-size: var(--text-xl); }
+.thread-list .tl-search:not(.tl-search-empty):has(button) { padding-block: var(--space-1); }
+.thread-list .tl-row mark {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 20%, var(--paper));
+  font-weight: 600;
+}
+@media (forced-colors: active) {
+  .thread-list .tl-row mark {
+    text-decoration: underline;
+    text-underline-offset: .15em;
+  }
+}
+.thread-list .tl-open:has(mark) { display: flex; align-items: baseline; }
+.thread-list .tl-open:has(mark) > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  max-height: var(--tl-line);
+}
+.thread-list .tl-open mark { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.thread-list .tl-source {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+.thread-list .tl-row:is(:hover, :focus-within) :is(.tl-source, .tl-passage) {
+  color: color-mix(in srgb, var(--ink) 16%, var(--muted));
+}
+.thread-list .tl-source::after { content: " ·"; }
+@container (max-width: 719px) {
+  .thread-list .tl-summary:has(.tl-source) {
+    display: -webkit-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .thread-list .tl-source { margin-right: var(--space-1); }
+}
+@media (max-width: 720px) {
+  /* The whole filtered List shares one leading edge. A visible family or
+     status in any section reserves the column, including after a fold opens. */
+  .thread-list:has(> .tl-search):not(:has(.tl-row:is(.tl-request, .tl-reply, .tl-working, .tl-failed, .tl-related, .tl-agent))) .tl-row {
+    --tl-mark: 0;
+    --tl-title-x: calc(var(--tl-pad) + var(--tl-logo) + var(--tl-gap));
+    padding-left: calc(var(--tl-pad) - var(--tl-gap));
+  }
+
+  /* Grow into unused space above the sticky query field. Short screens scroll normally. */
+  .thread-list:not([hidden]):has(> .tl-search-empty) {
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+    padding-bottom: 0;
+  }
+  .thread-list .tl-search-empty {
+    margin-top: auto;
+    padding-block: var(--space-6);
+  }
+  .thread-list .tl-search-empty button { flex: 1 1 8em; }
+  .thread-list .tl-search-empty .tl-coverage { text-wrap: balance; }
+}
+.thread-list .tl-search[data-status="failed"] .tl-coverage {
+  color: var(--danger);
+  font-weight: 500;
+}
+.thread-list .tl-search button.quiet { color: var(--ink); }
+@container (min-width: 720px) {
+  .thread-list .tl-passage {
+    flex: 1;
+    container-type: inline-size;
+    container-name: passage;
+  }
+}
+@container passage (width < 30ch) {
+  .thread-list .tl-prefix { font-size: 0; }
+  .thread-list .tl-prefix::after { content: "…"; font-size: var(--text-md); }
+}
+
+/* At tablet widths the summary column can fit the hit but lose its subject.
+   Use the same second line as a narrow List, below any relationship. */
+@container (720px <= width < 960px) {
+  .thread-list .tl-main:has(.tl-saved-passage) {
+    grid-column: 3 / 6;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .thread-list .tl-main:has(.tl-saved-passage) .tl-open {
+    margin-right: calc(var(--tl-phase) + var(--tl-time) + 2 * var(--tl-gap));
+  }
+  .thread-list .tl-saved-passage {
+    grid-column: 1;
+    grid-row: 3;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-size: var(--text-base);
+    line-height: var(--leading-normal);
+  }
+  .thread-list .tl-saved-passage .tl-source { margin-right: var(--space-1); }
+  .thread-list .tl-saved-passage .tl-passage { container-type: normal; }
+}
+
+/* Keep the whole options target inside its row, including on hybrid tablets. */
+@media (width > 720px) and (any-pointer: coarse), (width > 720px) and (hover: none) {
+  .thread-list:has(> .tl-search) {
+    --tl-trail: var(--hit-target);
+    --tl-row: var(--hit-target);
+    --tl-row-pad: calc((var(--hit-target) - var(--tl-line)) / 2);
+  }
+  .thread-list:has(> .tl-search) .tl-actions {
+    display: flex;
+    grid-column: 6;
+    justify-self: center;
+    margin: calc(-1 * var(--tl-row-pad)) 0;
+    background: none;
+  }
+  .thread-list:has(> .tl-search) .tl-actions > :not(.tl-options) { display: none; }
+  .thread-list:has(> .tl-search) .tl-options { width: var(--hit-target); min-height: var(--hit-target); border-radius: 0; }
+  .thread-list:has(> .tl-search) .tl-row .tl-phase { visibility: visible; }
+  @container (min-width: 960px) {
+    .thread-list:has(> .tl-search) .tl-rows { --tl-end: var(--tl-time) calc(var(--tl-pad) + var(--tl-trail)); }
+    .thread-list:has(> .tl-search) .tl-detail .tl-actions { grid-column: 8; }
+  }
+}
+@media (max-width: 720px) {
+  .thread-list .tl-search[data-status="ready"]:not(.tl-search-empty) {
+    padding-block: var(--space-1);
+    margin-right: var(--space-2);
+  }
+  .thread-list .tl-search[data-status="ready"] .tl-search-feedback { column-gap: var(--space-1); }
+}

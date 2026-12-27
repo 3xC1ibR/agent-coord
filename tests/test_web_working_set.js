@@ -1115,6 +1115,68 @@ test("the inbox row Dismiss action and the row menu share one dismissible rule",
 });
 
 
+function emptyOverviewFixture() {
+  const source = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/app.js"), "utf8");
+  const controls = {"folder-welcome": {hidden: false}, view: {value: "active"}, search: {value: ""}};
+  const state = {folders: {}, viewThreads: []};
+  const context = {state, controls, view: {id: "all"}, savedViews: {current: () => context.view}, $: id => controls[id], closedOverviewCount: () => 0,
+    node: (tag, textContent) => ({textContent, children: [], setAttribute(key, value) { this[key] = value; }, append(...items) { this.children.push(...items); }})};
+  vm.runInNewContext(source.slice(source.indexOf("function overviewEmptyState("), source.indexOf("function closedOverviewCount(")), context);
+  return context;
+}
+
+test("the Send work prerequisite focuses a project or the folder action without invoking the palette", () => {
+  const {state, controls, overviewEmptyState} = emptyOverviewFixture();
+  const calls = [];
+  const target = name => ({focus() { calls.push(name); }, scrollIntoView() { calls.push("scroll"); }});
+  const chooser = controls["folder-welcome"];
+  chooser.id = "folder-welcome";
+  chooser.querySelector = () => null;
+  controls["welcome-folder"] = target("folder");
+  controls["send-work-mobile-open"] = {onclick: () => calls.push("palette")};
+  const command = () => overviewEmptyState().children[1].children[1];
+  const prerequisite = command();
+  assert.deepEqual(prerequisite.children.map(part => part.textContent), ["Choose a project", "to send work"]);
+  assert.equal(prerequisite["aria-controls"], chooser.id);
+  prerequisite.onclick();
+  chooser.querySelector = () => target("project");
+  prerequisite.onclick();
+  assert.deepEqual(calls, ["folder", "scroll", "project", "scroll"]);
+  assert.equal(state.folders.selected, undefined);
+  state.folders.selected = {name: "Catalog"};
+  chooser.hidden = true;
+  assert.equal(command().textContent, "Send work");
+  command().onclick();
+  assert.equal(calls.at(-1), "palette");
+  state.folders.selected = null;
+  chooser.hidden = false;
+  command().onclick();
+  assert.deepEqual(calls.slice(-2), ["project", "scroll"]);
+});
+
+test("only the unfiltered project chooser labels an empty open conversation inventory", () => {
+  const context = emptyOverviewFixture();
+  const {state, controls} = context;
+  const heading = () => context.overviewEmptyState().children[0].textContent;
+  assert.equal(heading(), "No open conversations");
+  controls.search.value = "release";
+  assert.equal(heading(), "No conversations match these filters");
+  controls.search.value = "";
+  controls.view.value = "archived";
+  assert.equal(heading(), "Nothing open");
+  controls.view.value = "active";
+  state.viewThreads = [thread("later", {attention: "later"})];
+  assert.equal(heading(), "Nothing open");
+  state.viewThreads = [];
+  context.view = {id: "group-1", kind: "group", name: "Research"};
+  assert.equal(heading(), "Nothing open in Research");
+  context.view = {id: "all"};
+  controls["folder-welcome"].hidden = true;
+  assert.equal(heading(), "Nothing open");
+  state.folders.selected = {name: "Catalog"};
+  assert.equal(heading(), "Nothing open in Catalog");
+});
+
 test("an empty active list shows the app's overview empty state; parked lists keep their messages", () => {
   const c = listSetup();
   const statement = {tagName: "section", className: "overview-empty", children: [], dataset: {}, textContent: "Nothing open in work",
@@ -1176,4 +1238,156 @@ test("a provider's own subagent is listed beneath its parent and named a Subagen
   // On a row of its own the relationship line names the parent.
   assert.match(row("pinned")[0].text, /Subagent of Lead/);
   assert.doesNotMatch(row("pinned")[0].text, /App agent of/);
+});
+
+test("filtered List counts one thread for a matching title and multiple passages", () => {
+  const c = listSetup();
+  const title = "Collection ".repeat(20) + "catalog";
+  const thread = listThread("archive", {title, checkpoint: {id: 1, summary: "Index verified."}});
+  const search = {query: "catalog", status: "ready", items: new Map([
+    ["archive", {matches: [{excerpt: "The catalog includes <old> records."}, {excerpt: "A catalog update."}]}],
+  ])};
+  c.render([thread], {search});
+  assert.equal(c.host.querySelectorAll(".tl-row").length, 1);
+  assert.equal(c.host.querySelectorAll("strong")[0].text, "1 thread found");
+  assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "The catalog includes <old> records.");
+  assert.equal(c.host.querySelectorAll(".tl-source")[0].text, "Saved message");
+  c.render([thread], {search: {...search, serial: 2, includesSaved: true,
+    compactCoverage: "Searched 1 thread & saved messages"}});
+  assert.equal(c.host.querySelectorAll(".tl-coverage")[0].text, "Searched 1 thread & saved messages");
+  assert.equal(c.host.querySelectorAll(".tl-source")[0].text, "Message");
+  const open = c.control("archive", "open");
+  assert.equal(open.text, title);
+  assert.equal(open.title, title);
+  assert.equal(open.querySelectorAll("mark")[0].text, "catalog");
+  assert.match(open.attrs["aria-description"], /Saved message: The catalog includes <old> records/);
+});
+
+test("only successful single-section results move a redundant heading count to accessible text", () => {
+  const c = listSetup();
+  const thread = listThread("a", {title: "Catalog", checkpoint: {id: 1}});
+  const search = {query: "catalog", status: "ready", items: new Map()};
+  const count = () => c.host.querySelectorAll(".tl-count")[0];
+  c.render([thread], {search});
+  assert.equal(count().text, "1");
+  assert.ok(count().classList.contains("sr-only"));
+  for (const status of ["limited", "failed", "pending", "truncated"]) {
+    c.render([thread], {search: {...search, status}});
+    assert.ok(!count().classList.contains("sr-only"));
+  }
+  c.render([{...thread, quiet: true}], {search});
+  assert.ok(!count().classList.contains("sr-only"));
+  assert.equal(quietToggle(c).text, "Quiet1");
+  c.render([thread]);
+  assert.ok(!count().classList.contains("sr-only"));
+});
+
+test("matching saved passages retain distinct subjects and accessible text under identical titles", () => {
+  const c = listSetup();
+  const passages = ["The accessibility audit of the new catalog found missing labels.", "The library catalog export includes <North>."];
+  const threads = passages.map((_, i) => listThread(String(i), {title: "Release", checkpoint: {id: i + 1}}));
+  const items = new Map(passages.map((excerpt, i) => [String(i), {matches: [{excerpt}]}]));
+  c.render(threads, {search: {query: "catalog", status: "ready", items}});
+  assert.equal(c.host.querySelectorAll(".tl-saved-passage").length, 2);
+  for (const t of threads) {
+    const text = passages[t.thread_id];
+    const row = c.host.querySelectorAll(".tl-row").find(row => row.dataset.thread === t.thread_id);
+    assert.equal(row.querySelectorAll(".tl-text")[0].text, text);
+    assert.equal(c.control(t.thread_id, "open").attrs["aria-description"], "Saved message: " + text);
+  }
+});
+
+test("filtered List announces all threads found as Quiet expands and collapses", () => {
+  const c = listSetup();
+  const threads = ["a", "b", "c"].map(id =>
+    listThread(id, {title: "Catalog " + id, quiet: id === "c", checkpoint: {id: 1}}));
+  const compactCoverage = "Searched 5 threads & saved messages";
+  c.render(threads, {search: {query: "catalog", status: "ready", items: new Map(), compactCoverage}});
+  function check(expanded) {
+    assert.equal(quietToggle(c).attrs["aria-expanded"], String(expanded));
+    assert.ok(c.host.querySelectorAll(".tl-count").every(n => !n.classList.contains("sr-only")));
+    assert.equal(c.host.querySelectorAll(".tl-row").length, expanded ? 3 : 2);
+    const feedback = c.host.querySelectorAll(".tl-search-feedback")[0];
+    assert.equal(feedback.attrs.role, "status");
+    assert.equal(feedback.querySelectorAll("strong")[0].text, "3 threads found");
+    assert.equal(feedback.querySelectorAll(".tl-coverage")[0].text, compactCoverage);
+  }
+  check(false);
+  quietToggle(c).onclick();
+  check(true);
+  quietToggle(c).onclick();
+  check(false);
+});
+
+test("filtered List labels only initial failures as local and keeps scope explicit when empty", () => {
+  const c = listSetup();
+  const thread = listThread("archive", {title: "Catalog", checkpoint: {id: 1}});
+  const search = {query: "catalog", status: "failed", items: new Map(), pages: 0};
+  const feedback = () => c.host.querySelectorAll(".tl-search-feedback")[0].text;
+  c.render([thread], {search});
+  assert.match(feedback(), /1 local thread found.*failed.*incomplete/);
+  search.pages = 1;
+  search.coverage = "5 threads in scope";
+  search.compactCoverage = "Searched 5 threads & saved messages";
+  c.render([thread], {search});
+  assert.match(feedback(), /1 thread found.*5 threads in scope.*failed.*incomplete/);
+  assert.doesNotMatch(feedback(), /local/);
+  c.render([], {search: {...search, status: "ready"}});
+  assert.match(feedback(), /5 threads in scope/);
+});
+
+test("saved passage refreshes without changing thread identity and never displaces a request", () => {
+  const c = listSetup();
+  const thread = listThread("a", {checkpoint: {id: 1, summary: "Export verified."}});
+  const search = {query: "catalog", serial: 1, status: "pending", items: new Map()};
+  c.render([thread], {search, revision: 1});
+  search.status = "ready";
+  search.items.set("a", {matches: [{excerpt: "A catalog <img>"}]});
+  c.render([thread], {search, revision: 1});
+  assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "A catalog <img>");
+  assert.equal(c.host.querySelectorAll("img").length, 0);
+  c.render([{...thread, open_ask: {question: "Approve export?"}}, listThread("b", {title: "catalog"})],
+    {search: {...search, status: "failed"}});
+  assert.equal(c.host.querySelectorAll("strong")[0].text, "2 threads found");
+  assert.match(c.host.querySelectorAll(".tl-summary")[0].text, /Approve export/);
+  assert.match(c.control("a", "open").attrs["aria-description"], /Saved message: A catalog/);
+});
+
+test("filtered List keeps unread and stalled summaries ahead of historical passages", () => {
+  for (const state of [{unread_result: true}, {status: "stalled"}]) {
+    const c = listSetup();
+    const result = listThread("report", {...state, checkpoint: {id: 4, summary: "Review the export."}});
+    const search = {query: "catalog", status: "ready", items: new Map([
+      ["report", {matches: [{excerpt: "Old catalog entry."}]}],
+    ])};
+    c.render([result], {search});
+    assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "Review the export.");
+    assert.match(c.control("report", "open").attrs["aria-description"], /Saved message: Old catalog entry/);
+  }
+});
+
+test("phone search reserves the shared column for every rendered mark and folded family", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
+  const rule = css.match(/\.thread-list:has\(> \.tl-search\):not\(:has\(\.tl-row:is\(([^)]+)\)\)\) \.tl-row\s*\{([^}]+)\}/);
+  assert.ok(rule);
+  assert.match(rule[2], /--tl-mark: 0/);
+  const protectedClasses = rule[1].split(",").map(selector => selector.trim().slice(1));
+  const c = listSetup();
+  const root = listThread("root", {pinned: true, checkpoint: {id: 1}});
+  const search = {query: "thread", status: "ready", items: new Map()};
+  const render = extra => {
+    c.render([root, listThread("other", {checkpoint: {id: 2}, ...extra})], {search});
+    return c.host.querySelectorAll(".tl-row").filter(row => protectedClasses.some(cls => row.classList.contains(cls)));
+  };
+  assert.equal(render({}).length, 0);
+  for (const state of [{response_state: "working"}, {response_state: "failed"}, {unread_result: true},
+    {open_ask: {question: "Approve?"}}, {status: "stalled"}]) {
+    assert.deepEqual(render(state).map(row => row.dataset.thread), ["other"]);
+  }
+  assert.deepEqual(render({supervisor_thread_id: "root"}).map(row => row.dataset.thread), ["root"]);
+  c.control("root", "agents").onclick();
+  assert.ok(c.host.querySelectorAll(".tl-agent").some(row => protectedClasses.some(cls => row.classList.contains(cls))));
+  assert.equal(render({}).length, 0);
+  c.render([root]);
+  assert.equal(c.host.querySelectorAll(".tl-search").length, 0);
 });

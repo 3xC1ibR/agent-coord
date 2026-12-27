@@ -65,3 +65,85 @@ test("other layouts still hand an active query to the conversation results", () 
   assert.deepEqual(rendered, []);
   assert.equal($("thread-list-overview").hidden, true);
 });
+
+const {Search} = require("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.js");
+function listLookup(api) {
+  const controls = {};
+  const document = {getElementById: id => controls[id] ||= new Element()};
+  const search = new Search({document, api, filters: () => ({}), presentation: () => "list"});
+  document.getElementById("search").value = "pending";
+  search.update();
+  clearTimeout(search.timer);
+  return search;
+}
+const coverage = {threads: 2, saved_histories: 2, partial_histories: 0, missing_histories: 0};
+
+test("a List retry retains the first passage, cursor and five-page budget", async () => {
+  const calls = [];
+  const search = listLookup(async path => {
+    calls.push(new URLSearchParams(path.split("?")[1]).get("cursor"));
+    if (calls.length === 2) throw new Error("offline");
+    return {items: [{thread_id: "a", matches: [{excerpt: "passage " + calls.length}]}],
+      next_cursor: "next /+" + calls.length, coverage};
+  });
+  await search.collect(search.signature.slice(5), search.serial);
+  assert.equal(search.listResult.status, "failed");
+  assert.deepEqual([...search.matches()], ["a"]);
+  const retry = search.retryList();
+  assert.equal(search.listResult.status, "pending");
+  assert.equal(search.listResult.items.size, 1);
+  assert.equal(search.retryList(), undefined);
+  await retry;
+  assert.deepEqual(calls, [null, "next /+1", "next /+1", "next /+3", "next /+4", "next /+5"]);
+  assert.equal(search.listResult.status, "truncated");
+  assert.equal(search.listResult.items.get("a").matches[0].excerpt, "passage 1");
+});
+
+test("a List lookup distinguishes unknown and partial history from a complete empty search", async () => {
+  for (const [value, status] of [[undefined, "limited"], [{...coverage, partial_histories: 1}, "limited"],
+    [{...coverage, missing_histories: 1, saved_histories: 1}, "limited"], [coverage, "ready"]]) {
+    const search = listLookup(async () => ({items: [], coverage: value}));
+    await search.collect(search.signature.slice(5), search.serial);
+    assert.equal(search.listResult.status, status);
+    assert.equal(search.matches().size, 0);
+    search.$("search").value = "";
+    search.update();
+    assert.equal(search.listResult, null);
+  }
+});
+
+test("List coverage names the backend scope independently of local match counts", async () => {
+  const cases = [
+    [{...coverage, threads: 1, saved_histories: 1}, "1 thread in scope · Saved messages included"],
+    [{...coverage, threads: 0, saved_histories: 0}, "0 threads in scope"],
+    [{...coverage, partial_histories: 1}, "2 threads in scope · Saved messages included · 1 partial history"],
+    [{...coverage, saved_histories: 0, missing_histories: 2}, "2 threads in scope · 2 without searchable messages"],
+    [{threads: 4}, "4 threads in scope · History coverage uncertain"],
+    [null, "History coverage uncertain"],
+    [{...coverage, missing_histories: -1}, "2 threads in scope · History coverage uncertain"],
+    [{...coverage, saved_histories: 1}, "2 threads in scope · History coverage uncertain"],
+    [{...coverage, saved_histories: 3}, "2 threads in scope · History coverage uncertain"],
+  ];
+  for (const [value, text] of cases) {
+    const search = listLookup(async () => ({items: [], coverage: value}));
+    await search.collect(search.signature.slice(5), search.serial);
+    assert.equal(search.listResult.coverage, text);
+    assert.equal(search.listResult.includesSaved, text.includes("Saved messages included"));
+    assert.equal(search.listResult.compactCoverage, value?.threads === 1 ? "Searched 1 thread & saved messages" : "");
+  }
+});
+
+test("earlier List coverage remains qualified after a failed page and a changed retry", async () => {
+  let calls = 0;
+  const search = listLookup(async () => {
+    if (++calls === 1) return {items: [], coverage: {...coverage, partial_histories: 1}, next_cursor: "second"};
+    if (calls === 2) throw new Error("offline");
+    return {items: [], coverage};
+  });
+  await search.collect(search.signature.slice(5), search.serial);
+  assert.match(search.listResult.coverage, /1 partial history/);
+  assert.equal(search.listResult.status, "failed");
+  await search.retryList();
+  assert.equal(search.listResult.status, "limited");
+  assert.equal(search.listResult.coverageChanged, true);
+});

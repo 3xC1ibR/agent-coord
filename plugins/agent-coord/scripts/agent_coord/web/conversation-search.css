@@ -1,16 +1,265 @@
-.search-options { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-6); margin: 0 0 var(--space-4); }
-.search-options label { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--muted); white-space: nowrap; }
-.search-options select { max-width: 100%; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); }
-.search-options input[type="checkbox"] { width: auto; accent-color: var(--accent); }
-.conversation-results { max-width: var(--content-lg); }
-#search-status { color: var(--muted); line-height: var(--leading-relaxed); margin: 0 0 var(--space-4); }
-.search-hit { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: var(--space-5); margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
-.search-hit h2 { font-size: var(--text-lg); line-height: var(--leading-snug); margin: 0 0 var(--space-1); }
-.search-title:hover { text-decoration: underline; }
-.search-meta { display: block; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-normal); margin: var(--space-1) 0 var(--space-2); }
-.search-excerpt { display: block; padding: var(--space-3); margin-top: var(--space-2); border-left: 3px solid var(--line); line-height: var(--leading-relaxed); }
-.search-excerpt:hover { background: var(--tint); border-color: var(--hover-line); }
-.search-excerpt mark { background: var(--tint); color: var(--ink); font-weight: 650; }
-.search-context { line-height: var(--leading-relaxed); }
+.search-options {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+@container (min-width: 40em) {
+  .search-options .sr-only {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    flex: none;
+    font-size: var(--text-md);
+    color: var(--muted);
+  }
+}
+/* Let the longest native option set the wrap point, independent of selection. */
+.search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  overflow: clip;
+  gap: 1px;
+  background: var(--line-strong);
+}
+.search-filters > * {
+  display: flex;
+  flex: auto;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--hit-target);
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-base);
+  font-weight: 500;
+  cursor: pointer;
+}
+.search-filters select {
+  /* WebKit caps a centered native select at its intrinsic height despite min-height. */
+  align-self: stretch;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--hit-target);
+  padding: var(--space-2);
+  border: 0;
+  /* Keep the arrow inset inside the native hit area. */
+  border-inline-end: var(--space-2) solid transparent;
+  background: transparent;
+  color: inherit;
+}
+.search-filters label[for="search-mine"] {
+  --author-inset: var(--space-3);
+  --author-mark: var(--icon-md);
+  padding-inline: var(--author-inset);
+}
+.search-filters input[type="checkbox"] {
+  flex: none;
+  align-self: center;
+  /* Extend the native target to the divider so touch adjustment cannot
+     redirect an adjacent tap to the select. Keep the square mark centered. */
+  width: calc(var(--author-mark) + 2 * var(--author-inset));
+  height: var(--author-mark);
+  margin: 0 calc(-1 * var(--author-inset));
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.search-filters label:has(input:checked) {
+  background: var(--user-message-bg);
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .search-filters > :hover { background: var(--tint); }
+}
+.search-filters > :has(:focus-visible) {
+  outline: var(--ring-offset) solid var(--accent);
+  outline-offset: var(--offset-neg-xs);
+}
+.search-filters :is(input, select):focus-visible { outline: none; }
+@media (forced-colors: active) {
+  .search-filters { background: CanvasText; }
+  .search-filters select { border-inline-end-color: Canvas; }
+  .search-filters > :has(:focus-visible) { outline-color: Highlight; }
+}
+/* WebKit ignores native select padding. Reserve the caption inside the
+   select border so even taps on the caption reach the native control. */
+.search-scope-inset { display: none; }
+@container (width < 360px) {
+  .search-filters { width: 100%; }
+  .search-filters > span {
+    flex-basis: 100%;
+    position: relative;
+    container: search-scope / inline-size;
+  }
+  .search-filters select {
+    font-weight: 400;
+    padding-inline: var(--space-1);
+    border-inline-end-width: var(--space-1);
+  }
+}
+@container search-scope (min-width: 21em) {
+  .search-filters select { border-inline-start: var(--space-16) solid transparent; }
+  .search-scope-inset {
+    display: block;
+    position: absolute;
+    inset-inline-start: var(--space-2);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    pointer-events: none;
+  }
+  @media (forced-colors: active) {
+    .search-filters select { border-inline-start-color: Canvas; }
+  }
+}
+/* Compact the pair only where smaller insets can save a row. */
+@container (360px <= width < 416px) {
+  .search-filters { width: 100%; }
+  .search-filters > * { font-size: var(--text-md); font-weight: 400; gap: var(--space-1); }
+  .search-filters select { padding-inline: var(--space-1); border-inline-end-width: var(--space-1); }
+  .search-filters label[for="search-mine"] {
+    --author-inset: var(--space-2);
+    --author-mark: var(--icon-sm);
+  }
+}
+/* Account for the results summary's negative top margin on compact layouts. */
+@container (max-width: 639px) {
+  .search-options { margin-top: var(--offset-neg-md); margin-bottom: var(--space-9); }
+}
+@container (width < 360px) {
+  .search-options { margin-bottom: var(--space-7); }
+}
+@media (max-height: 440px) {
+  .search-options { margin-top: calc(-1 * var(--space-3)); margin-bottom: var(--space-8); }
+}
 .message.search-target { outline: 2px solid var(--ink); outline-offset: var(--space-1); border-radius: var(--radius-sm); }
-@media (max-width: 640px) { .search-hit { padding: var(--space-3); } .search-options { gap: var(--space-2); } }
+
+.conversation-results { margin-top: calc(-1 * var(--space-3)); max-width: var(--content-lg); overflow-wrap: anywhere; line-height: var(--leading-normal); }
+.conversation-results :is(button, a) {
+  min-height: var(--hit-target);
+  min-width: var(--hit-target);
+  max-width: 100%;
+  scroll-margin-block: var(--space-2);
+}
+.conversation-results :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.conversation-results button[aria-disabled="true"] { cursor: progress; color: var(--muted); }
+.search-summary { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.search-outcome { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-4); }
+.search-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: var(--leading-tight);
+}
+#search-limitations strong { color: var(--warm); font-weight: 600; }
+@container (max-width: 639px) {
+  .conversation-results { margin-top: calc(-1 * var(--space-6)); }
+  .search-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+    padding-bottom: var(--space-1);
+  }
+  .search-outcome { display: contents; }
+  .search-coverage {
+    display: grid;
+    grid-area: 2 / 1 / 4 / -1;
+    grid-template-columns: subgrid;
+    grid-template-rows: subgrid;
+  }
+  #search-retry { grid-area: 1 / 2 / 3 / 3; }
+  #search-limitations { grid-column: 1 / -1; }
+  .search-scope-noun { display: none; }
+  #search-hits > button { margin-top: var(--space-2); }
+  #search-limitations > span:not(.search-separator) { display: inline-block; }
+}
+#search-total { margin: 0; font-size: var(--text-lg); line-height: var(--leading-tight); }
+#search-retry { flex: none; border-color: transparent; color: var(--accent); font-size: var(--text-md); padding-inline: var(--space-2); }
+#search-status { color: var(--muted); font-size: var(--text-md); margin: var(--space-4) 0 0; }
+.search-guidance { margin: 0; }
+#search-hits > button + .search-guidance { margin-top: var(--space-2); }
+.search-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.search-pagination:has(#search-more:not([hidden])) { margin-top: var(--space-3); }
+#search-more { color: var(--accent); }
+#search-page-status { color: var(--danger); }
+
+.search-hit { border-top: 1px solid var(--line-strong); padding-block: var(--space-2); }
+.search-hit:last-child { border-bottom: 1px solid var(--line-strong); }
+.search-hit h3 { font-size: var(--text-lg); line-height: var(--leading-snug); margin: 0; }
+.search-hit a {
+  position: relative;
+  display: block;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-1);
+}
+.search-hit .search-title { color: var(--accent); padding-right: var(--space-6); }
+.search-title::after {
+  content: "";
+  position: absolute;
+  right: var(--space-2);
+  top: var(--space-4);
+  width: var(--space-2);
+  height: var(--space-2);
+  border: solid var(--accent);
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+.search-hit a:is(:hover, :focus-visible) { background: var(--tint); }
+.search-hit a:is(:hover, :focus-visible) .search-meta { color: var(--ink); }
+.search-hit a:hover > span:not(.search-meta) { text-decoration: underline; }
+.search-meta { display: block; font-size: var(--text-sm); color: var(--muted); font-weight: 400; line-height: var(--leading-normal); }
+.search-meta strong { color: var(--ink); font-weight: 600; }
+.search-excerpt .search-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+}
+.search-jump { color: var(--accent); }
+.search-excerpt + .search-excerpt { border-top: 1px solid var(--line); border-radius: 0; }
+.search-excerpt > :last-child, .search-context { white-space: pre-wrap; }
+.search-context { margin: var(--space-2) var(--space-1); }
+.search-hit small { margin-inline: var(--space-1); display: inline-block; }
+.search-hit mark { background: var(--user-message-bg); color: var(--ink); font-weight: 650; }
+.search-title mark { color: inherit; text-decoration: underline; text-underline-offset: var(--space-0-5); }
+@container (max-width: 639px) {
+  .search-excerpt .search-meta { column-gap: var(--space-4); }
+  .search-jump { margin-inline-start: auto; }
+  .search-hit { padding-top: 0; }
+  .search-hit a { padding-block: var(--space-1); }
+  .search-messages {
+    margin-left: var(--space-1);
+    border-left: 2px solid var(--line-strong);
+    padding-left: var(--space-3);
+  }
+}
+@container (min-width: 640px) {
+  /* Reserve room for the excerpt and gutter as the title grows, then give
+     additional width to the messages. All results share the same split. */
+  .search-hit {
+    display: grid;
+    grid-template-columns: min(20em, max(33%, 100% - 38em)) minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+  .search-hit a { text-wrap: pretty; }
+}
+@container (max-width: 360px) {
+  #search-retry { padding-inline: var(--space-1); }
+}
+@media (max-height: 440px) {
+  .conversation-results { margin-top: calc(-1 * var(--space-6)); }
+  .search-hit { padding-block: 0; }
+  .search-hit a { padding-block: var(--space-1); }
+}
+@media (forced-colors: active) {
+  .search-hit mark { text-decoration: underline double; }
+  .search-title::after { border-color: LinkText; }
+  .conversation-results :is(button, a):focus-visible { outline-color: Highlight; }
+}

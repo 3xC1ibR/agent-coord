@@ -285,6 +285,43 @@ class ProjectTabs {
   }
 }
 
+// Strip shared directory components only from the visual qualifier. The
+// full path remains the authoritative label and the host record is untouched.
+function distinguishingDirectory(cwd, paths) {
+  const others = paths.filter(path => path !== cwd).map(path => path.split("/"));
+  if (!others.length) return "";
+  const parts = cwd.split("/");
+  let start = 0, end = parts.length;
+  while (start < end && others.every(other => other[start] === parts[start])) start++;
+  while (end > start && others.every(other => {
+    const index = other.length - (parts.length - end) - 1;
+    return index >= start && other[index] === parts[end - 1];
+  })) end--;
+  const directory = parts.slice(start, end).join("/");
+  if (!directory) return cwd;
+  // Keep the difference in view even when only two of several namesakes
+  // share a long stem. Slice by code point so an abbreviation cannot split a surrogate pair.
+  const letters = Array.from(directory);
+  const differences = others.map(other => {
+    const peer = Array.from(other.slice(start, other.length - (parts.length - end)).join("/"));
+    let count = 0;
+    while (count < letters.length && peer[count] === letters[count]) count++;
+    return count;
+  });
+  if (letters.length <= 24) return directory;
+  // Include the first difference with each peer. Separate clusters can
+  // otherwise produce the same abbreviated ending (east/west in two regions).
+  let excerpt = "", endShown = 0;
+  for (const index of differences.sort((a, b) => a - b)) {
+    if (index < endShown) continue;
+    const offset = index - endShown > 16 ? index - 4 : endShown;
+    if (offset > endShown) excerpt += "…";
+    endShown = Math.min(index + 8, letters.length);
+    excerpt += letters.slice(offset, endShown).join("");
+  }
+  return excerpt + (endShown < letters.length ? "…" : "");
+}
+
 class FolderPicker {
   constructor({document, folders, api, desktop, remote, onOpened, onError, onWorkingDirectory, getDraft, reportError, canSwitch = () => true,
       hostProjects = () => [], hasThreads = () => false}) {
@@ -475,13 +512,29 @@ class FolderPicker {
     }
     if (!list) return;
     list.hidden = !hosts.length;
-    list.replaceChildren(...hosts.map(project => {
+    const choices = hosts.map(project => {
       const cwd = project.default_cwd || project.cwd;
+      return {project, cwd, label: project.name || cwd.split("/").filter(Boolean).pop() || "/"};
+    });
+    list.replaceChildren(...choices.map(({project, cwd, label}) => {
       const button = this.doc.createElement("button"), name = this.doc.createElement("span"), path = this.doc.createElement("span");
       button.type = "button"; button.className = "folder-welcome-project"; button.title = cwd;
-      name.className = "folder-welcome-project-name"; name.textContent = project.name || cwd.split("/").filter(Boolean).pop() || "/";
+      name.className = "folder-welcome-project-name"; name.textContent = label;
+      const paths = choices.filter(choice => choice.label === label).map(choice => choice.cwd);
+      const directory = distinguishingDirectory(cwd, paths);
+      if (directory) {
+        const qualifier = this.doc.createElement("span");
+        qualifier.className = "folder-welcome-directory";
+        qualifier.setAttribute("aria-hidden", "true");
+        qualifier.textContent = directory;
+        name.append(qualifier);
+      }
       path.className = "folder-welcome-project-path"; path.textContent = cwd;
-      button.append(name, path);
+      const icon = this.doc.createElement("span");
+      icon.className = "folder-welcome-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 6V5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6Z"/><path d="M2 8.5h16"/></svg>';
+      button.append(icon, name, path);
       button.onclick = () => this.openHostProject(project).catch(this.onError);
       return button;
     }));

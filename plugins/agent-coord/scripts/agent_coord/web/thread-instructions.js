@@ -487,34 +487,99 @@ class ThreadInstructions {
   }
 
   // Read-only inspection of a bound thread's pinned selection.
-  async inspect(threadId, client) {
-    // The single-thread read is the only response that carries the pinned text.
-    const detail = await this.api("sessions/" + encodeURIComponent(threadId) + "?limit=1", undefined,
-      {headers: {"X-Agent-Coord-History-View": "recent"}});
+  async inspect(threadId, client, current = () => true) {
+    // A second activation or a change of modal (including dismissal of the
+    // parent sheet) supersedes this read, even if its response comes last.
+    this.inspection?.abort();
+    const request = new AbortController();
+    this.inspection = request;
+    const valid = () => !request.signal.aborted && current();
+    const invalidate = event => {
+      if (event.key === "Escape" || event.target.closest?.("dialog")) request.abort();
+    };
+    for (const type of ["beforetoggle", "keydown", "focusin"])
+      this.doc.addEventListener(type, invalidate, {capture: true, signal: request.signal});
+    let detail;
+    try {
+      detail = await this.api("sessions/" + encodeURIComponent(threadId) + "?limit=1", undefined,
+        {headers: {"X-Agent-Coord-History-View": "recent"}});
+      if (!valid()) return;
+    } catch (error) {
+      if (valid()) throw error;
+      return;
+    } finally {
+      request.abort();
+      if (this.inspection === request) this.inspection = null;
+    }
     const binding = detail?.session?.instruction_binding;
     if (!binding) throw new Error("This thread has no custom instructions.");
     const dialog = this.dialog();
+    dialog.classList.add("instruction-viewer");
     const form = this.node("form");
     form.method = "dialog";
     const title = this.node("h2", "Thread instructions");
     title.id = "thread-instructions-title";
-    form.append(title, this.node("p", "Fixed when this thread was created. To use different instructions, start a new thread.", "muted"));
-    if (binding.primary_agent) {
-      const agent = this.node("p", "", "thread-instructions-agent");
-      agent.append(this.node("span", "Agent: ", "muted"), this.node("strong", binding.primary_agent));
-      form.append(agent);
+    const note = this.node("p", "Fixed in this thread. Editable in a new draft.", "muted");
+    note.id = "instruction-viewer-note";
+    dialog.setAttribute("aria-describedby", note.id);
+    const header = this.node("header");
+    header.append(title, note);
+    const agent = this.node("div", "", "thread-instructions-agent");
+    agent.setAttribute("role", "group");
+    agent.setAttribute("aria-label", binding.primary_agent ? "Agent" : "No agent");
+    const agentLabel = this.node("span", "Agent");
+    agent.append(agentLabel,
+      this.node(binding.primary_agent ? "strong" : "span", binding.primary_agent || "No agent"));
+    const heading = this.node("h3", "System instructions");
+    heading.id = "thread-instructions-text-title";
+    const status = this.node("span", binding.has_system_instructions ? "" : "Not set");
+    const row = this.node("div", "", "thread-instructions-heading");
+    row.append(heading, status);
+    const both = binding.primary_agent && binding.has_system_instructions;
+    form.append(header);
+    (both ? header : form).append(agent);
+    form.append(row);
+    if (!binding.primary_agent && binding.has_system_instructions) {
+      const landscape = this.doc.defaultView.matchMedia("(orientation: landscape) and (max-height: 480px)");
+      const placeAgent = () => {
+        dialog.classList.toggle("compact-instructions", landscape.matches);
+        if (landscape.matches) {
+          agentLabel.remove();
+          header.append(agent);
+        } else {
+          agent.prepend(agentLabel);
+          row.before(agent);
+        }
+      };
+      placeAgent();
+      landscape.addEventListener("change", placeAgent);
+      dialog.addEventListener("close", () => landscape.removeEventListener("change", placeAgent));
     }
     if (binding.has_system_instructions) {
-      const heading = this.node("h3", "System instructions", "thread-instructions-heading");
-      heading.id = "thread-instructions-text-title";
-      const text = this.node("pre", binding.system_instructions || "", "thread-instructions-text");
+      const text = this.node("pre", binding.system_instructions, "thread-instructions-text");
+      // Use a fixed measure for tab stops and leading runs of spaces.
+      if (/\t|^ {2,}\S/m.test(binding.system_instructions)) text.classList.add("indented");
       text.tabIndex = 0;
+      text.setAttribute("role", "region");
       text.setAttribute("aria-labelledby", heading.id);
-      form.append(heading, text);
+      form.append(text);
+      const position = () => {
+        const range = text.scrollHeight - text.clientHeight;
+        status.textContent = range <= 1 ? "" : text.scrollTop <= 0 ? "Scroll for more" :
+          text.scrollTop >= range - 1 ? "End" : Math.floor(100 * text.scrollTop / range) + "% scrolled";
+      };
+      text.addEventListener("scroll", position);
+      const observer = new ResizeObserver(position);
+      observer.observe(text);
+      dialog.addEventListener("close", () => observer.disconnect());
     }
     const actions = this.node("div", "", "dialog-actions");
-    const close = this.node("button", "Close", "quiet"); close.value = "close";
-    const again = this.node("button", "New thread with these instructions", "primary"); again.type = "button";
+    const close = this.node("button", "Close", "quiet"); close.value = "close"; close.autofocus = true;
+    const reuse = both ? "agent and instructions" : binding.primary_agent ? "agent" : "instructions";
+    const settings = both ? "agent and system instructions" : binding.primary_agent ? "agent" : "system instructions";
+    const again = this.node("button", "New draft with " + reuse, "primary");
+    again.type = "button";
+    again.setAttribute("aria-description", "Opens an unsent draft with the same " + settings + ".");
     again.onclick = () => {
       dialog.close();
       const copy = {...binding};
@@ -525,6 +590,19 @@ class ThreadInstructions {
     actions.append(close, again);
     form.append(actions);
     dialog.append(form);
+    if (both) {
+      // Measure only the fixed rows. The reading region can then round its
+      // available height to whole lines without resizing anything we observe.
+      const heights = new Map();
+      const layout = new ResizeObserver(entries => {
+        for (const entry of entries)
+          heights.set(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.offsetHeight);
+        const height = [...heights.values()].reduce((sum, size) => sum + size, 0);
+        form.style.setProperty("--instruction-fixed-height", height + "px");
+      });
+      for (const element of [header, row, actions]) layout.observe(element, {box: "border-box"});
+      dialog.addEventListener("close", () => layout.disconnect());
+    }
     dialog.showModal();
     close.focus();
   }

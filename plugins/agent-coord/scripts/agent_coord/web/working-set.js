@@ -585,6 +585,77 @@ const WorkingSet = (() => {
     const familyOpen = (id, count, outsideScope) => count > 0 && (outsideScope ? !collapsed.has(id) : expanded.has(id));
     // Icons are drawn by the stylesheet from currentColor, so they follow the theme tokens.
     const icon = name => { const n = el("span", "tl-glyph tl-glyph-" + name); n.setAttribute("aria-hidden", "true"); return n; };
+    function searchText(node, value, query, passage = false) {
+      const index = value.toLocaleLowerCase().indexOf(query);
+      if (index < 0) return;
+      const end = index + query.length;
+      // Case conversion can change string length. Never mark an unrelated range.
+      if (value.slice(index, end).toLocaleLowerCase() !== query) return;
+      const mark = el("mark", "", value.slice(index, end));
+      let prefix = value.slice(0, index);
+      if (node.classList.contains("tl-open")) {
+        // Ellipsize the surrounding words before clipping the match itself.
+        node.replaceChildren(el("span", "", prefix), mark, el("span", "", value.slice(end)));
+        return;
+      }
+      if (passage && index > 0) {
+        // In a narrow summary cell reserve the first visible word for the match.
+        if (index > 40) prefix = "…" + prefix.slice(-24).replace(/^\S*\s/, "");
+        prefix = el("span", "tl-prefix", prefix);
+      }
+      node.replaceChildren(prefix, mark, value.slice(end));
+    }
+    function evidenceFor(thread, search, shown) {
+      const item = search.items.get(thread.thread_id);
+      const query = search.query.toLocaleLowerCase();
+      const matches = text => typeof text === "string" && text.toLocaleLowerCase().includes(query);
+      const excerpts = item?.matches?.map(match => match?.excerpt).filter(text => typeof text === "string" && text.trim()) || [];
+      const message = excerpts.find(matches);
+      const fields = [thread.checkpoint?.summary, thread.checkpoint?.next_action, thread.project_name,
+        thread.repository_name, thread.repository_root, item?.summary, item?.original_request];
+      const detail = fields.find(matches);
+      if (matches(shown)) return {text: shown};
+      if (message) return {label: "Saved message", text: message};
+      if (detail) return {label: "Thread details", text: detail};
+      if (matches(thread.title)) return {text: shown};
+      if (excerpts.length) return {label: "Saved message", text: excerpts[0]};
+      return {fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details"};
+    }
+    function searchFeedback(count) {
+      const {status, coverageChanged, pages, compactCoverage} = options.search;
+      const coverage = count && status === "ready" && compactCoverage ? compactCoverage : options.search.coverage;
+      const pending = status === "pending", failed = status === "failed";
+      const empty = !count && !pending && !failed;
+      const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
+      bar.dataset.status = status;
+      const feedback = el("div", "tl-search-feedback");
+      feedback.setAttribute("role", "status");
+      const local = failed && pages === 0;
+      const unit = count === 1 ? " thread" : " threads";
+      const total = count + (local ? " local" : "") + unit + " found";
+      if (count) feedback.append(el("strong", "", total));
+      else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
+      const notice = {
+        pending: "Searching saved messages…",
+        failed: "Saved message search failed. Results are incomplete.",
+        truncated: "More matches may exist. Narrow your search.",
+      }[status];
+      const description = [coverage, coverageChanged && "Coverage changed. Results may be incomplete.", notice].filter(Boolean);
+      feedback.append(el("span", "tl-coverage", description.join(" · ")));
+      bar.append(feedback);
+      function action(name, label, fn, primary = false) {
+        const control = button(label, primary ? "primary" : "quiet", fn);
+        control.dataset.searchAction = name;
+        bar.append(control);
+      }
+      if (failed || pending && options.search.retrying) {
+        action("retry", "Retry", options.retrySearch);
+        if (pending) bar.lastElementChild.setAttribute("aria-disabled", "true");
+      }
+      if (empty || status === "truncated") action("edit", "Edit search", () => options.editSearch(false), empty);
+      if (!count && !pending) action("clear", "Clear search", () => options.editSearch(true));
+      return bar;
+    }
     // `detail` gives a row a second line for its reason; `rails` says, for each
     // ancestor level of an app agent, whether that branch continues below the row.
     function row(t, data, depth = 0, {detail = false, rails = []} = {}) {
@@ -627,7 +698,8 @@ const WorkingSet = (() => {
       const mark = el("span", "tl-logo"); mark.append(logo); li.append(mark);
       // An agent shown on its own row in Attention names its supervisor.
       const supervisor = !agent && data.parents?.has(t.thread_id) ? data.byId.get(data.parents.get(t.thread_id)) : null;
-      const open = button(t.title, "tl-open", () => onOpen?.(t.thread_id));
+      const title = options.search && !t.title ? "Untitled thread" : t.title;
+      const open = button(title, "tl-open", () => onOpen?.(t.thread_id));
       open.dataset.thread = t.thread_id; open.dataset.action = "open";
       // A provider's own subagent is named apart from an app agent, which can be addressed.
       const subagent = !!t.native_subagent, relation = subagent ? "Subagent of " : "App agent of ";
@@ -672,16 +744,44 @@ const WorkingSet = (() => {
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       // An automatic title is often the opening request; repeating it adds nothing.
       const plain = value => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      const repeatsTitle = !asked && plain(text).startsWith(plain(title).slice(0, 40));
       // Strip only redundant status prefixes. Preserve the rest, including commands and identifiers.
       const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
-      const shown = repeatsTitle ? "" : text.slice(prefix);
+      let shown = repeatsTitle ? "" : text.slice(prefix);
+      const search = options.search;
+      const query = search?.query.toLocaleLowerCase();
+      let evidence, additionalEvidence;
+      if (search) {
+        if (t.title) searchText(open, title, query);
+        // An active request always owns the summary cell.
+        const match = evidenceFor(t, search, shown);
+        if (asked || request || stalled || unread) {
+          if (match.label) additionalEvidence = match.label + ": " + match.text;
+        } else {
+          evidence = match;
+          shown = match.text;
+        }
+      }
       // Keep the running state available to screen readers and on otherwise empty rows.
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown ? "tl-label sr-only" : "tl-label", summaryLabel));
-      if (shown) summary.append(el("span", "tl-text", shown));
+      if (evidence?.label) {
+        const saved = evidence.label === "Saved message";
+        if (saved) summary.classList.add("tl-saved-passage");
+        const compact = saved && search.includesSaved;
+        summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
+      }
+      if (shown) {
+        const content = el("span", "tl-text", shown);
+        if (search && !evidence?.fallback) {
+          if (evidence) content.classList.add("tl-passage");
+          searchText(content, shown, query, !!evidence);
+        }
+        summary.append(content);
+      }
       // Long previews retain the full request in the tooltip.
       if (summaryLabel || shown) {
-        summary.title = [summaryLabel, shown].filter(Boolean).join(": ");
+        summary.title = [summaryLabel, evidence?.label, shown].filter(Boolean).join(": ");
+        if (additionalEvidence) summary.title += "\n" + additionalEvidence;
         open.setAttribute("aria-description", summary.title);
       }
       main.append(...[head, disclosure, summary].filter(Boolean));
@@ -731,6 +831,9 @@ const WorkingSet = (() => {
     function section(data, name, label, items, empty) {
       const node = el("section", "tl-section"); node.dataset.section = name; node.setAttribute("aria-label", label);
       const count = el("span", "tl-count", String(items.length)), folds = FOLDED.has(name) && items.length > 0;
+      // Keep the count in the heading's accessible name and on every disclosure.
+      if (!folds && options.search?.status === "ready" && items.length === data.byId.size)
+        count.classList.add("sr-only");
       const heading = el("h3", "tl-heading", folds ? null : label);
       if (folds) {
         // The heading is the disclosure; its name reads as the title and count.
@@ -782,6 +885,10 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
+      if (options.search) {
+        if (!data.byId.size) parts.length = 0;
+        parts.unshift(searchFeedback(data.byId.size));
+      }
       if (!parts.length) parts.push(options.emptyState?.() || el("p", "tl-empty", "No threads in this view."));
       // WebKit resets a scrolled ancestor to the top when this content is replaced
       // by new nodes, so background updates would undo the reader's scrolling.
@@ -789,7 +896,10 @@ const WorkingSet = (() => {
       for (let el = host; el; el = el.parentElement) if (el.scrollTop || el.scrollLeft) scrolled.push([el, el.scrollTop, el.scrollLeft]);
       host.replaceChildren(...parts);
       for (const [el, top, left] of scrolled) { el.scrollTop = top; el.scrollLeft = left; }
-      if (focusThread) [...host.querySelectorAll("[data-thread]")].find(n => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({preventScroll: true});
+      if (focused?.dataset?.searchAction) {
+        const target = [...host.querySelectorAll("[data-search-action]")].find(n => n.dataset.searchAction === focused.dataset.searchAction);
+        (target || document.getElementById("search")).focus();
+      } else if (focusThread) [...host.querySelectorAll("[data-thread]")].find(n => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({preventScroll: true});
       else if (focusFold) [...host.querySelectorAll("[data-fold]")].find(n => n.dataset.fold === focusFold)?.focus({preventScroll: true});
     }
     return {
@@ -797,7 +907,7 @@ const WorkingSet = (() => {
         if (host !== target) { host = target; host.classList.add("thread-list"); }
         const controlled = next.selectedGroup !== undefined;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies, next.search?.serial, next.search?.status]);
         // The app's list revision changes whenever thread data changes, and once a minute for relative times.
         if (signature === nextSignature && next.revision !== undefined) return;
         if (context !== nextContext) { context = nextContext; expanded.clear(); collapsed.clear(); shown.clear(); }

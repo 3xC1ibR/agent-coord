@@ -317,3 +317,153 @@ test("fork preserves text entered while the command runs", async () => {
   c.select = async () => assert.equal(c.$("message").value, "New source draft");
   await c.sendMessage();
 });
+
+test("permission focus follows the visible entry across compact and desktop layouts", async () => {
+  const c = setup();
+  let visible = "composer-more", anchor;
+  for (const id of ["composer-more", "edit-permissions", "mobile-chat-actions"])
+    c.$(id).getBoundingClientRect = () => ({width: id === visible ? 44 : 0});
+  c.state.permissionMenu = {open(trigger, options) {
+    assert.equal(trigger, c.$("composer-more"));
+    anchor = options.anchor;
+  }};
+  await c.openSessionPermissions();
+  for (visible of ["mobile-chat-actions", "edit-permissions", "composer-more"])
+    assert.equal(anchor(), c.$(visible));
+});
+
+test("keyboard permission changes require a fresh press on the visible target", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  let visible = false, clicks = 0;
+  const button = {
+    tagName: "BUTTON", click() { clicks++; }, querySelector: () => null,
+    getBoundingClientRect: () => ({left: 5, top: 10, width: 90, height: 44}),
+    contains: target => target === button,
+  };
+  const doc = {activeElement: button, addEventListener() {}, elementFromPoint(x, y) {
+    assert.deepEqual([x, y], [50, 32]);
+    return visible ? button : null;
+  }};
+  const menu = new PermissionMenu({document: doc, view: {addEventListener() {}}});
+  menu.reveal = () => { visible = true; };
+  function keyEvent(key, release = false, repeat = false) {
+    let prevented = false;
+    menu.activate({key, target: button, repeat, preventDefault() { prevented = true; }}, release);
+    assert.ok(prevented);
+  }
+  for (const key of ["Enter", " "]) {
+    visible = false;
+    keyEvent(key);
+    keyEvent(key, false, true);
+    keyEvent(key, true);
+    assert.equal(clicks, 0);
+  }
+  keyEvent(" ");
+  visible = false;
+  keyEvent(" ", true);
+  assert.equal(clicks, 0);
+  keyEvent(" ");
+  doc.activeElement = null;
+  keyEvent(" ", true);
+  assert.equal(clicks, 0);
+  doc.activeElement = button;
+  keyEvent(" ");
+  keyEvent(" ", true);
+  keyEvent("Enter");
+  keyEvent("Enter", false, true);
+  assert.equal(clicks, 2);
+});
+
+test("a reachable permission description cannot authorize a choice behind the sticky summary", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  let top = 30, clicks = 0;
+  const label = {
+    getBoundingClientRect: () => ({left: 10, width: 80, top, height: 16, bottom: top + 16}),
+    contains: node => node === label,
+  };
+  const button = {
+    tagName: "BUTTON", querySelector: () => label,
+    getBoundingClientRect: () => ({left: 0, width: 100, top: top - 4, height: 60}),
+    contains: node => node === button || node === label,
+    click() { clicks++; },
+  };
+  const doc = {addEventListener() {}, activeElement: button,
+    elementFromPoint: (x, y) => y < 50 ? null : y < top + 16 ? label : button};
+  const menu = new PermissionMenu({document: doc, view: {addEventListener() {}}});
+  const panelTop = 10;
+  menu.panel = {
+    clientTop: 0, clientHeight: 200, style: {scrollPaddingTop: "40px"},
+    getBoundingClientRect: () => ({top: panelTop}),
+  };
+  menu.reveal = () => { top = 54; };
+  const press = (key, release = false) => menu.activate({target: button, key, preventDefault() {}}, release);
+  press("Enter");
+  assert.equal(clicks, 0);
+  top = 30;
+  press(" ");
+  press(" ", true);
+  assert.equal(clicks, 0);
+  press(" ");
+  top = 30;
+  press(" ", true);
+  assert.equal(clicks, 0);
+  press("Enter");
+  assert.equal(clicks, 1);
+});
+
+test("permission summary distinguishes an unavailable request from a known native mode", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  const doc = {addEventListener() {}, createElement() {
+    return {children: [], append(...nodes) { this.children.push(...nodes); }};
+  }};
+  const menu = new PermissionMenu({document: doc, view: {addEventListener() {}}});
+  const modes = [
+    {id: "review", label: "Review", available: false, reason: "Excluded by policy."},
+    {id: "manual", label: "Manual"},
+  ];
+  const lines = (selected, effective) => menu.summary(modes, selected, effective).children
+    .map(row => row.children.map(node => node.textContent));
+  const request = ["Requested for next message", "Review", "Unavailable"];
+  assert.deepEqual(lines("review", "manual"), [request, ["Current native mode", "Manual"]]);
+  assert.deepEqual(lines("review", "review"), [request]);
+  assert.deepEqual(lines("review", null), [request]);
+  for (const current of ["manual", null, undefined, ""])
+    assert.deepEqual(lines("manual", current), [["Next message", "Manual"]]);
+  assert.deepEqual(lines("manual", "review"), [["Requested for next message", "Manual"], ["Current native mode", "Review"]]);
+  assert.deepEqual(lines("manual", "custom"), [["Requested for next message", "Manual"], ["Current native mode", "custom"]]);
+});
+
+test("permission menu clears the draft toolbar while retaining the More anchor", () => {
+  const {PermissionMenu} = require("../plugins/agent-coord/scripts/agent_coord/web/permission-menu.js");
+  const viewport = {offsetLeft: 20, offsetTop: 30, width: 340, height: 570, addEventListener() {}};
+  const view = {visualViewport: viewport, addEventListener() {},
+    getComputedStyle: () => ({getPropertyValue: key => key === "--chat-menu-edge" ? "12px" : "8px"})};
+  const menu = new PermissionMenu({document: {addEventListener() {}}, view});
+  const divider = {top: 527, height: 53};
+  const trigger = {
+    getBoundingClientRect: () => ({top: 536, bottom: 580, right: 295}),
+    closest: selector => selector === ".session-draft .composer-toolbar" ? {getBoundingClientRect: () => divider} : null,
+  };
+  let rowReads = 0;
+  const row = {classList: {toggle() {}}, get offsetHeight() { rowReads++; return 60; }};
+  const panelWidth = 240;
+  const style = {setProperty() {}};
+  menu.trigger = trigger;
+  menu.panel = {
+    style, classList: {toggle() {}}, querySelector: () => null, querySelectorAll: () => [row], contains: () => false,
+    clientWidth: panelWidth, scrollHeight: 500, get clientHeight() { return parseFloat(style.maxHeight); },
+    getBoundingClientRect: () => ({width: panelWidth, height: Math.min(500, parseFloat(style.maxHeight))}),
+  };
+  menu.position();
+  assert.equal(menu.trigger, trigger);
+  assert.equal(style.left, "55px");
+  assert.equal(style.top, "42px");
+  assert.equal(parseFloat(style.top) + parseFloat(style.maxHeight), divider.top - 8);
+  viewport.offsetLeft += 5;
+  menu.position();
+  assert.equal(rowReads, 1, "horizontal movement does not remeasure every choice");
+  divider.height = 0; // A display:contents wrapper supplies no layout box.
+  menu.position();
+  assert.equal(parseFloat(style.top) + parseFloat(style.maxHeight), 536 - 8);
+  assert.equal(rowReads, 2, "available height changes invalidate row measurements");
+});

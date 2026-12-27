@@ -176,6 +176,156 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator("textarea").input_value(), TEXT)
         self.assertEqual(failures, [])
 
+    def test_superseded_instruction_reads(self):
+        origin, browser = self.start_workspace()
+        for change in ("home", "return", "draft", "modal", "second read"):
+            with self.subTest(change=change):
+                page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
+                page.locator("#status-instructions").wait_for()
+                result = page.evaluate("""async change => {
+                    const trigger = document.getElementById("status-instructions");
+                    const id = state.selected;
+                    const viewer = state.threadInstructions;
+                    const original = viewer.api;
+                    let release;
+                    viewer.api = () => new Promise(resolve => { release = resolve });
+                    const pending = trigger.onclick();
+                    viewer.api = original;
+                    if (change === "home" || change === "return") goHome();
+                    if (change === "return") await select(id);
+                    if (change === "draft") await newSession();
+                    if (change === "modal") document.getElementById("settings-dialog").showModal();
+                    if (change === "second read") await trigger.onclick();
+                    const focused = document.activeElement;
+                    release({session: {instruction_binding: {
+                        has_system_instructions: true, system_instructions: "obsolete"
+                    }}});
+                    await pending;
+                    return [focused === document.activeElement,
+                        document.querySelector(".thread-instructions-text")?.textContent ?? null];
+                }""", change)
+                self.assertEqual(result, [True, TEXT if change == "second read" else None])
+                self.assertEqual(failures, [])
+                page.context.close()
+
+    def test_instruction_header_tracks_landscape_and_agent_identity(self):
+        origin, browser = self.start_workspace()
+        for agent in (None, "None"):
+            with self.subTest(agent=agent):
+                page, failures = self.page(browser, origin, "dark", VIEWPORTS["desktop"], "#" + self.bound)
+                pinned = page.locator("#status-instructions")
+                pinned.wait_for()
+                binding = {"primary_agent": agent, "has_system_instructions": True, "system_instructions": TEXT}
+                page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
+                    "instruction_binding": binding}}))
+                pinned.click()
+                viewer = page.get_by_role("dialog", name="Thread instructions", exact=True)
+                group = viewer.get_by_role("group", name="Agent" if agent else "No agent", exact=True)
+                group.wait_for()
+                for width, height in ((844, 390), (320, 568), (568, 320), (1024, 740)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    compact = height <= 390 and not agent
+                    page.wait_for_function("""compact => {
+                        const group = document.querySelector(".instruction-viewer [role=group]");
+                        return (group.innerText === "No agent") === compact;
+                    }""", arg=compact, timeout=3000)
+                    self.assertEqual(group.evaluate("e => !!e.closest('header')"), bool(agent) or compact)
+                    self.assertEqual(group.locator(":scope > :last-child").inner_text(), agent or "No agent")
+                    self.assertEqual(group.inner_text().count("No agent"), 0 if agent else 1)
+                    if not compact:
+                        self.assertTrue(group.get_by_text("Agent", exact=True).is_visible())
+                    self.assertEqual(viewer.get_by_role("region", name="System instructions").text_content(), TEXT)
+                self.assertEqual(failures, [])
+                page.context.close()
+
+    def test_bound_instruction_lines_on_tablet(self):
+        origin, browser = self.start_workspace()
+        page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
+        pinned = page.locator("#status-instructions")
+        pinned.wait_for()
+        content = "\n".join(f"Review item {number}" for number in range(70))
+        binding = {"primary_agent": "reviewer", "has_system_instructions": True, "system_instructions": content}
+        page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
+            "instruction_binding": binding}}))
+        pinned.click()
+        text = page.get_by_role("region", name="System instructions", exact=True)
+        self.assertEqual(text.text_content(), content)
+        for height in (1024, 1000, 1040):
+            page.set_viewport_size({"width": 768, "height": height})
+            page.wait_for_function("""() => {
+                const text = document.querySelector(".thread-instructions-text");
+                const bottom = text.getBoundingClientRect().bottom;
+                const range = document.createRange();
+                range.selectNodeContents(text);
+                const visible = [...range.getClientRects()].filter(r => r.width && r.top < bottom);
+                return visible.length > 0 && visible.every(r => r.bottom <= bottom);
+            }""", timeout=3000)
+        text.press("End")
+        page.locator(".thread-instructions-heading").get_by_text("End", exact=True).wait_for()
+        self.assertTrue(text.evaluate("e => e.scrollTop + e.clientHeight >= e.scrollHeight - 1"))
+        self.assertEqual(failures, [])
+
+    def test_bound_agent_identity_and_verbatim_reuse(self):
+        origin, browser = self.start_workspace()
+        cases = (
+            (None, "  Café\r\n\t<literal>\r\n", True, "New draft with instructions"),
+            ("None", "  Café\r\n\t<literal>\r\n", True, "New draft with agent and instructions"),
+            ("reviewer", "Café\n  <literal>", True, "New draft with agent and instructions"),
+            (None, "Café\n\t<literal>", True, "New draft with instructions"),
+            ("reviewer", "Café  guide\n<literal>", False, "New draft with agent and instructions"),
+            ("None", None, False, "New draft with agent"),
+        )
+        for agent, content, fixed_width, action in cases:
+            with self.subTest(agent=agent, action=action, fixed_width=fixed_width):
+                page, failures = self.page(browser, origin, "light", VIEWPORTS["desktop"], "#" + self.bound)
+                pinned = page.locator("#status-instructions")
+                pinned.wait_for()
+                binding = {"primary_agent": agent, "has_system_instructions": content is not None}
+                if content:
+                    binding["system_instructions"] = content
+                page.route("**/sessions/*?limit=1", lambda route: route.fulfill(json={"session": {
+                    "instruction_binding": binding}}))
+                pinned.click()
+                dialog = page.locator(".thread-instructions-dialog")
+                group = dialog.get_by_role("group", name="Agent" if agent else "No agent", exact=True)
+                self.assertEqual(group.locator(":scope > :last-child").inner_text(), agent or "No agent")
+                expected = {}
+                text = dialog.locator("pre")
+                if content:
+                    self.assertEqual(text.text_content(), content)
+                    self.assertEqual(text.locator("*").count(), 0)
+                    family = "--font-mono" if fixed_width else "--font-sans"
+                    self.assertTrue(text.evaluate("""(element, token) => {
+                        const style = getComputedStyle(element);
+                        return style.fontFamily.startsWith(style.getPropertyValue(token).trim().split(",")[0])
+                            && style.fontSize === "16px" && style.lineHeight === "24px";
+                    }""", family))
+                    page.set_viewport_size({"width": 320, "height": 568})
+                    self.assertEqual(text.evaluate("""element => {
+                        const style = getComputedStyle(element);
+                        return [style.fontSize, style.lineHeight, element.textContent];
+                    }"""), ["16px", "24px", content])
+                    expected["system_instructions"] = {"verbatim": content} if content != content.strip() else content
+                else:
+                    self.assertEqual(text.count(), 0)
+                    self.assertTrue(dialog.get_by_text("Not set", exact=True).is_visible())
+                reuse = dialog.get_by_role("button", name=action, exact=True)
+                settings = "agent and system instructions" if agent and content else (
+                    "agent" if agent else "system instructions")
+                self.assertEqual(reuse.inner_text(), action)
+                self.assertEqual(reuse.get_attribute("aria-description"),
+                                 f"Opens an unsent draft with the same {settings}.")
+                reuse.click()
+                page.wait_for_function("() => state.newSessionDraft?.binding?.system_instructions || "
+                                       "state.newSessionDraft?.binding?.primary_agent")
+                if agent:
+                    expected["primary_agent"] = agent
+                self.assertEqual(page.evaluate("state.newSessionDraft.binding"), expected)
+                self.assertEqual(page.evaluate("state.newSessionDraft.session.client"), "claude")
+                self.assertFalse(page.evaluate("state.newSessionDraft.createdId"))
+                self.assertEqual(failures, [])
+                page.context.close()
+
     def test_new_session_instructions_and_bound_thread_inspection(self):
         origin, browser = self.start_workspace()
         for layout, options in VIEWPORTS.items():
@@ -220,8 +370,23 @@ class ThreadInstructionsBrowserTests(unittest.TestCase):
                     self.assertEqual(dialog.locator(".thread-instructions-text").text_content(), TEXT)
                     self.assertEqual(dialog.locator("textarea, input, select").count(), 0)
                     self.capture(page, f"{layout}-{scheme}-bound-dialog")
-                    dialog.get_by_role("button", name="New thread with these instructions").click()
-                    page.locator("#draft-instructions", has_text="reviewer + instructions").wait_for()
+                    reuse = dialog.get_by_role("button", name="New draft with agent and instructions", exact=True)
+                    self.assertEqual(reuse.get_attribute("aria-description"),
+                                     "Opens an unsent draft with the same agent and system instructions.")
+                    reuse.click()
+                    page.locator("#draft-instructions", has_text="reviewer + instructions").click()
+                    editor = page.locator(".instruction-editor")
+                    self.assertEqual(editor.locator("textarea").input_value(), TEXT)
+                    self.assertEqual(editor.locator("select").input_value(), "reviewer")
+                    editor.locator("select").select_option("")
+                    editor.locator("textarea").fill("Draft only")
+                    editor.get_by_role("button", name="Save", exact=True).click()
+                    self.assertEqual(page.evaluate("state.newSessionDraft.binding"),
+                                     {"system_instructions": "Draft only"})
+                    self.assertFalse(page.evaluate("state.newSessionDraft.createdId"))
+                    original = instruction_bindings.detail(self.store, self.bound)
+                    self.assertEqual(original["system_instructions"], TEXT)
+                    self.assertEqual(original["primary_agent"], "reviewer")
                     self.assertEqual(failures, [])
 
 

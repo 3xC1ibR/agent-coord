@@ -960,7 +960,8 @@ function renderList() {
   const projectThreads = workspaceThreads.filter(t => threadOrganization.matches(t, "", $("project").value));
   const workingSet = state.overviewLayout?.mode === "working-set";
   // The List keeps its rows during a search; threads whose saved messages match also qualify.
-  const messageMatches = state.overviewLayout?.mode === "list" && query ? conversationSearch?.matches() : null;
+  const listSearch = state.overviewLayout?.mode === "list" && query ? conversationSearch : null;
+  const messageMatches = listSearch?.matches() ?? listSearch?.listResult?.items;
   const matchesView = t => {
     const placed = workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? {...t, attention: "now"} : t;
     const view = {show: $("view").value, phase: $("phase-filter").value};
@@ -1011,7 +1012,7 @@ function renderList() {
   $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") +
     (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") +
     (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
-  if (signature === state.listSignature) { if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads); renderStatus(); state.dispatchDock?.flush(); return; }
+  if (signature === state.listSignature) { if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch); renderStatus(); state.dispatchDock?.flush(); return; }
   state.listSignature = signature;
   const activeEl = typeof document !== "undefined" ? document.activeElement : null;
   const focused = activeEl?.dataset?.thread;
@@ -1120,10 +1121,10 @@ function renderList() {
     target?.focus({preventScroll: true});
   }
   renderStatus();
-  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
+  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch);
   globalThis.threadHover?.refresh();
 }
-function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) {
+function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, listSearch = null) {
   const host = $("atlas-overview");
   if (!host) return;
   const mode = state.overviewLayout?.mode || "list";
@@ -1147,6 +1148,14 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
     state.threadList.render(workingThreads, listHost, {workspace: state.projectCwd || "all", view,
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : undefined,
       placement: $("view").value, revision: state.listSignature,
+      search: listSearch?.listResult,
+      retrySearch: () => listSearch.retryList(),
+      editSearch: clear => {
+        const input = $("search");
+        if (clear) { input.value = ""; filtersChanged(); }
+        input.focus();
+        input.select();
+      },
       distinguishNotifications: state.config?.notificationPreferences?.distinguish_standing, agentTree: state.agentTreeController?.tree, emptyState: overviewEmptyState,
       agentRevision: state.agentTreeController?.revision, foldFamilies: !!state.mobileChat?.matches});
   }
@@ -1180,7 +1189,14 @@ function overviewEmptyState() {
   const scope = (view?.kind === "group" && view.name) || state.folders?.selected?.name ||
     (state.projectCwd || "").split("/").filter(Boolean).pop() || "";
   const root = node("section", null, "overview-empty");
-  const title = node("h2", filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : "Nothing open", "overview-empty-title");
+  // An empty view can still have open conversations elsewhere in the inventory.
+  const chooser = $("folder-welcome");
+  const choosingProject = chooser?.hidden === false && !state.folders?.selected;
+  const emptyWorkspace = choosingProject && !state.projectCwd &&
+    view?.id === "all" && $("view").value === "active" && state.viewThreads?.length === 0;
+  const heading = filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope :
+    emptyWorkspace ? "No open conversations" : "Nothing open";
+  const title = node("h2", heading, "overview-empty-title");
   title.id = "overview-empty-title-" + (++overviewEmptyState.sequence);
   root.setAttribute("aria-labelledby", title.id);
   const actions = node("div", null, "overview-empty-actions");
@@ -1189,8 +1205,21 @@ function overviewEmptyState() {
   actions.append(start);
   const sendWork = $("send-work-mobile-open");
   if (sendWork?.onclick) {
-    const send = node("button", "Send work", "quiet"); send.type = "button";
-    send.onclick = () => sendWork.onclick();
+    const send = node("button", null, choosingProject ? "send-work-project" : "quiet");
+    send.type = "button";
+    if (choosingProject) {
+      send.append(node("span", "Choose a project"), node("span", "to send work"));
+      send.setAttribute("aria-controls", chooser.id);
+      send.onclick = () => {
+        // Navigate only. Selection never queues a command or opens the palette.
+        const target = chooser.querySelector(".folder-welcome-project") || $("welcome-folder");
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: "center"});
+      };
+    } else {
+      send.textContent = "Send work";
+      send.onclick = () => sendWork.onclick();
+    }
     actions.append(send);
   }
   const closed = closedOverviewCount();
@@ -2262,9 +2291,14 @@ async function sessionPermissionCatalog(session) {
 function openSessionPermissions(event) {
   if (sessionPermissionsUnavailable()) return;
   const id = state.selected, session = state.detail.session, draft = state.newSessionDraft;
-  let trigger = event?.currentTarget || $("edit-permissions");
-  if (!trigger.getBoundingClientRect().width) trigger = $("mobile-chat-actions");
-  return state.permissionMenu.open(trigger, {id: composerDraftId(id),
+  const source = event?.currentTarget || $("edit-permissions");
+  // The actions sheet closes before the permission handler runs. In a compact
+  // draft only More remains visible. Resolve again on layout changes.
+  const anchor = () => [source, $("edit-permissions"), $("mobile-chat-actions"), $("composer-more")]
+    .find(button => button?.getBoundingClientRect().width);
+  const trigger = anchor();
+  if (!trigger) return;
+  return state.permissionMenu.open(trigger, {id: composerDraftId(id), anchor,
     load: () => sessionPermissionCatalog(session),
     select: mode => saveSessionPermissions(mode, {id, client: session.client, draft}),
   });
@@ -4676,7 +4710,12 @@ async function submitThreadMove() {
   }
 }
 $("draft-instructions").onclick = () => action(editDraftInstructions);
-$("status-instructions").onclick = () => action(() => state.threadInstructions.inspect(state.selected, state.detail?.session?.client));
+$("status-instructions").onclick = () => {
+  const {selected, navigationRevision, newSessionDraft} = state;
+  return action(() => state.threadInstructions.inspect(selected, state.detail?.session?.client,
+    () => state.selected === selected && state.navigationRevision === navigationRevision &&
+      state.newSessionDraft === newSessionDraft));
+};
 $("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd}));
 $("move-thread").onclick = () => action(onHeaderThread(openThreadMove, {draft: true}));
 $("move-thread-form").onsubmit = event => {

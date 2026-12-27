@@ -8,6 +8,57 @@
   const isImageReference = url => typeof url === "string" &&
     /^\/api\/browser\/conversations\/[^/?#]+\/turns\/[^/?#]+\/images\/[0-9a-f]{64}$/.test(url);
 
+  // Center a long caption on the first difference from its closest sibling.
+  function reviewName(name, items) {
+    const letters = Array.from(name);
+    const limit = 32;
+    if (letters.length <= limit) return name;
+    let difference = 0;
+    for (const other of items) {
+      if (other.name === name) continue;
+      const sibling = Array.from(other.name);
+      let index = 0;
+      while (index < letters.length && letters[index] === sibling[index]) index++;
+      difference = Math.max(difference, index);
+    }
+    if (!difference) return letters.slice(0, 12).join("") + "…" + letters.slice(-11).join("");
+    const start = Math.max(0, Math.min(difference - 6, letters.length - limit));
+    return (start ? "…" : "") + letters.slice(start, start + limit).join("") +
+      (start + limit < letters.length ? "…" : "");
+  }
+
+  // Enter normally clicks on keydown. Commit both keys on release so a
+  // held key cannot follow focus or activate a row scrolled out of view.
+  function guardRemoval(document, area, button) {
+    const visible = () => {
+      const bounds = area.getBoundingClientRect(), rect = button.getBoundingClientRect();
+      if (area.id === "image-attachments") {
+        // A sliver of the target can remain visible after manual scrolling.
+        const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+        return document.activeElement === button &&
+          x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
+          button.contains(document.elementFromPoint(x, y));
+      }
+      return rect.top < bounds.bottom && rect.bottom > bounds.top &&
+        rect.left < bounds.right && rect.right > bounds.left;
+    };
+    let pressed = null;
+    button.onblur = () => { pressed = null; };
+    button.onkeydown = event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      if (!event.repeat) pressed = visible() ? event.key : null;
+      else if (!visible()) pressed = null;
+    };
+    button.onkeyup = event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      const activate = pressed === event.key && visible();
+      pressed = null;
+      if (activate) button.click();
+    };
+  }
+
   class ChatImageAttachments {
     constructor({document, getThread, canAttach, onChange, onError, readFile}) {
       Object.assign(this, {document, getThread, canAttach, onChange, onError});
@@ -95,29 +146,54 @@
       this.renderArea(this.document.getElementById("image-attachments"), this.getThread(), enabled);
     }
 
-    // Preview cards with per-image removal, rebuilt only when the draft changes.
+    // Keep each button and decoded image across unrelated read completions.
     renderArea(area, id, enabled) {
       const items = this.items(id), previous = this.renderedAreas.get(area);
-      if (previous?.id === id && previous.enabled === enabled && previous.items.length === items.length &&
-          previous.items.every(([item, url], index) => item === items[index] && url === item.url)) return false;
-      this.renderedAreas.set(area, {id, enabled, items: items.map(item => [item, item.url])});
-      area.hidden = !items.length;
-      area.replaceChildren();
-      for (const item of items) {
-        const card = this.document.createElement("div"); card.className = "image-attachment";
-        if (item.url) {
-          const image = this.document.createElement("img"); image.src = item.url; image.alt = item.name;
-          card.append(image);
-        } else {
-          const loading = this.document.createElement("span"); loading.textContent = "Reading…"; card.append(loading);
+      const prior = previous?.id === id ? previous.rows : [];
+      const sameOrder = prior.length === items.length && prior.every((row, i) => row.item === items[i]);
+      if (sameOrder && previous?.id === id && previous.enabled === enabled &&
+          prior.every(row => row.url === row.item.url)) return false;
+
+      const focused = prior.findIndex(row => row.remove === this.document.activeElement);
+      const rows = items.map(item => {
+        const row = prior.find(entry => entry.item === item) || this.createRow(area, id, item);
+        if (row.url !== item.url) {
+          const image = this.document.createElement("img");
+          image.src = item.url;
+          image.alt = item.name;
+          row.card.replaceChildren(image, row.caption, row.remove);
+          row.url = item.url;
         }
-        const caption = this.document.createElement("span"); caption.textContent = item.name; caption.title = item.name;
-        const remove = this.document.createElement("button"); remove.type = "button"; remove.textContent = "×";
-        remove.setAttribute("aria-label", "Remove " + item.name); remove.disabled = !enabled;
-        remove.onclick = () => this.remove(id, item);
-        card.append(caption, remove); area.append(card);
+        if (!sameOrder) row.caption.textContent = reviewName(item.name, items);
+        row.remove.disabled = !enabled;
+        return row;
+      });
+      this.renderedAreas.set(area, {id, enabled, rows});
+      area.hidden = !items.length;
+      if (!sameOrder || previous?.id !== id) area.replaceChildren(...rows.map(row => row.card));
+      if (enabled && focused >= 0) {
+        const target = rows.find(row => row === prior[focused]) || rows[Math.min(focused, rows.length - 1)];
+        const control = target ? target.remove : area.parentElement.querySelector("textarea");
+        if (control !== this.document.activeElement) control?.focus();
       }
       return true;
+    }
+
+    createRow(area, id, item) {
+      const card = this.document.createElement("div");
+      card.className = "image-attachment";
+      const loading = this.document.createElement("span");
+      loading.textContent = "Reading…";
+      const caption = this.document.createElement("span");
+      caption.title = item.name;
+      const remove = this.document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", "Remove " + item.name);
+      remove.onclick = () => { if (!remove.disabled) this.remove(id, item); };
+      guardRemoval(this.document, area, remove);
+      card.append(loading, caption, remove);
+      return {item, card, caption, remove, url: null};
     }
 
     highlight(active) {

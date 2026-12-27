@@ -292,3 +292,181 @@ test("snapshots that may address images never share a database with earlier clie
   // Earlier clients render only inline images and read "agent-coord-conversations".
   assert.deepEqual(opened, ["agent-coord-conversation-snapshots"]);
 });
+
+test("attachment review retains focus while reading and removes only the focused file", async () => {
+  let finish;
+  const c = setup(() => new Promise(resolve => { finish = resolve; }));
+  const area = c.$("image-attachments"), editor = c.$("message");
+  area.parentElement = {querySelector: () => editor};
+  const focus = function () { c.document.activeElement = this; };
+  editor.focus = focus;
+  c.document.createElement = tag => ({...element(tag), focus});
+  const store = c.attachments;
+  store.onChange = () => store.render();
+  const names = ["north", "south"].map(region => "report ".repeat(10) + region + " version".repeat(8) + ".png");
+  const first = store.add([file(names[0])]);
+  await Promise.resolve();
+  const resolveFirst = finish;
+  const second = store.add([file(names[1])]);
+  await Promise.resolve();
+  const buttons = () => area.childNodes.map(card => card.childNodes[2]);
+  const [a, b] = buttons();
+  assert.match(area.childNodes[0].childNodes[1].textContent, /north/);
+  assert.match(area.childNodes[1].childNodes[1].textContent, /south/);
+  assert.equal(b["aria-label"], "Remove " + names[1]);
+  a.focus();
+  finish(url); await second;
+  assert.equal(buttons()[0], a);
+  assert.equal(buttons()[1], b);
+  a.onclick();
+  assert.equal(c.document.activeElement, buttons()[0]);
+  assert.deepEqual(store.snapshot().map(item => item.name), [names[1]]);
+  buttons()[0].onclick();
+  assert.equal(c.document.activeElement, editor);
+  resolveFirst(url); await first;
+  assert.equal(store.items().length, 0);
+  assert.equal(c.document.activeElement, editor);
+});
+
+test("removal requires one visible press through release and accepts assistive clicks", async () => {
+  for (const key of ["Enter", " "]) {
+    const c = setup(), area = c.$("image-attachments");
+    await c.attachments.add([file()]);
+    c.attachments.render();
+    const button = area.childNodes[0].childNodes[2];
+    area.id = "image-attachments";
+    c.document.activeElement = button;
+    let visible = false, covered = false;
+    c.document.elementFromPoint = (x, y) => !covered && x === 22 && y === 22 ? button : area;
+    area.getBoundingClientRect = () => ({top: 0, bottom: 80, left: 0, right: 200});
+    button.getBoundingClientRect = () => ({top: visible ? 0 : -60, bottom: visible ? 44 : -16, left: 0, right: 44});
+    let clicks = 0;
+    button.click = () => { clicks++; button.onclick(); };
+    const event = {key, preventDefault() {}};
+    button.onkeydown(event);
+    visible = true;
+    button.onkeydown({...event, repeat: true});
+    button.onkeyup(event);
+    button.onkeydown(event);
+    visible = false;
+    button.onkeyup(event);
+    assert.equal(c.attachments.items().length, 1);
+    visible = true;
+    for (const [start, end] of [[-43, -43], [-43, 0], [0, -43]]) {
+      let top = start;
+      button.getBoundingClientRect = () => ({top, bottom: top + 44, left: 0, right: 44});
+      button.onkeydown(event);
+      top = end;
+      button.onkeyup(event);
+      assert.equal(c.attachments.items().length, 1, "one visible pixel cannot authorize removal");
+    }
+    button.getBoundingClientRect = () => ({top: 0, bottom: 44, left: 0, right: 44});
+    button.onkeydown(event);
+    covered = true;
+    button.onkeyup(event);
+    covered = false;
+    button.onkeydown(event);
+    c.document.activeElement = area;
+    button.onkeyup(event);
+    assert.equal(c.attachments.items().length, 1, "covered or unfocused release must cancel");
+    c.document.activeElement = button;
+    button.onkeydown(event);
+    button.onkeydown({...event, repeat: true});
+    assert.equal(c.attachments.items().length, 1);
+    button.onkeyup(event);
+    assert.equal(c.attachments.items().length, 0);
+    assert.equal(clicks, 1);
+    c.document.activeElement = null;
+    await c.attachments.add([file()]);
+    c.attachments.render();
+    area.childNodes[0].childNodes[2].onclick({detail: 0});
+    assert.equal(c.attachments.items().length, 0);
+  }
+});
+
+test("the visible primary image tray keeps its adjacent editor label out of the scrollable tab order", () => {
+  const read = name => fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/" + name), "utf8");
+  const markup = read("index.html");
+  assert.match(markup, /<section id="image-attachments"[^>]*><\/section>\s*<label id="message-label" class="sr-only" for="message">/);
+  assert.match(read("image-attachments.css"),
+    /#image-attachments:not\(\[hidden\]\)\s*\+\s*#message-label\.sr-only\s*\{[^}]*overflow:\s*clip;/);
+});
+
+test("primary image review keeps compact rows and legible filenames without changing split previews", async t => {
+  let webkit;
+  try { ({webkit} = require("../demo/node_modules/playwright")); }
+  catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    return t.skip("Playwright is optional");
+  }
+  const browser = await webkit.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1160, height: 740}});
+  await page.setContent('<section id="image-attachments" class="image-attachments"></section>');
+  for (const name of ["tokens", "styles", "image-attachments"]) {
+    await page.addStyleTag({path: require.resolve("../plugins/agent-coord/scripts/agent_coord/web/" + name + ".css")});
+  }
+  await page.addStyleTag({content: "body { display: block; }"});
+  const tray = page.locator("section");
+  await tray.evaluate(area => {
+    for (const name of ["Regional review east.png", "Regional review west.png", "Regional overview.png"]) {
+      const row = document.createElement("div");
+      row.className = "image-attachment";
+      row.innerHTML = '<span>Reading…</span><span></span><button type="button">×</button>';
+      if (!area.childElementCount) {
+        const image = document.createElement("img");
+        image.src = document.createElement("canvas").toDataURL();
+        row.firstChild.replaceWith(image);
+      }
+      row.children[1].textContent = name;
+      area.append(row);
+    }
+  });
+  const measure = width => tray.evaluate((area, width) => {
+    area.style.width = width + "px";
+    const [preview, caption, remove] = area.firstChild.children;
+    return {height: area.offsetHeight, width: preview.offsetWidth, target: remove.offsetHeight,
+      lines: Math.round(caption.offsetHeight / parseFloat(getComputedStyle(caption).lineHeight))};
+  }, width);
+  const laptop = await measure(542);
+  assert.equal(laptop.target, 44);
+  assert.equal(laptop.height, 152);
+  const narrow = await measure(304);
+  assert.equal(narrow.width, 64);
+  assert.equal(narrow.lines, 1);
+  assert.equal((await measure(374)).width, 80);
+  assert.equal((await measure(726)).width, 112);
+  const buttons = tray.locator("button");
+  const markedRows = () => tray.evaluate(area => [...area.children].map(row =>
+    getComputedStyle(row).outlineStyle !== "none"));
+  const initial = await tray.boundingBox();
+  assert.deepEqual(await markedRows(), [false, false, false]);
+  await buttons.nth(1).focus();
+  assert.deepEqual(await markedRows(), [false, true, false]);
+  assert.equal(await buttons.nth(1).evaluate(button => getComputedStyle(button).outlineWidth), "2px");
+  await buttons.last().hover();
+  assert.deepEqual(await markedRows(), [false, true, false], "keyboard focus takes precedence");
+  assert.deepEqual(await tray.boundingBox(), initial);
+  await buttons.nth(1).evaluate(button => button.blur());
+  if (await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches)) {
+    assert.deepEqual(await markedRows(), [false, false, true]);
+  }
+  await page.mouse.move(0, 400);
+  assert.deepEqual(await markedRows(), [false, false, false]);
+  // Enlarged reading text can wrap onto two lines in a phone preview.
+  await tray.evaluate(area => {
+    area.style.setProperty("--text-sm", "24px");
+    area.firstChild.firstChild.replaceWith(area.lastChild.firstChild.cloneNode(true));
+  });
+  const pending = await measure(304);
+  await tray.evaluate(area => {
+    const image = document.createElement("img");
+    image.src = document.createElement("canvas").toDataURL();
+    for (const row of area.children) row.firstChild.replaceWith(image.cloneNode());
+  });
+  assert.equal((await measure(304)).height, pending.height);
+  await tray.evaluate(area => { area.removeAttribute("id"); area.classList.add("pane-image-attachments"); });
+  assert.ok((await measure(542)).height > laptop.height);
+  await buttons.first().focus();
+  assert.deepEqual(await markedRows(), [false, false, false], "split styles stay unchanged");
+});

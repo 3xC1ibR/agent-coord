@@ -1372,9 +1372,124 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 .thread-instructions-dialog { width: min(var(--dialog-lg), calc(100% - var(--space-8))); overflow: auto; }
 .thread-instructions-count { align-self: flex-end; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .thread-instructions-count.over-limit { color: var(--danger); }
-.thread-instructions-agent { font-size: var(--text-sm); }
-.thread-instructions-heading { margin: 0 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; }
-.thread-instructions-dialog .thread-instructions-text { max-height: calc(var(--space-10) * 8); margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4); background: var(--tint); border-radius: var(--radius-md); }
+.instruction-viewer {
+  --viewer-inset: var(--space-6);
+  --viewer-height: calc(100dvh - var(--space-10));
+  width: min(var(--dialog-xl), 100%);
+  max-height: var(--viewer-height);
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.instruction-viewer:not(:has(pre)) { width: min(var(--dialog-sm), 100%); }
+.instruction-viewer form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--viewer-height) - 2 * var(--rule-width));
+}
+.instruction-viewer header { padding: var(--space-4) var(--viewer-inset); }
+.instruction-viewer h2 { margin: 0; font-size: var(--text-xl); }
+.instruction-viewer p { margin: var(--space-1) 0 0; font-size: var(--text-md); }
+.instruction-viewer :is(.thread-instructions-agent, .thread-instructions-heading) {
+  display: flex;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-3) var(--viewer-inset);
+  border-top: var(--rule-width) solid var(--line);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+}
+.instruction-viewer .thread-instructions-agent {
+  flex: none;
+  flex-wrap: wrap;
+  max-height: max(var(--space-16), 30dvh);
+  overflow: auto;
+  outline-offset: var(--offset-neg-xs);
+}
+.instruction-viewer header .thread-instructions-agent {
+  margin-top: var(--space-2);
+  padding: 0;
+  border: 0;
+}
+.instruction-viewer header .thread-instructions-agent span { color: var(--muted); }
+.instruction-viewer header strong { font-weight: 600; }
+.instruction-viewer strong { white-space: pre-wrap; user-select: text; }
+.instruction-viewer h3 { margin: 0; font: inherit; }
+.instruction-viewer:has(pre) h3 { font-weight: 600; }
+.instruction-viewer:not(:has(pre)) :is(.thread-instructions-agent, .thread-instructions-heading) > :first-child {
+  flex: 0 0 min(10em, 60%);
+}
+.instruction-viewer:has(pre) .thread-instructions-heading { justify-content: space-between; }
+.instruction-viewer :is(.thread-instructions-heading, .thread-instructions-agent) > span:last-child {
+  color: var(--muted);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.instruction-viewer .thread-instructions-text {
+  min-height: var(--hit-target);
+  max-height: none;
+  padding: var(--space-4) var(--viewer-inset);
+  background: var(--tint);
+  font: var(--text-lg)/var(--leading-normal) var(--font-sans);
+  white-space: break-spaces;
+  tab-size: 4;
+  user-select: text;
+  overscroll-behavior: contain;
+  outline-offset: var(--offset-neg-xs);
+}
+.instruction-viewer .thread-instructions-text.indented { font-family: var(--font-mono); }
+.instruction-viewer .dialog-actions {
+  flex: none;
+  flex-wrap: wrap;
+  padding: var(--space-4) var(--viewer-inset);
+  border-top: var(--rule-width) solid var(--line);
+}
+.instruction-viewer button { min-height: var(--hit-target); padding-inline: var(--space-5); }
+.instruction-viewer .quiet { color: var(--ink); border-color: var(--line-strong); }
+@media (max-width: 600px), (max-height: 480px) {
+  .instruction-viewer {
+    --viewer-inset: var(--space-4);
+    --viewer-height: 100dvh;
+    max-width: 100%;
+  }
+  .instruction-viewer :is(header, .dialog-actions) { padding-block: var(--space-3); }
+  .instruction-viewer :is(.thread-instructions-agent, .thread-instructions-heading) { padding-block: var(--space-2); }
+  .instruction-viewer button { padding-inline: var(--space-3); }
+}
+@media (max-width: 600px) {
+  .instruction-viewer:has(header strong) .primary { padding-block: var(--space-1); }
+  .instruction-viewer .primary {
+    flex: 1 1 0;
+    text-wrap: balance;
+  }
+  .instruction-viewer {
+    margin: auto auto 0;
+    border-inline: none;
+    border-bottom: none;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .instruction-viewer form { max-height: calc(var(--viewer-height) - var(--rule-width)); }
+  .instruction-viewer .dialog-actions { padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
+}
+.instruction-viewer.compact-instructions { width: min(var(--dialog-lg), 100%); }
+.compact-instructions header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-4);
+}
+.compact-instructions h2 { flex-basis: 100%; }
+.compact-instructions header .thread-instructions-agent {
+  margin-top: var(--space-1);
+  font-size: var(--text-md);
+  line-height: var(--leading-relaxed);
+}
+@media (width > 600px) and (height > 480px) {
+  /* Allow room for the next full line while keeping a minimum outer gutter. */
+  .instruction-viewer:has(header strong) { --viewer-height: calc(100dvh - var(--space-4)); }
+  .instruction-viewer:has(header strong) .thread-instructions-text {
+    --instruction-available: calc(var(--viewer-height) - var(--instruction-fixed-height) - 2 * var(--rule-width));
+    max-height: calc(var(--space-4) + round(down, var(--instruction-available) - var(--space-4), 1lh));
+  }
+}
 /* Draft instructions share the working folder dialog's viewport and action layout. */
 .instruction-editor {
   --instruction-inset: var(--space-6);
@@ -1594,13 +1709,91 @@ body.mobile-chat .mobile-thread-sheet .session-statusbar {
 #composer .composer-icon { display: inline-grid; place-items: center; min-width: var(--chat-control-size); min-height: var(--chat-control-size); padding: 0; }
 .composer-icon svg { width: var(--chat-control-icon); height: var(--chat-control-icon); stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 #send > span { font-size: var(--chat-control-icon); }
-.permission-menu { width: min(var(--chat-menu-width), calc(100vw - var(--chat-menu-edge) * 2)); }
-.permission-option { min-height: var(--chat-control-size); padding-left: var(--chat-option-inset); }
-.permission-option-copy { display: grid; gap: calc(var(--chat-menu-gap) / 2); white-space: normal; }
-.permission-option-description { color: var(--muted); font-size: var(--chat-option-description); line-height: var(--leading-normal); }
-.permission-menu-status, .permission-menu-error { margin: var(--chat-menu-gap); white-space: normal; }
+.permission-menu {
+  --permission-width: 32em; /* drift-ok: local measure for provider descriptions at the menu type size */
+  --permission-detail: color-mix(in srgb, var(--muted) 72%, var(--ink));
+  width: var(--permission-width);
+  padding-top: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  border-color: var(--hover-line);
+  font-size: var(--text-base);
+  line-height: var(--leading-snug);
+}
+.permission-summary, .permission-menu-error, .permission-menu-status {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--surface);
+}
+.permission-summary, .permission-menu-error { border-bottom: var(--rule-width) solid var(--line); }
+.permission-setting { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.permission-setting:only-child:not(:has(.permission-unavailable)) { column-gap: var(--space-2); }
+.permission-setting strong { font-weight: 600; }
+.permission-setting > span:first-child { font-size: var(--text-md); }
+.permission-summary:has(.permission-setting + .permission-setting) span:first-child { min-width: min(100%, calc(14 * var(--text-md))); }
+.permission-setting + .permission-setting {
+  margin-top: var(--space-1);
+  color: var(--permission-detail);
+  font-size: var(--text-md);
+}
 .permission-menu-error { color: var(--danger); }
-.permission-menu [aria-checked="true"] { background: var(--tint); }
+.permission-pinned .permission-summary:has(+ .permission-menu-error[hidden]),
+.permission-pinned .permission-menu-error { position: sticky; top: 0; z-index: var(--layer-sticky); }
+.permission-menu .model-option {
+  min-height: var(--hit-target);
+  padding: var(--space-2);
+  gap: var(--space-2);
+  font-size: inherit;
+  line-height: inherit;
+}
+.permission-menu .permission-option { flex-direction: row-reverse; align-items: baseline; }
+.permission-option-copy { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-0-5) var(--space-2); align-items: baseline; }
+.permission-option-label { font-weight: 600; }
+.permission-oversized .permission-option-label {
+  position: sticky;
+  top: var(--permission-heading-offset);
+  flex-basis: 100%;
+  background: var(--surface);
+}
+.permission-option-description { flex-basis: 100%; color: var(--permission-detail); font-size: var(--text-md); }
+.permission-menu .model-check { color: var(--accent); text-align: center; font-weight: 600; }
+.permission-menu .permission-option:disabled { opacity: 1; }
+.permission-unavailable { font-size: var(--text-sm); color: color-mix(in srgb, var(--danger) 88%, var(--ink)); font-weight: 600; }
+.permission-unavailable + .permission-option-description { color: var(--ink); }
+.permission-menu .permission-option[aria-checked="true"]:not(:has(.permission-unavailable)) { background: var(--hover-bg); }
+.permission-option[aria-checked="true"]:has(.permission-unavailable) .permission-option-label {
+  color: var(--permission-detail);
+  font-weight: 500;
+}
+.permission-option:has(.permission-unavailable) .model-check { color: var(--permission-detail); }
+:root .permission-menu.model-menu .model-option:focus-visible {
+  outline: var(--space-0-5) solid var(--accent);
+  outline-offset: calc(-1 * var(--space-0-5));
+}
+:root .permission-menu.model-menu .model-option[aria-checked="false"]:focus-visible { background: var(--surface); }
+@media (pointer: coarse) and (min-height: 640px) {
+  .permission-menu .model-option { padding-block: var(--space-3); font-size: var(--text-lg); }
+  .permission-option-description { font-size: var(--text-base); }
+}
+@media (max-width: 340px) {
+  .permission-menu .permission-option {
+    padding-inline: var(--space-1) calc(var(--space-2) - var(--space-0-5));
+    gap: calc(var(--space-2) - var(--space-0-5));
+  }
+  .permission-menu .model-check { min-width: var(--text-sm); }
+  .permission-option-description { text-wrap: pretty; }
+}
+@media (max-height: 640px) {
+  .permission-above-toolbar .permission-summary { padding-block: var(--space-2); }
+  .permission-menu .model-option { padding-block: calc(var(--space-2) - var(--space-0-5)); }
+}
+@media (pointer: coarse) and (min-height: 800px) and (max-width: 480px) {
+  .permission-menu .model-option { padding-block: var(--space-4); }
+}
+@media (forced-colors: active) {
+  :root .permission-menu.model-menu .model-option:focus-visible { outline-color: Highlight; }
+  .permission-option:has(.permission-unavailable) .model-check, .permission-unavailable, .permission-unavailable + .permission-option-description { color: CanvasText; forced-color-adjust: none; }
+}
 @media (pointer: coarse) {
   #composer .model-trigger, #composer .composer-footer button, #edit-permissions, #status-group { min-height: var(--chat-control-size); }
   #message:placeholder-shown { line-height: var(--chat-placeholder-leading); }

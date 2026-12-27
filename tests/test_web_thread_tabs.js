@@ -594,3 +594,243 @@ test("opening delegated child threads reuses the root family tab and preserves t
   assert.equal(tabs.items[0].title, "Root implementation");
   assert.equal(tabs.conversationFor("root"), "specialist");
 });
+
+function mobileSwitcher() {
+  const {makeDocument, Element} = require("./web_dom_stub.js");
+  const document = makeDocument(["conversation-tabs"]), container = document.getElementById("conversation-tabs");
+  document.createTextNode = textContent => Object.assign(new Element("#text"), {textContent});
+  document.defaultView = {matchMedia: () => ({addEventListener() {}, removeEventListener() {}})};
+  document.createElement = tag => {
+    const node = new Element(tag);
+    Object.defineProperty(node, "parentElement", {get: () => node.parent});
+    node.classList.add = name => node.classList.toggle(name, true);
+    node.focus = () => { document.activeElement = node; };
+    node.remove = () => node.parent.children.splice(node.parent.children.indexOf(node), 1);
+    node.insertBefore = (child, before) => {
+      if (child.parent) child.remove();
+      child.parent = node;
+      node.children.splice(before ? node.children.indexOf(before) : node.children.length, 0, child);
+    };
+    node.getBoundingClientRect = () => ({top: 0, bottom: 100});
+    node.scrollIntoView = () => { node.revealed = true; };
+    return node;
+  };
+  container.querySelectorAll = () => [];
+  container.querySelector = selector => container.all().find(node =>
+    selector === '[aria-controls="' + node.getAttribute("aria-controls") + '"]');
+  const visits = [];
+  const tabs = new ThreadTabs({document, container, onSelect: id => visits.push(id), onScratchpad() {}});
+  tabs.setProject("/work");
+  const open = () => {
+    tabs.overview();
+    tabs.switcher.onclick();
+    return document.body.byTag("dialog")[0];
+  };
+  return {tabs, document, visits, open};
+}
+
+test("open switcher updates names and status, revealing only previously visible focus", () => {
+  const {tabs, document, open} = mobileSwitcher();
+  tabs.open(thread("a")); tabs.open(thread("b"));
+  const dialog = open(), focused = dialog.byClass("list-tab-close")[1];
+  focused.focus();
+  const title = "Revised <literal> title";
+  tabs.update([{...thread("a"), title, response_state: "idle", unread_result: true}]);
+  assert.equal(dialog.byClass("list-tab-select")[0].text, title + " Unread result");
+  assert.equal(dialog.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · " + title);
+  assert.equal(document.activeElement, focused);
+  assert.equal(dialog.byClass("list-tab-close")[1], focused);
+  assert.ok(focused.revealed);
+  focused.revealed = false;
+  focused.getBoundingClientRect = () => ({top: -80, bottom: -36});
+  tabs.update([thread("a")]);
+  assert.equal(focused.revealed, false);
+});
+
+test("removed tabs, replaced child destinations and other projects invalidate old switcher actions", async () => {
+  const {tabs, visits, open} = mobileSwitcher();
+  tabs.open(thread("child"), {rootThread: thread("a")}); tabs.open(thread("b"));
+  const dialog = open(), [family, other] = dialog.byClass("list-tab-row");
+  tabs.update([{...thread("child"), title: "Updated child"}]);
+  assert.equal(family.byClass("list-tab-prefix")[0].textContent + family.byClass("list-tab-child-title")[0].textContent,
+    "Showing Updated child");
+  tabs.items[0].conversation_id = "replacement";
+  tabs.update([thread("replacement")]);
+  for (const button of family.children) button.onclick({detail: 0});
+  assert.ok(dialog.open);
+  assert.equal(tabs.items.length, 2);
+  await tabs.close("b");
+  for (const button of other.children) button.onclick({detail: 0});
+  assert.ok(dialog.open);
+  assert.equal(dialog.byClass("list-tab-row").length, 1);
+  const remaining = dialog.byClass("list-tab-row")[0];
+  tabs.projects.set("/other", tabs.items.map(item => ({...item})));
+  tabs.setProject("/other");
+  assert.equal(dialog.open, false);
+  for (const button of remaining.children) button.onclick({detail: 0});
+  assert.equal(tabs.items.length, 1);
+  assert.deepEqual(visits, []);
+});
+
+test("sole scratchpad is named by its switcher and final removal dismisses the sheet", async () => {
+  const {tabs, open} = mobileSwitcher();
+  tabs.scratchpad();
+  const dialog = open();
+  assert.match(tabs.switcher.getAttribute("aria-label"), /Scratchpad/);
+  await tabs.close("project-scratchpad");
+  assert.equal(dialog.open, false);
+  assert.equal(tabs.switcher, null);
+});
+
+
+test("touch adjustment cannot turn a gap press or a shifted row into a tab close", () => {
+  const {tabs, open} = mobileSwitcher();
+  tabs.open(thread("a"));
+  const dialog = open(), close = dialog.byClass("list-tab-close")[0];
+  close.getBoundingClientRect = () => ({left: 100, right: 144, top: 0, bottom: 44});
+  for (const [start, end] of [[96, 102], [102, 96]]) {
+    close.onpointerdown({clientX: start, clientY: 20});
+    close.onpointerup({clientX: end, clientY: 20});
+    close.onclick({detail: 1});
+    assert.ok(dialog.open);
+    assert.equal(tabs.items.length, 1);
+  }
+  close.onpointerdown({clientX: 120, clientY: 20});
+  close.onpointerup({clientX: 120, clientY: 20});
+  close.onclick({detail: 1});
+  assert.equal(tabs.items.length, 0);
+});
+
+test("switcher permits native keyboard activation across fractional scroll edges only", () => {
+  const {tabs, open} = mobileSwitcher();
+  tabs.open(thread("a"));
+  const dialog = open(), row = dialog.byClass("list-tab-row")[0];
+  dialog.byClass("list-tab-choices")[0].clientHeight = 100;
+  for (const target of row.children) {
+    target.offsetHeight = 44;
+    for (const key of ["Enter", " "]) {
+      for (const top of [-0.4375, 56.40625, -4, 60, 120]) {
+        target.getBoundingClientRect = () => ({top, bottom: top + 44});
+        target.revealed = false;
+        let prevented = false;
+        row.onkeydown({key, target, preventDefault() { prevented = true; }});
+        const clipped = top < -1 || top > 57;
+        assert.equal(prevented, clipped, key + " at " + top);
+        assert.equal(target.revealed, clipped);
+      }
+    }
+  }
+});
+
+test("family switcher anchors its single close control to the root tab above the displayed child", () => {
+  const {tabs, open, visits} = mobileSwitcher();
+  tabs.open(thread("child"), {rootThread: thread("root")});
+  tabs.open(thread("other"));
+  const dialog = open(), row = dialog.byClass("list-tab-row")[0];
+  assert.equal(row.byClass("list-tab-child").length, 1);
+  assert.equal(row.byClass("list-tab-close").length, 1);
+  const close = row.byClass("list-tab-close")[0];
+  assert.equal(close.getAttribute("aria-label"), "Close tab · Thread root");
+  assert.equal(close.parent, row);
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
+  assert.match(css, /\.list-tab-row:has\(\.list-tab-child\) > \.list-tab-close\s*\{\s*align-self: start;/);
+  close.onclick({detail: 0});
+  assert.deepEqual(tabs.items.map(item => item.thread_id), ["other"]);
+  assert.deepEqual(visits, []);
+});
+
+test("switcher provides optional breaks between identifier components without changing literal names", () => {
+  const {tabs, open} = mobileSwitcher();
+  const root = "  Catalog___export_2026/東京  <b>&  ", child = "Inventory__approved.csv";
+  tabs.open({...thread("child"), title: child}, {rootThread: {...thread("root"), title: root}});
+  const row = open().byClass("list-tab-row")[0];
+  const parts = node => [node.textContent, ...node.children.map(child =>
+    child.tagName === "wbr" ? "|" : child.tagName === "#text" ? child.textContent : "")].join("");
+  const title = row.byClass("list-tab-title")[0];
+  assert.equal(parts(title), "  Catalog___|export_|2026/|東京  <b>&  ");
+  assert.equal(row.byClass("list-tab-prefix")[0].textContent + parts(row.byClass("list-tab-child-title")[0]),
+    "Showing Inventory__|approved.csv");
+  assert.equal(row.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · " + root);
+  assert.equal(row.byTag("b").length, 0);
+  tabs.update([{...thread("root"), title: "Annual report"}, {...thread("child"), title: "Current review"}]);
+  assert.equal(row.byTag("wbr").length, 0);
+  assert.equal(row.byClass("list-tab-prefix")[0].textContent + row.byClass("list-tab-child-title")[0].textContent,
+    "Showing Current review");
+});
+
+test("family navigation accepts the child below Close and excludes the gap throughout a press", () => {
+  const {tabs, document, open, visits} = mobileSwitcher();
+  tabs.open(thread("child"), {rootThread: thread("root")});
+  const dialog = open(), row = dialog.byClass("list-tab-row")[0];
+  const [select, close] = row.children;
+  select.getBoundingClientRect = () => ({left: 0, right: 420, top: 0, bottom: 120});
+  const child = select.byClass("list-tab-child")[0];
+  close.getBoundingClientRect = () => ({left: 376, bottom: 44});
+  document.defaultView.getComputedStyle = () => ({columnGap: "8px"});
+  document.elementFromPoint = (x, y) => y >= 52 ? child : x <= 368 ? select : x >= 376 && y < 44 ? close : row;
+  const trailing = {clientX: 400, clientY: 70};
+  const press = (start, end) => {
+    select.onpointerdown(start);
+    select.onpointerup(end);
+    select.onclick({detail: 1});
+  };
+  for (const outside of [{clientX: 368, clientY: 20}, {clientX: 372, clientY: 20}, {clientX: 400, clientY: 48}, {clientX: 400, clientY: 20}]) {
+    press(outside, trailing);
+    press(trailing, outside);
+    assert.ok(dialog.open);
+    assert.deepEqual(visits, []);
+  }
+  press(trailing, trailing);
+  assert.deepEqual(visits, ["root"]);
+  assert.equal(tabs.conversationFor("root"), "child");
+});
+
+test("only the switcher prefix is secondary when a child title also starts with Showing", () => {
+  const {tabs, open} = mobileSwitcher();
+  const title = "Showing  <current> & previous";
+  tabs.open({...thread("child"), title}, {rootThread: thread("root")});
+  const row = open().byClass("list-tab-row")[0];
+  const [prefix, name, status] = row.byClass("list-tab-child")[0].children[0].children;
+  assert.equal(prefix.className, "list-tab-prefix");
+  assert.equal(prefix.textContent, "Showing ");
+  assert.equal(name.textContent, title);
+  assert.equal(status.dataset.state, "working");
+  assert.equal(row.byTag("current").length, 0);
+  assert.equal(row.byClass("list-tab-close")[0].getAttribute("aria-label"), "Close tab · Thread root");
+});
+
+test("the only tab has an explicit Close tab label that follows inventory and root title changes", async () => {
+  const {tabs, open, document} = mobileSwitcher();
+  tabs.scratchpad();
+  const dialog = open(), close = dialog.byClass("list-tab-close")[0];
+  const check = (button, label, title) => {
+    assert.equal(button.text, label);
+    assert.equal(button.title, "Close tab · " + title);
+    assert.equal(button.getAttribute("aria-label"), button.title);
+  };
+  check(close, "Close tab", "Scratchpad");
+  close.focus();
+  tabs.items.push(thread("root"));
+  tabs.render();
+  check(close, "×", "Scratchpad");
+  assert.equal(document.activeElement, close);
+  const root = dialog.byClass("list-tab-close")[0];
+  check(root, "×", "Thread root");
+  await tabs.close("project-scratchpad");
+  check(root, "Close tab", "Thread root");
+  tabs.update([{...thread("root"), title: "New <name>"}]);
+  check(root, "Close tab", "New <name>");
+  tabs.items[0].conversation_id = "child";
+  tabs.update([thread("child")]);
+  assert.equal(dialog.byClass("list-tab-child").length, 1);
+  check(dialog.byClass("list-tab-close")[0], "Close tab", "New <name>");
+});
+
+test("switcher spacing varies continuously with height and orientation outside families", () => {
+  const css = fs.readFileSync(require.resolve("../plugins/agent-coord/scripts/agent_coord/web/working-set.css"), "utf8");
+  const rule = css.match(/\.list-tab-row \.list-tab-select:not\(:has\(\.list-tab-child\)\)\s*\{([^}]+)\}/)[1];
+  assert.match(rule, /padding-block: clamp\(var\(--space-1\),[\s\S]*dvh[\s\S]*dvw\), var\(--space-2\)\)/);
+  assert.doesNotMatch(css, /@media [^{]*(?:orientation|max-height)[^{]*\{\s*\.list-tab-row/);
+  assert.match(css, /\.list-tab-choices:has\(> \.list-tab-row:last-child :focus-visible\)[^}]+scroll-padding-bottom: var\(--space-0-5\)/);
+  assert.match(css, /\.list-tab-row button\s*\{\s*min-height: var\(--hit-target\);/);
+});

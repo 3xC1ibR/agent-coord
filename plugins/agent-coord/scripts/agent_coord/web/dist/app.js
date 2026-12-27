@@ -3692,6 +3692,81 @@ const WorkingSet = (() => {
       n.setAttribute("aria-hidden", "true");
       return n;
     };
+    function searchText(node2, value, query, passage = false) {
+      const index = value.toLocaleLowerCase().indexOf(query);
+      if (index < 0) return;
+      const end = index + query.length;
+      if (value.slice(index, end).toLocaleLowerCase() !== query) return;
+      const mark = el("mark", "", value.slice(index, end));
+      let prefix = value.slice(0, index);
+      if (node2.classList.contains("tl-open")) {
+        node2.replaceChildren(el("span", "", prefix), mark, el("span", "", value.slice(end)));
+        return;
+      }
+      if (passage && index > 0) {
+        if (index > 40) prefix = "…" + prefix.slice(-24).replace(/^\S*\s/, "");
+        prefix = el("span", "tl-prefix", prefix);
+      }
+      node2.replaceChildren(prefix, mark, value.slice(end));
+    }
+    function evidenceFor(thread, search, shown2) {
+      const item = search.items.get(thread.thread_id);
+      const query = search.query.toLocaleLowerCase();
+      const matches = (text) => typeof text === "string" && text.toLocaleLowerCase().includes(query);
+      const excerpts = item?.matches?.map((match) => match?.excerpt).filter((text) => typeof text === "string" && text.trim()) || [];
+      const message = excerpts.find(matches);
+      const fields = [
+        thread.checkpoint?.summary,
+        thread.checkpoint?.next_action,
+        thread.project_name,
+        thread.repository_name,
+        thread.repository_root,
+        item?.summary,
+        item?.original_request
+      ];
+      const detail = fields.find(matches);
+      if (matches(shown2)) return { text: shown2 };
+      if (message) return { label: "Saved message", text: message };
+      if (detail) return { label: "Thread details", text: detail };
+      if (matches(thread.title)) return { text: shown2 };
+      if (excerpts.length) return { label: "Saved message", text: excerpts[0] };
+      return { fallback: true, text: item?.message_count ? "Saved message match" : item && !item.context_match ? "Preview unavailable" : "Match in thread details" };
+    }
+    function searchFeedback(count) {
+      const { status, coverageChanged, pages, compactCoverage } = options.search;
+      const coverage = count && status === "ready" && compactCoverage ? compactCoverage : options.search.coverage;
+      const pending = status === "pending", failed = status === "failed";
+      const empty = !count && !pending && !failed;
+      const bar = el("div", "tl-search" + (empty ? " tl-search-empty" : ""));
+      bar.dataset.status = status;
+      const feedback = el("div", "tl-search-feedback");
+      feedback.setAttribute("role", "status");
+      const local = failed && pages === 0;
+      const unit = count === 1 ? " thread" : " threads";
+      const total = count + (local ? " local" : "") + unit + " found";
+      if (count) feedback.append(el("strong", "", total));
+      else if (empty) feedback.append(el("strong", "", status === "ready" ? "No matches in this view" : "No matches so far"));
+      const notice = {
+        pending: "Searching saved messages…",
+        failed: "Saved message search failed. Results are incomplete.",
+        truncated: "More matches may exist. Narrow your search."
+      }[status];
+      const description = [coverage, coverageChanged && "Coverage changed. Results may be incomplete.", notice].filter(Boolean);
+      feedback.append(el("span", "tl-coverage", description.join(" · ")));
+      bar.append(feedback);
+      function action2(name, label, fn, primary = false) {
+        const control = button(label, primary ? "primary" : "quiet", fn);
+        control.dataset.searchAction = name;
+        bar.append(control);
+      }
+      if (failed || pending && options.search.retrying) {
+        action2("retry", "Retry", options.retrySearch);
+        if (pending) bar.lastElementChild.setAttribute("aria-disabled", "true");
+      }
+      if (empty || status === "truncated") action2("edit", "Edit search", () => options.editSearch(false), empty);
+      if (!count && !pending) action2("clear", "Clear search", () => options.editSearch(true));
+      return bar;
+    }
     function row(t, data, depth = 0, { detail = false, rails = [] } = {}) {
       const agent = depth > 0;
       const time = now(), request = requestOf(t), place = placementOf(t, data.byId, time, data.workingRoots, false);
@@ -3737,7 +3812,8 @@ const WorkingSet = (() => {
       mark.append(logo);
       li.append(mark);
       const supervisor = !agent && data.parents?.has(t.thread_id) ? data.byId.get(data.parents.get(t.thread_id)) : null;
-      const open = button(t.title, "tl-open", () => onOpen?.(t.thread_id));
+      const title = options.search && !t.title ? "Untitled thread" : t.title;
+      const open = button(title, "tl-open", () => onOpen?.(t.thread_id));
       open.dataset.thread = t.thread_id;
       open.dataset.action = "open";
       const subagent = !!t.native_subagent, relation = subagent ? "Subagent of " : "App agent of ";
@@ -3780,13 +3856,40 @@ const WorkingSet = (() => {
       const asked = ["approval", "question", "needs-you"].includes(request) ? t.open_ask?.question || checkpoint?.next_action : "";
       const text = asked || t.checkpoint?.summary || t.original_request || "";
       const plain = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const repeatsTitle = !asked && plain(text).startsWith(plain(t.title).slice(0, 40));
+      const repeatsTitle = !asked && plain(text).startsWith(plain(title).slice(0, 40));
       const prefix = label && text.startsWith(label + ": ") ? label.length + 2 : 0;
-      const shown2 = repeatsTitle ? "" : text.slice(prefix);
+      let shown2 = repeatsTitle ? "" : text.slice(prefix);
+      const search = options.search;
+      const query = search?.query.toLocaleLowerCase();
+      let evidence, additionalEvidence;
+      if (search) {
+        if (t.title) searchText(open, title, query);
+        const match = evidenceFor(t, search, shown2);
+        if (asked || request || stalled || unread) {
+          if (match.label) additionalEvidence = match.label + ": " + match.text;
+        } else {
+          evidence = match;
+          shown2 = match.text;
+        }
+      }
       if (summaryLabel) summary.append(el("span", summaryLabel === "Working" && shown2 ? "tl-label sr-only" : "tl-label", summaryLabel));
-      if (shown2) summary.append(el("span", "tl-text", shown2));
+      if (evidence?.label) {
+        const saved = evidence.label === "Saved message";
+        if (saved) summary.classList.add("tl-saved-passage");
+        const compact = saved && search.includesSaved;
+        summary.append(el("span", "tl-source", compact ? "Message" : evidence.label));
+      }
+      if (shown2) {
+        const content = el("span", "tl-text", shown2);
+        if (search && !evidence?.fallback) {
+          if (evidence) content.classList.add("tl-passage");
+          searchText(content, shown2, query, !!evidence);
+        }
+        summary.append(content);
+      }
       if (summaryLabel || shown2) {
-        summary.title = [summaryLabel, shown2].filter(Boolean).join(": ");
+        summary.title = [summaryLabel, evidence?.label, shown2].filter(Boolean).join(": ");
+        if (additionalEvidence) summary.title += "\n" + additionalEvidence;
         open.setAttribute("aria-description", summary.title);
       }
       main.append(...[head, disclosure, summary].filter(Boolean));
@@ -3848,6 +3951,8 @@ const WorkingSet = (() => {
       node2.dataset.section = name;
       node2.setAttribute("aria-label", label);
       const count = el("span", "tl-count", String(items.length)), folds = FOLDED.has(name) && items.length > 0;
+      if (!folds && options.search?.status === "ready" && items.length === data.byId.size)
+        count.classList.add("sr-only");
       const heading = el("h3", "tl-heading", folds ? null : label);
       if (folds) {
         const open = shown.has(name), toggle = button("", "tl-heading-toggle", () => {
@@ -3920,6 +4025,10 @@ const WorkingSet = (() => {
           parts.push(fold);
         }
       }
+      if (options.search) {
+        if (!data.byId.size) parts.length = 0;
+        parts.unshift(searchFeedback(data.byId.size));
+      }
       if (!parts.length) parts.push(options.emptyState?.() || el("p", "tl-empty", "No threads in this view."));
       const scrolled = [];
       for (let el2 = host; el2; el2 = el2.parentElement) if (el2.scrollTop || el2.scrollLeft) scrolled.push([el2, el2.scrollTop, el2.scrollLeft]);
@@ -3928,7 +4037,10 @@ const WorkingSet = (() => {
         el2.scrollTop = top;
         el2.scrollLeft = left;
       }
-      if (focusThread) [...host.querySelectorAll("[data-thread]")].find((n) => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({ preventScroll: true });
+      if (focused?.dataset?.searchAction) {
+        const target = [...host.querySelectorAll("[data-search-action]")].find((n) => n.dataset.searchAction === focused.dataset.searchAction);
+        (target || document2.getElementById("search")).focus();
+      } else if (focusThread) [...host.querySelectorAll("[data-thread]")].find((n) => n.dataset.thread === focusThread && n.dataset.action === focusAction)?.focus({ preventScroll: true });
       else if (focusFold) [...host.querySelectorAll("[data-fold]")].find((n) => n.dataset.fold === focusFold)?.focus({ preventScroll: true });
     }
     return {
@@ -3939,7 +4051,7 @@ const WorkingSet = (() => {
         }
         const controlled = next.selectedGroup !== void 0;
         const nextContext = JSON.stringify([next.workspace || "all", controlled ? "groups" : next.view || "all", next.placement || "active"]);
-        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies]);
+        const nextSignature = JSON.stringify([nextContext, next.selectedGroup, next.revision, next.agentRevision, !!next.foldFamilies, next.search?.serial, next.search?.status]);
         if (signature === nextSignature && next.revision !== void 0) return;
         if (context !== nextContext) {
           context = nextContext;
@@ -4991,6 +5103,49 @@ else globalThis.PhoneNotifications = PhoneNotifications;
   const EXTENSIONS = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
   const isImageURL = (url) => typeof url === "string" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url);
   const isImageReference = (url) => typeof url === "string" && /^\/api\/browser\/conversations\/[^/?#]+\/turns\/[^/?#]+\/images\/[0-9a-f]{64}$/.test(url);
+  function reviewName(name, items) {
+    const letters = Array.from(name);
+    const limit = 32;
+    if (letters.length <= limit) return name;
+    let difference = 0;
+    for (const other of items) {
+      if (other.name === name) continue;
+      const sibling = Array.from(other.name);
+      let index = 0;
+      while (index < letters.length && letters[index] === sibling[index]) index++;
+      difference = Math.max(difference, index);
+    }
+    if (!difference) return letters.slice(0, 12).join("") + "…" + letters.slice(-11).join("");
+    const start = Math.max(0, Math.min(difference - 6, letters.length - limit));
+    return (start ? "…" : "") + letters.slice(start, start + limit).join("") + (start + limit < letters.length ? "…" : "");
+  }
+  function guardRemoval(document2, area, button) {
+    const visible = () => {
+      const bounds = area.getBoundingClientRect(), rect = button.getBoundingClientRect();
+      if (area.id === "image-attachments") {
+        const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+        return document2.activeElement === button && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom && button.contains(document2.elementFromPoint(x, y));
+      }
+      return rect.top < bounds.bottom && rect.bottom > bounds.top && rect.left < bounds.right && rect.right > bounds.left;
+    };
+    let pressed = null;
+    button.onblur = () => {
+      pressed = null;
+    };
+    button.onkeydown = (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      if (!event.repeat) pressed = visible() ? event.key : null;
+      else if (!visible()) pressed = null;
+    };
+    button.onkeyup = (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      const activate = pressed === event.key && visible();
+      pressed = null;
+      if (activate) button.click();
+    };
+  }
   class ChatImageAttachments2 {
     constructor({ document: document2, getThread, canAttach, onChange, onError, readFile }) {
       Object.assign(this, { document: document2, getThread, canAttach, onChange, onError });
@@ -5083,39 +5238,53 @@ else globalThis.PhoneNotifications = PhoneNotifications;
       if (!enabled) this.highlight(false);
       this.renderArea(this.document.getElementById("image-attachments"), this.getThread(), enabled);
     }
-    // Preview cards with per-image removal, rebuilt only when the draft changes.
+    // Keep each button and decoded image across unrelated read completions.
     renderArea(area, id, enabled) {
       const items = this.items(id), previous = this.renderedAreas.get(area);
-      if (previous?.id === id && previous.enabled === enabled && previous.items.length === items.length && previous.items.every(([item, url], index) => item === items[index] && url === item.url)) return false;
-      this.renderedAreas.set(area, { id, enabled, items: items.map((item) => [item, item.url]) });
-      area.hidden = !items.length;
-      area.replaceChildren();
-      for (const item of items) {
-        const card = this.document.createElement("div");
-        card.className = "image-attachment";
-        if (item.url) {
+      const prior = previous?.id === id ? previous.rows : [];
+      const sameOrder = prior.length === items.length && prior.every((row, i) => row.item === items[i]);
+      if (sameOrder && previous?.id === id && previous.enabled === enabled && prior.every((row) => row.url === row.item.url)) return false;
+      const focused = prior.findIndex((row) => row.remove === this.document.activeElement);
+      const rows = items.map((item) => {
+        const row = prior.find((entry) => entry.item === item) || this.createRow(area, id, item);
+        if (row.url !== item.url) {
           const image = this.document.createElement("img");
           image.src = item.url;
           image.alt = item.name;
-          card.append(image);
-        } else {
-          const loading = this.document.createElement("span");
-          loading.textContent = "Reading…";
-          card.append(loading);
+          row.card.replaceChildren(image, row.caption, row.remove);
+          row.url = item.url;
         }
-        const caption = this.document.createElement("span");
-        caption.textContent = item.name;
-        caption.title = item.name;
-        const remove = this.document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "×";
-        remove.setAttribute("aria-label", "Remove " + item.name);
-        remove.disabled = !enabled;
-        remove.onclick = () => this.remove(id, item);
-        card.append(caption, remove);
-        area.append(card);
+        if (!sameOrder) row.caption.textContent = reviewName(item.name, items);
+        row.remove.disabled = !enabled;
+        return row;
+      });
+      this.renderedAreas.set(area, { id, enabled, rows });
+      area.hidden = !items.length;
+      if (!sameOrder || previous?.id !== id) area.replaceChildren(...rows.map((row) => row.card));
+      if (enabled && focused >= 0) {
+        const target = rows.find((row) => row === prior[focused]) || rows[Math.min(focused, rows.length - 1)];
+        const control = target ? target.remove : area.parentElement.querySelector("textarea");
+        if (control !== this.document.activeElement) control?.focus();
       }
       return true;
+    }
+    createRow(area, id, item) {
+      const card = this.document.createElement("div");
+      card.className = "image-attachment";
+      const loading = this.document.createElement("span");
+      loading.textContent = "Reading…";
+      const caption = this.document.createElement("span");
+      caption.title = item.name;
+      const remove = this.document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", "Remove " + item.name);
+      remove.onclick = () => {
+        if (!remove.disabled) this.remove(id, item);
+      };
+      guardRemoval(this.document, area, remove);
+      card.append(loading, caption, remove);
+      return { item, card, caption, remove, url: null };
     }
     highlight(active) {
       this.document.getElementById("conversation").classList.toggle("image-drag-over", active);
@@ -7487,6 +7656,36 @@ class ProjectTabs {
     }
   }
 }
+function distinguishingDirectory(cwd, paths) {
+  const others = paths.filter((path) => path !== cwd).map((path) => path.split("/"));
+  if (!others.length) return "";
+  const parts = cwd.split("/");
+  let start = 0, end = parts.length;
+  while (start < end && others.every((other) => other[start] === parts[start])) start++;
+  while (end > start && others.every((other) => {
+    const index = other.length - (parts.length - end) - 1;
+    return index >= start && other[index] === parts[end - 1];
+  })) end--;
+  const directory = parts.slice(start, end).join("/");
+  if (!directory) return cwd;
+  const letters = Array.from(directory);
+  const differences = others.map((other) => {
+    const peer = Array.from(other.slice(start, other.length - (parts.length - end)).join("/"));
+    let count = 0;
+    while (count < letters.length && peer[count] === letters[count]) count++;
+    return count;
+  });
+  if (letters.length <= 24) return directory;
+  let excerpt = "", endShown = 0;
+  for (const index of differences.sort((a, b) => a - b)) {
+    if (index < endShown) continue;
+    const offset = index - endShown > 16 ? index - 4 : endShown;
+    if (offset > endShown) excerpt += "…";
+    endShown = Math.min(index + 8, letters.length);
+    excerpt += letters.slice(offset, endShown).join("");
+  }
+  return excerpt + (endShown < letters.length ? "…" : "");
+}
 class FolderPicker {
   constructor({
     document: document2,
@@ -7695,17 +7894,33 @@ class FolderPicker {
     }
     if (!list) return;
     list.hidden = !hosts.length;
-    list.replaceChildren(...hosts.map((project) => {
+    const choices = hosts.map((project) => {
       const cwd = project.default_cwd || project.cwd;
+      return { project, cwd, label: project.name || cwd.split("/").filter(Boolean).pop() || "/" };
+    });
+    list.replaceChildren(...choices.map(({ project, cwd, label }) => {
       const button = this.doc.createElement("button"), name = this.doc.createElement("span"), path = this.doc.createElement("span");
       button.type = "button";
       button.className = "folder-welcome-project";
       button.title = cwd;
       name.className = "folder-welcome-project-name";
-      name.textContent = project.name || cwd.split("/").filter(Boolean).pop() || "/";
+      name.textContent = label;
+      const paths = choices.filter((choice) => choice.label === label).map((choice) => choice.cwd);
+      const directory = distinguishingDirectory(cwd, paths);
+      if (directory) {
+        const qualifier = this.doc.createElement("span");
+        qualifier.className = "folder-welcome-directory";
+        qualifier.setAttribute("aria-hidden", "true");
+        qualifier.textContent = directory;
+        name.append(qualifier);
+      }
       path.className = "folder-welcome-project-path";
       path.textContent = cwd;
-      button.append(name, path);
+      const icon = this.doc.createElement("span");
+      icon.className = "folder-welcome-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 6V5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6Z"/><path d="M2 8.5h16"/></svg>';
+      button.append(icon, name, path);
       button.onclick = () => this.openHostProject(project).catch(this.onError);
       return button;
     }));
@@ -9783,6 +9998,8 @@ class ThreadTabs {
     }
   }
   showSwitcher() {
+    if (this.refreshSwitcher || !this.switcher) return;
+    const project = this.cwd;
     const element = (tag, className, text = "") => {
       const node2 = this.document.createElement(tag);
       node2.className = className;
@@ -9798,39 +10015,140 @@ class ThreadTabs {
     heading.append(element("h2", "", "Open conversations"), done);
     const list = element("div", "list-tab-choices");
     dialog.append(heading, list);
-    const choose = (item, id) => {
+    const entries = /* @__PURE__ */ new Map();
+    const scratchpad = { thread_id: "project-scratchpad", title: "Scratchpad" };
+    const visibility = (button) => {
+      const bounds = list.getBoundingClientRect(), target = button.getBoundingClientRect();
+      if (target.bottom <= bounds.top || target.top >= bounds.bottom) return "hidden";
+      return bounds.top - target.top < 1 && target.bottom - bounds.bottom < 1 ? "full" : "partial";
+    };
+    const createEntry = (id, destination) => {
       const row = element("div", "list-tab-row");
       const select2 = element("button", "quiet list-tab-select");
-      const shown = this.displayed(item);
-      const logo = globalThis.providerLogo?.(shown.client, shown.client);
-      if (logo) select2.append(logo);
-      const title = element("span", "list-tab-title", item.title);
-      if (shown !== item && shown.title) title.append(element("small", "", "Showing " + shown.title));
+      const close = element("button", "quiet list-tab-close");
+      const perform = (action2) => {
+        if (!dialog.open || project !== this.cwd || this.selected !== null || !list.contains(row)) return;
+        if (id === scratchpad.thread_id ? !this.scratchpadOpen : !this.items.some((item) => item.thread_id === id && this.displayed(item).thread_id === destination)) return;
+        dialog.close();
+        action2.call(this, id);
+      };
+      for (const [button, action2] of [[select2, this.activate], [close, this.close]]) {
+        let pressed = false;
+        const inside = (event) => {
+          if (button === select2 && destination !== id) {
+            const corner = close.getBoundingClientRect();
+            const gap = parseFloat(this.document.defaultView.getComputedStyle(row).columnGap);
+            if (event.clientX >= corner.left - gap && event.clientY < corner.bottom + gap) return false;
+            return button.contains(this.document.elementFromPoint(event.clientX, event.clientY));
+          }
+          const bounds = button.getBoundingClientRect();
+          return event.clientX >= bounds.left && event.clientX < bounds.right && event.clientY >= bounds.top && event.clientY < bounds.bottom;
+        };
+        button.onpointerdown = (event) => {
+          pressed = inside(event);
+        };
+        button.onpointerup = (event) => {
+          pressed = pressed && inside(event);
+        };
+        button.onpointercancel = () => {
+          pressed = false;
+        };
+        button.onclick = (event) => {
+          if (!event.detail || pressed) perform(action2);
+          pressed = false;
+        };
+      }
+      row.onkeydown = (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const view = visibility(event.target);
+        if (event.repeat || view === "hidden" || view === "partial" && event.target.offsetHeight <= list.clientHeight) {
+          event.preventDefault();
+          event.target.scrollIntoView({ block: "nearest" });
+        }
+      };
+      row.append(select2, close);
+      return { row, select: select2, close, destination };
+    };
+    const titleText = (className, text) => {
+      const parts = text.split(/([_/]+)/);
+      const node2 = element("span", className, parts[0]);
+      for (let i = 1; i < parts.length; i += 2) {
+        node2.append(this.document.createTextNode(parts[i]));
+        if (/^\S/.test(parts[i + 1])) node2.append(this.document.createElement("wbr"));
+        node2.append(this.document.createTextNode(parts[i + 1]));
+      }
+      return node2;
+    };
+    const describe = ({ select: select2, close }, item, shown, single) => {
+      close.title = "Close tab · " + item.title;
+      close.setAttribute("aria-label", close.title);
+      close.replaceChildren(element("span", "", single ? "Close tab" : "×"));
+      const title = titleText("list-tab-title", item.title);
+      let owner = title;
       const status = (state2, label) => {
         const detail = element("small", "", label);
         detail.dataset.state = state2;
-        title.append(detail);
+        owner.append(detail);
       };
+      if (shown !== item) {
+        if (tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
+        const child = element("span", "list-tab-child");
+        const logo = globalThis.providerLogo?.(shown.client, shown.client);
+        if (logo) child.append(logo);
+        owner = element("span", "");
+        owner.append(
+          element("span", "list-tab-prefix", "Showing "),
+          titleText("list-tab-child-title", shown.title || shown.thread_id)
+        );
+        child.append(owner);
+        title.append(child);
+      }
       if (tabViews.needsAction(shown, this.threads)) status("attention", "Action required");
       else if (shown.response_state === "working") status("working", "Working");
       else if (shown.unread_result) status("unread", "Unread result");
-      if (shown !== item && tabViews.needsAction(item, this.threads)) status("attention", "Root conversation needs action");
-      select2.append(title);
-      select2.onclick = () => {
-        dialog.close();
-        this.activate(id);
-      };
-      const close = element("button", "quiet list-tab-close", "Close");
-      close.setAttribute("aria-label", "Close tab · " + item.title);
-      close.onclick = () => {
-        dialog.close();
-        this.close(id);
-      };
-      row.append(select2, close);
-      list.append(row);
+      const mark = globalThis.providerLogo?.(item.client, item.client) || element("span", "list-tab-mark");
+      if (item === scratchpad) mark.className = "list-tab-note";
+      select2.replaceChildren(mark, title);
     };
-    for (const item of this.items) choose(item, item.thread_id);
-    if (this.scratchpadOpen) choose({ title: "Scratchpad" }, "project-scratchpad");
+    const refresh = (changed) => {
+      if (project !== this.cwd || this.selected !== null || !(this.items.length || this.scratchpadOpen)) {
+        dialog.close();
+        return;
+      }
+      if (!changed) return;
+      const focused = this.document.activeElement;
+      const inList = list.contains(focused);
+      const previousVisibility = inList && visibility(focused);
+      const items = this.scratchpadOpen ? [...this.items, scratchpad] : this.items;
+      const ids = new Set(items.map((item) => item.thread_id));
+      for (const [id, entry] of entries) {
+        if (!ids.has(id)) {
+          entry.row.remove();
+          entries.delete(id);
+        }
+      }
+      items.forEach((item, index) => {
+        const id = item.thread_id, shown = this.displayed(item);
+        let entry = entries.get(id);
+        if (entry?.destination !== shown.thread_id) {
+          entry?.row.remove();
+          entry = createEntry(id, shown.thread_id);
+          entries.set(id, entry);
+        }
+        describe(entry, item, shown, items.length === 1);
+        const current = list.children[index];
+        if (current !== entry.row) list.insertBefore(entry.row, current || null);
+      });
+      if (inList) {
+        const target = list.contains(focused) ? focused : done;
+        if (target !== this.document.activeElement) target.focus({ preventScroll: true });
+        if (target === focused && (previousVisibility === "full" || previousVisibility === "partial" && visibility(target) === "hidden")) {
+          target.scrollIntoView({ block: "nearest" });
+        }
+      }
+    };
+    refresh(true);
+    this.refreshSwitcher = refresh;
     const media = this.document.defaultView.matchMedia("(max-width: 720px)");
     const dismiss = () => dialog.close();
     media.addEventListener("change", dismiss);
@@ -9838,9 +10156,13 @@ class ThreadTabs {
       if (event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close();
     };
     dialog.onclose = () => {
+      this.refreshSwitcher = null;
       media.removeEventListener("change", dismiss);
       dialog.remove();
-      if (this.switcher?.offsetWidth) this.switcher.focus({ preventScroll: true });
+      if (this.selected === null) {
+        const opener = this.switcher?.offsetWidth ? this.switcher : this.container.querySelector('[aria-selected="true"]');
+        opener?.focus({ preventScroll: true });
+      }
     };
     this.document.body.append(dialog);
     dialog.showModal();
@@ -9934,6 +10256,7 @@ class ThreadTabs {
           item.thread_id,
           item.title,
           item.conversation_id,
+          item.client,
           shown.title,
           shown.client,
           shown.response_state,
@@ -9943,6 +10266,7 @@ class ThreadTabs {
         ];
       })
     ]);
+    this.refreshSwitcher?.(signature !== this.signature);
     if (signature === this.signature) return;
     this.signature = signature;
     const focused = this.container.contains(this.document.activeElement) ? this.document.activeElement?.dataset.threadTab : void 0;
@@ -10081,7 +10405,7 @@ class ThreadTabs {
       switcher.type = "button";
       switcher.className = "quiet list-tab-switcher";
       switcher.textContent = count ? "+" + count : "";
-      switcher.setAttribute("aria-label", "Switch conversations · " + this.items.length + " open" + (count ? ", " + count + " more" : ""));
+      switcher.setAttribute("aria-label", !this.items.length ? "Switch conversations · Scratchpad open" : "Switch conversations · " + this.items.length + " open" + (count ? ", " + count + " more" : ""));
       switcher.setAttribute("aria-haspopup", "dialog");
       switcher.onclick = () => this.showSwitcher();
       this.switcher = switcher;
@@ -11242,21 +11566,33 @@ class PermissionMenu {
     this.doc = doc;
     this.view = view;
     doc.addEventListener("pointerdown", (event) => {
-      if (this.panel && !this.panel.contains(event.target) && !this.trigger.contains(event.target)) this.close();
+      if (!this.panel || this.panel.contains(event.target)) return;
+      if (this.trigger.contains(event.target)) event.preventDefault();
+      else this.close();
     });
     doc.addEventListener("focusin", (event) => {
-      if (this.panel && !this.panel.contains(event.target) && !this.trigger.contains(event.target)) this.close();
+      if (this.panel && !this.panel.contains(event.target)) this.close();
     });
     view.addEventListener("resize", () => this.position());
     view.visualViewport?.addEventListener("resize", () => this.position());
-    view.addEventListener("scroll", () => this.position(), { capture: true, passive: true });
+    view.visualViewport?.addEventListener("scroll", () => this.position());
+    view.addEventListener("scroll", (event) => {
+      if (this.panel && !this.panel.contains(event.target)) this.position();
+    }, { capture: true, passive: true });
+    view.addEventListener("blur", () => {
+      this.spacePress = null;
+    });
   }
   close(focus = false) {
-    const trigger = this.trigger;
+    const trigger = this.anchor?.() || this.trigger;
+    this.anchor = null;
+    this.spacePress = null;
     this.panel?.remove();
     this.panel = null;
     this.request = null;
-    trigger?.setAttribute("aria-expanded", "false");
+    this.rowLayout = null;
+    this.trigger?.setAttribute("aria-expanded", "false");
+    this.trigger = null;
     if (focus && trigger?.isConnected) trigger.focus({ preventScroll: true });
   }
   sync(id, unavailable) {
@@ -11268,12 +11604,63 @@ class PermissionMenu {
     if (className) node2.className = className;
     return node2;
   }
-  async open(trigger, { id, load, select: select2 }) {
+  summary(modes, selected, effective) {
+    const note = this.node("div", null, "permission-summary");
+    const line = (title, value) => {
+      const row = this.node("div", null, "permission-setting");
+      row.append(this.node("span", title), this.node("strong", value));
+      note.append(row);
+      return row;
+    };
+    const choice = modes.find((mode) => mode.id === selected);
+    const showCurrent = effective && effective !== selected;
+    if (choice) {
+      const title = choice.available === false || showCurrent ? "Requested for next message" : "Next message";
+      const request = line(title, choice.label || selected);
+      if (choice.available === false) request.append(this.node("span", "Unavailable", "permission-unavailable"));
+    } else note.textContent = "Permissions for the next message";
+    if (showCurrent)
+      line("Current native mode", modes.find((mode) => mode.id === effective)?.label || effective);
+    return note;
+  }
+  reveal(button) {
+    if (!this.panel || !button || button === this.panel) return;
+    const available = this.panel.clientHeight - parseFloat(this.panel.style.scrollPaddingTop);
+    button.scrollIntoView({ block: button.offsetHeight > available ? "center" : "nearest", behavior: "instant" });
+  }
+  labelVisible(button) {
+    const label = button.querySelector(".permission-option-label");
+    if (!label) return true;
+    const rect = label.getBoundingClientRect(), panel = this.panel.getBoundingClientRect();
+    const top = panel.top + this.panel.clientTop + parseFloat(this.panel.style.scrollPaddingTop);
+    const bottom = panel.top + this.panel.clientTop + this.panel.clientHeight;
+    const y = rect.height > bottom - top ? (Math.max(top, rect.top) + Math.min(bottom, rect.bottom)) / 2 : rect.top + rect.height / 2;
+    return y >= top && y < bottom && label.contains(this.doc.elementFromPoint(rect.left + rect.width / 2, y));
+  }
+  activate(event, release) {
+    const { key, target, repeat } = event;
+    if (key !== "Enter" && key !== " ") return false;
+    event.preventDefault();
+    if (repeat || release && key === "Enter") return true;
+    const pressed = this.spacePress;
+    this.spacePress = null;
+    if (target !== this.doc.activeElement || target.tagName !== "BUTTON" || target.disabled) return true;
+    const rect = target.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    const viewport = this.view.visualViewport;
+    const outside = viewport && (x < viewport.offsetLeft || x >= viewport.offsetLeft + viewport.width || y < viewport.offsetTop || y >= viewport.offsetTop + viewport.height);
+    if (outside || !target.contains(this.doc.elementFromPoint(x, y)) || !this.labelVisible(target)) this.reveal(target);
+    else if (key === " " && !release) this.spacePress = target;
+    else if (key === "Enter" || target === pressed) target.click();
+    return true;
+  }
+  async open(trigger, { id, load, select: select2, anchor }) {
     if (this.panel && this.trigger === trigger) {
       this.close(true);
       return;
     }
     this.close();
+    this.anchor = anchor;
     this.trigger = trigger;
     this.id = id;
     this.saving = false;
@@ -11284,7 +11671,16 @@ class PermissionMenu {
     panel.tabIndex = -1;
     trigger.setAttribute("aria-expanded", "true");
     this.doc.body.append(panel);
+    const cancelPress = () => {
+      this.spacePress = null;
+    };
+    panel.addEventListener("focusout", cancelPress);
+    panel.addEventListener("scroll", cancelPress);
+    panel.onkeyup = (event) => {
+      this.activate(event, true);
+    };
     panel.onkeydown = (event) => {
+      if (this.activate(event, false)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -11300,7 +11696,7 @@ class PermissionMenu {
       if (next != null) {
         event.preventDefault();
         buttons[next]?.focus({ preventScroll: true });
-        buttons[next]?.scrollIntoView({ block: "nearest" });
+        this.reveal(buttons[next]);
       }
     };
     const request = {};
@@ -11310,10 +11706,7 @@ class PermissionMenu {
       if (!current()) return;
       panel.replaceChildren();
       const modes = catalog.permission_modes || [], selected = catalog.permission_mode;
-      const effective = catalog.permission_mode_effective;
-      const effectiveLabel = modes.find((mode) => mode.id === effective)?.label || effective;
-      const note = this.node("p", "Applies to the next message." + (effective && effective !== selected ? " Current native mode: " + effectiveLabel + "." : ""), "permission-menu-status");
-      panel.append(note);
+      panel.append(this.summary(modes, selected, catalog.permission_mode_effective));
       if (!modes.length) {
         const empty = this.node("p", "No permission choices are available for this provider.", "permission-menu-status");
         empty.setAttribute("role", "status");
@@ -11322,6 +11715,7 @@ class PermissionMenu {
       const error = this.node("p", "", "permission-menu-error");
       error.hidden = true;
       error.setAttribute("role", "alert");
+      panel.append(error);
       for (const mode of modes) {
         const button = this.node("button", null, "model-option permission-option");
         button.type = "button";
@@ -11332,45 +11726,63 @@ class PermissionMenu {
         button.disabled = mode.available === false;
         const copy = this.node("span", null, "permission-option-copy");
         copy.append(this.node("span", mode.label || mode.id, "permission-option-label"));
+        if (button.disabled) copy.append(this.node("span", "Unavailable", "permission-unavailable"));
         const description = mode.available === false && mode.reason ? mode.reason : mode.description;
         if (description) copy.append(this.node("small", description, "permission-option-description"));
         const check = this.node("span", mode.id === selected ? "✓" : "", "model-check");
         check.setAttribute("aria-hidden", "true");
         button.append(copy, check);
-        button.onclick = async () => {
-          if (this.saving || button.disabled) return;
+        let hiddenAtPress = false;
+        button.onpointerdown = () => {
+          hiddenAtPress = !this.labelVisible(button);
+        };
+        button.onclick = async (event) => {
+          if (!current() || this.saving || button.disabled) return;
+          if (event.detail && (hiddenAtPress || !this.labelVisible(button))) {
+            this.reveal(button);
+            return;
+          }
           if (mode.id === selected) {
             this.close(true);
             return;
           }
           this.saving = true;
           panel.setAttribute("aria-busy", "true");
-          for (const option of panel.querySelectorAll("button")) option.disabled = true;
+          panel.focus({ preventScroll: true });
+          const enabled = panel.querySelectorAll("button:enabled");
+          for (const option of enabled) option.disabled = true;
           error.hidden = true;
           try {
             await select2(mode);
             if (current()) this.close(true);
           } catch (failure) {
             if (current()) {
-              render(catalog);
-              const feedback = panel.querySelector(".permission-menu-error");
-              feedback.textContent = failure.message;
-              feedback.hidden = false;
-              [...panel.querySelectorAll("button")].find((option) => option.dataset.mode === mode.id)?.focus();
+              for (const option of enabled) option.disabled = false;
+              error.textContent = failure.message;
+              error.hidden = false;
               this.position();
+              button.focus({ preventScroll: true });
+              this.reveal(button);
             }
           } finally {
-            this.saving = false;
-            panel.removeAttribute("aria-busy");
+            if (current()) {
+              this.saving = false;
+              panel.removeAttribute("aria-busy");
+            }
           }
         };
         panel.append(button);
       }
-      panel.append(error);
       this.position();
       const focused = panel.querySelector('button[aria-checked="true"]:not(:disabled)') || panel.querySelector("button:not(:disabled)") || panel;
       focused.focus({ preventScroll: true });
-      if (focused !== panel) focused.scrollIntoView({ block: "nearest" });
+      if (focused !== panel) {
+        focused.scrollIntoView({ block: "center", behavior: "instant" });
+        const top = panel.getBoundingClientRect().top + panel.clientTop + parseFloat(panel.style.scrollPaddingTop);
+        const first = [...panel.querySelectorAll("button")].find((row) => row.getBoundingClientRect().bottom > top);
+        if (first && focused.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= panel.clientHeight - parseFloat(panel.style.scrollPaddingTop))
+          first.scrollIntoView({ block: "start", behavior: "instant" });
+      }
     };
     const fetch2 = async () => {
       const loading = this.node("p", "Loading permissions…", "permission-menu-status");
@@ -11401,11 +11813,47 @@ class PermissionMenu {
     const edge = parseFloat(style.getPropertyValue("--chat-menu-edge")) || 12, gap = parseFloat(style.getPropertyValue("--chat-menu-gap")) || 8;
     const width = viewport?.width || this.view.innerWidth, height = viewport?.height || this.view.innerHeight;
     const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-    const rect = this.trigger.getBoundingClientRect();
-    this.panel.style.maxHeight = Math.max(0, height - edge * 2) + "px";
-    const size = this.panel.getBoundingClientRect();
-    this.panel.style.left = Math.max(left + edge, Math.min(rect.right - size.width, left + width - size.width - edge)) + "px";
-    this.panel.style.top = Math.max(top + edge, Math.min(rect.top - size.height - gap >= top + edge ? rect.top - size.height - gap : rect.bottom + gap, top + height - size.height - edge)) + "px";
+    if (this.anchor) {
+      const trigger = this.anchor();
+      if (!trigger) {
+        this.close();
+        return;
+      }
+      if (trigger !== this.trigger) {
+        this.trigger.setAttribute("aria-expanded", "false");
+        this.trigger = trigger;
+        trigger.setAttribute("aria-expanded", "true");
+      }
+    }
+    const panel = this.panel, rect = this.trigger.getBoundingClientRect();
+    const toolbar = this.trigger.closest(".session-draft .composer-toolbar")?.getBoundingClientRect();
+    const upperEdge = toolbar?.height ? toolbar.top : rect.top;
+    const above = upperEdge - top - gap - edge, below = top + height - edge - rect.bottom - gap;
+    panel.classList.toggle("permission-above-toolbar", Boolean(toolbar?.height && above >= below));
+    const limit = Math.max(0, Math.min(height - edge * 2, Math.max(above, below)));
+    panel.style.maxWidth = Math.max(0, width - edge * 2) + "px";
+    panel.style.maxHeight = limit + "px";
+    const size = panel.getBoundingClientRect();
+    panel.style.left = Math.max(left + edge, Math.min(rect.right - size.width, left + width - size.width - edge)) + "px";
+    const y = above >= below ? upperEdge - size.height - gap : rect.bottom + gap;
+    panel.style.top = Math.max(top + edge, Math.min(y, top + height - size.height - edge)) + "px";
+    const summary = panel.querySelector(".permission-summary");
+    const alert = panel.querySelector(".permission-menu-error");
+    const header = alert && !alert.hidden ? alert : summary;
+    const pinned = header && header.offsetHeight <= limit / 3;
+    panel.classList.toggle("permission-pinned", Boolean(pinned));
+    panel.style.scrollPaddingTop = (pinned ? header.offsetHeight : 0) + "px";
+    const available = panel.clientHeight - parseFloat(panel.style.scrollPaddingTop);
+    panel.style.setProperty("--permission-heading-offset", panel.style.scrollPaddingTop);
+    const previous = this.rowLayout;
+    const { clientWidth, scrollHeight } = panel;
+    if (!previous || previous.available !== available || previous.clientWidth !== clientWidth || previous.scrollHeight !== scrollHeight) {
+      this.rowLayout = { available, clientWidth, scrollHeight };
+      for (const row of panel.querySelectorAll(".permission-option:enabled")) {
+        row.classList.toggle("permission-oversized", row.offsetHeight > available && row.querySelector(".permission-option-label").offsetHeight < available / 2);
+      }
+    }
+    if (panel.contains(this.doc.activeElement)) this.reveal(this.doc.activeElement);
   }
 }
 if (typeof module !== "undefined" && module.exports) module.exports = { PermissionMenu };
@@ -11572,6 +12020,22 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.drafts = /* @__PURE__ */ new Map();
       this.matches = [];
       this.index = 0;
+      this.conversation = menu.id === "thread-mentions";
+      if (this.conversation) {
+        const view = input.ownerDocument.defaultView;
+        const fit = () => this.fitMenu();
+        menu.addEventListener("scroll", () => this.updateScrollIndicator());
+        view?.addEventListener("resize", fit);
+        view?.visualViewport?.addEventListener("resize", fit);
+        view?.visualViewport?.addEventListener("scroll", fit);
+        if (view?.ResizeObserver) {
+          const observer = new view.ResizeObserver(fit);
+          observer.observe(menu);
+          observer.observe(menu.parentElement);
+          const conversation = menu.closest(".conversation");
+          if (conversation) observer.observe(conversation);
+        }
+      }
       input.addEventListener("beforeinput", (e) => {
         this.hint = { start: input.selectionStart, end: input.selectionEnd, forward: e.inputType?.includes("Forward") };
       });
@@ -11598,7 +12062,10 @@ else globalThis.PermissionMenu = PermissionMenu;
       });
       input.addEventListener("blur", () => this.close());
       input.addEventListener("click", () => this.render());
-      input.addEventListener("keyup", () => this.render());
+      input.addEventListener("keyup", (event) => {
+        if (event.key === this.completionKey) this.completionKey = null;
+        this.render();
+      });
       menu.addEventListener("pointerdown", (e) => e.preventDefault());
       menu.addEventListener("mousedown", (e) => e.preventDefault());
     }
@@ -11637,8 +12104,14 @@ else globalThis.PermissionMenu = PermissionMenu;
       if (this.draft().refs.some((r) => r.start === start)) return null;
       return { start, end: caret, prefix: match[1].toLowerCase() };
     }
+    placement(item) {
+      return item.attention === "archived" ? "Closed" : item.attention === "later" ? "Later" : "Now";
+    }
     context(t) {
-      return [t.client, t.attention === "archived" ? "Closed" : t.attention === "later" ? "Later" : "Now", t.cwd, t.thread_id.slice(-8)].filter(Boolean).join(" · ");
+      return [t.client, this.placement(t), t.cwd, t.thread_id.slice(-8)].filter(Boolean).join(" · ");
+    }
+    draftKey() {
+      return JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
     }
     close() {
       this.menu.hidden = true;
@@ -11647,9 +12120,10 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.input.removeAttribute("aria-activedescendant");
       }
     }
-    render() {
-      const draft = this.draft();
-      draft.update(this.input.value);
+    renderReferences(draft) {
+      if (this.boundDraft === draft && this.boundRefs.length === draft.refs.length && draft.refs.every((ref, index) => ref === this.boundRefs[index])) return;
+      this.boundDraft = draft;
+      this.boundRefs = draft.refs.slice();
       this.references.replaceChildren();
       for (const ref of draft.refs) {
         const chip = this.input.ownerDocument.createElement("button");
@@ -11658,6 +12132,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         chip.textContent = ref.text + " · " + (ref.kind === "file" ? "File" : ref.session_id.slice(-8)) + " ×";
         chip.setAttribute("aria-label", "Remove reference " + ref.text + " " + (ref.path || ref.session_id));
         chip.onclick = () => {
+          if (this.draft() !== draft || this.input.value !== draft.text || !draft.refs.includes(ref)) return;
           draft.edit(ref.start, ref.end, "");
           this.input.value = draft.text;
           this.input.focus();
@@ -11666,7 +12141,128 @@ else globalThis.PermissionMenu = PermissionMenu;
         };
         this.references.append(chip);
       }
-      const query = this.query(), key = JSON.stringify([this.getThread(), this.input.value, this.input.selectionStart]);
+    }
+    displayIdentifier(id) {
+      const suffix = id.slice(-8);
+      const collision = this.matches.some((item) => item.thread_id !== id && item.thread_id?.endsWith(suffix));
+      return collision ? id : suffix;
+    }
+    fileLocation(item) {
+      const split = item.path.lastIndexOf("/") + 1;
+      const name = item.path.slice(split);
+      const root = item.root + (split && !item.root.endsWith("/") ? "/" : "");
+      const directory = item.path.slice(0, split);
+      const location2 = root + directory;
+      const parts = location2.replace(/\/$/, "").split("/");
+      let depth = 0;
+      for (const peer of this.matches) {
+        if (peer.kind !== "file" || peer === item) continue;
+        const relative = peer.path.split("/");
+        if (relative.pop() !== name) continue;
+        const other = peer.root.replace(/\/$/, "").split("/").concat(relative);
+        let shared = 0;
+        while (shared < parts.length && parts.at(-shared - 1) === other.at(-shared - 1)) shared++;
+        depth = Math.max(depth, shared + 1);
+      }
+      const offset = depth ? parts.slice(0, -depth).reduce((n, part) => n + part.length + 1, 0) : location2.length;
+      return { name, root, directory, offset };
+    }
+    renderOption(option, item) {
+      const doc = this.input.ownerDocument;
+      const file = item.kind === "file";
+      const title = file ? item.path : item.title || "Untitled thread";
+      const field = (className, text, parent = option) => {
+        const span = doc.createElement("span");
+        span.className = className;
+        span.textContent = text;
+        parent.append(span);
+        return span;
+      };
+      const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("aria-hidden", "true");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      const path = doc.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", file ? "M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6m-6 4h6" : "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z");
+      icon.append(path);
+      option.append(icon);
+      if (file) {
+        const { name, root, directory, offset } = this.fileLocation(item);
+        option.className = "mention-file";
+        field("sr-only", "File · ");
+        const detail = field("mention-detail", "");
+        const workspace = directory ? field("mention-root", "", detail) : detail;
+        workspace.textContent = root.slice(0, offset);
+        if (offset < root.length) field("mention-suffix", root.slice(offset), workspace);
+        const start = Math.max(0, offset - root.length);
+        if (start) detail.append(directory.slice(0, start));
+        if (start < directory.length) field("mention-suffix", directory.slice(start), detail);
+        field("mention-name", name);
+        option.setAttribute("aria-label", "File " + title + " · " + item.root);
+      } else {
+        const placement = this.placement(item);
+        const heading = field("mention-title", "");
+        field("mention-name", title, heading);
+        field("mention-placement", placement, heading);
+        field("mention-detail", [item.cwd, item.client].filter(Boolean).join(" · "));
+        field("mention-identifier", this.displayIdentifier(item.thread_id));
+        option.setAttribute("aria-label", ["Thread " + title, placement, item.cwd, item.client, item.thread_id].filter(Boolean).join(" · "));
+      }
+    }
+    updateScrollIndicator() {
+      const menu = this.menu;
+      if (menu.hidden || !menu.style) return;
+      const range = menu.scrollHeight - menu.clientHeight;
+      const overlay = menu.offsetWidth === menu.clientWidth + 2 * menu.clientLeft;
+      menu.style.setProperty("--mention-thumb", range > 0 && overlay ? 100 * menu.clientHeight / menu.scrollHeight + "%" : "0%");
+      menu.style.setProperty("--mention-position", range > 0 ? 100 * menu.scrollTop / range + "%" : "0%");
+    }
+    fitMenu() {
+      const menu = this.menu;
+      if (!this.conversation || menu.hidden || !menu.style) return;
+      const viewport = menu.ownerDocument.defaultView.visualViewport;
+      const conversation = menu.closest(".conversation");
+      const workspace = conversation?.querySelector("#workspace");
+      const shared = workspace?.clientWidth > 0 && workspace.scrollWidth <= workspace.clientWidth && (!viewport || workspace.getBoundingClientRect().bottom <= viewport.offsetTop + viewport.height) && this.matches.every((item) => item.kind !== "file" || item.root === workspace.textContent);
+      menu.toggleAttribute("data-shared-workspace", Boolean(shared));
+      const boundary = Math.max(conversation?.getBoundingClientRect().top || 0, viewport?.offsetTop || 0);
+      const bottom = menu.getBoundingClientRect().bottom;
+      const header = conversation?.querySelector(".conversation-head")?.getBoundingClientRect().bottom;
+      const scale = menu.currentCSSZoom || 1;
+      const inset = menu.children[0].offsetTop;
+      const firstHeight = (menu.children[0].offsetHeight + 2 * (inset + menu.clientTop)) * scale;
+      const top = bottom - header >= firstHeight ? Math.max(boundary, header) : boundary;
+      const room = Math.floor((bottom - top) / scale);
+      menu.style.setProperty("--mention-room", room + "px");
+      const limit = menu.clientHeight - inset;
+      const rows = Array.from(menu.children);
+      const cut = rows.find((row) => row.offsetTop + row.offsetHeight > limit);
+      if (cut && cut !== rows[0] && rows.every((row) => row.offsetHeight <= cut.offsetTop - inset)) {
+        menu.style.setProperty("--mention-room", cut.offsetTop + inset + 2 * menu.clientTop + "px");
+      }
+      this.reveal();
+      this.updateScrollIndicator();
+    }
+    reveal() {
+      const menu = this.menu, option = menu.children[this.index];
+      if (!option?.getBoundingClientRect) return !this.conversation;
+      if (!menu.clientHeight) return false;
+      const bounds = option.getBoundingClientRect();
+      const scale = menu.currentCSSZoom || 1;
+      const start = (bounds.top - menu.getBoundingClientRect().top) / scale - menu.clientTop;
+      const end = start + bounds.height / scale - menu.clientHeight;
+      if (bounds.height / scale > menu.clientHeight) {
+        if (start <= 1 && end >= -1) return true;
+        menu.scrollTop += start;
+      } else if (start < -1) menu.scrollTop += Math.floor(start);
+      else if (end > 1) menu.scrollTop += Math.ceil(end);
+      else return true;
+      return false;
+    }
+    render() {
+      const draft = this.draft();
+      draft.update(this.input.value);
+      this.renderReferences(draft);
+      const query = this.query(), key = this.draftKey();
       if (!query || key === this.dismissed) {
         this.close();
         return;
@@ -11687,32 +12283,36 @@ else globalThis.PermissionMenu = PermissionMenu;
         return;
       }
       const fileKey = JSON.stringify([this.getWorkspace(), query.prefix]);
-      if (this.loadFiles && this.fileKey !== fileKey) {
-        this.fileKey = fileKey;
+      if (this.loadFiles && this.fileRequest?.key !== fileKey) {
         this.files = [];
         clearTimeout(this.fileTimer);
+        const request = this.fileRequest = { key: fileKey };
         this.fileTimer = setTimeout(() => {
           Promise.resolve().then(() => this.loadFiles(query.prefix)).then((files) => {
-            if (this.fileKey === fileKey) {
+            if (this.fileRequest === request) {
               this.files = files;
               this.render();
             }
           }, () => {
-            if (this.fileKey === fileKey) {
+            if (this.fileRequest === request) {
               this.files = [];
               this.render();
             }
           });
         }, 120);
       }
-      this.matches = this.catalog.filter((t) => (t.title || "Untitled thread").toLowerCase().includes(query.prefix)).slice(0, this.files?.length ? 6 : 12).concat((this.files || []).slice(0, 6));
-      if (!this.matches.length) {
+      const matches = this.catalog.filter((t) => (t.title || "Untitled thread").toLowerCase().includes(query.prefix)).slice(0, this.files?.length ? 6 : 12).concat((this.files || []).slice(0, 6));
+      if (!matches.length) {
         this.close();
         return;
       }
-      if (this.key !== key) this.index = 0;
+      if (!this.menu.hidden && this.key === key && matches.length === this.matches.length && matches.every((item, index) => item === this.matches[index])) return;
+      const previous = this.key === key && !this.menu.hidden && this.matches[this.index];
+      const position = previous ? matches.findIndex((item) => previous.kind === "file" ? item.kind === "file" && item.root === previous.root && item.path === previous.path : item.thread_id === previous.thread_id) : -1;
+      this.selectionChanged = Boolean(previous && position < 0);
+      this.index = Math.max(0, position);
       this.key = key;
-      this.index = Math.min(this.index, this.matches.length - 1);
+      this.matches = matches;
       this.menu.replaceChildren();
       this.menu.hidden = false;
       this.input.setAttribute("aria-controls", this.menu.id);
@@ -11725,44 +12325,65 @@ else globalThis.PermissionMenu = PermissionMenu;
         option.setAttribute("role", "option");
         option.setAttribute("aria-selected", String(index === this.index));
         option.tabIndex = -1;
-        const name = this.input.ownerDocument.createElement("span");
-        name.textContent = thread.kind === "file" ? "▤ " + thread.path : "↗ " + (thread.title || "Untitled thread");
-        const context = this.input.ownerDocument.createElement("small");
-        context.textContent = thread.kind === "file" ? "File · " + thread.root : "Thread · " + this.context(thread);
-        option.append(name, context);
-        option.onclick = () => this.choose(thread);
+        if (this.conversation) this.renderOption(option, thread);
+        else {
+          const name = this.input.ownerDocument.createElement("span");
+          name.textContent = thread.kind === "file" ? "▤ " + thread.path : "↗ " + (thread.title || "Untitled thread");
+          const context = this.input.ownerDocument.createElement("small");
+          context.textContent = thread.kind === "file" ? "File · " + thread.root : "Thread · " + this.context(thread);
+          option.append(name, context);
+        }
+        option.onclick = () => {
+          if (!this.menu.hidden && this.menu.children[index] === option) this.choose(thread);
+        };
         this.menu.append(option);
       });
+      this.fitMenu();
     }
     choose(thread) {
       const query = this.query();
-      if (!query) return;
+      if (!query || this.key !== this.draftKey()) return;
       const draft = this.draft(), caret = draft.select(query.start, query.end, thread);
       this.input.value = draft.text;
       this.input.focus();
       this.input.setSelectionRange(caret, caret);
-      this.dismissed = JSON.stringify([this.getThread(), this.input.value, caret]);
+      this.dismissed = this.draftKey();
       this.close();
       this.render();
       this.onChange();
     }
     keydown(event) {
-      if (this.menu.hidden) return false;
-      if (event.key === "Escape") {
+      if (this.composing || event.isComposing || event.keyCode === 229) return false;
+      const accept = event.key === "Enter" || event.key === "Tab";
+      if (accept && event.repeat && this.completionKey === event.key) {
         event.preventDefault();
-        this.dismissed = this.key;
+        return true;
+      }
+      if (event.key === "Escape" && this.query() && this.dismissed !== this.draftKey()) {
+        event.preventDefault();
+        this.dismissed = this.draftKey();
         this.close();
         return true;
       }
+      if (this.menu.hidden) return false;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
+        this.menu.children[this.index].setAttribute("aria-selected", "false");
         this.index = (this.index + (event.key === "ArrowDown" ? 1 : -1) + this.matches.length) % this.matches.length;
-        this.render();
+        const option = this.menu.children[this.index];
+        option.setAttribute("aria-selected", "true");
+        this.input.setAttribute("aria-activedescendant", option.id);
+        this.selectionChanged = false;
+        this.reveal();
         return true;
       }
-      if (event.key === "Enter" || event.key === "Tab") {
+      if (accept) {
         event.preventDefault();
-        this.choose(this.matches[this.index]);
+        this.completionKey = event.key;
+        if (event.repeat) return true;
+        const visible = this.reveal();
+        if (visible && !this.selectionChanged) this.choose(this.matches[this.index]);
+        this.selectionChanged = false;
         return true;
       }
       return false;
@@ -12794,6 +13415,25 @@ else globalThis.PermissionMenu = PermissionMenu;
       element.append(child);
     }
   }
+  function listCoverage(coverage) {
+    const { threads, saved_histories: saved, partial_histories: partial, missing_histories: missing } = coverage || {};
+    const known = (n) => Number.isSafeInteger(n) && n >= 0;
+    const valid = (n) => known(n) && (!known(threads) || n <= threads);
+    const uncertain = !known(threads) || ![saved, partial, missing].every(valid) || saved + partial + missing < threads || Math.max(saved, partial) + missing > threads;
+    const parts = [];
+    if (!uncertain && saved) parts.push("Saved messages included");
+    if (valid(partial) && partial) parts.push(partial + (partial === 1 ? " partial history" : " partial histories"));
+    if (valid(missing) && missing) parts.push(missing + " without searchable messages");
+    if (uncertain) parts.push("History coverage uncertain");
+    const scope = threads + (threads === 1 ? " thread" : " threads");
+    const limited = uncertain || partial > 0 || missing > 0;
+    return {
+      text: [known(threads) && scope + " in scope", ...parts].filter(Boolean).join(" · "),
+      compact: !limited && saved ? "Searched " + scope + " & saved messages" : "",
+      includesSaved: !uncertain && saved > 0,
+      limited
+    };
+  }
   class Search {
     constructor({ document: document2, api: api2, filters, presentation = () => "results", onMatches = () => {
     } }) {
@@ -12804,8 +13444,11 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.items = [];
       this.matched = null;
       this.$("search-scope").onchange = this.$("search-mine").onchange = () => this.update();
-      this.$("search-more").onclick = () => this.fetch(this.signature, this.serial, this.cursor);
+      this.$("search-more").onclick = () => {
+        if (!this.pending && this.cursor) return this.fetch(this.signature, this.serial, this.cursor);
+      };
       this.$("search-retry").onclick = () => {
+        if (this.pending) return;
         this.signature = "";
         this.update();
       };
@@ -12828,6 +13471,7 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("search-options").hidden = !active || list;
       this.$("conversation-results").hidden = !active || list;
       this.$("overview").hidden = active && !list;
+      if (!list) this.listResult = null;
       if (!active) {
         clearTimeout(this.timer);
         this.serial++;
@@ -12844,6 +13488,7 @@ else globalThis.PermissionMenu = PermissionMenu;
         this.query = query;
         this.items = [];
         this.matched = null;
+        this.listResult = { query, serial: serial2, status: "pending", items: /* @__PURE__ */ new Map(), pages: 0 };
         this.timer = setTimeout(() => this.collect(signature2.slice(5), serial2), 200);
         return false;
       }
@@ -12857,7 +13502,16 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.items = [];
       this.cursor = null;
       this.$("search-hits").replaceChildren();
-      this.$("search-more").hidden = this.$("search-retry").hidden = true;
+      this.pending = true;
+      this.$("search-more").hidden = true;
+      const retry = this.$("search-retry");
+      retry.hidden = this.document.activeElement !== retry;
+      retry.ariaDisabled = "true";
+      this.$("search-total").textContent = "";
+      this.$("search-scope-count").textContent = "";
+      this.$("search-saved-count").textContent = "";
+      this.$("search-limitations").textContent = "";
+      this.$("search-page-status").textContent = "";
       this.$("search-status").textContent = "Searching saved conversations…";
       this.$("results-count").textContent = "";
       this.timer = setTimeout(() => this.fetch(signature, serial), 200);
@@ -12867,97 +13521,190 @@ else globalThis.PermissionMenu = PermissionMenu;
     matches() {
       return this.matched;
     }
+    retryList() {
+      if (this.listResult?.status !== "failed") return;
+      this.listResult.status = "pending";
+      this.listResult.retrying = true;
+      this.matched = null;
+      this.onMatches();
+      return this.collect(this.signature.slice(5), this.serial);
+    }
     async collect(signature, serial) {
-      const matched = /* @__PURE__ */ new Set();
-      let cursor = null;
+      const list = this.listResult;
       try {
-        for (let page = 0; page < LIST_PAGES; page++) {
-          const result = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+        while (list.pages < LIST_PAGES) {
+          const result = await this.api("search?" + signature + (list.cursor ? "&cursor=" + encodeURIComponent(list.cursor) : ""));
           if (serial !== this.serial) return;
-          for (const item of result.items) matched.add(item.thread_id);
-          cursor = result.next_cursor;
-          if (!cursor) break;
+          for (const item of result.items) {
+            if (item?.thread_id && !list.items.has(item.thread_id)) list.items.set(item.thread_id, item);
+          }
+          list.pages++;
+          list.cursor = result.next_cursor;
+          const coverage = listCoverage(result.coverage);
+          if (list.coverage && list.coverage !== coverage.text) list.coverageChanged = true;
+          list.coverage = coverage.text;
+          list.compactCoverage = coverage.compact;
+          list.includesSaved = coverage.includesSaved;
+          list.limited = coverage.limited || !!list.coverageChanged;
+          if (!list.cursor) break;
         }
+        list.status = list.cursor ? "truncated" : list.limited ? "limited" : "ready";
       } catch {
         if (serial !== this.serial) return;
+        list.status = "failed";
       }
-      this.matched = matched;
+      this.matched = new Set(list.items.keys());
       this.onMatches();
     }
     async fetch(signature, serial, cursor = null) {
-      this.$("search-more").disabled = true;
+      const more = this.$("search-more"), retry = this.$("search-retry");
+      this.pending = true;
+      more.ariaDisabled = retry.ariaDisabled = "true";
+      if (cursor) {
+        this.$("search-page-status").textContent = "";
+        more.textContent = "Loading more conversations…";
+      }
       try {
         const page = await this.api("search?" + signature + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
         if (serial !== this.serial) return;
         const known = new Set(this.items.map((item) => item.thread_id));
-        this.items.push(...page.items.filter((item) => !known.has(item.thread_id)));
+        const offset = this.items.length;
+        const additions = page.items.filter((item) => {
+          if (known.has(item.thread_id)) return false;
+          known.add(item.thread_id);
+          return true;
+        });
+        this.items.push(...additions);
         this.cursor = page.next_cursor;
-        this.render(page.coverage);
+        this.render(page.coverage, additions);
+        more.textContent = "More conversations";
+        if (cursor && this.document.activeElement === more) {
+          const first = this.$("search-hits").children[offset];
+          const target = first?.querySelector("a") || (this.cursor ? more : retry);
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: "center" });
+        }
+        more.hidden = !this.cursor;
       } catch (error) {
         if (serial !== this.serial) return;
-        this.$("search-status").textContent = error.message || "Search failed. Try again.";
-        this.$("search-retry").hidden = false;
+        const message = error.message || "Search failed. Try again.";
+        if (cursor) {
+          this.$("search-page-status").textContent = message;
+          more.textContent = "Retry loading conversations";
+        } else {
+          this.$("search-status").textContent = message;
+          retry.textContent = "Try again";
+          retry.hidden = false;
+        }
       } finally {
-        if (serial === this.serial) this.$("search-more").disabled = false;
+        if (serial === this.serial) {
+          this.pending = false;
+          more.ariaDisabled = retry.ariaDisabled = "false";
+        }
       }
     }
-    render(coverage) {
+    renderCoverage(coverage) {
       const scope = { all: "This project, including closed", all_projects: "All projects, including closed", current: "Current view" }[this.$("search-scope").value];
-      let text = scope + " · " + coverage.saved_histories + " of " + coverage.threads + " conversations have saved history.";
-      if (coverage.partial_histories) text += " " + coverage.partial_histories + (coverage.partial_histories === 1 ? " has" : " have") + " partial history.";
-      if (coverage.missing_histories) text += " " + coverage.missing_histories + (coverage.missing_histories === 1 ? " has" : " have") + " no searchable saved history.";
-      text += " Sessions outside Ribbon Field are not included.";
-      this.$("search-status").textContent = text;
-      this.$("results-count").textContent = this.items.length + (this.cursor ? "+" : "") + " matching conversations";
+      const { threads, saved_histories: saved, partial_histories: partial, missing_histories: missing } = coverage || {};
+      const known = (value) => Number.isSafeInteger(value) && value >= 0;
+      const limits = [];
+      if (known(partial) && partial) limits.push([partial, partial === 1 ? "partial history" : "partial histories"]);
+      if (known(missing) && missing) limits.push([missing, "without searchable messages"]);
+      if (!known(threads) || ![saved, partial, missing].every((n) => known(n) && n <= threads) || saved + partial + missing < threads) {
+        limits.push([null, "History coverage uncertain"]);
+      }
+      const count = this.$("search-scope-count");
+      count.replaceChildren();
+      if (known(threads)) {
+        const noun = threads === 1 ? " conversation" : " conversations";
+        count.append(String(threads), this.node("span", noun, "search-scope-noun"), " in scope");
+      }
+      this.$("search-saved-count").textContent = known(saved) && known(threads) && saved <= threads ? " · " + saved + " with saved history" : "";
+      const notices = this.$("search-limitations");
+      notices.replaceChildren();
+      for (const [value, label] of limits) {
+        if (notices.children.length) notices.append(this.node("span", " · ", "search-separator"));
+        const notice = this.node("span");
+        if (value !== null) notice.append(this.node("strong", value), " ");
+        notice.append(label);
+        notices.append(notice);
+      }
+      this.$("search-status").textContent = scope + ". Sessions outside Ribbon Field are not included.";
+    }
+    render(coverage, additions) {
+      this.renderCoverage(coverage);
+      const count = this.items.length;
+      const total = count + (this.cursor ? "+" : "") + " matching conversation" + (count === 1 && !this.cursor ? "" : "s");
+      this.$("results-count").textContent = total;
+      this.$("search-total").textContent = count ? total : "No matching conversations";
       const area = this.$("search-hits");
-      area.replaceChildren();
-      if (!this.items.length) {
-        area.append(this.node("p", "No matching conversations in this scope. Try fewer words.", "empty"));
+      if (!count) {
         if (this.$("search-scope").value !== "all_projects") {
-          const expand = this.node("button", "Search all projects", "quiet");
+          const expand = this.node("button", "Search all projects", "primary");
           expand.type = "button";
           expand.onclick = () => {
-            this.$("search-scope").value = "all_projects";
+            const scope = this.$("search-scope");
+            scope.value = "all_projects";
+            scope.focus();
             this.update();
           };
           area.append(expand);
         }
+        const terms = new Set(this.query.toLowerCase().split(/\s+/));
+        const advice = this.$("search-mine").checked ? "Turn off My messages to include replies." : terms.size > 1 ? "Try fewer words." : "Try a different word.";
+        area.append(this.node("p", advice, "search-guidance"));
       }
-      for (const item of this.items) {
+      for (const item of additions) {
         const card = this.node("article", null, "search-hit");
+        const identity = this.node("header");
         const title = this.node("a", null, "search-title");
         title.href = item.url;
-        highlight(this.document, title, item.title, this.query);
-        const heading = this.node("h2");
-        heading.append(title);
-        card.append(heading);
-        const location2 = this.node("p", [
-          item.cwd?.split("/").filter(Boolean).pop(),
-          item.client === "muse" ? "Muse Code" : item.client === "kimi" ? "Kimi" : item.client === "antigravity" ? "Antigravity" : item.client === "claude" ? "Claude" : "Codex",
-          { now: "Now", later: "Later", archived: "Closed" }[item.attention]
-        ].filter(Boolean).join(" · "), "search-meta");
+        const name = this.node("span");
+        highlight(this.document, name, item.title, this.query);
+        const location2 = this.node("span", null, "search-meta");
+        const folder = item.cwd?.split("/").filter(Boolean).pop();
+        if (folder) location2.append(this.node("strong", folder), " · ");
+        const provider = { muse: "Muse Code", kimi: "Kimi", antigravity: "Antigravity", claude: "Claude" }[item.client] || "Codex";
+        location2.append([provider, { now: "Now", later: "Later", archived: "Closed" }[item.attention]].filter(Boolean).join(" · "));
         location2.title = item.cwd || "";
-        card.append(location2);
+        title.append(this.node("span", "Open conversation ", "sr-only"), name, location2);
+        const heading = this.node("h3");
+        heading.append(title);
+        identity.append(heading);
+        const messages = this.node("div", null, "search-messages");
+        card.append(identity, messages);
         for (const match of item.matches) {
           const link = this.node("a", null, "search-excerpt");
           link.href = match.url;
           const when = match.timestamp == null ? "Date unavailable" : new Date(match.timestamp * 1e3).toLocaleString();
-          link.append(this.node("span", (match.role === "user" ? "You" : "Assistant") + " · " + when, "search-meta"));
+          const byline = this.node("span", null, "search-meta");
+          const author = this.node("span");
+          author.append(this.node("strong", match.role === "user" ? "You" : "Assistant"), " · " + when);
+          byline.append(author, this.node("span", "Go to message", "search-jump"));
+          link.append(byline);
           const excerpt = this.node("span");
           highlight(this.document, excerpt, match.excerpt, this.query);
           link.append(excerpt);
-          card.append(link);
+          messages.append(link);
         }
         if (!item.matches.length) {
           const context = this.node("p", null, "search-context");
+          const source = this.node("span", null, "search-meta");
+          source.append(this.node("strong", "Conversation details"));
+          context.append(source);
           highlight(this.document, context, item.summary || item.original_request, this.query);
-          card.append(context);
+          messages.append(context);
+        } else if (item.context_match) {
+          messages.append(this.node("small", "Also matches conversation details.", "search-meta"));
         }
-        if (item.context_match) card.append(this.node("small", (item.matches.length ? "Also matches" : "Matches") + " saved thread information.", "search-meta"));
-        if (item.message_count > item.matches.length) card.append(this.node("small", item.message_count + " matching messages · showing the best " + item.matches.length, "search-meta"));
+        if (item.message_count > item.matches.length) {
+          const total2 = item.message_count + (item.message_count === 1 ? " matching message" : " matching messages");
+          const shown = item.matches.length ? " · showing the best " + item.matches.length : "";
+          messages.append(this.node("small", total2 + shown, "search-meta"));
+        }
         area.append(card);
       }
-      this.$("search-more").hidden = !this.cursor;
+      this.$("search-retry").textContent = count ? "Refresh results" : "Refresh";
       this.$("search-retry").hidden = false;
     }
   }
@@ -19754,38 +20501,102 @@ class ThreadInstructions {
     });
   }
   // Read-only inspection of a bound thread's pinned selection.
-  async inspect(threadId, client) {
-    const detail = await this.api(
-      "sessions/" + encodeURIComponent(threadId) + "?limit=1",
-      void 0,
-      { headers: { "X-Agent-Coord-History-View": "recent" } }
-    );
+  async inspect(threadId, client, current = () => true) {
+    this.inspection?.abort();
+    const request = new AbortController();
+    this.inspection = request;
+    const valid = () => !request.signal.aborted && current();
+    const invalidate = (event) => {
+      if (event.key === "Escape" || event.target.closest?.("dialog")) request.abort();
+    };
+    for (const type of ["beforetoggle", "keydown", "focusin"])
+      this.doc.addEventListener(type, invalidate, { capture: true, signal: request.signal });
+    let detail;
+    try {
+      detail = await this.api(
+        "sessions/" + encodeURIComponent(threadId) + "?limit=1",
+        void 0,
+        { headers: { "X-Agent-Coord-History-View": "recent" } }
+      );
+      if (!valid()) return;
+    } catch (error) {
+      if (valid()) throw error;
+      return;
+    } finally {
+      request.abort();
+      if (this.inspection === request) this.inspection = null;
+    }
     const binding = detail?.session?.instruction_binding;
     if (!binding) throw new Error("This thread has no custom instructions.");
     const dialog = this.dialog();
+    dialog.classList.add("instruction-viewer");
     const form = this.node("form");
     form.method = "dialog";
     const title = this.node("h2", "Thread instructions");
     title.id = "thread-instructions-title";
-    form.append(title, this.node("p", "Fixed when this thread was created. To use different instructions, start a new thread.", "muted"));
-    if (binding.primary_agent) {
-      const agent = this.node("p", "", "thread-instructions-agent");
-      agent.append(this.node("span", "Agent: ", "muted"), this.node("strong", binding.primary_agent));
-      form.append(agent);
+    const note = this.node("p", "Fixed in this thread. Editable in a new draft.", "muted");
+    note.id = "instruction-viewer-note";
+    dialog.setAttribute("aria-describedby", note.id);
+    const header = this.node("header");
+    header.append(title, note);
+    const agent = this.node("div", "", "thread-instructions-agent");
+    agent.setAttribute("role", "group");
+    agent.setAttribute("aria-label", binding.primary_agent ? "Agent" : "No agent");
+    const agentLabel = this.node("span", "Agent");
+    agent.append(
+      agentLabel,
+      this.node(binding.primary_agent ? "strong" : "span", binding.primary_agent || "No agent")
+    );
+    const heading = this.node("h3", "System instructions");
+    heading.id = "thread-instructions-text-title";
+    const status = this.node("span", binding.has_system_instructions ? "" : "Not set");
+    const row = this.node("div", "", "thread-instructions-heading");
+    row.append(heading, status);
+    const both = binding.primary_agent && binding.has_system_instructions;
+    form.append(header);
+    (both ? header : form).append(agent);
+    form.append(row);
+    if (!binding.primary_agent && binding.has_system_instructions) {
+      const landscape = this.doc.defaultView.matchMedia("(orientation: landscape) and (max-height: 480px)");
+      const placeAgent = () => {
+        dialog.classList.toggle("compact-instructions", landscape.matches);
+        if (landscape.matches) {
+          agentLabel.remove();
+          header.append(agent);
+        } else {
+          agent.prepend(agentLabel);
+          row.before(agent);
+        }
+      };
+      placeAgent();
+      landscape.addEventListener("change", placeAgent);
+      dialog.addEventListener("close", () => landscape.removeEventListener("change", placeAgent));
     }
     if (binding.has_system_instructions) {
-      const heading = this.node("h3", "System instructions", "thread-instructions-heading");
-      heading.id = "thread-instructions-text-title";
-      const text = this.node("pre", binding.system_instructions || "", "thread-instructions-text");
+      const text = this.node("pre", binding.system_instructions, "thread-instructions-text");
+      if (/\t|^ {2,}\S/m.test(binding.system_instructions)) text.classList.add("indented");
       text.tabIndex = 0;
+      text.setAttribute("role", "region");
       text.setAttribute("aria-labelledby", heading.id);
-      form.append(heading, text);
+      form.append(text);
+      const position = () => {
+        const range = text.scrollHeight - text.clientHeight;
+        status.textContent = range <= 1 ? "" : text.scrollTop <= 0 ? "Scroll for more" : text.scrollTop >= range - 1 ? "End" : Math.floor(100 * text.scrollTop / range) + "% scrolled";
+      };
+      text.addEventListener("scroll", position);
+      const observer = new ResizeObserver(position);
+      observer.observe(text);
+      dialog.addEventListener("close", () => observer.disconnect());
     }
     const actions = this.node("div", "", "dialog-actions");
     const close = this.node("button", "Close", "quiet");
     close.value = "close";
-    const again = this.node("button", "New thread with these instructions", "primary");
+    close.autofocus = true;
+    const reuse = both ? "agent and instructions" : binding.primary_agent ? "agent" : "instructions";
+    const settings = both ? "agent and system instructions" : binding.primary_agent ? "agent" : "system instructions";
+    const again = this.node("button", "New draft with " + reuse, "primary");
     again.type = "button";
+    again.setAttribute("aria-description", "Opens an unsent draft with the same " + settings + ".");
     again.onclick = () => {
       dialog.close();
       const copy = { ...binding };
@@ -19796,6 +20607,17 @@ class ThreadInstructions {
     actions.append(close, again);
     form.append(actions);
     dialog.append(form);
+    if (both) {
+      const heights = /* @__PURE__ */ new Map();
+      const layout = new ResizeObserver((entries) => {
+        for (const entry of entries)
+          heights.set(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.offsetHeight);
+        const height = [...heights.values()].reduce((sum, size) => sum + size, 0);
+        form.style.setProperty("--instruction-fixed-height", height + "px");
+      });
+      for (const element of [header, row, actions]) layout.observe(element, { box: "border-box" });
+      dialog.addEventListener("close", () => layout.disconnect());
+    }
     dialog.showModal();
     close.focus();
   }
@@ -20848,7 +21670,8 @@ function renderList() {
   const workspaceThreads = threadsInProject(state.sessions).filter((t) => !state.pendingCloses?.has(t.thread_id));
   const projectThreads = workspaceThreads.filter((t) => threadOrganization.matches(t, "", $("project").value));
   const workingSet = state.overviewLayout?.mode === "working-set";
-  const messageMatches = state.overviewLayout?.mode === "list" && query ? conversationSearch?.matches() : null;
+  const listSearch = state.overviewLayout?.mode === "list" && query ? conversationSearch : null;
+  const messageMatches = listSearch?.matches() ?? listSearch?.listResult?.items;
   const matchesView = (t) => {
     const placed = workingSet && t.attention === "later" && ["active", "completed"].includes($("view").value) ? { ...t, attention: "now" } : t;
     const view = { show: $("view").value, phase: $("phase-filter").value };
@@ -20917,7 +21740,7 @@ function renderList() {
   $("release-stops-open").ariaLabel = $("release-stops-open").title;
   $("results-count").textContent = threads.length + (threads.length === 1 ? " thread" : " threads") + (projects || state.overviewLayout?.mode !== "list" ? " · " + projects + (projects === 1 ? " group" : " groups") : "") + (upcoming.length ? " · " + upcoming.length + (upcoming.length === 1 ? " scheduled prompt" : " scheduled prompts") : "");
   if (signature === state.listSignature) {
-    if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
+    if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch);
     renderStatus();
     state.dispatchDock?.flush();
     return;
@@ -21040,10 +21863,10 @@ function renderList() {
     target?.focus({ preventScroll: true });
   }
   renderStatus();
-  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads);
+  if (state.overviewLayout) renderOverviewLayout(threads, upcoming, workingThreads, listSearch);
   globalThis.threadHover?.refresh();
 }
-function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) {
+function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, listSearch = null) {
   const host = $("atlas-overview");
   if (!host) return;
   const mode = state.overviewLayout?.mode || "list";
@@ -21071,6 +21894,17 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads) 
       selectedGroup: view.startsWith("group-") ? view.slice(6) : view === "all" ? null : void 0,
       placement: $("view").value,
       revision: state.listSignature,
+      search: listSearch?.listResult,
+      retrySearch: () => listSearch.retryList(),
+      editSearch: (clear) => {
+        const input = $("search");
+        if (clear) {
+          input.value = "";
+          filtersChanged();
+        }
+        input.focus();
+        input.select();
+      },
       distinguishNotifications: state.config?.notificationPreferences?.distinguish_standing,
       agentTree: state.agentTreeController?.tree,
       emptyState: overviewEmptyState,
@@ -21119,7 +21953,11 @@ function overviewEmptyState() {
   const view = savedViews?.current?.();
   const scope = view?.kind === "group" && view.name || state.folders?.selected?.name || (state.projectCwd || "").split("/").filter(Boolean).pop() || "";
   const root = node("section", null, "overview-empty");
-  const title = node("h2", filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : "Nothing open", "overview-empty-title");
+  const chooser = $("folder-welcome");
+  const choosingProject = chooser?.hidden === false && !state.folders?.selected;
+  const emptyWorkspace = choosingProject && !state.projectCwd && view?.id === "all" && $("view").value === "active" && state.viewThreads?.length === 0;
+  const heading = filtered ? "No conversations match these filters" : scope ? "Nothing open in " + scope : emptyWorkspace ? "No open conversations" : "Nothing open";
+  const title = node("h2", heading, "overview-empty-title");
   title.id = "overview-empty-title-" + ++overviewEmptyState.sequence;
   root.setAttribute("aria-labelledby", title.id);
   const actions = node("div", null, "overview-empty-actions");
@@ -21129,9 +21967,20 @@ function overviewEmptyState() {
   actions.append(start);
   const sendWork = $("send-work-mobile-open");
   if (sendWork?.onclick) {
-    const send = node("button", "Send work", "quiet");
+    const send = node("button", null, choosingProject ? "send-work-project" : "quiet");
     send.type = "button";
-    send.onclick = () => sendWork.onclick();
+    if (choosingProject) {
+      send.append(node("span", "Choose a project"), node("span", "to send work"));
+      send.setAttribute("aria-controls", chooser.id);
+      send.onclick = () => {
+        const target = chooser.querySelector(".folder-welcome-project") || $("welcome-folder");
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "center" });
+      };
+    } else {
+      send.textContent = "Send work";
+      send.onclick = () => sendWork.onclick();
+    }
     actions.append(send);
   }
   const closed = closedOverviewCount();
@@ -22255,10 +23104,13 @@ async function sessionPermissionCatalog(session) {
 function openSessionPermissions(event) {
   if (sessionPermissionsUnavailable()) return;
   const id = state.selected, session = state.detail.session, draft = state.newSessionDraft;
-  let trigger = event?.currentTarget || $("edit-permissions");
-  if (!trigger.getBoundingClientRect().width) trigger = $("mobile-chat-actions");
+  const source = event?.currentTarget || $("edit-permissions");
+  const anchor = () => [source, $("edit-permissions"), $("mobile-chat-actions"), $("composer-more")].find((button) => button?.getBoundingClientRect().width);
+  const trigger = anchor();
+  if (!trigger) return;
   return state.permissionMenu.open(trigger, {
     id: composerDraftId(id),
+    anchor,
     load: () => sessionPermissionCatalog(session),
     select: (mode) => saveSessionPermissions(mode, { id, client: session.client, draft })
   });
@@ -24682,7 +25534,14 @@ async function submitThreadMove() {
   }
 }
 $("draft-instructions").onclick = () => action(editDraftInstructions);
-$("status-instructions").onclick = () => action(() => state.threadInstructions.inspect(state.selected, state.detail?.session?.client));
+$("status-instructions").onclick = () => {
+  const { selected, navigationRevision, newSessionDraft } = state;
+  return action(() => state.threadInstructions.inspect(
+    selected,
+    state.detail?.session?.client,
+    () => state.selected === selected && state.navigationRevision === navigationRevision && state.newSessionDraft === newSessionDraft
+  ));
+};
 $("draft-working-directory").onclick = () => action(() => state.folderPicker.choose({ workingDirectory: true, initialPath: state.newSessionDraft?.session.cwd }));
 $("move-thread").onclick = () => action(onHeaderThread(openThreadMove, { draft: true }));
 $("move-thread-form").onsubmit = (event) => {
@@ -27442,7 +28301,13 @@ function createThreadHover({
   const anchors = ".session[data-thread], .agent-row[data-thread], .tl-row[data-thread], .conversation-tab-select[data-thread-tab]";
   const threadId = (el) => el.dataset.thread || el.dataset.threadTab;
   let anchor = null, anchorSurface = null, current = null, openTimer, closeTimer, request = 0, pointerInside = false, pinned = false, trail = [], pointer = null;
-  let openingPoint = null, placement = null;
+  let openingPoint = null, placement = null, trigger = null;
+  let reading, toggle, pressedTarget;
+  function dismiss() {
+    const origin = trigger?.isConnected ? trigger : anchor;
+    if (panel.contains(document2.activeElement)) origin?.focus?.({ preventScroll: true });
+    hide();
+  }
   const cache = /* @__PURE__ */ new Map();
   const PROVIDERS = { muse: "Muse Code", codex: "Codex", claude: "Claude", kimi: "Kimi", antigravity: "Antigravity" };
   const VERBS = { run: "Running", edit: "Editing", read: "Reading", tool: "Using" };
@@ -27455,6 +28320,13 @@ function createThreadHover({
   function markdownBody(text, className) {
     const el = element("div", "", className + " markdown");
     el.innerHTML = markdown.render(text);
+    for (const code of el.querySelectorAll("code")) {
+      if (code.closest("pre") || code.childElementCount) continue;
+      const parts = code.textContent.split(/(?<=[_./-])(?![_./-])/);
+      if (parts.length < 2) continue;
+      code.textContent = parts[0];
+      for (const part of parts.slice(1)) code.append(element("wbr", ""), document2.createTextNode(part));
+    }
     return el;
   }
   function statusOf(thread) {
@@ -27467,7 +28339,7 @@ function createThreadHover({
     const tool = thread.last_tool, last = Math.max(tool?.at || 0, thread.updated_at || 0);
     const when = last ? relativeTime2(last) : "";
     if (status.key === "running" && (tool?.label || tool?.name))
-      return { text: (VERBS[tool.kind] || "Using") + " " + (tool.label || tool.name), when: tool.at ? relativeTime2(tool.at) : when, live: true };
+      return { text: (VERBS[tool.kind] || "Using") + " “" + (tool.label || tool.name) + "”", when: tool.at ? relativeTime2(tool.at) : when, live: true };
     return { text: "", when, live: status.key === "running" };
   }
   function plainText(text) {
@@ -27482,6 +28354,7 @@ function createThreadHover({
     request++;
     openTimer = closeTimer = null;
     anchor?.removeAttribute("aria-describedby");
+    trigger = null;
     anchor = null;
     anchorSurface = null;
     current = null;
@@ -27497,7 +28370,8 @@ function createThreadHover({
   function restoreAnchor() {
     if (!anchor || anchor.isConnected) return !!anchor;
     const id = threadId(anchor);
-    const candidates = [...anchorSurface.querySelectorAll(anchors)].filter((el) => threadId(el) === id && !el.closest('[hidden], [aria-hidden="true"]'));
+    const selector = anchor.dataset.action === "peek" ? '[data-action="peek"][data-thread]' : anchors;
+    const candidates = [...anchorSurface.querySelectorAll(selector)].filter((el) => threadId(el) === id && !el.closest('[hidden], [aria-hidden="true"]'));
     const underPointer = pointer && document2.elementFromPoint?.(pointer.x, pointer.y);
     const replacement = candidates.find((el) => el.contains(underPointer) || el.matches(":hover") || el.contains(document2.activeElement)) || (pinned || pointerInside ? candidates[0] : null);
     if (!replacement) {
@@ -27506,12 +28380,24 @@ function createThreadHover({
     }
     anchor.removeAttribute("aria-describedby");
     anchor = replacement;
+    trigger = anchor.querySelector?.(".tl-open") || anchor;
     if (!panel.hidden) anchor.setAttribute("aria-describedby", panel.id);
     return true;
   }
+  const margin = 12;
+  let preferredTop;
+  function fitHeight(height) {
+    const top = Math.max(margin, Math.min(preferredTop, window2.innerHeight - height - margin));
+    if (panel.style.top !== top + "px") panel.style.top = top + "px";
+  }
+  if (window2.ResizeObserver) {
+    new window2.ResizeObserver(() => {
+      if (!panel.hidden && !openingPoint) fitHeight(panel.offsetHeight);
+    }).observe(panel);
+  }
   function position() {
     if (!restoreAnchor()) return;
-    const rect = anchor.getBoundingClientRect(), gap = 10, margin = 12;
+    const rect = anchor.getBoundingClientRect(), gap = 10;
     panel.style.maxHeight = "";
     const width = panel.offsetWidth;
     let height = panel.offsetHeight;
@@ -27526,6 +28412,12 @@ function createThreadHover({
       panel.style.left = left2 + "px";
       panel.style.top = top2 + "px";
       panel.style.setProperty("--thread-hover-available-height", Math.max(0, window2.innerHeight - top2 - margin) + "px");
+      return;
+    }
+    if (pinned && window2.innerWidth <= 720) {
+      panel.style.left = (window2.innerWidth - width) / 2 + "px";
+      preferredTop = Infinity;
+      fitHeight(height);
       return;
     }
     const tab = anchor.dataset.threadTab !== void 0;
@@ -27549,12 +28441,26 @@ function createThreadHover({
       }
     }
     panel.style.left = Math.max(margin, Math.min(left, window2.innerWidth - width - margin)) + "px";
-    panel.style.top = Math.max(margin, Math.min(top, window2.innerHeight - height - margin)) + "px";
+    preferredTop = top;
+    fitHeight(height);
   }
-  function agentRow(child) {
-    const status = statusOf(child), activity = activityOf(child, status);
+  function childRequest(child) {
+    const checkpoint = child.checkpoint;
+    if (child.checkpoint_stale !== false || checkpoint?.next_actor !== "user" || typeof checkpoint.next_action !== "string" || child.snoozed || child.status === "stalled" || grouping?.acknowledgedRequest?.(child)) return "";
+    if (child.handled_checkpoint_id && !(checkpoint.id > child.handled_checkpoint_id)) return "";
+    const action2 = checkpoint.next_action.trim();
+    if (!action2 || /<\/?[a-z][^>]*>|<!--|!\[/i.test(action2)) return "";
+    const template = document2.createElement("template");
+    template.innerHTML = markdown.render(action2).replace(/<\/(p|h[1-6]|li)>/g, "$& ");
+    if (template.content.querySelector("del, table")) return "";
+    return template.content.textContent.replace(/\s+/g, " ").trim();
+  }
+  function agentRow(child, status, requestText, needsAttention) {
+    const activity = activityOf(child, status);
     const button = element("button", "", "hover-agent");
     button.type = "button";
+    button.dataset.agent = child.thread_id;
+    button.dataset.status = status.key;
     const dot = element("span", "", "dot " + status.key);
     dot.setAttribute("aria-hidden", "true");
     const copy = element("span", "", "hover-agent-copy");
@@ -27562,22 +28468,54 @@ function createThreadHover({
       element("span", child.title, "hover-agent-title"),
       element("small", activity.text || status.label || status.phase, "hover-agent-status")
     );
+    if (requestText) {
+      copy.className += " hover-agent-with-request";
+      copy.append(element("span", requestText, "hover-agent-request"));
+    }
+    if (needsAttention) copy.append(element("span", "View agent", "hover-agent-cue"));
     button.append(dot, copy);
-    button.setAttribute("aria-label", "Peek at " + child.title);
+    button.setAttribute("aria-label", (needsAttention ? "View agent " : "Peek at ") + child.title + " · " + status.label + (requestText ? " · " + requestText : ""));
     button.onclick = (event) => {
       event?.stopPropagation?.();
-      if (current) trail.push(current.thread);
+      if (!current || !panel.contains(button)) return;
+      trail.push({ thread: current.thread, scroll: reading.scrollTop, child: child.thread_id });
       pinned = true;
       show(anchor, child.thread_id, { thread: child });
+      reading.scrollTop = 0;
+      reading.querySelector?.(".hover-back")?.focus({ preventScroll: true });
     };
     return button;
   }
-  function render(thread, data, { loading = false, failed = false } = {}) {
-    const scrollTop = panel.scrollTop;
+  function agentList(entries, label, needsAttention = false) {
+    const list = element("ul", "", "hover-agents");
+    list.setAttribute("aria-label", label);
+    for (const { child, status, requestText } of entries) {
+      const item = element("li", "");
+      item.append(agentRow(child, status, requestText, needsAttention));
+      list.append(item);
+    }
+    return list;
+  }
+  function visibleOffset(control) {
+    if (!reading || control === reading || !reading.contains(control)) return null;
+    const bounds = reading.getBoundingClientRect(), rect = control.getBoundingClientRect();
+    return rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5 ? rect.top - bounds.top : null;
+  }
+  function render(thread, data, { loading = false, failed = false, expired = false } = {}) {
+    const scrollTop = panel.scrollTop, offset = reading?.scrollTop || 0;
+    const focused = panel.contains(document2.activeElement) ? document2.activeElement : null;
+    const focusOffset = focused && visibleOffset(focused);
     panel.replaceChildren();
     panel.dataset.pinned = pinned ? "true" : "false";
     panel.setAttribute("role", pinned ? "dialog" : "tooltip");
-    panel.append(element("h3", thread.title, "hover-title"));
+    panel.setAttribute("aria-label", thread.title || "Thread preview");
+    reading = element("div", "", "hover-reading");
+    reading.tabIndex = 0;
+    reading.setAttribute("aria-keyshortcuts", "Alt+ArrowDown");
+    reading.setAttribute("role", "group");
+    reading.setAttribute("aria-label", "Preview details");
+    panel.append(reading);
+    reading.append(element("h3", thread.title, "hover-title"));
     const status = statusOf(thread), activity = activityOf(thread, status);
     const state2 = element("div", "", "hover-state");
     const logo = providerLogo?.(thread.client, PROVIDERS[thread.client]);
@@ -27587,30 +28525,34 @@ function createThreadHover({
     state2.append(dot, element("span", status.label, "hover-state-label"));
     if (status.phase && status.phase !== status.label) state2.append(element("span", "· " + status.phase, "hover-state-phase"));
     if (activity.when) state2.append(element("span", "· " + activity.when, "hover-state-time"));
-    if (trail.length) {
-      const back = element("button", "← " + trail[trail.length - 1].title, "hover-back");
-      back.type = "button";
-      back.onclick = (event) => {
-        event?.stopPropagation?.();
-        const parent = trail.pop();
-        show(anchor, parent.thread_id, { thread: parent });
-      };
-      state2.append(back);
+    const decision = thread.checkpoint?.next_actor === "user" && !thread.checkpoint_stale;
+    const parentAction = decision && thread.checkpoint.next_action;
+    const children = data?.children || [];
+    const attention = [], other = [];
+    for (const child of children) {
+      const status2 = statusOf(child);
+      const group = status2.key === "waiting" || status2.key === "failed" ? attention : other;
+      group.push({ child, status: status2, requestText: group === attention && !failed && !expired ? childRequest(child) : "" });
     }
-    panel.append(state2);
-    const close = element("button", "×", "hover-close");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.onclick = (event) => {
-      event?.stopPropagation?.();
-      hide();
-    };
-    panel.append(close);
-    if (activity.text) panel.append(element("p", activity.text, "hover-activity"));
-    if (thread.checkpoint?.summary) {
-      panel.append(markdownBody(thread.checkpoint.summary, "hover-summary"));
-      if (thread.checkpoint_stale) panel.append(element("small", "New activity since this checkpoint", "hover-muted"));
+    let exceptions;
+    if (attention.length) {
+      const label = attention.length === 1 ? "1 agent needs attention" : attention.length + " agents need attention";
+      const family = element("span", "", "hover-family");
+      family.append(element("span", label, "hover-attention"));
+      if (other.length) family.append(element("span", " · " + children.length + " total", "hover-total"));
+      state2.append(family);
+      exceptions = agentList(attention, label, true);
+      exceptions.className += " hover-exceptions";
     }
+    reading.append(state2);
+    if (exceptions && !parentAction) reading.append(exceptions);
+    if (activity.text) reading.append(element("p", activity.text, "hover-activity"));
+    const summary = thread.checkpoint?.summary && markdownBody(thread.checkpoint.summary, "hover-summary");
+    if (summary && thread.checkpoint_stale) {
+      const time = thread.checkpoint.refreshed_at;
+      reading.append(element("p", "New activity since this checkpoint" + (time ? " · " + relativeTime2(time) : ""), "hover-stale"));
+    }
+    if (summary && !decision) reading.append(summary);
     if (!thread.checkpoint_stale && thread.checkpoint?.next_action) {
       const actor = thread.checkpoint.next_actor;
       const next = element("div", "", "hover-next");
@@ -27619,24 +28561,13 @@ function createThreadHover({
         element("small", { user: "Your next step", agent: "Agent’s next step", external: "Waiting on" }[actor] || "Next step", "hover-next-actor"),
         markdownBody(thread.checkpoint.next_action, "hover-next-text")
       );
-      panel.append(next);
+      reading.append(next);
     }
-    const earlier = data?.previous_checkpoint;
-    const phaseOf = (phase) => grouping ? grouping.phaseLabel({ checkpoint: { phase } }) : phase;
-    if (earlier?.summary && phaseOf(earlier.phase) !== phaseOf(thread.checkpoint?.phase)) {
-      const label = "Earlier, " + phaseOf(earlier.phase) + (earlier.created_at ? " " + relativeTime2(earlier.created_at) : "");
-      panel.append(element("p", label + ": " + plainText(earlier.summary), "hover-earlier"));
-    }
-    const children = data?.children || [];
-    if (children.length) {
-      const list = element("ul", "", "hover-agents");
-      list.setAttribute("aria-label", children.length === 1 ? "1 agent" : children.length + " agents");
-      for (const child of children) {
-        const item = element("li", "");
-        item.append(agentRow(child));
-        list.append(item);
-      }
-      panel.append(list);
+    if (summary && decision) reading.append(summary);
+    if (exceptions && parentAction) reading.append(exceptions);
+    if (other.length) {
+      const count = other.length + (exceptions ? " other" : "") + (other.length === 1 ? " agent" : " agents");
+      reading.append(element("h4", count, "hover-family"), agentList(other, count));
     }
     const section = element("section", "", "hover-message");
     const message = data?.latest_message;
@@ -27649,32 +28580,69 @@ function createThreadHover({
       );
       section.append(body);
     } else section.append(element("p", loading ? "Loading latest message…" : failed ? "Latest message unavailable. Open the thread to try again." : "No conversation message available yet.", "hover-muted"));
-    panel.append(section);
+    reading.append(section);
+    const earlier = data?.previous_checkpoint;
+    const phaseOf = (phase) => grouping ? grouping.phaseLabel({ checkpoint: { phase } }) : phase;
+    if (earlier?.summary && phaseOf(earlier.phase) !== phaseOf(thread.checkpoint?.phase)) {
+      const label = "Earlier, " + phaseOf(earlier.phase) + (earlier.created_at ? " " + relativeTime2(earlier.created_at) : "");
+      reading.append(element("p", label + ": " + plainText(earlier.summary), "hover-earlier"));
+    }
     const path = thread.cwd || thread.project_cwd;
     const place = [thread.project_name, path && shortPath(path)].filter(Boolean).join(" · ");
-    if (place || select2) {
-      const foot = element("div", "", "hover-foot");
-      const where = element("small", place, "hover-path");
-      if (path) where.title = path;
-      foot.append(where);
-      if (select2) {
-        const open2 = element("button", "Open thread", "quiet");
-        open2.type = "button";
-        open2.onclick = (event) => {
-          event?.stopPropagation?.();
-          const id = thread.thread_id;
-          hide();
-          select2(id);
-        };
-        foot.append(open2);
-      }
-      panel.append(foot);
+    if (trail.length) {
+      const parent = trail[trail.length - 1];
+      const back = element("button", "← " + parent.thread.title, "hover-back");
+      back.type = "button";
+      back.onclick = (event) => {
+        event.stopPropagation();
+        trail.pop();
+        show(anchor, parent.thread.thread_id, { thread: parent.thread });
+        reading.scrollTop = parent.scroll;
+        const row = [...reading.querySelectorAll(".hover-agent")].find((el) => el.dataset.agent === parent.child);
+        (row || reading).focus?.({ preventScroll: true });
+      };
+      reading.prepend(back);
     }
+    const foot = element("div", "", "hover-foot");
+    const where = element("small", place, "hover-path");
+    if (path) where.title = path;
+    if (place) foot.append(where);
+    toggle = element("button", pinned ? "Close" : "Pin preview", "hover-close");
+    toggle.type = "button";
+    toggle.onclick = (event) => {
+      event.stopPropagation();
+      if (pinned) dismiss();
+      else pin();
+    };
+    foot.append(toggle);
+    if (select2) {
+      const open2 = element("button", "Open thread", "hover-open");
+      open2.type = "button";
+      open2.onclick = (event) => {
+        event?.stopPropagation?.();
+        const id = thread.thread_id;
+        hide();
+        select2(id);
+      };
+      foot.append(open2);
+    }
+    panel.append(foot);
     position();
     panel.scrollTop = scrollTop;
+    reading.scrollTop = offset;
+    if (focused) {
+      const replacement = focused.href ? [...reading.querySelectorAll("a")].find((el) => el.href === focused.href) : [...panel.querySelectorAll("button")].find((el) => el.className === focused.className && el.dataset.agent === focused.dataset.agent);
+      if (focusOffset !== null && replacement && reading.contains(replacement)) {
+        const rect = replacement.getBoundingClientRect(), bounds = reading.getBoundingClientRect();
+        const target2 = Math.min(focusOffset, Math.max(0, bounds.height - rect.height));
+        reading.scrollTop += rect.top - bounds.top - target2;
+      }
+      (replacement || reading).focus({ preventScroll: true });
+    }
   }
   async function show(button, id, { thread: given } = {}) {
     if (!button?.isConnected) return;
+    if (panel.hidden || current?.thread_id !== id) reading = null;
     anchor = button;
     panel.hidden = false;
     anchorSurface = surfaces.find((surface) => surface.contains(button));
@@ -27686,7 +28654,7 @@ function createThreadHover({
     }
     const token = ++request, saved = cache.get(thread.thread_id);
     current = { thread_id: thread.thread_id, thread };
-    render(thread, saved?.data || null, { loading: !saved });
+    render(thread, saved?.data || null, { loading: !saved, expired: saved && saved.expires <= Date.now() });
     try {
       const data = saved && saved.expires > Date.now() ? saved.data : await loadPreview(thread.thread_id);
       cache.set(thread.thread_id, { data, expires: Date.now() + cacheMs });
@@ -27706,11 +28674,13 @@ function createThreadHover({
     panel.style.removeProperty("--thread-hover-available-height");
     pinned = true;
     trail = [];
+    trigger = button;
     button.removeAttribute?.("title");
     show(button, id, { thread });
   }
   function pin() {
     if (pinned || panel.hidden || !current) return;
+    toggle.textContent = "Close";
     pinned = true;
     panel.dataset.pinned = "true";
     panel.setAttribute("role", "dialog");
@@ -27724,14 +28694,14 @@ function createThreadHover({
       show(anchor, current.thread_id, { thread: fresh });
       return;
     }
-    render(fresh, saved?.data || null);
+    render(fresh, saved?.data || null, { expired: saved && saved.expires <= Date.now() });
   }
   function target(event) {
     const button = event.target.closest?.(anchors);
     return button && surfaces.some((surface) => surface.contains(button)) && getThread(threadId(button)) ? button : null;
   }
   function enter(event) {
-    if (event.pointerType === "touch") return;
+    if (event.pointerType === "touch" || event.target.closest?.(".tl-options")) return;
     if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) pointer = { x: event.clientX, y: event.clientY };
     const button = target(event);
     if (!button) return;
@@ -27741,6 +28711,7 @@ function createThreadHover({
     hide();
     anchor = button;
     anchorSurface = surfaces.find((surface) => surface.contains(button));
+    trigger = event.type === "focusin" ? event.target : button.querySelector?.(".tl-open") || button;
     button.removeAttribute("title");
     for (const el of button.querySelectorAll("[title]")) el.removeAttribute("title");
     const pointerOpening = event.type !== "focusin" && Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && button.dataset.threadTab === void 0;
@@ -27785,11 +28756,45 @@ function createThreadHover({
     pointerInside = false;
     leave({ relatedTarget: null });
   });
-  panel.addEventListener("pointerdown", () => pin());
+  function actionTarget(target2) {
+    const control = target2?.closest?.("button, a");
+    return control?.dataset.agent ?? control ?? null;
+  }
+  panel.addEventListener("pointerdown", (event) => {
+    pressedTarget = actionTarget(event?.target);
+    if (event?.target !== toggle) pin();
+  });
+  panel.addEventListener("pointercancel", () => {
+    pressedTarget = void 0;
+  });
+  panel.addEventListener("click", (event) => {
+    const original = pressedTarget;
+    pressedTarget = void 0;
+    if (!event.detail || original === void 0) return;
+    const selected = actionTarget(event.target);
+    if (original === selected) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof original !== "string") return;
+    const row = [...reading.querySelectorAll(".hover-agent")].find((el) => el.dataset.agent === original);
+    (row || reading).focus();
+  }, true);
   panel.addEventListener("focusin", () => cancel(closeTimer));
   panel.addEventListener("focusout", leave);
   document2.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") hide();
+    if (event.key === "Escape") dismiss();
+    if (panel.hidden || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
+    if (event.key === "ArrowDown" && event.altKey && !event.shiftKey && event.target === trigger) {
+      event.preventDefault();
+      reading.focus({ preventScroll: true });
+    }
+    if (event.key !== "Tab" || event.altKey || !trigger?.isConnected) return;
+    if (event.shiftKey && event.target === reading) {
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+    } else if (!event.shiftKey && panel.contains(event.target) && event.target === toggle.parentElement.lastElementChild) {
+      trigger.focus({ preventScroll: true });
+    }
   });
   window2.addEventListener("resize", () => {
     if (pinned && !panel.hidden) position();
@@ -27827,6 +28832,89 @@ function createFilterMenu(doc) {
   const phase = doc.getElementById("phase-filter");
   const repository = doc.getElementById("repository");
   const project = doc.getElementById("project");
+  const projectDialog = doc.getElementById("project-dialog");
+  const groups = doc.getElementById("groups-menu");
+  const groupToggle = doc.getElementById("groups-menu-toggle");
+  const toolbarLabel = groupToggle.textContent;
+  const win = doc.defaultView;
+  const panel = menu.querySelector(".filter-panel");
+  const welcome = doc.getElementById("welcome");
+  function positionPanel() {
+    if (!menu.open) return;
+    const anchor = menu.getBoundingClientRect();
+    const bounds = welcome.contains(menu) ? welcome.getBoundingClientRect() : { top: 0, bottom: win.innerHeight, left: 0, right: win.innerWidth };
+    const toolbar = menu.closest(".workspace-tools");
+    const bottomBar = toolbar && panel.showPopover && win.getComputedStyle(toolbar).position === "sticky";
+    if (bottomBar && !panel.matches(":popover-open")) {
+      panel.popover = "manual";
+      panel.showPopover();
+    } else if (!bottomBar && panel.popover) {
+      panel.removeAttribute("popover");
+    }
+    const above = bottomBar ? toolbar.getBoundingClientRect().top : anchor.top - bounds.top;
+    const below = bounds.bottom - anchor.bottom;
+    panel.classList.toggle("above", above > below);
+    if (bottomBar) panel.style.setProperty("--filter-bottom", win.innerHeight - above + "px");
+    panel.style.setProperty("--filter-height", Math.max(above, below) + "px");
+    panel.style.setProperty("--filter-width", bounds.right - bounds.left + "px");
+    const gap = parseFloat(win.getComputedStyle(panel).paddingTop);
+    const right = Math.min(bounds.right - gap, Math.max(anchor.right, bounds.left + gap + panel.offsetWidth));
+    panel.style.setProperty("--filter-right", (bottomBar ? win.innerWidth : anchor.right) - right + "px");
+  }
+  let focusRange;
+  function revealFocus(resizing = false) {
+    const focused = doc.activeElement;
+    if (!menu.open || !panel.contains(focused) || !focused.matches(":focus-visible")) return;
+    const field = focused.getBoundingClientRect();
+    const box = panel.getBoundingClientRect();
+    const scroll = panel.scrollTop;
+    const wasVisible = focusRange?.focused === focused && scroll >= focusRange.min && scroll <= focusRange.max;
+    const min = Math.ceil(scroll + field.bottom - box.bottom + panel.clientTop);
+    const max = Math.floor(scroll + field.top - box.top - panel.clientTop);
+    focusRange = { focused, min, max };
+    if (resizing && !wasVisible || panel.matches(":active") || min > max) return;
+    if (scroll < min) panel.scrollTop = min;
+    else if (scroll > max) panel.scrollTop = max;
+  }
+  function updateOverflow() {
+    if (!menu.open) return;
+    panel.classList.toggle("has-more", panel.scrollHeight - panel.clientHeight - panel.scrollTop > 1);
+  }
+  panel.addEventListener("scroll", updateOverflow);
+  const resize = new win.ResizeObserver(() => {
+    positionPanel();
+    revealFocus(true);
+    updateOverflow();
+  });
+  menu.addEventListener("toggle", () => {
+    focusRange = null;
+    resize.disconnect();
+    win.removeEventListener("resize", positionPanel);
+    const embedded = menu.open && menu.contains(groups);
+    const label = embedded ? "Browse groups" : toolbarLabel;
+    if (groupToggle.textContent !== label) groupToggle.textContent = label;
+    if (!menu.open) {
+      if (panel.popover) panel.removeAttribute("popover");
+      delete panel.dataset.positioned;
+      if (menu.contains(groups)) groups.open = false;
+      return;
+    }
+    const placeholder = panel.querySelector('#saved-filter option[value=""]');
+    if (placeholder) placeholder.label = "Choose…";
+    const picker = panel.querySelector(".mobile-view-picker");
+    if (picker) panel.querySelector(".filter-fields").prepend(picker);
+    if (embedded) panel.querySelector(".filter-group-actions").prepend(groups);
+    panel.querySelector(".filter-arrangement").append(doc.getElementById("group-by-domain"));
+    panel.dataset.positioned = "";
+    positionPanel();
+    panel.scrollTop = 0;
+    resize.observe(menu);
+    resize.observe(panel);
+    for (const section of panel.children) resize.observe(section);
+    resize.observe(welcome);
+    win.addEventListener("resize", positionPanel);
+  });
+  panel.addEventListener("focusin", () => revealFocus());
   clear.addEventListener("click", () => {
     const reload = view.value !== "active";
     view.value = "active";
@@ -27838,10 +28926,11 @@ function createFilterMenu(doc) {
     toggle.focus();
   });
   doc.addEventListener("pointerdown", (event) => {
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
+    if (menu.open && !projectDialog.open && !menu.contains(event.target)) menu.open = false;
   });
   doc.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !menu.open) return;
+    if (event.key !== "Escape" || !menu.open || projectDialog.open || event.defaultPrevented) return;
+    if (groups.open && menu.contains(groups)) return;
     menu.open = false;
     toggle.focus();
     event.preventDefault();
