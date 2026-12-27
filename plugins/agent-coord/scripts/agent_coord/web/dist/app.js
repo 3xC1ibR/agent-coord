@@ -28416,7 +28416,18 @@ function createThreadHover({
     panel.style.left = Math.max(margin, Math.min(left, window2.innerWidth - width - margin)) + "px";
     panel.style.top = Math.max(margin, Math.min(top, window2.innerHeight - height - margin)) + "px";
   }
-  function agentRow(child, status) {
+  function childRequest(child) {
+    const checkpoint = child.checkpoint;
+    if (child.checkpoint_stale !== false || checkpoint?.next_actor !== "user" || typeof checkpoint.next_action !== "string" || child.snoozed || child.status === "stalled" || grouping?.acknowledgedRequest?.(child)) return "";
+    if (child.handled_checkpoint_id && !(checkpoint.id > child.handled_checkpoint_id)) return "";
+    const action2 = checkpoint.next_action.trim();
+    if (!action2 || /<\/?[a-z][^>]*>|<!--|!\[/i.test(action2)) return "";
+    const template = document2.createElement("template");
+    template.innerHTML = markdown.render(action2).replace(/<\/(p|h[1-6]|li)>/g, "$& ");
+    if (template.content.querySelector("del, table")) return "";
+    return template.content.textContent.replace(/\s+/g, " ").trim();
+  }
+  function agentRow(child, status, requestText) {
     const activity = activityOf(child, status);
     const button = element("button", "", "hover-agent");
     button.type = "button";
@@ -28429,8 +28440,12 @@ function createThreadHover({
       element("span", child.title, "hover-agent-title"),
       element("small", activity.text || status.label || status.phase, "hover-agent-status")
     );
+    if (requestText) {
+      copy.className += " hover-agent-with-request";
+      copy.append(element("span", requestText, "hover-agent-request"));
+    }
     button.append(dot, copy);
-    button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label);
+    button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label + (requestText ? " · " + requestText : ""));
     button.onclick = (event) => {
       event?.stopPropagation?.();
       if (!current || !panel.contains(button)) return;
@@ -28445,9 +28460,9 @@ function createThreadHover({
   function agentList(entries, label) {
     const list = element("ul", "", "hover-agents");
     list.setAttribute("aria-label", label);
-    for (const { child, status } of entries) {
+    for (const { child, status, requestText } of entries) {
       const item = element("li", "");
-      item.append(agentRow(child, status));
+      item.append(agentRow(child, status, requestText));
       list.append(item);
     }
     return list;
@@ -28457,7 +28472,7 @@ function createThreadHover({
     const bounds = reading.getBoundingClientRect(), rect = control.getBoundingClientRect();
     return rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5 ? rect.top - bounds.top : null;
   }
-  function render(thread, data, { loading = false, failed = false } = {}) {
+  function render(thread, data, { loading = false, failed = false, expired = false } = {}) {
     const scrollTop = panel.scrollTop, offset = reading?.scrollTop || 0;
     const focused = panel.contains(document2.activeElement) ? document2.activeElement : null;
     const focusOffset = focused && visibleOffset(focused);
@@ -28488,7 +28503,7 @@ function createThreadHover({
     for (const child of children) {
       const status2 = statusOf(child);
       const group = status2.key === "waiting" || status2.key === "failed" ? attention : other;
-      group.push({ child, status: status2 });
+      group.push({ child, status: status2, requestText: group === attention && !failed && !expired ? childRequest(child) : "" });
     }
     let exceptions;
     if (attention.length) {
@@ -28607,7 +28622,7 @@ function createThreadHover({
     }
     const token = ++request, saved = cache.get(thread.thread_id);
     current = { thread_id: thread.thread_id, thread };
-    render(thread, saved?.data || null, { loading: !saved });
+    render(thread, saved?.data || null, { loading: !saved, expired: saved && saved.expires <= Date.now() });
     try {
       const data = saved && saved.expires > Date.now() ? saved.data : await loadPreview(thread.thread_id);
       cache.set(thread.thread_id, { data, expires: Date.now() + cacheMs });
@@ -28647,7 +28662,7 @@ function createThreadHover({
       show(anchor, current.thread_id, { thread: fresh });
       return;
     }
-    render(fresh, saved?.data || null);
+    render(fresh, saved?.data || null, { expired: saved && saved.expires <= Date.now() });
   }
   function target(event) {
     const button = event.target.closest?.(anchors);

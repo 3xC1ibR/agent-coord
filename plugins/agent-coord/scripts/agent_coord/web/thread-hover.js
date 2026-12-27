@@ -128,7 +128,24 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     panel.style.left = Math.max(margin, Math.min(left, window.innerWidth - width - margin)) + "px";
     panel.style.top = Math.max(margin, Math.min(top, window.innerHeight - height - margin)) + "px";
   }
-  function agentRow(child, status) {
+  function childRequest(child) {
+    const checkpoint = child.checkpoint;
+    // A blocked status alone says nothing about who owns the next action.
+    if (child.checkpoint_stale !== false || checkpoint?.next_actor !== "user" ||
+        typeof checkpoint.next_action !== "string" || child.snoozed || child.status === "stalled" ||
+        grouping?.acknowledgedRequest?.(child)) return "";
+    if (child.handled_checkpoint_id && !(checkpoint.id > child.handled_checkpoint_id)) return "";
+
+    // Keep links and formatting in the full preview. A flattened deletion or table
+    // can change the instruction, so leave those to the full preview as well.
+    const action = checkpoint.next_action.trim();
+    if (!action || /<\/?[a-z][^>]*>|<!--|!\[/i.test(action)) return "";
+    const template = document.createElement("template");
+    template.innerHTML = markdown.render(action).replace(/<\/(p|h[1-6]|li)>/g, "$& ");
+    if (template.content.querySelector("del, table")) return "";
+    return template.content.textContent.replace(/\s+/g, " ").trim();
+  }
+  function agentRow(child, status, requestText) {
     const activity = activityOf(child, status);
     const button = element("button", "", "hover-agent"); button.type = "button";
     button.dataset.agent = child.thread_id;
@@ -137,8 +154,13 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     const copy = element("span", "", "hover-agent-copy");
     copy.append(element("span", child.title, "hover-agent-title"),
       element("small", activity.text || status.label || status.phase, "hover-agent-status"));
+    if (requestText) {
+      copy.className += " hover-agent-with-request";
+      copy.append(element("span", requestText, "hover-agent-request"));
+    }
     button.append(dot, copy);
-    button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label);
+    button.setAttribute("aria-label", "Peek at " + child.title + " · " + status.label +
+      (requestText ? " · " + requestText : ""));
     button.onclick = event => {
       event?.stopPropagation?.();
       if (!current || !panel.contains(button)) return;
@@ -153,9 +175,9 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
   function agentList(entries, label) {
     const list = element("ul", "", "hover-agents");
     list.setAttribute("aria-label", label);
-    for (const {child, status} of entries) {
+    for (const {child, status, requestText} of entries) {
       const item = element("li", "");
-      item.append(agentRow(child, status));
+      item.append(agentRow(child, status, requestText));
       list.append(item);
     }
     return list;
@@ -166,7 +188,7 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     const bounds = reading.getBoundingClientRect(), rect = control.getBoundingClientRect();
     return rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5 ? rect.top - bounds.top : null;
   }
-  function render(thread, data, {loading = false, failed = false} = {}) {
+  function render(thread, data, {loading = false, failed = false, expired = false} = {}) {
     const scrollTop = panel.scrollTop, offset = reading?.scrollTop || 0;
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
     const focusOffset = focused && visibleOffset(focused);
@@ -197,7 +219,7 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     for (const child of children) {
       const status = statusOf(child);
       const group = status.key === "waiting" || status.key === "failed" ? attention : other;
-      group.push({child, status});
+      group.push({child, status, requestText: group === attention && !failed && !expired ? childRequest(child) : ""});
     }
     let exceptions;
     if (attention.length) {
@@ -305,7 +327,7 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     if (!thread) { hide(); return; }
     const token = ++request, saved = cache.get(thread.thread_id);
     current = {thread_id: thread.thread_id, thread};
-    render(thread, saved?.data || null, {loading: !saved});
+    render(thread, saved?.data || null, {loading: !saved, expired: saved && saved.expires <= Date.now()});
     try {
       const data = saved && saved.expires > Date.now() ? saved.data : await loadPreview(thread.thread_id);
       cache.set(thread.thread_id, {data, expires: Date.now() + cacheMs});
@@ -340,7 +362,7 @@ function createThreadHover({overview, tabs = null, document, window, getThread, 
     current.thread = fresh;
     const saved = cache.get(current.thread_id);
     if (pinned && anchor?.isConnected && (!saved || saved.expires <= Date.now())) { show(anchor, current.thread_id, {thread: fresh}); return; }
-    render(fresh, saved?.data || null);
+    render(fresh, saved?.data || null, {expired: saved && saved.expires <= Date.now()});
   }
   function target(event) {
     const button = event.target.closest?.(anchors);

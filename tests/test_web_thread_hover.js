@@ -575,3 +575,64 @@ test("a replacement child cannot inherit a press in progress across refresh", as
   replacement.onclick();
   assert.equal(s.requests[1].id, "second-child");
 });
+
+// The test DOM has no HTML parser. Supply text for simple paragraphs only.
+function requestPreview() {
+  const s = setup();
+  const create = s.document.createElement;
+  s.document.createElement = tag => {
+    if (tag !== "template") return create(tag);
+    return {
+      set innerHTML(value) {
+        this.content = {textContent: value.replace(/<\/?p>/g, ""), querySelector: () => null};
+      }
+    };
+  };
+  return s;
+}
+
+test("each waiting child carries its own current user request on a single navigation target", async () => {
+  const s = requestPreview();
+  const children = ["North", "South"].map((title, i) => ({
+    title, thread_id: "child-" + i, response_state: "input", checkpoint_stale: false,
+    checkpoint: {id: 4, next_actor: "user", next_action: "  Confirm  " + title + ".  "}
+  }));
+  s.threads.first = {thread_id: "first", title: "Parent", checkpoint_stale: true};
+  s.open(s.first, "first");
+  s.requests[0].resolve({children}); await s.flush();
+  const rows = () => findAll(s.panel, "hover-agent");
+  assert.equal(rows().length, 2);
+  assert.equal(find(rows()[0], "hover-agent-request").textContent, "Confirm North.");
+  assert.match(rows()[1].attributes["aria-label"], /Confirm South\./);
+  children[0].checkpoint.next_action = "Choose the entrance.";
+  children[1].checkpoint_stale = true;
+  s.refresh();
+  assert.equal(find(rows()[0], "hover-agent-request").textContent, "Choose the entrance.");
+  assert.equal(find(rows()[1], "hover-agent-request"), undefined);
+  assert.doesNotMatch(s.panel.text, /Confirm/);
+  rows()[0].onclick();
+  assert.equal(s.requests[1].id, "child-0");
+  assert.deepEqual(s.opened, []);
+});
+
+test("child status cannot substitute for an explicit fresh unhandled user request", async () => {
+  const s = requestPreview();
+  const checkpoint = {id: 2, next_actor: "user", next_action: "Review this."};
+  const children = [
+    {checkpoint_stale: true}, {checkpoint_stale: undefined}, {checkpoint: null},
+    {checkpoint: {...checkpoint, next_action: " \n\t "}}, {checkpoint: {...checkpoint, next_action: 4}},
+    ...["agent", "external", "nobody", undefined].map(next_actor => ({checkpoint: {...checkpoint, next_actor}})),
+    {handled_checkpoint_id: 2}, {handled_checkpoint_id: 3}, {handled_checkpoint_id: 1, checkpoint: {...checkpoint, id: undefined}},
+    {response_state: "failed", checkpoint: {summary: "Failed."}}, {response_state: "working"},
+    {response_state: "available"}, {snoozed: true}, {status: "stalled"}
+  ].map((fields, i) => ({title: "Child", thread_id: String(i), response_state: "input", checkpoint_stale: false, checkpoint, ...fields}));
+  s.open(s.first, "first");
+  s.requests[0].resolve({children}); await s.flush();
+  assert.equal(findAll(s.panel, "hover-agent").length, children.length);
+  assert.equal(findAll(s.panel, "hover-agent-request").length, 0);
+  assert.doesNotMatch(s.panel.text, /Review this/);
+  children[0].checkpoint_stale = false;
+  children[0].handled_checkpoint_id = 1;
+  s.refresh();
+  assert.equal(findAll(s.panel, "hover-agent-request").length, 1);
+});
