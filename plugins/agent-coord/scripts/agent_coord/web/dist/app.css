@@ -14561,6 +14561,12 @@ body.activity-page {
   .search-summary {
     padding-bottom: var(--space-1);
   }
+  #search-limitations > span {
+    display: block;
+  }
+  #search-limitations .search-separator {
+    display: none;
+  }
 }
 #search-total {
   margin: 0;
@@ -14613,12 +14619,13 @@ body.activity-page {
   position: relative;
   display: block;
   border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-6) var(--space-2) var(--space-1);
+  padding: var(--space-2) var(--space-1);
 }
-.search-title {
+.search-hit .search-title {
   color: var(--accent);
+  padding-right: var(--space-6);
 }
-.search-hit a::after {
+.search-title::after {
   content: "";
   position: absolute;
   right: var(--space-2);
@@ -14649,6 +14656,15 @@ body.activity-page {
   color: var(--ink);
   font-weight: 600;
 }
+.search-excerpt .search-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--space-2);
+}
+.search-jump {
+  color: var(--accent);
+}
 .search-excerpt + .search-excerpt {
   border-top: 1px solid var(--line);
   border-radius: 0;
@@ -14668,6 +14684,19 @@ body.activity-page {
   background: var(--user-message-bg);
   color: var(--ink);
   font-weight: 650;
+}
+@container (max-width: 639px) {
+  .search-hit {
+    padding-top: 0;
+  }
+  .search-hit a {
+    padding-block: var(--space-1);
+  }
+  .search-messages {
+    margin-left: var(--space-1);
+    border-left: 2px solid var(--line-strong);
+    padding-left: var(--space-3);
+  }
 }
 @container (min-width: 640px) {
   .search-hit {
@@ -14702,7 +14731,7 @@ body.activity-page {
   .search-hit mark {
     text-decoration: underline double;
   }
-  .search-hit a::after {
+  .search-title::after {
     border-color: LinkText;
   }
   .conversation-results :is(button, a):focus-visible {

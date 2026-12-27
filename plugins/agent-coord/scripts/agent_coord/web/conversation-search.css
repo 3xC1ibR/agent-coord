@@ -28,6 +28,8 @@
 @container (max-width: 639px) {
   .conversation-results { margin-top: calc(-1 * var(--space-6)); }
   .search-summary { padding-bottom: var(--space-1); }
+  #search-limitations > span { display: block; }
+  #search-limitations .search-separator { display: none; }
 }
 #search-total { margin: 0; font-size: var(--text-lg); line-height: var(--leading-tight); }
 #search-retry { flex: none; border-color: transparent; color: var(--accent); font-size: var(--text-md); padding-inline: var(--space-2); }
@@ -45,10 +47,10 @@
   position: relative;
   display: block;
   border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-6) var(--space-2) var(--space-1);
+  padding: var(--space-2) var(--space-1);
 }
-.search-title { color: var(--accent); }
-.search-hit a::after {
+.search-hit .search-title { color: var(--accent); padding-right: var(--space-6); }
+.search-title::after {
   content: "";
   position: absolute;
   right: var(--space-2);
@@ -64,11 +66,27 @@
 .search-hit a:hover > span:not(.search-meta) { text-decoration: underline; }
 .search-meta { display: block; font-size: var(--text-sm); color: var(--muted); font-weight: 400; line-height: var(--leading-normal); }
 .search-meta strong { color: var(--ink); font-weight: 600; }
+.search-excerpt .search-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--space-2);
+}
+.search-jump { color: var(--accent); }
 .search-excerpt + .search-excerpt { border-top: 1px solid var(--line); border-radius: 0; }
 .search-excerpt > :last-child, .search-context { white-space: pre-wrap; }
 .search-context { margin: var(--space-2) var(--space-1); }
 .search-hit small { margin-inline: var(--space-1); display: inline-block; }
 .search-hit mark { background: var(--user-message-bg); color: var(--ink); font-weight: 650; }
+@container (max-width: 639px) {
+  .search-hit { padding-top: 0; }
+  .search-hit a { padding-block: var(--space-1); }
+  .search-messages {
+    margin-left: var(--space-1);
+    border-left: 2px solid var(--line-strong);
+    padding-left: var(--space-3);
+  }
+}
 @container (min-width: 640px) {
   .search-hit { display: grid; grid-template-columns: minmax(0, 31fr) minmax(0, 69fr); gap: var(--space-6); }
 }
@@ -84,6 +102,6 @@
 }
 @media (forced-colors: active) {
   .search-hit mark { text-decoration: underline double; }
-  .search-hit a::after { border-color: LinkText; }
+  .search-title::after { border-color: LinkText; }
   .conversation-results :is(button, a):focus-visible { outline-color: Highlight; }
 }

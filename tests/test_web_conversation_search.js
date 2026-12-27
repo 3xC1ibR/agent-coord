@@ -3,6 +3,8 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const {Search, parameters, highlight} = require("../plugins/agent-coord/scripts/agent_coord/web/conversation-search.js");
 class Element {
   constructor(tag = "div") { this.tag = tag; this.children = []; this.hidden = false; this.value = ""; this.textContent = ""; }
+  get textContent() { return this.children.length ? this.children.map(child => child.textContent ?? child).join("") : this.text; }
+  set textContent(value) { this.children = []; this.text = value; }
   focus() { this.ownerDocument.activeElement = this; }
   scrollIntoView(options) { this.scrolled = options; }
   querySelector(tag) {
@@ -70,7 +72,7 @@ test("results expose coverage, message links, escaped excerpts and pagination", 
   $("search").value = "jev"; search.update(); clearTimeout(search.timer);
   await search.fetch(search.signature, search.serial);
   assert.match($("search-status").textContent, /including closed/);
-  assert.equal($("search-limitations").textContent, "1 partial history · 1 missing history");
+  assert.equal($("search-limitations").textContent, "1 with partial history · 1 without searchable messages");
   assert.equal($("search-more").hidden, false);
   const card = $("search-hits").children[0];
   const messages = card.children.at(-1);
@@ -202,11 +204,11 @@ test("retry remains reachable and respects focus moved during the request", asyn
 test("history limits distinguish partial and missing counts without assuming complete coverage", () => {
   const {search, $} = setup();
   for (const [saved, partial, missing, expected] of [
-    [2, 1, 0, "1 partial history"],
-    [0, 0, 1, "1 missing history"],
-    [0, 2, 3, "2 partial histories · 3 missing histories"],
-    [79, 2, 3, "2 partial histories · 3 missing histories"],
-    [123456, 7890, 1234, "7890 partial histories · 1234 missing histories"],
+    [2, 1, 0, "1 with partial history"],
+    [0, 0, 1, "1 without searchable messages"],
+    [0, 2, 3, "2 with partial history · 3 without searchable messages"],
+    [79, 2, 3, "2 with partial history · 3 without searchable messages"],
+    [123456, 7890, 1234, "7890 with partial history · 1234 without searchable messages"],
     [4, 0, 0, ""],
     [0, 0, 0, ""],
   ]) {
@@ -214,7 +216,7 @@ test("history limits distinguish partial and missing counts without assuming com
     search.renderCoverage({threads, saved_histories: saved, partial_histories: partial, missing_histories: missing});
     assert.equal($("search-limitations").textContent, expected);
     const noun = threads === 1 ? "conversation" : "conversations";
-    assert.equal($("search-scope-count").textContent, expected ? `${threads} ${noun} searched` : "");
+    assert.equal($("search-scope-count").textContent, expected ? `${threads} ${noun} in scope` : "");
     assert.equal($("search-status").textContent,
       `This project, including closed · Saved history for ${saved} of ${threads} ${noun}. Sessions outside Ribbon Field are not included.`);
   }
@@ -222,7 +224,7 @@ test("history limits distinguish partial and missing counts without assuming com
     search.renderCoverage(coverage);
     assert.match($("search-limitations").textContent, /uncertain/);
     assert.doesNotMatch($("search-status").textContent, /undefined|null/);
-    assert.equal($("search-scope-count").textContent, coverage?.threads ? "3 conversations searched" : "");
+    assert.equal($("search-scope-count").textContent, coverage?.threads ? "3 conversations in scope" : "");
   }
 });
 
@@ -249,13 +251,13 @@ test("page failure, delayed retry and a new query keep feedback and coverage sep
   assert.equal(requests[1].path, requests[2].path);
   assert.equal($("search-page-status").textContent, "");
   assert.match(more.textContent, /Loading/);
-  assert.equal($("search-scope-count").textContent, "3 conversations searched");
-  assert.equal($("search-limitations").textContent, "2 missing histories");
+  assert.equal($("search-scope-count").textContent, "3 conversations in scope");
+  assert.equal($("search-limitations").textContent, "2 without searchable messages");
   $("search").focus();
   requests[2].resolve({items: [{...item, thread_id: "b"}], coverage: {...coverage, partial_histories: 2, missing_histories: 0}});
   await retry;
   assert.equal(document.activeElement, $("search"));
-  assert.equal($("search-limitations").textContent, "2 partial histories");
+  assert.equal($("search-limitations").textContent, "2 with partial history");
   assert.equal($("search-hits").children.length, 2);
   $("search").value = "different"; search.update(); clearTimeout(search.timer);
   assert.equal($("search-limitations").textContent, "");
@@ -277,8 +279,8 @@ test("scope size is independent of matches, even without any saved messages", as
     $("search").value = "Library"; search.update(); clearTimeout(search.timer);
     await search.fetch(search.signature, search.serial);
     assert.equal($("search-total").textContent, items.length ? "1 matching conversation" : "No matching conversations");
-    assert.equal($("search-scope-count").textContent, "84 conversations searched");
-    assert.equal($("search-limitations").textContent, "84 missing histories");
+    assert.equal($("search-scope-count").textContent, "84 conversations in scope");
+    assert.equal($("search-limitations").textContent, "84 without searchable messages");
     if (items.length) assert.equal($("search-hits").querySelector("a").href, item.url);
   }
 });
@@ -286,10 +288,45 @@ test("scope size is independent of matches, even without any saved messages", as
 test("invalid history counts never display impossible totals as known coverage", () => {
   const {search, $} = setup();
   search.renderCoverage({threads: 2, saved_histories: 3, partial_histories: 1, missing_histories: -2});
-  assert.equal($("search-scope-count").textContent, "2 conversations searched");
-  assert.equal($("search-limitations").textContent, "1 partial history · History coverage uncertain");
+  assert.equal($("search-scope-count").textContent, "2 conversations in scope");
+  assert.equal($("search-limitations").textContent, "1 with partial history · History coverage uncertain");
   assert.doesNotMatch($("search-status").textContent, /3 of 2/);
   search.renderCoverage({threads: -1, partial_histories: 2, missing_histories: 3});
   assert.equal($("search-scope-count").textContent, "");
-  assert.equal($("search-limitations").textContent, "2 partial histories · 3 missing histories · History coverage uncertain");
+  assert.equal($("search-limitations").textContent, "2 with partial history · 3 without searchable messages · History coverage uncertain");
+});
+
+test("overlapping history counts are reported as supplied, without deriving missing histories", () => {
+  const {search, $} = setup();
+  search.renderCoverage({threads: 3, saved_histories: 2, partial_histories: 1, missing_histories: 1});
+  assert.equal($("search-scope-count").textContent, "3 conversations in scope");
+  assert.equal($("search-limitations").textContent, "1 with partial history · 1 without searchable messages");
+  search.renderCoverage({threads: 3, saved_histories: 2, partial_histories: 1});
+  assert.equal($("search-limitations").textContent, "1 with partial history · History coverage uncertain");
+});
+
+test("message jumps belong to their conversation and preserve the supplied best matches", async () => {
+  const url = "agentcoord://thread/example?database=db";
+  const matches = ["user", "assistant"].map((role, index) => ({
+    role, timestamp: null, excerpt: "<b>catalog</b> a+b", url: url + "&turn=turn-3&item=" + index,
+  }));
+  const item = {thread_id: "example", title: "Catalog", url, matches, message_count: 9};
+  const {search, $} = setup(async () => ({items: [item, {...item, thread_id: "context", url: url + "2",
+    matches: [], message_count: 0, summary: "Catalog details", context_match: true}]}));
+  $("search").value = "catalog a+b"; search.update(); clearTimeout(search.timer);
+  await search.fetch(search.signature, search.serial);
+  const [matched, context] = $("search-hits").children;
+  assert.equal(matched.querySelector("a").href, url);
+  const messages = matched.children[1];
+  const links = messages.children.filter(n => n.tag === "a");
+  assert.deepEqual(links.map(a => a.href), matches.map(m => m.url));
+  for (const link of links) {
+    assert.match(link.textContent, /Date unavailable.*Go to message/);
+    assert.equal(link.children.at(-1).textContent, matches[0].excerpt);
+    assert.equal(link.querySelector("b"), null);
+    assert.equal(link.querySelector("a"), null);
+  }
+  assert.match(messages.textContent, /9 matching messages · showing the best 2/);
+  assert.equal(context.children[1].querySelector("a"), null);
+  assert.doesNotMatch(context.textContent, /Go to message/);
 });

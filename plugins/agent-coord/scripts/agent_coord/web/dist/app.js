@@ -13301,14 +13301,19 @@ else globalThis.PermissionMenu = PermissionMenu;
       const { threads, saved_histories: saved, partial_histories: partial, missing_histories: missing } = coverage || {};
       const known = (value) => Number.isSafeInteger(value) && value >= 0;
       const limits = [];
-      if (known(partial) && partial) limits.push(partial + (partial === 1 ? " partial history" : " partial histories"));
-      if (known(missing) && missing) limits.push(missing + (missing === 1 ? " missing history" : " missing histories"));
-      if (![threads, saved, partial, missing].every(known) || saved + partial + missing !== threads) {
+      if (known(partial) && partial) limits.push(partial + " with partial history");
+      if (known(missing) && missing) limits.push(missing + " without searchable messages");
+      if (!known(threads) || ![saved, partial, missing].every((n) => known(n) && n <= threads) || saved + partial + missing < threads) {
         limits.push("History coverage uncertain");
       }
       const conversations = threads + (threads === 1 ? " conversation" : " conversations");
-      this.$("search-scope-count").textContent = limits.length && known(threads) ? conversations + " searched" : "";
-      this.$("search-limitations").textContent = limits.join(" · ");
+      this.$("search-scope-count").textContent = limits.length && known(threads) ? conversations + " in scope" : "";
+      const notices = this.$("search-limitations");
+      notices.replaceChildren();
+      for (const text of limits) {
+        if (notices.children.length) notices.append(this.node("span", " · ", "search-separator"));
+        notices.append(this.node("span", text));
+      }
       const totals = known(saved) && known(threads) && saved <= threads ? " · Saved history for " + saved + " of " + conversations : "";
       this.$("search-status").textContent = scope + totals + ". Sessions outside Ribbon Field are not included.";
     }
@@ -13357,8 +13362,10 @@ else globalThis.PermissionMenu = PermissionMenu;
           link.href = match.url;
           const when = match.timestamp == null ? "Date unavailable" : new Date(match.timestamp * 1e3).toLocaleString();
           const byline = this.node("span", null, "search-meta");
-          byline.append(this.node("strong", match.role === "user" ? "You" : "Assistant"), " · " + when);
-          link.append(this.node("span", "Open message ", "sr-only"), byline);
+          const author = this.node("span");
+          author.append(this.node("strong", match.role === "user" ? "You" : "Assistant"), " · " + when);
+          byline.append(author, this.node("span", "Go to message", "search-jump"));
+          link.append(byline);
           const excerpt = this.node("span");
           highlight(this.document, excerpt, match.excerpt, this.query);
           link.append(excerpt);
