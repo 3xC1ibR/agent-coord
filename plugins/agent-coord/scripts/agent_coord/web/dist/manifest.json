@@ -101,7 +101,7 @@
     "response-actions.js": "f8f84c0b75ea05618b0b2c310e67de7dca43f6289e21aa2d2a5ef5594b8a4bd8",
     "reviews.js": "0531af43da6dd7273f73fb7e6de7f79a3797d17c89d021a8e60ec23e78214d46",
     "roll-up.js": "2f3b71de920d582cfb9462036a710a9fa22969d36573b792cc06438dc2f57a8a",
-    "schedules.js": "e86b7ac6dede2fed28e49b79cec4b7ff37345d644f00ad3202d0ede74c9ce2e4",
+    "schedules.js": "3d64b0d80866cc43288a303bfee183a91fe1a2263cb93fd00a66f13c91f623d4",
     "scratchpad.js": "2a9963161443787893ae87dcdb612703281f5a043c1039cdf95c538b1738b5e6",
     "send-work.js": "ea70da5093ce5a079bd5cc70fd48c700f721ce222604b3f6871f6905e7d4ef90",
     "settings.js": "811ec2f57fd6397e71fb7de2c50294e697b03850a01f6d7c13d9c9c03564e82f",
@@ -186,8 +186,8 @@
       "sha256": "03541e46a29932dc61f7fc7fbd44bcc3f0e4cd0b69e54682b648fe601a86e852"
     },
     "dist/app.js": {
-      "bytes": 1417986,
-      "sha256": "14f20f7cf634eea40b13803dd57ada0b89e573e9584d84a45f4f5f5067f5f191"
+      "bytes": 1420004,
+      "sha256": "63a8558800985c627495c2dfd791efca9ad47805e7f47a65a97a015ded6576a4"
     }
   },
   "version": 1

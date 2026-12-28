@@ -63,6 +63,52 @@
       (!threadId || item.target_thread_id === threadId) && matches(item))
       .sort((a, b) => a.run_at - b.run_at || a.id.localeCompare(b.id));
   }
+  function promptViewport(prompt) {
+    const style = getComputedStyle(prompt);
+    return {
+      width: prompt.clientWidth, height: prompt.clientHeight, scroll: prompt.scrollTop,
+      font: style.font, lineHeight: parseFloat(style.lineHeight), padding: parseFloat(style.paddingTop),
+      inset: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+    };
+  }
+
+  function retainPromptSelection(prompt, previous, current) {
+    const edge = prompt.selectionDirection === "backward" ? prompt.selectionStart : prompt.selectionEnd;
+    // Textareas expose offsets but no line rectangles. Measure wrapping only
+    // on resize, including the rest of the word at the active edge.
+    const doc = prompt.ownerDocument;
+    const mirror = doc.createElement("div");
+    mirror.inert = true;
+    Object.assign(mirror.style, {position: "fixed", visibility: "hidden", whiteSpace: "pre-wrap",
+      overflowWrap: "break-word", pointerEvents: "none"});
+    const text = prompt.value;
+    const end = text.indexOf("\n", edge);
+    mirror.textContent = text.slice(0, end < 0 ? text.length : end) + "\u200b";
+    const range = doc.createRange();
+    range.setStart(mirror.firstChild, edge);
+    range.setEnd(mirror.firstChild, edge + 1);
+    const lineTop = view => {
+      mirror.style.width = (view.width - view.inset) + "px";
+      mirror.style.font = view.font;
+      mirror.style.lineHeight = view.lineHeight + "px";
+      const rect = range.getBoundingClientRect();
+      const center = rect.top + rect.height / 2 - mirror.getBoundingClientRect().top;
+      return view.padding + Math.floor(center / view.lineHeight) * view.lineHeight;
+    };
+    doc.body.append(mirror);
+    try {
+      const oldTop = lineTop(previous) - previous.scroll;
+      if (oldTop < -1 || oldTop + previous.lineHeight > previous.height + 1) return;
+      const top = lineTop(current);
+      const bottom = top + current.lineHeight;
+      if (top < current.scroll) prompt.scrollTop = top - current.padding;
+      else if (bottom > current.scroll + current.height) prompt.scrollTop = bottom + current.padding - current.height;
+      current.scroll = prompt.scrollTop;
+    } finally {
+      mirror.remove();
+    }
+  }
+
   class ScheduledPromptsUI {
     constructor({document, api, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true, supportsWindows = true}) {
       Object.assign(this, {document, api, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence, supportsWindows});
@@ -127,25 +173,22 @@
         body.addEventListener(type, () => { manual = true; }, {passive: true});
       }
       body.addEventListener("scroll", () => { if (manual) update(true); });
-      // When the interval prompt loses rows, keep an end selection in view
-      // only if the user was already reading the last line.
       const prompt = this.$("schedule-message");
-      let endVisible = false, width, height;
-      const rememberEnd = () => {
-        width = prompt.clientWidth;
-        height = prompt.clientHeight;
-        endVisible = prompt.scrollHeight - prompt.scrollTop <= prompt.clientHeight + 1;
-      };
+      let previous;
+      prompt.addEventListener("focus", () => { previous = promptViewport(prompt); });
       prompt.addEventListener("scroll", () => {
         // Reflow can scroll the text before ResizeObserver runs.
-        if (width === prompt.clientWidth && height === prompt.clientHeight) rememberEnd();
+        if (previous?.width === prompt.clientWidth && previous.height === prompt.clientHeight) {
+          previous.scroll = prompt.scrollTop;
+        }
       });
-      prompt.addEventListener("focus", rememberEnd);
       const observer = new ResizeObserver(entries => {
-        if (this.document.activeElement === prompt && this.targetThread && !this.$("schedule-hours").hidden &&
-            entries.some(entry => entry.target === prompt)) {
-          if (endVisible && prompt.selectionEnd === prompt.value.length) prompt.scrollTop = prompt.scrollHeight;
-          rememberEnd();
+        if (this.document.activeElement === prompt && entries.some(entry => entry.target === prompt)) {
+          const current = promptViewport(prompt);
+          if (previous && this.targetThread && !this.$("schedule-hours").hidden) {
+            retainPromptSelection(prompt, previous, current);
+          }
+          previous = current;
         }
         reveal();
       });

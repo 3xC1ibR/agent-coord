@@ -746,3 +746,53 @@ test("desktop new thread gives the prompt more room while reserving a full weekd
   const phone = await measure(false, false);
   assert.equal(phone.prompt, phone.timing);
 });
+
+test("desktop interval prompt keeps the active selection edge visible through resize", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  await page.addScriptTag({path: require.resolve("../plugins/agent-coord/scripts/agent_coord/web/schedules.js")});
+  await page.evaluate(() => {
+    const field = id => document.getElementById("schedule-" + id);
+    for (const id of ["workspace-field", "settings", "permissions"]) field(id).hidden = true;
+    for (const id of ["days", "hours", "interval-field"]) field(id).hidden = false;
+    field("repeat").value = "interval";
+    ScheduledPromptsUI.prototype.trackEditorFocus.call({
+      document, targetThread: "existing", $: id => document.getElementById(id),
+    });
+    field("dialog").showModal();
+    field("message").value = "Line of text\n".repeat(35);
+    field("message").focus();
+  });
+  const prompt = page.locator("#schedule-message");
+  const measure = () => prompt.evaluate(async input => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const style = getComputedStyle(input);
+    const row = parseFloat(style.lineHeight);
+    const top = parseFloat(style.paddingTop) + 6 * row - input.scrollTop;
+    return {
+      visible: top >= -1 && top + row <= input.clientHeight + 1,
+      selection: [input.selectionStart, input.selectionEnd, input.selectionDirection],
+      focus: document.activeElement === input, scroll: input.scrollTop,
+    };
+  });
+  for (const direction of ["forward", "backward"]) {
+    await prompt.evaluate((input, direction) => {
+      const edge = input.value.indexOf("Line", 6 * "Line of text\n".length) + 1;
+      if (direction === "backward") input.setSelectionRange(edge, edge + 150, direction);
+      else input.setSelectionRange(0, edge, direction);
+      input.scrollTop = 0;
+    }, direction);
+    const before = await measure();
+    assert.ok(before.visible);
+    for (const height of [535, 800]) {
+      await page.setViewportSize({width: 1120, height});
+      const after = await measure();
+      assert.ok(after.focus && after.visible);
+      assert.deepEqual(after.selection, before.selection);
+    }
+  }
+  await prompt.evaluate(input => { input.scrollTop = 300; });
+  const away = await measure();
+  assert.equal(away.visible, false);
+  await page.setViewportSize({width: 1120, height: 535});
+  assert.equal((await measure()).scroll, away.scroll);
+});

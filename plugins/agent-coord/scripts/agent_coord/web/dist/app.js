@@ -12474,6 +12474,57 @@ else globalThis.PermissionMenu = PermissionMenu;
   function upcomingPrompts(items, { threadId, matches = () => true } = {}) {
     return items.filter((item) => ["scheduled", "waiting", "starting"].includes(item.state) && (!threadId || item.target_thread_id === threadId) && matches(item)).sort((a, b) => a.run_at - b.run_at || a.id.localeCompare(b.id));
   }
+  function promptViewport(prompt) {
+    const style = getComputedStyle(prompt);
+    return {
+      width: prompt.clientWidth,
+      height: prompt.clientHeight,
+      scroll: prompt.scrollTop,
+      font: style.font,
+      lineHeight: parseFloat(style.lineHeight),
+      padding: parseFloat(style.paddingTop),
+      inset: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+    };
+  }
+  function retainPromptSelection(prompt, previous, current) {
+    const edge = prompt.selectionDirection === "backward" ? prompt.selectionStart : prompt.selectionEnd;
+    const doc = prompt.ownerDocument;
+    const mirror = doc.createElement("div");
+    mirror.inert = true;
+    Object.assign(mirror.style, {
+      position: "fixed",
+      visibility: "hidden",
+      whiteSpace: "pre-wrap",
+      overflowWrap: "break-word",
+      pointerEvents: "none"
+    });
+    const text = prompt.value;
+    const end = text.indexOf("\n", edge);
+    mirror.textContent = text.slice(0, end < 0 ? text.length : end) + "​";
+    const range = doc.createRange();
+    range.setStart(mirror.firstChild, edge);
+    range.setEnd(mirror.firstChild, edge + 1);
+    const lineTop = (view) => {
+      mirror.style.width = view.width - view.inset + "px";
+      mirror.style.font = view.font;
+      mirror.style.lineHeight = view.lineHeight + "px";
+      const rect = range.getBoundingClientRect();
+      const center = rect.top + rect.height / 2 - mirror.getBoundingClientRect().top;
+      return view.padding + Math.floor(center / view.lineHeight) * view.lineHeight;
+    };
+    doc.body.append(mirror);
+    try {
+      const oldTop = lineTop(previous) - previous.scroll;
+      if (oldTop < -1 || oldTop + previous.lineHeight > previous.height + 1) return;
+      const top = lineTop(current);
+      const bottom = top + current.lineHeight;
+      if (top < current.scroll) prompt.scrollTop = top - current.padding;
+      else if (bottom > current.scroll + current.height) prompt.scrollTop = bottom + current.padding - current.height;
+      current.scroll = prompt.scrollTop;
+    } finally {
+      mirror.remove();
+    }
+  }
   class ScheduledPromptsUI2 {
     constructor({ document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true, supportsWindows = true }) {
       Object.assign(this, { document: document2, api: api2, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence, supportsWindows });
@@ -12561,20 +12612,22 @@ else globalThis.PermissionMenu = PermissionMenu;
         if (manual) update(true);
       });
       const prompt = this.$("schedule-message");
-      let endVisible = false, width, height;
-      const rememberEnd = () => {
-        width = prompt.clientWidth;
-        height = prompt.clientHeight;
-        endVisible = prompt.scrollHeight - prompt.scrollTop <= prompt.clientHeight + 1;
-      };
-      prompt.addEventListener("scroll", () => {
-        if (width === prompt.clientWidth && height === prompt.clientHeight) rememberEnd();
+      let previous;
+      prompt.addEventListener("focus", () => {
+        previous = promptViewport(prompt);
       });
-      prompt.addEventListener("focus", rememberEnd);
+      prompt.addEventListener("scroll", () => {
+        if (previous?.width === prompt.clientWidth && previous.height === prompt.clientHeight) {
+          previous.scroll = prompt.scrollTop;
+        }
+      });
       const observer = new ResizeObserver((entries) => {
-        if (this.document.activeElement === prompt && this.targetThread && !this.$("schedule-hours").hidden && entries.some((entry) => entry.target === prompt)) {
-          if (endVisible && prompt.selectionEnd === prompt.value.length) prompt.scrollTop = prompt.scrollHeight;
-          rememberEnd();
+        if (this.document.activeElement === prompt && entries.some((entry) => entry.target === prompt)) {
+          const current = promptViewport(prompt);
+          if (previous && this.targetThread && !this.$("schedule-hours").hidden) {
+            retainPromptSelection(prompt, previous, current);
+          }
+          previous = current;
         }
         reveal();
       });
