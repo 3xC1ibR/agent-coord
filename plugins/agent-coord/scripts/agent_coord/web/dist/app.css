@@ -12188,8 +12188,12 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   background: var(--surface);
 }
 .live-atlas[data-panel=bottom] {
-  min-block-size: min-content;
-  grid-template: "navigation" auto "map" minmax(var(--panel-sm), 1fr) "controls" auto "panel" clamp(var(--panel-xs), 24dvh, var(--panel-md)) / minmax(0, 1fr);
+  --atlas-map-min: calc(var(--panel-md) + var(--space-5));
+  --atlas-queue-height: clamp(var(--panel-xs), 24dvh, var(--panel-md));
+  --atlas-control-row: calc(var(--atlas-target) + 2 * var(--space-1));
+  min-block-size: calc(var(--atlas-map-min) + var(--atlas-queue-height) + 2 * var(--atlas-control-row) + 4px);
+  grid-template: "navigation" auto "map" minmax(var(--atlas-map-min), 1fr) "controls" auto "panel" var(--atlas-queue-height) / minmax(0, 1fr);
+  overflow-y: auto;
 }
 .live-atlas .canvas {
   grid-area: map;

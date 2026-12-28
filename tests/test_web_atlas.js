@@ -173,6 +173,19 @@ test('short Fit preserves distinct group territories and fits readable phase tar
   });
   assert.equal(widths.length, 4);
   assert(Math.min(...widths) >= 32, JSON.stringify(widths));
+  const lateral = c.host.querySelectorAll('.overview-caption').filter(caption =>
+    caption.querySelector('text').getAttribute('text-anchor') !== 'middle');
+  assert(lateral.length > 0, 'compact group map uses side captions');
+  for (const caption of lateral) {
+    const cluster = c.host.querySelectorAll('.cluster').find(el => el.dataset.domain === caption.dataset.domain);
+    const contour = cluster.querySelector('.overview-hit').getAttribute('d');
+    const xs = [...contour.matchAll(/[ML]([-\d.e+]+)/g)].map(match => Number(match[1]));
+    for (const line of caption.querySelectorAll('text')) {
+      const x = Number(line.getAttribute('x'));
+      const gap = line.getAttribute('text-anchor') === 'start' ? x - Math.max(...xs) : Math.min(...xs) - x;
+      assert(Math.abs(gap * canvas.clientWidth / camera()[2] - 5) < 0.01, 'side text anchored at the rim');
+    }
+  }
   for (const caption of c.host.querySelectorAll('.overview-caption')) {
     for (const line of caption.querySelectorAll('text')) {
       const y = (Number(line.getAttribute('y')) - camera()[1]) * canvas.clientWidth / camera()[2];
@@ -189,5 +202,25 @@ test('short Fit preserves distinct group territories and fits readable phase tar
     const y = Number(entry.getAttribute('y')), h = Number(entry.getAttribute('height'));
     assert(y >= camera()[1] && y + h <= camera()[1] + camera()[3], 'phase entry inside short view');
     assert(Math.abs(h * canvas.clientWidth / camera()[2] - 44) < 0.01);
+  }
+});
+
+test('Fit encloses the complete family phase target on desktop and tablet', () => {
+  const c = setup();
+  c.render([thread('parent'), thread('child', {creation_mode: 'orchestration', created_by_thread_id: 'parent'})]);
+  const canvas = c.host.querySelector('.canvas');
+  byAgent(c.host, 'parent')[0].emit('keydown', {key:'Enter'});
+  for (const [width, height] of [[742,598], [511,640], [443,497]]) {
+    canvas.clientWidth = width; canvas.clientHeight = height;
+    c.observers[0].fn();
+    const [left, , viewWidth] = c.host.querySelector('svg').getAttribute('viewBox').split(' ').map(Number);
+    const scale = width / viewWidth;
+    const entries = c.host.querySelectorAll('.phase-entry-hit');
+    assert(entries.length);
+    for (const entry of entries) {
+      const x = Number(entry.getAttribute('x')), w = Number(entry.getAttribute('width'));
+      assert(Math.abs(w * scale - 136) < 0.01);
+      assert((left + viewWidth - x - w) * scale >= 1, 'full phase target inside ' + width + 'px canvas');
+    }
   }
 });

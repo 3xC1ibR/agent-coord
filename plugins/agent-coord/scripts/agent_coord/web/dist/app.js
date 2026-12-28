@@ -1935,31 +1935,40 @@ const LiveAtlas = (() => {
       return { left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale };
     };
     function domainLabels(list, k) {
-      const occupied = list.map(overviewBounds);
+      const hulls = list.map(overviewBounds), occupied = [...hulls];
       const sideFirst = W() > 1.8 * H();
       const viewport = state2.fitted && !state2.level && state2.fitKey ? JSON.parse(state2.fitKey) : null;
-      return list.map((c) => {
+      return list.map((c, index) => {
         const rows = 2 + Number(c.needs > 0), w = Math.max(74, c.label.length * 7 + 12) * k;
-        const h = rows * 14 * k, gap = 5 * k, hull = overviewBounds(c);
-        const sides = [[hull.right + gap, c.y - h / 2], [hull.left - gap - w, c.y - h / 2]];
-        const ends = [[c.x - w / 2, hull.top - h - gap], [c.x - w / 2, hull.bottom + gap]];
+        const h = rows * 14 * k, gap = 5 * k, hull = hulls[index];
+        const sides = [[hull.right + gap, c.y - h / 2, "start"], [hull.left - gap - w, c.y - h / 2, "end"]];
+        const ends = [[c.x - w / 2, hull.top - h - gap, "middle"], [c.x - w / 2, hull.bottom + gap, "middle"]];
         const candidates = sideFirst ? [...sides, ...ends] : [...ends, ...sides];
-        for (const [x2, y2] of sides) candidates.push([x2, y2 - h / 2], [x2, y2 + h / 2]);
-        let best = Infinity, position = candidates[0];
-        for (const candidate of candidates) {
-          const [x2, y2] = candidate;
+        for (const [x2, y2, anchor2] of sides) candidates.push([x2, y2 - h / 2, anchor2], [x2, y2 + h / 2, anchor2]);
+        let best = Infinity, position;
+        for (let [x2, y2, anchor2] of candidates) {
+          if (viewport) {
+            const inset = 3 * k;
+            x2 = Math.max(viewport.x + inset, Math.min(x2, viewport.x + viewport.w - w - inset));
+            y2 = Math.max(viewport.y + inset, Math.min(y2, viewport.y + viewport.h - h - inset));
+          }
           let cost = 0;
           for (const b of occupied) cost += Math.max(0, Math.min(x2 + w, b.right) - Math.max(x2, b.left)) * Math.max(0, Math.min(y2 + h, b.bottom) - Math.max(y2, b.top));
-          if (viewport) cost += 2 * (w * h - Math.max(0, Math.min(x2 + w, viewport.x + viewport.w) - Math.max(x2, viewport.x)) * Math.max(0, Math.min(y2 + h, viewport.y + viewport.h) - Math.max(y2, viewport.y)));
+          const distance = (b) => Math.hypot(Math.max(0, x2 - b.right, b.left - x2 - w), Math.max(0, y2 - b.bottom, b.top - y2 - h));
+          const clearance = distance(hull) + gap;
+          for (const neighbor of hulls) {
+            if (neighbor !== hull) cost += Math.max(0, clearance - distance(neighbor)) * gap;
+          }
           if (cost < best) {
             best = cost;
-            position = candidate;
+            position = [x2, y2, anchor2];
           }
-          if (cost <= 0) break;
+          if (cost === 0) break;
         }
-        const [x, y] = position;
+        const [x, y, anchor] = position;
         occupied.push({ left: x - gap, right: x + w + gap, top: y - gap, bottom: y + h + gap });
-        return { key: c.key, x, y, w, h, scale: k, rows };
+        const textX = anchor === "start" ? x : anchor === "end" ? x + w : x + w / 2;
+        return { key: c.key, textX, y, anchor, scale: k, rows };
       });
     }
     function placeOverviewMembers(c) {
@@ -1975,8 +1984,9 @@ const LiveAtlas = (() => {
       const work = c.geometry.bands.filter((b) => b.name !== "needs" && b.name !== "finished").at(-1)?.outer;
       return [{ name: "core", radius: core }, { name: "in-progress", radius: work || (core + c.r) / 2 }, { name: "rim", radius: c.r }];
     }
+    const phaseRulerGap = 24, phaseRulerWidth = 148;
     function phaseRuler(c, k) {
-      const x = territoryBounds(c).right + 24 * k;
+      const x = territoryBounds(c).right + phaseRulerGap * k;
       let previousY = Infinity;
       const rows = c.geometry.bands.map((band) => {
         const tickY = c.y - AtlasLayout2.radiusAt(c.geometry, -Math.PI / 2, band.outer);
@@ -1993,7 +2003,7 @@ const LiveAtlas = (() => {
       }
       const top = Math.min(...rows.map((r) => Math.min(r.tickY, r.labelY))) - targetSize() * k / 2;
       const bottom = Math.max(c.y, ...rows.map((r) => r.labelY)) + targetSize() * k / 2;
-      return { x, y: top, w: 148 * k, h: bottom - top, rows };
+      return { x, y: top, w: phaseRulerWidth * k, h: bottom - top, rows };
     }
     function layout(field) {
       clusters = buildClusters(field);
@@ -2050,7 +2060,7 @@ const LiveAtlas = (() => {
       const gutter = Math.max(74, ...list.map((c) => c.label.length * 7 + 12)) + 10;
       const horizontal = Math.min(gutter, W() * 0.23);
       const left = detail ? Math.min(64, W() * 0.12) : sideFirst ? horizontal : Math.min(horizontal / 2, 64);
-      const right = detail ? Math.min(160, W() * 0.38) : left;
+      const right = detail ? phaseRulerGap + phaseRulerWidth : left;
       const top = detail || sideFirst ? 12 : 54, bottom = 12;
       const scale = Math.min(
         4,
@@ -2580,7 +2590,7 @@ const LiveAtlas = (() => {
         const group = svgEl("g", { class: "domain-caption overview-caption" + (focused ? " focused" : state2.level ? " dim" : ""), "data-domain": c.key }, captions);
         let y = box.y + 11 * scale;
         const line = (text, cls) => {
-          const el2 = svgEl("text", { class: cls, x: box.x + box.w / 2, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 13 : 11) * scale}px;stroke-width:${3 * scale}px` }, group);
+          const el2 = svgEl("text", { class: cls, x: box.textX, y, "text-anchor": box.anchor, style: `font-size:${(cls === "cluster-label" ? 13 : 11) * scale}px;stroke-width:${3 * scale}px` }, group);
           el2.textContent = text;
           y += 14 * scale;
         };

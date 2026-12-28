@@ -260,31 +260,40 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return {left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale};
   };
   function domainLabels(list, k) {
-    const occupied = list.map(overviewBounds);
+    const hulls = list.map(overviewBounds), occupied = [...hulls];
     const sideFirst = W() > 1.8 * H();
     const viewport = state.fitted && !state.level && state.fitKey ? JSON.parse(state.fitKey) : null;
-    return list.map(c => {
+    return list.map((c, index) => {
       const rows = 2 + Number(c.needs > 0), w = Math.max(74, c.label.length * 7 + 12) * k;
-      const h = rows * 14 * k, gap = 5 * k, hull = overviewBounds(c);
-      const sides = [[hull.right + gap, c.y - h / 2], [hull.left - gap - w, c.y - h / 2]];
-      const ends = [[c.x - w / 2, hull.top - h - gap], [c.x - w / 2, hull.bottom + gap]];
+      const h = rows * 14 * k, gap = 5 * k, hull = hulls[index];
+      const sides = [[hull.right + gap, c.y - h / 2, "start"], [hull.left - gap - w, c.y - h / 2, "end"]];
+      const ends = [[c.x - w / 2, hull.top - h - gap, "middle"], [c.x - w / 2, hull.bottom + gap, "middle"]];
       const candidates = sideFirst ? [...sides, ...ends] : [...ends, ...sides];
-      // Slide side captions along their own rim before accepting a collision.
-      for (const [x,y] of sides) candidates.push([x, y - h / 2], [x, y + h / 2]);
-      let best = Infinity, position = candidates[0];
-      for (const candidate of candidates) {
-        const [x,y] = candidate;
+      for (const [x,y,anchor] of sides) candidates.push([x, y - h / 2, anchor], [x, y + h / 2, anchor]);
+      let best = Infinity, position;
+      for (let [x, y, anchor] of candidates) {
+        if (viewport) {
+          const inset = 3 * k;
+          x = Math.max(viewport.x + inset, Math.min(x, viewport.x + viewport.w - w - inset));
+          y = Math.max(viewport.y + inset, Math.min(y, viewport.y + viewport.h - h - inset));
+        }
         let cost = 0;
         for (const b of occupied) cost += Math.max(0, Math.min(x+w,b.right)-Math.max(x,b.left))
           * Math.max(0, Math.min(y+h,b.bottom)-Math.max(y,b.top));
-        if (viewport) cost += 2 * (w*h - Math.max(0, Math.min(x+w, viewport.x+viewport.w)-Math.max(x,viewport.x))
-          * Math.max(0, Math.min(y+h, viewport.y+viewport.h)-Math.max(y,viewport.y)));
-        if (cost < best) { best = cost; position = candidate; }
-        if (cost <= 0) break;
+        // Favor a clear separation from neighboring territories as well as their labels.
+        const distance = b => Math.hypot(Math.max(0, x-b.right, b.left-x-w), Math.max(0, y-b.bottom, b.top-y-h));
+        const clearance = distance(hull) + gap;
+        for (const neighbor of hulls) {
+          if (neighbor !== hull) cost += Math.max(0, clearance - distance(neighbor)) * gap;
+        }
+        if (cost < best) { best = cost; position = [x, y, anchor]; }
+        if (cost === 0) break;
       }
-      const [x,y] = position;
+      const [x,y,anchor] = position;
       occupied.push({left:x-gap, right:x+w+gap, top:y-gap, bottom:y+h+gap});
-      return {key:c.key, x, y, w, h, scale:k, rows};
+      // Anchor the glyphs to the near edge. Extra collision allowance stays on the far side.
+      const textX = anchor === "start" ? x : anchor === "end" ? x+w : x+w/2;
+      return {key:c.key, textX, y, anchor, scale:k, rows};
     });
   }
   function placeOverviewMembers(c) {
@@ -302,8 +311,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     // Reserve a middle contour even when the domain has no work in progress.
     return [{name: "core", radius: core}, {name: "in-progress", radius: work || (core + c.r) / 2}, {name: "rim", radius: c.r}];
   }
+  const phaseRulerGap = 24, phaseRulerWidth = 148;
   function phaseRuler(c, k) {
-    const x = territoryBounds(c).right + 24 * k;
+    const x = territoryBounds(c).right + phaseRulerGap * k;
     let previousY = Infinity;
     const rows = c.geometry.bands.map(band => {
       const tickY = c.y - AtlasLayout.radiusAt(c.geometry, -Math.PI / 2, band.outer);
@@ -322,7 +332,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     }
     const top = Math.min(...rows.map(r => Math.min(r.tickY, r.labelY))) - targetSize() * k / 2;
     const bottom = Math.max(c.y, ...rows.map(r => r.labelY)) + targetSize() * k / 2;
-    return {x, y: top, w: 148 * k, h: bottom - top, rows};
+    return {x, y: top, w: phaseRulerWidth * k, h: bottom - top, rows};
   }
   function layout(field) {
     clusters = buildClusters(field); placeClusters(clusters);
@@ -365,7 +375,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const gutter = Math.max(74, ...list.map(c => c.label.length * 7 + 12)) + 10;
     const horizontal = Math.min(gutter, W() * 0.23);
     const left = detail ? Math.min(64, W() * 0.12) : sideFirst ? horizontal : Math.min(horizontal / 2, 64);
-    const right = detail ? Math.min(160, W() * 0.38) : left;
+    const right = detail ? phaseRulerGap + phaseRulerWidth : left;
     const top = detail || sideFirst ? 12 : 54, bottom = 12;
     const scale = Math.min(4, Math.max(1, W()-left-right-16) / Math.max(1,x1-x0),
       Math.max(1,H()-top-bottom) / Math.max(1,y1-y0));
@@ -634,7 +644,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const group = svgEl("g", {class: "domain-caption overview-caption" + (focused ? " focused" : state.level ? " dim" : ""), "data-domain": c.key}, captions);
       let y = box.y + 11 * scale;
       const line = (text, cls) => {
-        const el = svgEl("text", {class: cls, x: box.x + box.w / 2, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 13 : 11) * scale}px;stroke-width:${3 * scale}px`}, group);
+        const el = svgEl("text", {class: cls, x: box.textX, y, "text-anchor": box.anchor, style: `font-size:${(cls === "cluster-label" ? 13 : 11) * scale}px;stroke-width:${3 * scale}px`}, group);
         el.textContent = text; y += 14 * scale;
       };
       line(c.label, "cluster-label");
