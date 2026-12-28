@@ -5892,7 +5892,8 @@ function setupAgentTree() {
         this.setMode("agents");
         setContextCollapsed(false, {persist: false});
         if (state.mobileChat?.matches) state.mobileChat.open("context");
-        panel.fit(); renderStatus();
+        if (panel.view?.fitted) panel.fit(state.mobileChat?.matches || panel.view.fullFit);
+        renderStatus();
       }
       try { await this.load(); }
       catch (error) {
@@ -5908,7 +5909,8 @@ function setupAgentTree() {
           if (state.mobileChat?.matches) state.mobileChat.open("context");
           renderStatus();
         }
-        this.update(); panel.fit();
+        this.update();
+        if (panel.view?.fitted) panel.fit(state.mobileChat?.matches || panel.view.fullFit);
       }
     },
   };

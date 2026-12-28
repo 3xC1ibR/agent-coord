@@ -3,7 +3,7 @@
   "css_inputs_sha256": {
     "activity.css": "dc409cb877eca11e753b621fbec5f949ee4d91311b43a98377537648be9d668c",
     "agent-messages.css": "5eea2d0ba0741449572f1f009b07db56df429f1ff2394dcb62e2341766767c20",
-    "agent-tree.css": "8176ddc6f4ae4e961b12c27abbe4e8c46a0365730652338e5b5132661c378bb2",
+    "agent-tree.css": "77fe60f726aa0b05a458f8981beadecab13ffb4d7dee544cac8541dccb114b5e",
     "asks.css": "c68f8205da1867021317867a5a6b69ab76c67d9492ae0d25839fa69cc0fa7fbe",
     "atlas.css": "c7497dc5f121640b4e13a6a7282a68320507304b56863cbdf4fa3335f76c3d2f",
     "context-lifecycle.css": "c6b92bb26fd4f7758b14bf31865923f162f4a4e10e9c59c0ead3290ad02ff8cc",
@@ -68,8 +68,8 @@
     "activity-collector.js": "01f66cc0f776642425332122d6cdfc4041088cab0ba9855e405726c39dd3220d",
     "activity.js": "b0be380c1def5c59672d3e1c3bbc3a2d2a6f1fc3403238ecc65eab2b8177475f",
     "agent-messages.js": "96004ca199c8194177e8266008516737a219e94643a250791c1db146cb63fef2",
-    "agent-tree.js": "1a806cb8c6cce22ffe47afafdf15a98ae359616cb265d3c48c395160743d1e20",
-    "app.js": "28a130e6b9250ced3d6fbfbc8d838af31ee51afbc4b048e6fd96f549fee48a96",
+    "agent-tree.js": "b3a5e866ab5fd4bf612ad81761ff5d92b1af24f0f3c0c4ab9939418ed0e9c3cd",
+    "app.js": "c6fa789d9a8c345575be100c2ad02f224a9ba1a49d75b975b803b61d841e08f0",
     "asks.js": "abff15510d1d90484276f342cd32246ae0ebe1e36f09872f9648c1170da460bc",
     "atlas-layout.js": "d5ff74f3061d4ec15833c8187374e23788134133b462a65fee8b952d9f71a858",
     "atlas.js": "3ca005902e37951c22c0dfe65378c199b47cb1a20b3d88eb3ab7c693516f7185",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 558668,
-      "sha256": "fedb977f587cc788d03ffe189b08afc716d08a9b6875ab8bf5e87d36ca08bb9b"
+      "bytes": 566387,
+      "sha256": "6f2dee8a89b74a7aae73858c15bd67f455b76d2061b97f4149e1765ee4220eff"
     },
     "dist/app.js": {
-      "bytes": 1419973,
-      "sha256": "4bcff7d8855e2dbf36a40abdad5b924d6a9bf082d2f9be30d2f90b34ed1ffb41"
+      "bytes": 1439861,
+      "sha256": "c96d44ff6487ec7c2f1814591a4c2945bff49efe739f7da8150c86eab9ec9c01"
     }
   },
   "version": 1

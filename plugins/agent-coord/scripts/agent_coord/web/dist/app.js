@@ -19119,7 +19119,148 @@ const AgentTree = (() => {
       this.summary = el("span", "agent-tree-summary");
       this.summary.setAttribute("role", "status");
       this.attention = button("", "Find agent needing attention", () => this.findAttention());
-      this.toolbar.append(this.summary, this.attention);
+      this.locate = button("Find current", "Locate current conversation", () => {
+        for (let p = this.tree.parents.get(this.selected); p; p = this.tree.parents.get(p)) this.view.collapsed.delete(p);
+        this.render();
+        this.view.scale = 1;
+        this.reveal(this.selected);
+      });
+      this.attention.classList.add("agent-tree-next");
+      this.attentionToggle = button("", "Agents needing attention", () => {
+        if (this.attentionList.hidden) this.openAttention();
+        else this.closeAttention(true);
+      });
+      this.attentionToggle.setAttribute("aria-expanded", "false");
+      this.attentionList = el("div", "agent-tree-requests");
+      this.attentionList.hidden = true;
+      this.attentionList.id = "agent-tree-requests";
+      this.attentionList.setAttribute("role", "group");
+      this.attentionList.setAttribute("aria-label", "Agents needing attention");
+      this.attentionToggle.setAttribute("aria-controls", this.attentionList.id);
+      this.attentionList.style.overflowAnchor = "none";
+      this.attentionList.addEventListener("focusin", () => {
+        this.attentionAway = false;
+      });
+      this.attentionList.addEventListener("scroll", () => {
+        const list = this.attentionList, active = this.document.activeElement;
+        if (!list.hidden && list.contains(active) && list.scrollTop !== this.attentionOffset) {
+          this.attentionOffset = list.scrollTop;
+          this.attentionAway = this.attentionAdjustment(active) !== 0;
+        }
+      });
+      const actions = el("div", "agent-tree-attention");
+      actions.append(this.attentionToggle, this.attentionList, this.attention);
+      this.toolbar.append(this.summary, this.locate, actions);
+      this.outsideAttention = (e) => {
+        if (this.attentionList.contains(e.target) || this.attentionToggle.contains(e.target)) return;
+        if (e.type === "pointerdown" && this.viewport.contains(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.cancelPress = true;
+          this.closeAttention(true);
+        } else this.closeAttention(e.type === "pointerdown");
+      };
+      actions.addEventListener("keydown", (e) => {
+        if (this.attentionList.hidden) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closeAttention(true);
+          return;
+        }
+        const rows = Array.from(this.attentionList.children), index = rows.indexOf(e.target);
+        const targets = {
+          Home: 0,
+          End: rows.length - 1,
+          ArrowDown: Math.min(index + 1, rows.length - 1),
+          ArrowUp: Math.max(index - 1, 0)
+        };
+        if (Object.hasOwn(targets, e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          rows[targets[e.key]]?.focus();
+        }
+      });
+      const destination = (target) => {
+        const control = target.closest("button, [role=treeitem]");
+        if (!control) return null;
+        const card = this.docked && control.closest("[role=treeitem]");
+        if (control.dataset.requestId || card) {
+          const rect = control.getBoundingClientRect();
+          return [
+            control,
+            this.root,
+            control.dataset.requestId || card.dataset.agentId,
+            card?.classList.contains("compact"),
+            rect.left,
+            rect.top,
+            rect.width,
+            rect.height
+          ];
+        }
+        return [control, this.root, control === this.attention ? this.nextAttention : control === this.locate ? this.selected : control.getAttribute("aria-label")];
+      };
+      const cancelSpace = () => {
+        this.cardSpace = null;
+      };
+      host.addEventListener("focusout", cancelSpace);
+      window2.addEventListener?.("blur", cancelSpace);
+      const changed = (pressed, target) => {
+        const current = destination(target);
+        return pressed.some((value, index) => value !== current?.[index]);
+      };
+      this.validateCardSpace = () => {
+        if (!this.cardSpace) return;
+        const [card, , id] = this.cardSpace;
+        if (!this.docked || this.document.activeElement !== card || this.cardEls.get(id) !== card || changed(this.cardSpace, card)) cancelSpace();
+      };
+      const remember = (e) => {
+        cancelSpace();
+        this.press = destination(e.target);
+        this.cancelPress = false;
+      };
+      host.addEventListener("pointerdown", remember, true);
+      host.addEventListener("keydown", (e) => {
+        if (e.key !== " ") cancelSpace();
+        if (e.key !== "Enter" && e.key !== " ") return;
+        if (e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (this.docked && e.target.dataset.agentId) {
+          if (e.key === " " && !e.isComposing && this.document.activeElement === e.target)
+            this.cardSpace = destination(e.target);
+          return;
+        }
+        if (e.target.dataset.requestId && this.attentionAdjustment(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.cancelPress = true;
+          this.restoreAttentionRow(e.target, false);
+          return;
+        }
+        remember(e);
+      }, true);
+      const moved = (target) => {
+        const pressed = this.press;
+        this.press = null;
+        return this.cancelPress || pressed && changed(pressed, target);
+      };
+      host.addEventListener("keyup", (e) => {
+        if (e.key !== " " || !this.docked || !e.target.dataset.agentId) return;
+        e.preventDefault();
+        this.validateCardSpace();
+        const card = this.cardSpace?.[0];
+        cancelSpace();
+        if (card === e.target && !e.isComposing) this.activateCard(card.dataset.agentId);
+      });
+      host.addEventListener("click", (e) => {
+        if (moved(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
       this.viewport = el("div", "agent-tree-viewport");
       this.viewport.tabIndex = 0;
       this.viewport.setAttribute("aria-label", "Agent tree canvas. Drag to pan; use zoom controls to resize.");
@@ -19144,35 +19285,44 @@ const AgentTree = (() => {
         if (this.view.showClosed && this.partialClosed) this.onLoadClosed?.();
         this.render();
       });
+      this.actual = button("100%", "Actual card size", () => this.zoom(1 / this.view.scale));
+      this.expand = button("Show all", "Expand every branch", () => {
+        this.view.collapsed.clear();
+        this.render();
+        this.fit(!this.docked);
+      });
       this.controls.append(
         button("−", "Zoom out", () => this.zoom(0.8)),
         this.zoomLabel,
         button("+", "Zoom in", () => this.zoom(1.25)),
         button("Fit", "Fit full tree", () => this.fit()),
-        button("100%", "Actual card size", () => this.zoom(1 / this.view.scale)),
-        button("Show all", "Expand every branch", () => {
-          this.view.collapsed.clear();
-          this.signature = "";
-          this.render();
-          this.fit();
-        }),
+        this.actual,
+        this.expand,
         this.closedToggle
       );
       this.empty = el("p", "agent-tree-empty", "Loading agent tree…");
       host.append(this.toolbar, this.viewport, this.controls, this.empty);
       this.viewport.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0 || e.target.closest("button, [role=treeitem]") || !this.view) return;
-        this.drag = { x: e.clientX, y: e.clientY, left: this.view.x, top: this.view.y };
-        this.viewport.setPointerCapture(e.pointerId);
-        this.viewport.classList.add("panning");
-        e.preventDefault();
+        if (e.button !== 0 || e.target.closest("button") || !this.view) return;
+        const card = e.target.closest("[role=treeitem]");
+        if (card && !this.docked) return;
+        this.drag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, left: this.view.x, top: this.view.y };
+        if (!card) e.preventDefault();
       });
       this.viewport.addEventListener("pointermove", (e) => {
-        if (!this.drag) return;
+        if (this.drag?.pointer !== e.pointerId) return;
+        if (!this.drag.moved) {
+          if (Math.hypot(e.clientX - this.drag.x, e.clientY - this.drag.y) < 5) return;
+          this.drag.moved = this.cancelPress = true;
+          this.viewport.setPointerCapture(e.pointerId);
+          this.viewport.classList.add("panning");
+        }
+        this.clippedControl = null;
         Object.assign(this.view, { x: this.drag.left + e.clientX - this.drag.x, y: this.drag.top + e.clientY - this.drag.y, fitted: false });
         this.transform();
       });
-      const end = () => {
+      const end = (e) => {
+        if (this.drag?.pointer !== e.pointerId) return;
         this.drag = null;
         this.viewport.classList.remove("panning");
       };
@@ -19181,6 +19331,7 @@ const AgentTree = (() => {
       this.viewport.addEventListener("wheel", (e) => {
         if (!this.view) return;
         e.preventDefault();
+        this.clippedControl = null;
         if (e.ctrlKey || e.metaKey) this.zoom(Math.exp(-e.deltaY * 8e-3));
         else {
           this.view.x -= e.deltaX;
@@ -19190,10 +19341,13 @@ const AgentTree = (() => {
         }
       }, { passive: false });
       this.viewport.addEventListener("keydown", (e) => this.keydown(e));
+      this.viewport.addEventListener("focusin", (e) => {
+        if (!this.restoring) this.clippedControl = null;
+        const card = e.target.closest("[role=treeitem]");
+        if (card && !this.restoring && e.target.matches(":focus-visible")) this.ensureVisible(card.dataset.agentId);
+      });
       if (window2.ResizeObserver) {
-        this.observer = new window2.ResizeObserver(() => {
-          if (this.view?.fitted) this.fit(this.view.fullFit);
-        });
+        this.observer = new window2.ResizeObserver(() => this.render());
         this.observer.observe(this.viewport);
       }
     }
@@ -19214,9 +19368,26 @@ const AgentTree = (() => {
       if (changedSelection) for (let parent = this.tree.parents.get(selected); parent; parent = this.tree.parents.get(parent)) this.view.collapsed.delete(parent);
       this.render();
       if (changedSelection && this.view.fitted && !this.view.fullFit) this.fit(false);
+      else if (changedSelection && this.docked && this.view.scale === 1) this.ensureVisible(selected);
     }
     render() {
       if (!this.tree || !this.view) return;
+      const active = this.document.activeElement;
+      const focused = this.viewport.contains(active) ? active?.closest?.("[role=treeitem]")?.dataset.agentId : null;
+      const focusedAction = active?.dataset?.action;
+      const control = focused && focusedAction && this.docked;
+      const before = control && active !== this.clippedControl && this.controlBounds(active);
+      const wasVisible = control ? before?.visible : focused && this.inView(focused);
+      const docked = !this.document.body?.classList.contains("mobile-chat");
+      if (this.docked !== void 0 && this.docked !== docked) {
+        this.view.fitted = true;
+        this.view.fullFit = !docked;
+      }
+      this.docked = docked;
+      this.host.classList.toggle("agent-map", this.docked);
+      this.locate.hidden = !this.docked;
+      this.actual.textContent = this.docked ? "Actual size" : "100%";
+      this.expand.textContent = this.docked ? "Expand all" : "Show all";
       const family = this.tree.visibleFamily(this.root, this.selected, this.view.showClosed);
       const visible = new Set(family);
       this.visibleTree = graph(family.map((id) => {
@@ -19235,16 +19406,29 @@ const AgentTree = (() => {
       this.closedToggle.title = (this.view.showClosed ? "Hide" : "Show") + " closed agents";
       this.closedToggle.setAttribute("aria-label", this.closedToggle.title);
       this.closedToggle.setAttribute("aria-pressed", String(!!this.view.showClosed));
+      this.attentionIds = needs;
+      this.attentionToggle.hidden = !this.docked || needs.length < 2;
+      const count = needs.length + " need attention";
+      this.attentionToggle.textContent = count;
+      this.attentionToggle.setAttribute("aria-label", count);
+      this.attentionToggle.title = "List agents needing attention";
+      this.nextAttention = needs.length ? needs[(needs.indexOf(this.selected) + 1) % needs.length] : null;
+      const next = this.tree.nodes.get(this.nextAttention)?.title || "Untitled agent";
       this.attention.hidden = !needs.length;
-      this.attention.textContent = needs.length + " need attention";
+      this.attention.textContent = !this.docked ? count : (needs.length === 1 ? "1 needs attention  →  " : "→ ") + next;
+      this.attention.title = "Find agent needing attention: " + next;
+      this.attention.setAttribute("aria-description", this.docked && needs.length > 1 ? "Next: " + next : this.attention.textContent);
+      this.locate.title = "Locate " + (this.tree.nodes.get(this.selected)?.title || "current conversation");
       this.empty.hidden = !!family.length;
       this.viewport.hidden = !family.length;
       this.controls.hidden = !family.length;
       this.toolbar.hidden = !family.length;
       this.compact = new Set(family.filter((id) => id !== this.root && id !== this.selected && !this.view.opened.has(id) && status(this.tree.nodes.get(id)).key === "closed"));
-      const positioned = layout(this.visibleTree, this.root, this.view.collapsed, this.compact);
+      const positioned = this.docked ? this.outline() : layout(this.visibleTree, this.root, this.view.collapsed, this.compact);
+      if (!this.docked) for (const item of positioned.nodes) this.prepareCard(item);
       this.positioned = positioned;
       const signature = JSON.stringify([this.root, positioned.nodes, positioned.edges]);
+      const resized = this.previousBounds?.[0] !== this.viewport.clientWidth || this.previousBounds?.[1] !== this.viewport.clientHeight;
       if (signature !== this.signature) {
         this.clearMessages();
         this.signature = signature;
@@ -19261,37 +19445,130 @@ const AgentTree = (() => {
         }
         const visible2 = new Set(positioned.nodes.map((n) => n.id));
         for (const [id, card] of this.cardEls) if (!visible2.has(id)) {
+          this.observer?.unobserve(card);
           card.remove();
           this.cardEls.delete(id);
         }
+        let previous = this.messageSvg;
         for (const item of positioned.nodes) {
-          let card = this.cardEls.get(item.id);
-          if (!card) {
-            card = this.el("article", "agent-tree-card");
-            card.dataset.agentId = item.id;
-            card.setAttribute("role", "treeitem");
-            card.onclick = (e) => {
-              if (e.target.closest("button")) return;
-              if (this.compact.has(item.id)) this.openClosed(item.id);
-              else this.onSelect(item.id);
-            };
-            this.cardEls.set(item.id, card);
-          }
+          const card = this.cardEls.get(item.id);
+          if (previous.nextSibling !== card) this.scene.insertBefore?.(card, previous.nextSibling);
+          previous = card;
           card.style.left = item.x + "px";
           card.style.top = item.y + "px";
-          card.classList.toggle("compact", this.compact.has(item.id));
           card.setAttribute("aria-level", item.level);
           const siblings = item.parent ? this.visibleTree.children.get(item.parent) : [item.id];
           card.setAttribute("aria-posinset", siblings.indexOf(item.id) + 1);
           card.setAttribute("aria-setsize", siblings.length);
-          this.scene.append(card);
         }
         this.scene.style.width = positioned.width + "px";
         this.scene.style.height = positioned.height + "px";
         if (this.view.fitted) this.fit(this.view.fullFit);
-      }
-      for (const { id } of positioned.nodes) this.renderCard(id);
+      } else if (this.view.fitted && resized) this.fit(this.view.fullFit);
       this.transform();
+      if (focused || active === this.attention && this.attention.hidden || active === this.closedToggle && this.closedToggle.hidden) {
+        const id = this.cardEls.has(focused) ? focused : this.cardEls.has(this.selected) ? this.selected : this.root;
+        const card = this.cardEls.get(id);
+        if (card && !card.contains(this.document.activeElement)) {
+          const action2 = id === focused && focusedAction && card.querySelector('[data-action="' + focusedAction + '"]');
+          this.restoring = true;
+          (action2 || card).focus({ preventScroll: true });
+          this.restoring = false;
+        }
+        const current = this.document.activeElement;
+        if (control && id === focused && card?.contains(current) && current.dataset.action === focusedAction) {
+          this.clippedControl = wasVisible ? null : current;
+          if (wasVisible) {
+            const after = this.controlBounds(current);
+            if (!after.visible) {
+              if (!after.horizontal) this.view.x += Math.min(before.left, Math.max(0, after.maxLeft)) - after.left;
+              if (!after.vertical) this.view.y += Math.min(before.top, Math.max(0, after.maxTop)) - after.top;
+              this.transform();
+            }
+          }
+        } else {
+          this.clippedControl = null;
+          if (card && (id !== focused || wasVisible)) this.ensureVisible(id);
+        }
+      }
+      if (!this.attentionList.hidden) {
+        if (this.attentionToggle.hidden || this.attentionRoot !== this.root || !this.viewport.clientHeight)
+          this.closeAttention(this.attentionList.contains(active));
+        else this.renderAttention();
+      }
+      if (active === this.attentionToggle && this.attentionToggle.hidden) this.restoreAttentionFocus();
+      this.previousBounds = [this.viewport.clientWidth, this.viewport.clientHeight];
+    }
+    prepareCard(item) {
+      let card = this.cardEls.get(item.id);
+      if (!card) {
+        card = this.el("article", "agent-tree-card");
+        card.dataset.agentId = item.id;
+        card.setAttribute("role", "treeitem");
+        card.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          this.activateCard(item.id);
+        };
+        this.cardEls.set(item.id, card);
+        this.scene.append(card);
+        this.observer?.observe(card);
+      }
+      card.style.width = this.docked ? item.w + "px" : "";
+      card.classList.toggle("compact", this.compact.has(item.id));
+      this.renderCard(item.id);
+    }
+    // Preorder keeps the arrow-key sequence and the visual sequence identical.
+    // Write all widths before reading heights so wrapping costs one layout.
+    outline() {
+      const nodes = [], edges = [], positions = /* @__PURE__ */ new Map();
+      const available = this.viewport.clientWidth, indent = available < 400 ? 16 : 24;
+      const pending = this.visibleTree.nodes.has(this.root) ? [{ id: this.root, level: 1, parent: null }] : [];
+      let width = available, y = 12;
+      while (pending.length) {
+        const item = pending.pop();
+        item.x = 12 + (item.level - 1) * indent;
+        item.w = this.compact.has(item.id) ? 44 : Math.max(196, available - item.x - 12);
+        width = Math.max(width, item.x + item.w + 12);
+        nodes.push(item);
+        this.prepareCard(item);
+        if (!this.view.collapsed.has(item.id)) for (const id of (this.visibleTree.children.get(item.id) || []).slice().reverse())
+          pending.push({ id, level: item.level + 1, parent: item.id });
+      }
+      for (const item of nodes) {
+        item.y = y;
+        item.h = this.cardEls.get(item.id).offsetHeight || CARD_H;
+        y += item.h + 5;
+        positions.set(item.id, item);
+        const parent = positions.get(item.parent);
+        if (parent) {
+          const rail = item.x - indent / 2;
+          edges.push({
+            from: item.parent,
+            to: item.id,
+            relationship: this.visibleTree.relationships.get(item.id),
+            path: `M${rail},${parent.y + parent.h} V${item.y + 22} H${item.x}`
+          });
+        }
+      }
+      return { nodes, edges, width, height: y };
+    }
+    controlBounds(control) {
+      const view = this.viewport.getBoundingClientRect(), rect = control.getBoundingClientRect();
+      const left = rect.left - view.left, top = rect.top - view.top;
+      const maxLeft = view.width - rect.width, maxTop = view.height - rect.height;
+      const horizontal = left >= -0.5 && left <= maxLeft + 0.5;
+      const vertical = top >= -0.5 && top <= maxTop + 0.5;
+      return { left, top, maxLeft, maxTop, horizontal, vertical, visible: horizontal && vertical };
+    }
+    inView(id, bounds = this.previousBounds) {
+      const item = this.positioned?.nodes.find((n) => n.id === id);
+      if (!item || !bounds) return false;
+      const { x, y, scale } = this.view;
+      return x + item.x * scale >= -0.5 && y + item.y * scale >= -0.5 && x + (item.x + item.w) * scale <= bounds[0] + 0.5 && y + (item.y + item.h) * scale <= bounds[1] + 0.5;
+    }
+    ensureVisible(id) {
+      const bounds = [this.viewport.clientWidth, this.viewport.clientHeight];
+      if (bounds.every(Boolean) && !this.inView(id, bounds)) this.reveal(id, false);
     }
     clearMessages() {
       for (const { timer } of this.messages.values()) this.window.clearTimeout(timer);
@@ -19368,47 +19645,60 @@ const AgentTree = (() => {
       if (kids.length) card.setAttribute("aria-expanded", String(!this.view.collapsed.has(id)));
       else card.removeAttribute("aria-expanded");
       const summary = !t.checkpoint_stale && t.checkpoint?.next_actor === "user" && t.checkpoint.next_action || t.checkpoint?.summary || t.original_request || (!t.native_subagent ? "No update yet." : t.native_subagent.state === "working" ? "Working for its parent conversation." : "Finished. Open it to read its transcript.");
-      const model = subagent ? ["Subagent", t.native_subagent.role || t.native_subagent.name].filter(Boolean).join(" · ") : t.model || t.session?.model || t.client || "Agent";
+      const modelName = t.model || t.session?.model;
+      const model = subagent ? ["Subagent", t.native_subagent.role || t.native_subagent.name, this.docked && modelName].filter(Boolean).join(" · ") : modelName || t.client || "Agent";
       const footer = [duration(t), !t.browser_session ? "Read only" : "", t.unread_result ? "Unread reply" : ""].filter(Boolean).join(" · ");
       const opened = value.key === "closed" && this.view.opened.has(id) && id !== this.root;
-      const signature = JSON.stringify([t.title, model, value, summary, footer, kids.length, this.view.collapsed.has(id), opened]);
+      const signature = JSON.stringify([this.docked, !!source, t.client, t.title, model, value, summary, footer, kids.length, this.view.collapsed.has(id), opened]);
       if (signature === card.dataset.content) return;
       card.dataset.content = signature;
-      const focused = card.contains(this.document.activeElement), onFold = this.document.activeElement?.classList?.contains("agent-tree-fold");
       const heading = this.el("div", "agent-tree-card-heading"), identity = this.el("div", "agent-tree-identity");
-      const logo = this.providerLogo?.(t.client);
-      if (logo) identity.append(logo);
+      const logo = this.providerLogo?.(t.client, this.docked ? t.client : null);
+      if (logo && !this.docked) identity.append(logo);
       const copy = this.el("div");
       const title = this.el("strong", "", t.title || "Untitled agent");
       title.title = t.title || "";
-      copy.append(title, this.el("span", "agent-tree-model", model));
+      copy.append(title);
+      const modelLabel = this.el("span", "agent-tree-model", this.docked && source ? "Fork · " + model : model);
+      modelLabel.title = model;
+      if (!this.docked) copy.append(modelLabel);
       identity.append(copy);
       heading.append(identity, this.el("span", "agent-tree-status", value.label));
       const task = this.el("p", "agent-tree-task", summary);
       task.title = summary;
       const foot = this.el("div", "agent-tree-card-footer");
-      foot.append(this.el("span", "", footer));
+      if (this.docked) {
+        if (logo) foot.append(logo);
+        else if (t.client && t.client !== model) foot.append(this.el("span", "", t.client));
+        foot.append(modelLabel);
+        card.setAttribute("aria-description", [summary, t.client, model, footer].filter(Boolean).join(" · "));
+      } else card.removeAttribute("aria-description");
+      if (footer || !this.docked) foot.append(this.el("span", "", footer));
+      const actions = this.docked && (kids.length || opened) ? this.el("div", "agent-tree-card-actions") : foot;
       if (kids.length) {
         const folded = this.view.collapsed.has(id);
         const fold = this.button(
-          (folded ? "+" : "") + kids.length + (folded ? " ▸" : " ▾"),
+          this.docked ? String(kids.length) : (folded ? "+" : "") + kids.length + (folded ? " ▸" : " ▾"),
           (folded ? "Expand" : "Collapse") + " children of " + (t.title || "agent"),
           () => this.fold(id)
         );
+        fold.dataset.action = "fold";
         fold.classList.add("agent-tree-fold");
         fold.setAttribute("aria-expanded", String(!folded));
-        foot.append(fold);
+        actions.append(fold);
       }
       if (opened) {
         const minimize = this.button("Minimize", "Minimize closed agent " + (t.title || "agent"), () => this.minimizeClosed(id));
+        minimize.dataset.action = "minimize";
         minimize.classList.add("agent-tree-fold");
-        foot.append(minimize);
+        actions.append(minimize);
       }
       card.replaceChildren(heading, task, foot);
-      if (focused) (onFold ? card.querySelector(".agent-tree-fold") || card : card).focus({ preventScroll: true });
+      if (actions !== foot) card.append(actions);
     }
     renderCompact(card, id, t, kids) {
       const title = t.title || "Untitled agent";
+      card.removeAttribute("aria-description");
       card.classList.toggle("selected", false);
       card.dataset.status = "closed";
       card.classList.toggle("agent-tree-subagent", !!t.native_subagent);
@@ -19443,14 +19733,19 @@ const AgentTree = (() => {
     fit(fullFit = true) {
       if (!this.positioned?.width || !this.viewport.clientWidth || !this.viewport.clientHeight) return;
       const { width, height } = this.positioned, w = this.viewport.clientWidth, h = this.viewport.clientHeight;
-      this.view.scale = Math.max(fullFit ? 0.15 : 0.7, Math.min(1, (w - 24) / width, (h - 24) / height));
+      this.view.scale = this.docked && !fullFit ? 1 : Math.max(fullFit ? 0 : 0.7, Math.min(1, Math.max(1, w - 24) / width, Math.max(1, h - 24) / height));
       this.view.x = (w - width * this.view.scale) / 2;
       this.view.y = Math.max(12, (h - height * this.view.scale) / 2);
+      if (this.docked && !fullFit) {
+        this.view.x = 0;
+        this.view.y = 0;
+      }
       const selected = this.positioned.nodes.find((item) => item.id === this.selected);
       if (!fullFit && selected) {
         const s = this.view.scale, left = this.view.x + selected.x * s, top = this.view.y + selected.y * s;
-        if (left < 0 || left + CARD_W * s > w) this.view.x = w / 2 - (selected.x + CARD_W / 2) * s;
-        if (top < 0 || top + CARD_H * s > h) this.view.y = h / 2 - (selected.y + CARD_H / 2) * s;
+        if (left < 0 || left + selected.w * s > w) this.view.x = w / 2 - (selected.x + selected.w / 2) * s;
+        if (top < 0 || top + selected.h * s > h)
+          this.view.y = Math.max(0, (h - selected.h * s) / 2) - selected.y * s;
       }
       this.view.fitted = true;
       this.view.fullFit = fullFit;
@@ -19458,7 +19753,7 @@ const AgentTree = (() => {
     }
     zoom(factor) {
       if (!this.view) return;
-      const before = this.view.scale, after = Math.max(0.15, Math.min(2, before * factor));
+      const before = this.view.scale, after = Math.max(Math.min(0.15, before), Math.min(2, before * factor));
       const x = this.viewport.clientWidth / 2, y = this.viewport.clientHeight / 2;
       Object.assign(this.view, {
         scale: after,
@@ -19471,38 +19766,134 @@ const AgentTree = (() => {
     transform() {
       if (!this.view) return;
       this.scene.style.transform = `translate(${this.view.x}px, ${this.view.y}px) scale(${this.view.scale})`;
+      this.validateCardSpace();
       this.zoomLabel.textContent = Math.round(this.view.scale * 100) + "%";
     }
     reveal(id, focus = true) {
       const item = this.positioned.nodes.find((n) => n.id === id);
       if (!item) return;
       const w = this.viewport.clientWidth, h = this.viewport.clientHeight, s = this.view.scale;
-      Object.assign(this.view, {
-        x: w / 2 - (item.x + item.w / 2) * s,
-        y: h / 2 - (item.y + item.h / 2) * s,
-        fitted: false
-      });
+      const x = this.docked && s === 1 && item.x + item.w <= w ? 0 : w / 2 - (item.x + item.w / 2) * s;
+      const center = Math.max(0, (h - item.h * s) / 2) - item.y * s;
+      const y = this.docked && s === 1 ? Math.min(0, Math.max(h - this.positioned.height, center)) : center;
+      Object.assign(this.view, { x, y, fitted: false });
       this.transform();
       if (focus) this.cardEls.get(id)?.focus({ preventScroll: true });
     }
-    findAttention() {
-      const ids = this.visibleTree.family(this.root).filter((id2) => ["waiting", "failed"].includes(status(this.tree.nodes.get(id2)).key));
-      const id = ids[(ids.indexOf(this.selected) + 1) % ids.length];
-      if (!id) return;
+    openAttention() {
+      if (this.attentionToggle.hidden) return;
+      this.attentionRoot = this.root;
+      this.attentionList.hidden = false;
+      this.attentionToggle.setAttribute("aria-expanded", "true");
+      this.renderAttention();
+      this.attentionList.scrollTop = this.attentionOffset = 0;
+      this.attentionList.children[0]?.focus({ preventScroll: true });
+      this.document.addEventListener?.("pointerdown", this.outsideAttention, true);
+      this.document.addEventListener?.("focusin", this.outsideAttention, true);
+    }
+    restoreAttentionFocus() {
+      const target = !this.attentionToggle.hidden ? this.attentionToggle : !this.attention.hidden ? this.attention : this.cardEls.get(this.selected) || this.cardEls.get(this.root);
+      target?.focus({ preventScroll: true });
+    }
+    closeAttention(restore = false) {
+      this.document.removeEventListener?.("pointerdown", this.outsideAttention, true);
+      this.document.removeEventListener?.("focusin", this.outsideAttention, true);
+      this.attentionList.hidden = true;
+      this.attentionToggle.setAttribute("aria-expanded", "false");
+      if (restore) this.restoreAttentionFocus();
+    }
+    attentionAdjustment(row) {
+      const list = this.attentionList, rect = row.getBoundingClientRect();
+      const top = rect.top - list.getBoundingClientRect().top - list.clientTop;
+      const bottom = top + rect.height - list.clientHeight;
+      if (rect.height > list.clientHeight) {
+        const center = top + rect.height / 2;
+        return center < 0 || center >= list.clientHeight ? center - list.clientHeight / 2 : 0;
+      }
+      return top < -0.5 ? Math.floor(top) : bottom > 0.5 ? Math.ceil(bottom) : 0;
+    }
+    restoreAttentionRow(row, away, offset) {
+      const list = this.attentionList;
+      this.attentionAway = away;
+      if (away) list.scrollTop = offset;
+      else {
+        const delta = this.attentionAdjustment(row);
+        if (delta) list.scrollTop += delta;
+      }
+      this.attentionOffset = list.scrollTop;
+    }
+    renderAttention() {
+      const list = this.attentionList, active = this.document.activeElement;
+      const offset = list.scrollTop, away = this.attentionAway;
+      list.style.maxHeight = this.viewport.clientHeight + "px";
+      const titles = /* @__PURE__ */ new Map(), contexts = /* @__PURE__ */ new Map();
+      const entries = this.attentionIds.map((id) => {
+        const agent = this.tree.nodes.get(id), title = agent.title || "Untitled agent";
+        const parent = this.tree.nodes.get(this.tree.parents.get(id));
+        const context = parent ? "Under " + (parent.title || "Untitled agent") : "Family root";
+        const key = JSON.stringify([title, context]);
+        titles.set(title, (titles.get(title) || 0) + 1);
+        contexts.set(key, (contexts.get(key) || 0) + 1);
+        return { id, title, context, key, reason: status(agent) };
+      });
+      const signature = JSON.stringify(entries);
+      if (signature === this.attentionSignature) {
+        if (list.contains(active)) this.restoreAttentionRow(active, away, offset);
+        return;
+      }
+      this.attentionSignature = signature;
+      const index = Array.from(list.children).indexOf(active);
+      const rows = entries.map(({ id, title, context, key, reason }) => {
+        const detail = titles.get(title) > 1 ? context + (contexts.get(key) > 1 ? " · " + id : "") : "";
+        const row = this.button("", [title, reason.label, detail].filter(Boolean).join(" · "), () => this.findAttention(id));
+        row.dataset.requestId = id;
+        row.dataset.status = reason.key;
+        row.append(this.el("strong", "", title), this.el("span", "", reason.label));
+        if (detail) row.append(this.el("small", "", detail));
+        return row;
+      });
+      list.replaceChildren(...rows);
+      if (index >= 0) {
+        const target = rows.find((row) => row.dataset.requestId === active.dataset.requestId) || rows[Math.min(index, rows.length - 1)];
+        target.focus({ preventScroll: true });
+        this.restoreAttentionRow(target, away && target.dataset.requestId === active.dataset.requestId, offset);
+      }
+    }
+    findAttention(id = this.nextAttention) {
+      if (!id || !this.attentionIds.includes(id)) return;
+      if (!this.attentionList.hidden) this.closeAttention();
       for (let p = this.tree.parents.get(id); p; p = this.tree.parents.get(p)) this.view.collapsed.delete(p);
       this.render();
+      if (this.docked) this.view.scale = 1;
       this.reveal(id);
       this.onSelect(id);
+    }
+    activateCard(id) {
+      if (this.compact.has(id)) this.openClosed(id);
+      else this.onSelect(id);
     }
     keydown(e) {
       const card = e.target.closest("[role=treeitem]");
       if (!card || e.target.closest("button")) return;
-      const id = card.dataset.agentId, order = this.tree.family(this.root).filter((id2) => this.cardEls.has(id2));
+      const id = card.dataset.agentId, order = this.visibleTree.family(this.root).filter((id2) => this.cardEls.has(id2));
+      if (this.docked && (e.key === "PageDown" || e.key === "PageUp") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const item = this.positioned.nodes.find((row) => row.id === id);
+        const height = this.viewport.clientHeight, scale = this.view.scale;
+        if (item && item.h * scale > height) {
+          e.preventDefault();
+          const step = height * (e.key === "PageDown" ? -0.8 : 0.8);
+          const top = -item.y * scale, bottom = top + height - item.h * scale;
+          this.view.y = Math.max(bottom, Math.min(top, this.view.y + step));
+          this.view.fitted = false;
+          this.transform();
+        }
+        return;
+      }
       let target;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        if (this.compact.has(id)) this.openClosed(id);
-        else this.onSelect(id);
+        if (e.repeat || this.docked && e.key === " ") return;
+        this.activateCard(id);
         return;
       }
       if (e.key === "ArrowDown") target = order[Math.min(order.length - 1, order.indexOf(id) + 1)];
@@ -26801,7 +27192,7 @@ function setupAgentTree() {
         this.setMode("agents");
         setContextCollapsed(false, { persist: false });
         if (state.mobileChat?.matches) state.mobileChat.open("context");
-        panel.fit();
+        if (panel.view?.fitted) panel.fit(state.mobileChat?.matches || panel.view.fullFit);
         renderStatus();
       }
       try {
@@ -26820,7 +27211,7 @@ function setupAgentTree() {
           renderStatus();
         }
         this.update();
-        panel.fit();
+        if (panel.view?.fitted) panel.fit(state.mobileChat?.matches || panel.view.fullFit);
       }
     }
   };

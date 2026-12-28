@@ -21130,6 +21130,302 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   font-size: var(--text-sm);
   font-weight: 600;
 }
+.agent-map .agent-tree-toolbar,
+.agent-map .agent-tree-controls {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+.agent-map .agent-tree-toolbar {
+  border-bottom: 1px solid var(--line);
+  justify-content: flex-end;
+}
+.agent-map .agent-tree-summary {
+  margin-right: auto;
+}
+.agent-map .agent-tree-controls {
+  flex-wrap: wrap;
+}
+.agent-map button.quiet {
+  min-height: var(--control-sm);
+  min-width: var(--control-sm);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  margin: 0;
+}
+.agent-map .agent-tree-attention > button.quiet {
+  color: color-mix(in srgb, var(--warm) 85%, var(--ink));
+  font-weight: 600;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.agent-map button.quiet:hover {
+  border-color: var(--muted);
+}
+.agent-map .agent-tree-viewport {
+  min-height: 0;
+  overflow: clip;
+}
+.agent-map .agent-tree-card {
+  height: auto;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  padding: var(--space-1) var(--space-3);
+  gap: 0;
+}
+.agent-map .agent-tree-card:not(.compact) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  line-height: var(--leading-tight);
+}
+.agent-map .agent-tree-card-heading {
+  grid-column: 1 / -1;
+}
+.agent-map :is(.agent-tree-task, .agent-tree-card-footer) {
+  grid-column: 1;
+}
+.agent-map .agent-tree-card-actions {
+  grid-column: 2;
+  grid-row: 2 / 4;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-0-5);
+  justify-content: center;
+  max-height: var(--panel-2xs);
+  min-height: min-content;
+  margin-left: var(--space-2);
+}
+.agent-map .agent-tree-card.compact {
+  height: var(--hit-target);
+}
+.agent-map .agent-tree-card[data-status=running] {
+  border-color: var(--line);
+}
+.agent-map .agent-tree-card[data-status=running]::after {
+  content: none;
+}
+.agent-map .agent-tree-card.selected {
+  border-color: var(--accent);
+  box-shadow: inset var(--space-1) 0 var(--accent);
+}
+.agent-map .agent-tree-card:focus-visible {
+  outline-color: var(--ink);
+  outline-offset: var(--space-0-5);
+}
+.agent-map .agent-tree-identity strong {
+  font-size: var(--text-base);
+  line-height: var(--leading-tight);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.agent-map .agent-tree-status {
+  max-width: 50%;
+  overflow-wrap: anywhere;
+  text-align: right;
+  padding-block: 0;
+  line-height: var(--leading-snug);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  background: transparent;
+  color: var(--ink);
+}
+.agent-map .agent-tree-card[data-status=waiting] .agent-tree-status {
+  color: color-mix(in srgb, var(--warm) 85%, var(--ink));
+}
+.agent-map .agent-tree-card[data-status=failed] .agent-tree-status {
+  color: var(--danger);
+}
+.agent-map .agent-tree-card[data-status=running] .agent-tree-status {
+  color: var(--accent);
+  background: var(--surface);
+}
+.agent-map .agent-tree-card[data-status=done] .agent-tree-status {
+  color: color-mix(in srgb, var(--responded) 75%, var(--ink));
+}
+.agent-map .agent-tree-task {
+  font-size: var(--text-md);
+  line-height: var(--leading-snug);
+  color: var(--ink);
+  margin: 0;
+}
+.agent-map .agent-tree-card:is([data-status=waiting], [data-status=failed]) .agent-tree-task {
+  display: block;
+  white-space: pre-wrap;
+}
+.agent-map .agent-tree-card-footer {
+  min-height: 0;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.agent-map .agent-tree-card-footer :is(svg, img) {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  flex: none;
+}
+.agent-map .agent-tree-card-footer > span {
+  flex: 0 1 auto;
+}
+.agent-map .agent-tree-model {
+  font-size: inherit;
+  margin: 0;
+  white-space: normal;
+  max-width: 100%;
+}
+.agent-map :is(.agent-tree-summary, .agent-tree-card-footer, .agent-tree-model, .agent-tree-zoom) {
+  color: color-mix(in srgb, var(--muted) 80%, var(--ink));
+}
+.agent-map .agent-tree-fold {
+  font-variant-numeric: tabular-nums;
+}
+.agent-map button[data-action=fold] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  font-weight: 600;
+}
+.agent-map button[data-action=fold]::before {
+  content: "";
+  width: var(--space-2);
+  height: var(--space-2);
+  border-right: var(--space-0-5) solid currentColor;
+  border-bottom: var(--space-0-5) solid currentColor;
+  transform: rotate(-45deg);
+}
+.agent-map button[data-action=fold][aria-expanded=true]::before {
+  transform: translateY(calc(-1 * var(--space-0-5))) rotate(45deg);
+}
+.agent-map .agent-tree-zoom {
+  min-width: var(--hit-target);
+  font-size: var(--text-sm);
+}
+@media (any-pointer: coarse) {
+  .agent-map button.quiet {
+    min-height: var(--hit-target);
+    min-width: var(--hit-target);
+  }
+}
+@media (forced-colors: active) {
+  .agent-map .agent-tree-card.selected {
+    border: medium double Highlight;
+  }
+  .agent-map .agent-tree-connectors path {
+    stroke: CanvasText;
+  }
+  .agent-map :focus-visible {
+    outline: medium solid Highlight;
+  }
+}
+@media (max-height: 600px) {
+  .agent-map .agent-tree-toolbar,
+  .agent-map .agent-tree-controls {
+    min-height: 0;
+    padding-block: var(--space-0-5);
+  }
+  .agent-map .agent-tree-card:not(.compact) {
+    padding-block: var(--space-0-5);
+  }
+}
+.agent-tree-attention {
+  display: contents;
+}
+.agent-map .agent-tree-toolbar {
+  position: relative;
+}
+.agent-map .agent-tree-attention {
+  display: flex;
+  gap: var(--space-1);
+  flex: 1 1 var(--panel-md);
+  min-width: 0;
+  max-width: min(100%, var(--panel-xl));
+}
+.agent-map .agent-tree-attention:has(.agent-tree-next[hidden]) {
+  display: none;
+}
+.agent-map .agent-tree-next {
+  flex: 1;
+}
+.agent-map .agent-tree-attention > button:first-child {
+  flex: none;
+}
+.agent-map .agent-tree-attention > button[aria-expanded=true] {
+  background: var(--warm-tint);
+}
+.agent-map .agent-tree-requests {
+  position: absolute;
+  top: 100%;
+  right: var(--space-3);
+  width: min(var(--popover-lg), 100% - 2 * var(--space-3));
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: var(--layer-popover);
+  padding: var(--space-1);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+.agent-map .agent-tree-requests button.quiet {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-color: transparent;
+}
+.agent-map .agent-tree-requests button:is(:hover, :focus-visible) {
+  background: var(--hover-bg);
+}
+.agent-map .agent-tree-requests button:focus-visible {
+  outline: solid var(--space-0-5) var(--accent);
+  outline-offset: 0;
+}
+.agent-tree-requests strong {
+  font-size: var(--text-base);
+  font-weight: 550;
+}
+.agent-tree-requests span {
+  color: color-mix(in srgb, var(--warm) 80%, var(--ink));
+  font-weight: 600;
+}
+.agent-tree-requests [data-status=failed] span {
+  color: color-mix(in srgb, var(--danger) 85%, var(--ink));
+}
+.agent-tree-requests small {
+  grid-column: 1 / -1;
+  font-size: inherit;
+}
+@media (forced-colors: active) {
+  .agent-map .agent-tree-requests button:focus-visible {
+    outline-color: Highlight;
+  }
+}
+.agent-map .agent-tree-attention > button[aria-expanded] {
+  padding-inline: var(--space-1);
+}
+.agent-map .agent-tree-attention > button[aria-expanded]::after {
+  content: " ▾";
+}
+.agent-map .agent-tree-attention > button[aria-expanded=true]::after {
+  content: " ▴";
+}
 .theme-control {
   display: flex;
   flex-direction: row;

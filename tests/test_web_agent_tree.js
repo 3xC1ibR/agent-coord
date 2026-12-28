@@ -78,7 +78,7 @@ function setup() {
   class Element {
     constructor(tag) {
       Object.assign(this, {tagName: tag, children: [], dataset: {}, attrs: {}, events: {}, className: "",
-        style: {setProperty(k, v) { this[k] = v; }}, clientWidth: 900, clientHeight: 650});
+        style: {setProperty(k, v) { this[k] = v; }}, clientTop: 0, clientWidth: 900, clientHeight: 650});
     }
     get classList() { const read = () => new Set(this.className.split(/\s+/).filter(Boolean)); return {
       contains: n => read().has(n),
@@ -100,6 +100,13 @@ function setup() {
     querySelector(s) { for (const n of this.children) { if (n.matches(s)) return n; const found = n.querySelector(s); if (found) return found; } return null; }
     contains(n) { return this === n || this.children.some(c => c.contains(n)); }
     addEventListener(k, f) { this.events[k] = f; }
+    getBoundingClientRect() {
+      if (this.dataset.requestId) {
+        const top = this.parent.children.indexOf(this) * 44 - this.parent.scrollTop;
+        return {left: 0, top, width: 300, height: 44};
+      }
+      return {left: 0, top: 0, width: this.clientWidth, height: this.clientHeight};
+    }
     focus() { doc.activeElement = this; }
   }
   doc.createElement = tag => new Element(tag); doc.createElementNS = (_, tag) => new Element(tag);
@@ -131,7 +138,7 @@ test("large trees start readable and explicit fit still shows the full tree", ()
   panel.viewport.clientWidth = 600; panel.viewport.clientHeight = 400;
   const records = [thread("root"), ...Array.from({length: 12}, (_, i) => thread("agent" + i, "root"))];
   panel.update(records, "root", "root");
-  assert.equal(panel.view.scale, .7);
+  assert.equal(panel.view.scale, 1);
   assert.ok(panel.view.y + panel.positioned.nodes.find(n => n.id === "root").y * panel.view.scale >= 0);
   panel.fit();
   assert.ok(panel.view.scale < .7);
@@ -176,7 +183,10 @@ test("attention control reveals a folded failed descendant before selecting it",
 });
 
 test("live messages travel in both directions and between siblings without changing selection or camera", () => {
-  const {panel, timers} = setup();
+  const {panel, timers, doc} = setup();
+  // The mobile sheet retains the original branching diagram.
+  doc.body = doc.createElement("body");
+  doc.body.classList.add("mobile-chat");
   panel.update([thread("root"), thread("left", "root"), thread("right", "root")], "root", "left");
   panel.zoom(1.25); const camera = {...panel.view};
   panel.message({messageId: 1, threadId: "root", recipientId: "left"});
@@ -857,4 +867,427 @@ test("a provider's own subagent joins its parent's family as a read-only member,
   assert.equal(grouping.familyLabel([]), "0 agents");
   assert.equal(grouping.familyLabel([records[2], records[3]]), "2 subagents");
   assert.equal(grouping.familyLabel([records[1]]), "1 agent");
+});
+
+test("dock follows keyboard order and preserves focus across folding, refresh and removal", () => {
+  const {panel, doc} = setup();
+  const records = [thread("root"), thread("branch", "root"), thread("leaf", "branch"), thread("peer", "root")];
+  panel.update(records, "root", "root");
+  assert.deepEqual(panel.positioned.nodes.map(n => n.id), ["root", "branch", "leaf", "peer"]);
+  const branch = panel.cardEls.get("branch");
+  branch.focus();
+  panel.fold("branch");
+  assert.equal(doc.activeElement, branch);
+  panel.fold("branch");
+  panel.reveal("leaf");
+  assert.equal(panel.view.x, 0);
+  panel.update(records.slice(0, 2), "root", "root");
+  assert.equal(doc.activeElement, panel.cardEls.get("root"));
+  assert.ok(panel.inView("root"));
+});
+
+test("dock protects fully visible focus during reflow and respects deliberate clipping", () => {
+  const {panel} = setup();
+  panel.viewport.clientHeight = 400;
+  const records = [thread("root"), thread("branch", "root"), thread("leaf", "branch"), thread("peer", "root")];
+  panel.update(records, "root", "root");
+  panel.reveal("leaf");
+  const root = panel.cardEls.get("root");
+  root.offsetHeight = 320;
+  panel.render();
+  assert.ok(panel.inView("leaf"));
+  for (const clipped of [16, 200]) {
+    const leaf = panel.positioned.nodes.find(n => n.id === "leaf");
+    const y = panel.view.y = -leaf.y - clipped;
+    root.offsetHeight += 40;
+    panel.render();
+    assert.equal(panel.view.y, y);
+  }
+});
+
+test("attention follows the displayed destination, wraps and rejects a changed target during a press", () => {
+  const {panel, selected} = setup();
+  const failure = {response_state: "failed"};
+  const records = [thread("root"), thread("a", "root", failure), thread("b", "root", failure)];
+  panel.update(records, "root", "root");
+  const event = {target: panel.attention, preventDefault() {}, stopPropagation() { this.stopped = true; }};
+  panel.host.events.pointerdown(event);
+  panel.update(records, "root", "a");
+  panel.host.events.click(event);
+  assert.ok(event.stopped);
+  assert.deepEqual(selected, []);
+  assert.equal(panel.nextAttention, "b");
+  panel.attention.onclick();
+  panel.update(records, "root", "b");
+  panel.attention.onclick();
+  assert.deepEqual(selected, ["b", "a"]);
+});
+
+test("explicit fit includes very deep families and locating the selection restores readable scale", () => {
+  const {panel} = setup();
+  const records = [thread("root"), ...Array.from({length: 80}, (_, i) => thread(String(i), i ? String(i - 1) : "root"))];
+  panel.update(records, "root", "79");
+  panel.fit();
+  assert.ok(panel.view.scale * panel.positioned.height <= panel.viewport.clientHeight);
+  assert.ok(panel.view.scale < .15);
+  panel.locate.onclick();
+  assert.equal(panel.view.scale, 1);
+  assert.ok(panel.inView("79"));
+});
+
+test("refresh protects a visible branch control independently of its clipped card and respects a later pan", () => {
+  for (const height of [32, 44]) for (const edge of ["top", "bottom"]) {
+    const {panel, doc} = setup();
+    const {viewport} = panel;
+    viewport.clientHeight = 400;
+    viewport.getBoundingClientRect = () => ({top: 80, left: 20, width: 900, height: 400});
+    panel.update([thread("root"), thread("branch", "root"), thread("child", "branch")], "root", "root");
+    const root = panel.cardEls.get("root"), button = panel.cardEls.get("branch").querySelector(".agent-tree-fold");
+    button.focus();
+    const top = () => panel.positioned.nodes.find(n => n.id === "branch").y + panel.view.y + Tree.CARD_H - height - 9;
+    button.getBoundingClientRect = () => ({top: 80 + top(), left: 820, width: 60, height});
+    const pan = margin => viewport.events.wheel({preventDefault() {}, deltaX: 0,
+      deltaY: top() - (edge === "top" ? margin : 400 - height - margin)});
+    const direction = edge === "top" ? -1 : 1;
+    for (const margin of [6, -5, -60, 6]) {
+      pan(margin);
+      const camera = panel.view.y;
+      assert.equal(panel.inView("branch"), false);
+      for (const step of [1, 0, 1, 0, -1, 0]) {
+        root.offsetHeight = Tree.CARD_H + direction * step * 42;
+        panel.render();
+        assert.equal(doc.activeElement, button);
+        if (margin > 0) assert.ok(top() >= 0 && top() + height <= 400);
+        else assert.equal(panel.view.y, camera);
+      }
+    }
+  }
+});
+
+test("attention disclosure keeps the single shortcut and reveals only the requested path", () => {
+  const {panel, selected, doc} = setup();
+  const failure = {title: "Check <copies>", response_state: "failed"};
+  const records = [thread("root"), thread("left", "root"), thread("right", "root")];
+  panel.update(records, "root", "root");
+  assert.ok(panel.attention.hidden && panel.attentionToggle.hidden);
+  records.push(thread("one", "left", failure));
+  panel.update(records, "root", "root");
+  assert.ok(panel.attentionToggle.hidden);
+  assert.equal(panel.attention.textContent, "1 needs attention  →  Check <copies>");
+  records.push(thread("two", "right", failure));
+  panel.update(records, "root", "root");
+  panel.fold("left"); panel.fold("right");
+  panel.attentionToggle.onclick();
+  assert.equal(panel.attentionToggle.attrs["aria-expanded"], "true");
+  assert.deepEqual(panel.attentionList.children.map(row => row.attrs["aria-label"]),
+    ["Check <copies> · Failed · Under left", "Check <copies> · Failed · Under right"]);
+  panel.closeAttention(true);
+  assert.equal(doc.activeElement, panel.attentionToggle);
+  assert.deepEqual(selected, []);
+  panel.attentionToggle.onclick();
+  panel.attentionList.children[1].onclick();
+  assert.ok(panel.attentionList.hidden && panel.cardEls.has("two") && !panel.cardEls.has("one"));
+  assert.deepEqual(selected, ["two"]);
+  assert.equal(doc.activeElement, panel.cardEls.get("two"));
+});
+
+test("attention rows retain logical focus and reject a held press on an identical replacement", () => {
+  const {panel, doc, selected} = setup();
+  const failure = {title: "Same", response_state: "failed"};
+  const records = [thread("root"), thread("a", "root", failure), thread("b", "root", failure)];
+  panel.update(records, "root", "root");
+  panel.openAttention();
+  const [first, second] = panel.attentionList.children;
+  assert.notEqual(first.attrs["aria-label"], second.attrs["aria-label"]);
+  panel.host.events.pointerdown({target: first});
+  records[1] = thread("replacement", "root", {...failure, created_at: 1});
+  panel.update(records, "root", "root");
+  assert.equal(doc.activeElement.dataset.requestId, "replacement");
+  let stopped = false;
+  panel.host.events.click({target: doc.activeElement, preventDefault() {}, stopPropagation() { stopped = true; }});
+  assert.ok(stopped);
+  first.onclick();
+  assert.deepEqual(selected, []);
+  records[1].created_at = 300;
+  panel.update(records, "root", "root");
+  assert.equal(doc.activeElement, panel.attentionList.children[1]);
+  panel.update(records.slice(0, 2), "root", "root");
+  assert.ok(panel.attentionList.hidden && panel.attentionToggle.hidden);
+  assert.equal(doc.activeElement, panel.attention);
+  panel.update(records.slice(0, 1), "root", "root");
+  assert.equal(doc.activeElement, panel.cardEls.get("root"));
+  assert.deepEqual(selected, []);
+});
+
+test("attention refresh preserves manual scroll and keeps visible focus reachable after resize and reorder", () => {
+  const {panel, doc, selected} = setup();
+  const records = [thread("root"), ...Array.from({length: 10}, (_, index) =>
+    thread("row" + index, "root", {created_at: index + 1, response_state: "failed"}))];
+  const refresh = () => panel.update(records, "root", "root");
+  refresh();
+  const list = panel.attentionList;
+  list.clientHeight = 220;
+  panel.openAttention();
+  const camera = {...panel.view};
+  for (const scroll of [21, 165, 0]) {
+    list.scrollTop = scroll;
+    list.events.scroll();
+    records[9].title += " updated";
+    refresh();
+    assert.equal(list.scrollTop, scroll);
+    assert.equal(doc.activeElement.dataset.requestId, "row0");
+  }
+  records[1].created_at = 20;
+  refresh();
+  assert.equal(list.scrollTop, 220);
+  assert.equal(doc.activeElement.dataset.requestId, "row0");
+  list.clientHeight = 100;
+  refresh();
+  assert.equal(list.scrollTop, 340);
+  list.clientHeight = 220;
+  refresh();
+  assert.equal(list.scrollTop, 340);
+  list.scrollTop = 0;
+  list.events.scroll();
+  records.splice(1, 1);
+  refresh();
+  assert.equal(doc.activeElement.dataset.requestId, "row9");
+  assert.equal(list.scrollTop, 176);
+  assert.deepEqual(panel.view, camera);
+  assert.deepEqual(selected, []);
+});
+
+test("a shifted attention row requires a fresh press", () => {
+  const {panel, doc} = setup();
+  panel.update([thread("root"), thread("a", "root", {response_state: "failed"}),
+    thread("b", "root", {response_state: "failed"})], "root", "root");
+  panel.openAttention();
+  const event = {target: doc.activeElement, preventDefault() {}, stopPropagation() { this.stopped = true; }};
+  panel.host.events.pointerdown(event);
+  panel.attentionList.scrollTop = 20;
+  panel.host.events.click(event);
+  assert.equal(event.stopped, true);
+  event.stopped = false;
+  event.key = " ";
+  panel.host.events.keydown(event);
+  assert.equal(event.stopped, true);
+  assert.equal(panel.attentionList.scrollTop, 0);
+  event.stopped = false;
+  panel.host.events.keydown(event);
+  panel.host.events.click(event);
+  assert.equal(event.stopped, false);
+});
+
+test("dock measures variable rows, preserves literal requests and exposes provider information", () => {
+  const {panel} = setup();
+  const question = "Compare <source> & <copy>?\n".repeat(12);
+  const failure = "Failed on <entry>. ".repeat(12);
+  const records = [thread("root"), thread("child", "root", {
+    client: "codex", model: "review-model", checkpoint: {id: 2, next_action: question, next_actor: "user"},
+    turn_started_at: 100, turn_completion: {completed_at: 175}}),
+    thread("leaf", "child", {response_state: "failed", checkpoint: {summary: failure}})];
+  panel.update(records, "root", "root");
+  const child = panel.cardEls.get("child");
+  assert.equal(child.querySelector(".agent-tree-task").textContent, question);
+  assert.equal(panel.cardEls.get("leaf").querySelector(".agent-tree-task").textContent, failure);
+  assert.match(child.attrs["aria-description"], /codex · review-model · 1m 15s/);
+  assert.ok(child.querySelector(".agent-tree-card-actions").querySelector(".agent-tree-fold"));
+  for (const [id, height] of [["root", 62], ["child", 220], ["leaf", 135]]) panel.cardEls.get(id).offsetHeight = height;
+  panel.render();
+  const rows = panel.positioned.nodes;
+  for (const [i, row] of rows.slice(1).entries()) {
+    const gap = row.y - rows[i].y - rows[i].h;
+    assert.ok(gap >= 4 && gap <= 6);
+  }
+  panel.update([], "root", "root");
+  assert.equal(panel.cardEls.size, 0);
+  assert.equal(panel.viewport.hidden, true);
+});
+
+test("moving a dock row cancels a held pointer or Space without blocking a fresh selection", () => {
+  const {panel, selected} = setup();
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const card = panel.cardEls.get("child"), events = panel.host.events;
+  card.focus();
+  let top = 110;
+  card.getBoundingClientRect = () => ({left: 24, top, width: 300, height: 62});
+  const event = {target: card, key: " ", preventDefault() {}, stopPropagation() { this.stopped = true; }};
+  events.pointerdown(event);
+  top += 10;
+  events.click(event);
+  assert.ok(event.stopped);
+  events.keydown(event);
+  panel.keydown(event);
+  top += 10;
+  events.keyup(event);
+  assert.deepEqual(selected, []);
+  events.keydown(event);
+  panel.keydown(event);
+  events.keyup(event);
+  assert.deepEqual(selected, ["child"]);
+});
+
+test("keyboard paging reaches the footer of a long request without changing focus or recipient", () => {
+  const {panel, doc, selected} = setup();
+  panel.viewport.clientHeight = 250;
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const card = panel.cardEls.get("child");
+  card.offsetHeight = 600;
+  panel.render();
+  panel.reveal("child");
+  const item = panel.positioned.nodes.find(row => row.id === "child");
+  for (const [key, top] of [["PageDown", -200], ["PageDown", -350], ["PageUp", -150], ["PageUp", 0]]) {
+    panel.keydown({key, target: card, preventDefault() {}});
+    assert.equal(item.y + panel.view.y, top);
+    assert.equal(doc.activeElement, card);
+    assert.deepEqual(selected, []);
+  }
+});
+
+test("phone branch controls retain the footer spacer when duration is absent", () => {
+  const {panel, doc} = setup();
+  doc.body = doc.createElement("body");
+  doc.body.classList.add("mobile-chat");
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const footer = panel.cardEls.get("root").querySelector(".agent-tree-card-footer");
+  assert.deepEqual(footer.children.map(child => child.tagName), ["span", "button"]);
+  assert.equal(footer.children[0].textContent, "");
+});
+
+test("docked Space requires uninterrupted focus, position and keyboard origin", () => {
+  const {panel, selected} = setup();
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const card = panel.cardEls.get("child"), events = panel.host.events;
+  card.focus();
+  let top = 100;
+  card.getBoundingClientRect = () => ({left: 20, top, width: 280, height: 62});
+  const space = {target: card, key: " ", preventDefault() {}, stopPropagation() {}};
+  for (const interrupt of [
+    () => events.keydown({...space, key: "Escape"}),
+    () => { events.focusout(space); card.focus(); },
+    () => { top++; panel.transform(); top--; panel.transform(); },
+    () => events.pointerdown(space),
+  ]) {
+    events.keydown(space);
+    interrupt();
+    events.keydown({...space, repeat: true});
+    events.keyup(space);
+    assert.deepEqual(selected, []);
+  }
+  events.pointerdown(space);
+  events.keyup(space);
+  assert.deepEqual(selected, []);
+  events.keydown(space);
+  events.keydown({...space, repeat: true});
+  events.keyup(space);
+  events.keyup(space);
+  assert.deepEqual(selected, ["child"]);
+});
+
+test("docked Enter does not consume the next assistive click on another card", () => {
+  const {panel, selected} = setup();
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const target = panel.cardEls.get("child");
+  target.focus();
+  const enter = {key: "Enter", target, preventDefault() {}};
+  panel.host.events.keydown(enter);
+  panel.keydown(enter);
+  assert.deepEqual(selected, ["child"]);
+  panel.host.events.click({target: panel.cardEls.get("root"), preventDefault() { assert.fail("blocked click"); }});
+});
+
+let webkit;
+try { ({webkit} = require("../demo/node_modules/playwright")); } catch { /* Optional browser dependency. */ }
+test("docked rows keep depth insets and put disclosure below the trailing edge of the state", {skip: !webkit}, async () => {
+  const browser = await webkit.launch();
+  try {
+    const page = await browser.newPage();
+    const web = require("node:path").resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+    await page.setContent('<section class="agent-tree-panel"></section>');
+    await page.addStyleTag({path: web + "/dist/app.css"});
+    for (const script of ["thread-groups.js", "working-set.js", "views.js", "agent-tree.js"])
+      await page.addScriptTag({path: web + "/" + script});
+    const rows = await page.evaluate(records => {
+      const host = document.querySelector("section");
+      host.style.height = "700px";
+      const panel = new AgentTree.Panel({document, window, host});
+      const measurements = [];
+      for (const width of [520, 280]) {
+        host.style.width = width + "px";
+        host.style.setProperty("--text-sm", width === 280 ? "18px" : "12px");
+        panel.update(records, "root", "root");
+        for (const folded of [false, true]) {
+          if (folded) panel.fold("parent");
+          const root = panel.cardEls.get("root").getBoundingClientRect();
+          for (const card of panel.cardEls.values()) {
+            const box = selector => card.querySelector(selector)?.getBoundingClientRect();
+            const state = box(".agent-tree-status"), button = box("button");
+            const title = box("strong"), task = box("p"), footer = box(".agent-tree-card-footer");
+            const depth = Number(card.getAttribute("aria-level")) - 1;
+            const expected = root.left + 13 + depth * (width < 400 ? 16 : 24);
+            measurements.push({
+              aligned: [title, task, footer].every(r => Math.abs(r.left - expected) < 1),
+              inset: root.right - state.right, offset: state.top - title.top,
+              separate: !button || (button.top >= state.bottom + 2 && Math.min(button.width, button.height) >= 32 &&
+                button.left > Math.max(task.right, footer.right) && button.bottom <= card.getBoundingClientRect().bottom),
+            });
+          }
+        }
+        panel.fold("parent");
+      }
+      return measurements;
+    }, [thread("root"), thread("parent", "root", {title: "Long title ".repeat(8)}),
+      thread("leaf", "parent"), thread("peer", "root")]);
+    assert.equal(rows.length, 14);
+    for (const row of rows) {
+      assert.ok(row.aligned && row.separate && Math.abs(row.inset - 13) < 1 && Math.abs(row.offset) < 1, JSON.stringify(row));
+    }
+  } finally { await browser.close(); }
+});
+
+test("short dock keeps a long attention destination on one line and the sixth failure reason visible", {skip: !webkit}, async () => {
+  const browser = await webkit.launch();
+  try {
+    const page = await browser.newPage({viewport: {width: 1360, height: 600}});
+    const web = require("node:path").resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+    await page.setContent('<section class="agent-tree-panel"></section>');
+    await page.addStyleTag({path: web + "/dist/app.css"});
+    for (const script of ["thread-groups.js", "working-set.js", "views.js", "agent-tree.js"])
+      await page.addScriptTag({path: web + "/" + script});
+    const records = [thread("root"), thread("parent", "root"), thread("child", "parent"),
+      thread("peer", "root"), thread("other", "root"), thread("failure", "root", {
+        response_state: "failed", checkpoint: {summary: "The export stopped. Shelf number is missing."},
+      }), thread("last", "root", {response_state: "failed"})].map((row, created_at) => ({...row, created_at}));
+    const result = await page.evaluate(records => {
+      const host = document.querySelector("section");
+      host.style.cssText = "width: 574px; height: 454px; flex: none"; // drift-ok: measured archive dock at 1360 by 600.
+      const panel = new AgentTree.Panel({document, window, host});
+      panel.update(records, "root", "root");
+      const card = panel.cardEls.get("failure");
+      const before = panel.toolbar.offsetHeight;
+      const destination = records.find(t => t.thread_id === panel.nextAttention);
+      destination.title = "Long name ".repeat(20);
+      panel.update(records, "root", "root");
+      const branch = panel.cardEls.get("parent").querySelector("button");
+      const expanded = getComputedStyle(branch, "::before").transform;
+      const next = panel.attention;
+      const stable = before === panel.toolbar.offsetHeight && next.scrollWidth > next.clientWidth &&
+        next.title.endsWith(destination.title) && next.getAttribute("aria-description").includes(destination.title);
+      destination.title = "Check";
+      panel.update(records, "root", "root");
+      if (panel.positioned.nodes[5].id !== "failure") throw new Error("Expected failure in sixth row");
+      const task = card.querySelector(".agent-tree-task");
+      const clearance = panel.viewport.getBoundingClientRect().bottom - task.getBoundingClientRect().bottom;
+      panel.fold("parent");
+      const folded = panel.cardEls.get("parent").querySelector("button");
+      return {stable, clearance, reason: task.textContent, expanded, folded: getComputedStyle(folded, "::before").transform,
+        count: folded.textContent, label: folded.getAttribute("aria-label")};
+    }, records);
+    assert.ok(result.stable, JSON.stringify(result));
+    assert.match(result.reason, /Shelf number/);
+    assert.ok(result.clearance > 0, JSON.stringify(result));
+    assert.notEqual(result.expanded, result.folded);
+    assert.equal(result.count, "1");
+    assert.equal(result.label, "Expand children of parent");
+  } finally { await browser.close(); }
 });
