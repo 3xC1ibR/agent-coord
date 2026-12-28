@@ -3320,6 +3320,25 @@ const WorkingSet = (() => {
         }
       }
       const tierInfo = focusTier(t, levelIndex);
+      const isUnread = Boolean((t.unread_result || t.unread) && !running(t) && t.attention !== "archived");
+      const titleRow = card.querySelector?.(".session-title");
+      if (isUnread && titleRow) {
+        const unreadMark = el("span", "ws-unread-mark");
+        unreadMark.setAttribute("role", "img");
+        unreadMark.setAttribute("aria-label", "Unread");
+        unreadMark.title = "Unread";
+        const titleSpan = [...titleRow.children || []].find((n) => !n.classList?.contains("card-state") && !n.classList?.contains("sr-only"));
+        if (titleSpan && titleRow.insertBefore) {
+          const line = el("span", "ws-title-line");
+          titleRow.insertBefore(line, titleSpan);
+          titleSpan.remove?.();
+          line.append(unreadMark, titleSpan);
+        } else if (titleRow.prepend) {
+          titleRow.prepend(unreadMark);
+        } else {
+          titleRow.append(unreadMark);
+        }
+      }
       const stateBadge = card.querySelector?.(".card-state");
       const meta = card.querySelector?.(".card-meta");
       if (levelIndex === 2) {
@@ -3380,9 +3399,10 @@ const WorkingSet = (() => {
         wrap.dataset.cardThread = t.thread_id;
         if (t.attention === "later") wrap.classList.add("ws-parked");
         const tierInfo = sanitizeCard(card, t, g, title, levelIndex);
+        const isUnread = Boolean((t.unread_result || t.unread) && !running(t) && t.attention !== "archived");
         wrap.dataset.wsTier = tierInfo.tier;
         wrap.dataset.wsLevel = String(levelIndex);
-        wrap.dataset.wsUnread = String(Boolean(t.unread_result));
+        wrap.dataset.wsUnread = String(isUnread);
         wrap.append(card);
         if (t.pinned) {
           const existingPin = [...card.querySelectorAll?.(".placement-label") || []].find((n) => n.textContent?.trim() === "Pinned");
@@ -3406,8 +3426,9 @@ const WorkingSet = (() => {
         const canRead = Boolean(onRead && t.unread_result && !running(t) && t.attention !== "archived" && !livePrompt2);
         const showDismiss = canDismiss && (stickyReason || !canRead);
         const showRead = canRead && !showDismiss;
+        let actions = card.querySelector?.(".card-actions");
         if (showDismiss || showRead) {
-          const actions = card.querySelector?.(".card-actions") || el("div", "card-actions");
+          actions ||= el("div", "card-actions");
           const end = actions.querySelector?.(".card-end-actions") || el("div", "card-end-actions");
           if (showDismiss) {
             const dismiss = button("Dismiss", "quiet ws-dismiss", (event) => {
@@ -3429,6 +3450,31 @@ const WorkingSet = (() => {
           }
           if (!actions.contains?.(end)) actions.append(end);
           if (!card.contains?.(actions)) card.append(actions);
+        }
+        const peekBtn = actions?.querySelector?.(".card-peek");
+        if (peekBtn) {
+          const end = actions.querySelector?.(".card-end-actions") || el("div", "card-end-actions");
+          peekBtn.remove?.();
+          end.append(peekBtn);
+          if (!actions.contains?.(end)) actions.append(end);
+        }
+        if (levelIndex !== 2 && card.classList?.contains("thread-card")) {
+          const meta = card.querySelector?.(".card-meta");
+          if (meta || actions) {
+            const foot = el("div", "ws-card-foot");
+            foot.onclick = (event) => {
+              if (!event?.target?.closest?.("button, a, select, input")) card.querySelector?.(".session")?.click?.();
+            };
+            if (meta) {
+              meta.remove?.();
+              foot.append(meta);
+            }
+            if (actions) {
+              actions.remove?.();
+              foot.append(actions);
+            }
+            card.append(foot);
+          }
         }
         cards.append(wrap);
       }
@@ -3728,6 +3774,7 @@ const WorkingSet = (() => {
       const closeBtn = button("Done", "quiet ws-chooser-close", () => closeChooser(true), "Close group chooser");
       chooserHead.append(closeBtn);
       const matrix = el("div", "ws-matrix");
+      matrix.dataset.selectedLevel = String(level);
       const matrixHead = el("div", "ws-matrix-head");
       matrixHead.setAttribute("aria-hidden", "true");
       matrixHead.append(
@@ -3752,19 +3799,27 @@ const WorkingSet = (() => {
           const attention = items.filter((t) => columnOf(t) === "attention").length;
           const actionCount = blocked + attention;
           const cell = button("", "ws-cell", () => chooseFromMap(i, n));
+          const main = el("span", "ws-cell-main");
           if (unread) {
             const dot = el("span", "ws-cell-unread");
             dot.setAttribute("aria-hidden", "true");
-            cell.append(dot);
+            main.append(dot);
           }
-          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
+          main.append(el("span", "ws-cell-count", count ? String(count) : ""));
           if (actionCount) {
-            const need = el("span", "ws-cell-need");
+            const mark = el("span", "ws-cell-need-mark");
+            mark.setAttribute("aria-hidden", "true");
+            main.append(mark);
+          }
+          cell.append(main);
+          if (actionCount) {
+            const need = el("span", "ws-cell-need", needPhrase(actionCount));
             need.setAttribute("aria-hidden", "true");
-            const marker = el("span", "ws-cell-action", "!");
-            marker.setAttribute("aria-hidden", "true");
-            need.append(marker, el("span", "ws-cell-need-count", String(actionCount)));
             cell.append(need);
+          } else if (unread && (n === 1 || n === 2 || n === 0 && g.levels[1].length === 0)) {
+            const unreadWord = el("span", "ws-cell-unread-text", unread + " unread");
+            unreadWord.setAttribute("aria-hidden", "true");
+            cell.append(unreadWord);
           }
           cell.dataset.group = g.key;
           cell.dataset.level = String(n);
@@ -3789,7 +3844,7 @@ const WorkingSet = (() => {
       const legend = el("div", "ws-map-legend");
       legend.setAttribute("aria-hidden", "true");
       const needKey = el("span", "ws-legend-item");
-      needKey.append(el("span", "ws-legend-need", "!"), el("span", "", "needs you"));
+      needKey.append(el("span", "ws-legend-need"), el("span", "", "needs you"));
       const unreadKey = el("span", "ws-legend-item");
       unreadKey.append(el("span", "ws-legend-unread"), el("span", "", "unread"));
       legend.append(needKey, unreadKey);
@@ -3805,8 +3860,8 @@ const WorkingSet = (() => {
       label.append(dimensionSelect);
       const shortcuts = el("p", "ws-map-shortcuts", "Arrows navigate · g group by · / search");
       shortcuts.setAttribute("aria-hidden", "true");
-      foot.append(legend, label, shortcuts);
-      chooser.append(chooserHead, matrix, foot);
+      foot.append(label, shortcuts);
+      chooser.append(chooserHead, matrix, legend, foot);
       body.append(labels, toggleBtn, backdrop, chooser);
       minimap.append(body);
       matrix.scrollLeft = previousScrollLeft;

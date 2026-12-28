@@ -15,7 +15,20 @@ function setup({data = new Map(), broken = false, onGroupChange} = {}) {
     get classList() { const read = () => new Set(this.className.split(/\s+/).filter(Boolean)); return {
       contains: n => read().has(n), add: n => { const s = read(); s.add(n); this.className = [...s].join(" "); },
       toggle: (n, value) => { const s = read(); if (value ?? !s.has(n)) s.add(n); else s.delete(n); this.className = [...s].join(" "); }}; }
-    append(...items) { for (const item of items) { this.children.push(item); if (typeof item === "object") item.parent = this; } }
+    remove() {
+      if (this.parent) {
+        const idx = this.parent.children.indexOf(this);
+        if (idx >= 0) this.parent.children.splice(idx, 1);
+        this.parent = null;
+      }
+    }
+    append(...items) {
+      for (const item of items) {
+        if (typeof item === "object" && item) item.remove?.();
+        this.children.push(item);
+        if (typeof item === "object" && item) item.parent = this;
+      }
+    }
     replaceChildren(...items) { this.children.forEach(n => { if (typeof n === "object") n.parent = null; }); this.children = []; this.append(...items); }
     setAttribute(k, v) { this.attrs[k] = String(v); }
     getAttribute(k) { return this.attrs[k] ?? null; }
@@ -273,7 +286,8 @@ test("Attention map totals include working and completed cards independently of 
   assert.equal(cell().querySelector(".ws-cell-count").textContent, "2");
   assert.equal(cell().title, "All groups · Attention · 2 conversations");
   assert.equal(cell().querySelector(".ws-cell-unread"), null);
-  assert.equal(cell().querySelector(".ws-cell-action"), null);
+  assert.equal(cell().querySelector(".ws-cell-need"), null);
+  assert.equal(cell().querySelector(".ws-cell-need-mark"), null);
   const blocked = thread("blocked", {status: "needs input", unread_result: true});
   const review = thread("review", {unhandled_response: true, response_classification: classified("review")});
   c.render([working, {...done, unread_result: true}, blocked, review]);
@@ -282,14 +296,16 @@ test("Attention map totals include working and completed cards independently of 
   assert.equal(cell().attrs["aria-label"], cell().title);
   assert(cell().classList.contains("ws-selected"));
   assert.equal(cell().querySelector(".ws-cell-unread").attrs["aria-hidden"], "true");
-  assert.equal(cell().querySelector(".ws-cell-action").textContent, "!");
+  assert.equal(cell().querySelector(".ws-cell-need").textContent, "2 need you");
+  assert.ok(cell().querySelector(".ws-cell-need-mark"));
   c.render([working, done, {...blocked, unread_result: false}, review]);
   assert.equal(cell().querySelector(".ws-cell-count").textContent, "4");
   assert.equal(cell().querySelector(".ws-cell-unread"), null);
-  assert(cell().querySelector(".ws-cell-action"), "reading a request does not resolve it");
+  assert.equal(cell().querySelector(".ws-cell-need").textContent, "2 need you", "reading a request does not resolve it");
   c.render([working, done, thread("blocked"), {...review, unhandled_response: false}]);
   assert.equal(cell().querySelector(".ws-cell-count").textContent, "2");
-  assert.equal(cell().querySelector(".ws-cell-action"), null);
+  assert.equal(cell().querySelector(".ws-cell-need"), null);
+  assert.equal(cell().querySelector(".ws-cell-need-mark"), null);
 });
 test("map signals stay local to each group and state, including unread checkpoints and empty cells", () => {
   const c = setup(), a = {project_id: "a", project_name: "A"}, b = {project_id: "b", project_name: "B"};
@@ -711,20 +727,24 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   assert.deepEqual(levelDetailText(1), ["2 need you"]);
   assert.equal(levels()[2].querySelector(".ws-level-count").textContent, "1");
   assert.deepEqual(levelDetailText(2), []);
-  // Named group cells carry single-line aligned action (!N) and unread cues across Attention and Replies without color-only signals
+  // Named group cells carry explicit short language ("2 need you") and non-color unread/action cues without cryptic "!N" codes
   const cellOf = (g, l) => c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === g && n.dataset.level === String(l));
-  const cellNeedText = cell => cell.querySelector(".ws-cell-need")?.children.map(n => n.textContent).join("") || "";
-  assert.equal(cellNeedText(cellOf("group:g1", 0)), "!2");
-  assert.equal(cellOf("group:g1", 0).querySelector(".ws-cell-action").textContent, "!");
-  assert.equal(cellNeedText(cellOf("group:g2", 0)), "!1");
+  const cellNeedText = cell => cell.querySelector(".ws-cell-need")?.textContent || "";
+  assert.equal(cellNeedText(cellOf("group:g1", 0)), "2 need you");
+  assert.ok(cellOf("group:g1", 0).querySelector(".ws-cell-need-mark"));
+  assert.equal(cellNeedText(cellOf("group:g2", 0)), "1 needs you");
   assert.equal(cellOf("group:g3", 0).querySelector(".ws-cell-need"), null);
   assert.equal(cellOf("group:g3", 1).querySelector(".ws-cell-unread"), null, "working-only group has no unread cue in Replies");
-  // Replies cells also surface overlap (!N) alongside unread cues
-  assert.equal(cellNeedText(cellOf("overview:all", 1)), "!2");
+  // Replies cells also surface overlap in words alongside unread cues
+  assert.equal(cellNeedText(cellOf("overview:all", 1)), "2 need you");
   assert.ok(cellOf("overview:all", 1).querySelector(".ws-cell-unread"));
-  assert.equal(cellNeedText(cellOf("group:g2", 1)), "!1");
+  assert.equal(cellNeedText(cellOf("group:g2", 1)), "1 needs you");
   assert.ok(cellOf("group:g2", 1).querySelector(".ws-cell-unread"));
-  assert.ok(c.host.querySelector(".ws-map-legend"), "group table includes non-color legend");
+  const chooser = c.host.querySelector(".ws-chooser");
+  const matrixIdx = chooser.children.findIndex(n => n.classList?.contains("ws-matrix"));
+  const legendIdx = chooser.children.findIndex(n => n.classList?.contains("ws-map-legend"));
+  assert.equal(legendIdx, matrixIdx + 1, "inline table key sits immediately after the group table");
+  assert.equal(c.host.querySelector(".ws-matrix").dataset.selectedLevel, "0");
   assert.ok(c.host.querySelector(".ws-map-shortcuts"), "desktop rail includes quiet shortcut hint");
   // Running thread with unread=true and zero Replies marks data-attn-only-unread so unread cue stays visible
   c.render([...list, thread("run-unread", {project_id: "g4", project_name: "Alerts", status: "running", response_state: "working", unread: true})]);
@@ -1035,7 +1055,20 @@ function listSetup({data = new Map()} = {}) {
       add: n => { const s = read(); s.add(n); this.className = [...s].join(" "); },
       toggle: (n, on) => { const s = read(); if (on ?? !s.has(n)) s.add(n); else s.delete(n); this.className = [...s].join(" "); },
       contains: n => read().has(n)}; }
-    append(...items) { for (const item of items) { this.children.push(item); if (typeof item === "object") item.parent = this; } }
+    remove() {
+      if (this.parent) {
+        const idx = this.parent.children.indexOf(this);
+        if (idx >= 0) this.parent.children.splice(idx, 1);
+        this.parent = null;
+      }
+    }
+    append(...items) {
+      for (const item of items) {
+        if (typeof item === "object" && item) item.remove?.();
+        this.children.push(item);
+        if (typeof item === "object" && item) item.parent = this;
+      }
+    }
     replaceChildren(...items) { this.children = []; this.append(...items); }
     setAttribute(k, v) { this.attrs[k] = String(v); }
     matches(s) {
@@ -1885,4 +1918,85 @@ test("phone search reserves the shared column for every rendered mark and folded
   assert.equal(render({}).length, 0);
   c.render([root]);
   assert.equal(c.host.querySelectorAll(".tl-search").length, 0);
+});
+
+test("Focus unread indicator appears consistently by every unread title including Failed/Blocked/Review, clears on read, and orders Peek at trailing edge", () => {
+  const c = setup();
+  const doc = c.doc;
+  const ui = WorkingSet.create({
+    document: doc,
+    window: {performance: {now: () => 1000}, setTimeout: () => 1, clearTimeout() {}, ResizeObserver: class { observe() {} disconnect() {} }},
+    storage: null,
+    renderCard(t) {
+      const card = doc.createElement("div"); card.className = "thread-card";
+      const btn = doc.createElement("button"); btn.className = "session"; btn.dataset.thread = t.thread_id;
+      const title = doc.createElement("div"); title.className = "session-title";
+      const nameSpan = doc.createElement("span"); nameSpan.textContent = t.title;
+      const state = doc.createElement("span"); state.className = "card-state";
+      state.textContent = t.response_state === "failed" ? "Failed" : t.status === "needs input" ? "Blocked" : t.attention_reason === "review" ? "Review requested" : "Done";
+      title.append(nameSpan, state);
+      const meta = doc.createElement("div"); meta.className = "card-meta";
+      const time = doc.createElement("span"); time.className = "card-time"; time.textContent = "5m ago";
+      meta.append(time);
+      btn.append(title, meta);
+      const actions = doc.createElement("div"); actions.className = "card-actions";
+      const peek = doc.createElement("button"); peek.className = "quiet card-peek"; peek.dataset.action = "peek"; peek.textContent = "Peek";
+      actions.append(peek);
+      card.append(btn, actions);
+      return card;
+    },
+    onRead() {}, onDismiss() {},
+  });
+  const host = doc.createElement("section"); host.hidden = false; doc.body.append(host);
+  const items = [
+    thread("failed-unread", {project_id: "g1", project_name: "Ops", response_state: "failed", unhandled_response: true, unread_result: true, attention_reason: "blocked"}),
+    thread("blocked-unread", {project_id: "g1", project_name: "Ops", status: "needs input", response_state: "input", unread_result: true}),
+    thread("review-unread", {project_id: "g1", project_name: "Ops", unhandled_response: true, unread_result: true, attention_reason: "review"}),
+    thread("update-unread", {project_id: "g2", project_name: "Events", unhandled_response: true, unread_result: true, attention_reason: "update"}),
+    thread("blocked-read", {project_id: "g1", project_name: "Ops", status: "needs input", response_state: "input", unread_result: false}),
+    thread("working-active", {project_id: "g2", project_name: "Events", status: "running", response_state: "working", unread_result: false}),
+    thread("idle-read", {project_id: "g2", project_name: "Events", work_phase: "planning"}),
+  ];
+  ui.render(items, host, {workspace: "/work"});
+  const activePage = () => host.querySelectorAll(".ws-page").find(p => p.attrs["aria-hidden"] === "false");
+  for (const id of ["failed-unread", "blocked-unread", "review-unread", "update-unread"]) {
+    const card = activePage().querySelector(`[data-card-thread="${id}"]`);
+    const mark = card.querySelector(".ws-unread-mark");
+    assert.ok(mark, `${id} renders a consistent unread indicator`);
+    assert.equal(mark.getAttribute("role"), "img");
+    assert.equal(mark.getAttribute("aria-label"), "Unread");
+    assert.equal(card.dataset.wsUnread, "true");
+    assert.ok(card.querySelector(".card-state"), `${id} keeps its single explicit reason`);
+    assert.ok(card.querySelector(".ws-card-foot"), `${id} pairs metadata and actions in ws-card-foot`);
+  }
+  for (const id of ["blocked-read", "working-active"]) {
+    const card = activePage().querySelector(`[data-card-thread="${id}"]`);
+    assert.equal(card.querySelector(".ws-unread-mark"), null, `${id} omits unread indicator when read/working`);
+    assert.equal(card.dataset.wsUnread, "false");
+  }
+  // Peek sits at the trailing end of .card-end-actions, strictly after Dismiss / Mark read
+  const failedEnd = activePage().querySelector('[data-card-thread="failed-unread"]').querySelector(".card-end-actions");
+  assert.deepEqual(failedEnd.children.map(n => n.dataset.action), ["dismiss", "peek"]);
+  const updateEnd = activePage().querySelector('[data-card-thread="update-unread"]').querySelector(".card-end-actions");
+  assert.deepEqual(updateEnd.children.map(n => n.dataset.action), ["read", "peek"]);
+  const blockedEnd = activePage().querySelector('[data-card-thread="blocked-read"]').querySelector(".card-end-actions");
+  assert.deepEqual(blockedEnd.children.map(n => n.dataset.action), ["peek"]);
+
+  // Marking failed-unread and review-unread read clears their unread indicators while keeping their sticky requests in Attention
+  ui.render(items.map(t => (t.thread_id === "failed-unread" || t.thread_id === "review-unread") ? {...t, unread_result: false} : t), host, {workspace: "/work"});
+  for (const id of ["failed-unread", "review-unread"]) {
+    const card = activePage().querySelector(`[data-card-thread="${id}"]`);
+    assert.ok(card, `${id} remains in Attention after read`);
+    assert.equal(card.querySelector(".ws-unread-mark"), null, `${id} clears unread indicator on read`);
+    assert.equal(card.dataset.wsUnread, "false");
+  }
+  // Switching to Replies sets matrix data-selected-level="1"
+  host.querySelectorAll(".ws-level")[1].onclick();
+  assert.equal(host.querySelector(".ws-matrix").dataset.selectedLevel, "1");
+  // Idle keeps card-meta inside .session for title-row proximity
+  host.querySelectorAll(".ws-level")[2].onclick();
+  const idleCard = activePage().querySelector('[data-card-thread="idle-read"]');
+  assert.equal(idleCard.querySelector(".ws-card-foot"), null);
+  assert.ok(idleCard.querySelector(".session").querySelector(".card-meta"));
+  ui.destroy();
 });
