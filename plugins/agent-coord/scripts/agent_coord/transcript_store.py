@@ -3443,9 +3443,9 @@ class TranscriptStore:
         with generations.reading_directory(self.directory_for(thread_id)) as present:
             if not present:
                 return None
-            return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live, for_update=for_update))
+            return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live, for_update))
 
-    def _read_full_history(self, thread_id: str, live, *, for_update=False) -> dict | None:
+    def _read_full_history(self, thread_id: str, live, for_update=False) -> dict | None:
         with self.store.reading(), self.store._connection() as db:
             if not db.in_transaction:
                 db.execute("BEGIN")

@@ -96,6 +96,7 @@ CODEX_STREAMING_METHODS = frozenset(
         "turn/diff/updated",
         "turn/plan/updated",
         "thread/tokenUsage/updated",
+        "thread/goal/cleared",
         "thread/usage/updated",
         "account/rateLimits/updated",
         "deprecationNotice",
@@ -238,6 +239,12 @@ def is_streaming_frame(provider: str, stream: str, message: dict | None) -> bool
         return False
     if provider == "codex":
         method = str(message.get("method") or "")
+        # Codex announces an idle snapshot on resume, even for an
+        # unchanged thread. Only turn/completed ends a running turn.
+        if method == "thread/status/changed":
+            params = message.get("params")
+            return (isinstance(params, dict) and "turnId" not in params
+                    and params.get("status") == {"type": "idle"})
         return method.endswith(("/delta", "/outputDelta")) or method in CODEX_STREAMING_METHODS
     if provider == "claude":
         kind = str(message.get("type") or "")

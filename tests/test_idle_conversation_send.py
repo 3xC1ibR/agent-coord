@@ -59,6 +59,9 @@ class RetainedCodex:
         self.receipts.add(command_id)
         self.channel = channel
         method, params = message["method"], message["params"]
+        if method == "thread/resume":
+            self.notify({"method": "thread/status/changed", "params": {"threadId": THREAD, "status": {"type": "idle"}}})
+            self.notify({"method": "thread/goal/cleared", "params": {"threadId": THREAD}})
         if method == "thread/list":
             result = {"data": [{"id": tid, "sessionId": tid, "parentThreadId": None}
                                for tid in params["includedThreadIds"]]}
@@ -86,8 +89,9 @@ class RetainedCodex:
         if self.stop:
             for event in self.events[first:]:
                 self.projection.project(event)
-                if json.loads(event["data"]).get("method") == "turn/started":
-                    self.boundary("started")
+                method = json.loads(event["data"]).get("method")
+                if method:
+                    self.boundary(method)
             self.boundary(name + ".projected")
         return written
 
@@ -147,7 +151,7 @@ class IdleSendTests(unittest.TestCase):
                     "notLoaded", "full", "turn/start")
         points = [method + "." + step for method in commands
                   for step in ("registered", "written", "projected", "recorded")]
-        for point in ["reserved", *points, "started", "completed"]:
+        for point in ["reserved", "thread/status/changed", "thread/goal/cleared", *points, "turn/started", "completed"]:
             with self.subTest(point=point), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 child = subprocess.run([sys.executable, "-B", __file__, "--interrupt", directory, point],
@@ -159,7 +163,7 @@ class IdleSendTests(unittest.TestCase):
                     else:
                         with self.assertRaises(SubmissionUncertainError):
                             sessions.submit(THREAD, BODY)
-                    expected = point.startswith("turn/start.") or point in {"started", "completed"}
+                    expected = point.startswith("turn/start.") or point in {"turn/started", "completed"}
                     calls = [p for method, p in owner.provider.calls if method == "turn/start"]
                     self.assertEqual(len(calls), int(expected))
                     if expected:
@@ -197,7 +201,9 @@ class IdleSendTests(unittest.TestCase):
                 encode.assert_not_called()
                 rpc.request("thread/resume", {"threadId": THREAD, "excludeTurns": True})
                 self.assertEqual(encode.call_count, 2)
-                self.assertEqual((rpc.next_id, projection.durable_cursor), (1, 2))
+                self.assertEqual((rpc.next_id, projection.durable_cursor), (1, 4))
+                self.assertEqual([e["method"] for e in sessions.events][-2:],
+                                 ["thread/status/changed", "thread/goal/cleared"])
 
     def test_delayed_query_cannot_complete_command_or_acknowledge_earlier_output(self):
         with tempfile.TemporaryDirectory() as directory, coordinator(Path(directory), "observe") as (sessions, owner):
