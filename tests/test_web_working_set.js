@@ -1240,6 +1240,53 @@ test("a provider's own subagent is listed beneath its parent and named a Subagen
   assert.doesNotMatch(row("pinned")[0].text, /App agent of/);
 });
 
+test("List previews share plain emphasis, inline code and link labels without altering the checkpoint", () => {
+  const c = listSetup();
+  const summary = "Imported **4,280 records**. See [*report*](https://example.org/log) and `a_b_c <img>`.";
+  const t = listThread("library", {checkpoint: {id: 2, summary}});
+  c.render([t]);
+  const visible = "Imported 4,280 records. See report and a_b_c <img>.";
+  assert.equal(c.host.querySelectorAll(".tl-text")[0].text, visible);
+  const tooltip = c.host.querySelectorAll(".tl-summary")[0].title;
+  assert.ok(tooltip.endsWith(visible));
+  assert.equal(c.control("library", "open").attrs["aria-description"], tooltip);
+  assert.equal(c.host.querySelectorAll("img").length, 0);
+  assert.equal(c.host.querySelectorAll("a").length, 0);
+  assert.equal(t.checkpoint.summary, summary);
+});
+
+test("List previews keep literals, commands, deletions and incomplete markup readable", () => {
+  const c = listSetup();
+  const summary = "Use src/**/*.js, __init__.py, a*b*c, log_file_name and `**literal**`. ~~Cancelled~~ **unfinished";
+  c.render([listThread("files", {checkpoint: {id: 3, summary}})]);
+  assert.equal(c.host.querySelectorAll(".tl-text")[0].text, summary.replaceAll("`", ""));
+});
+
+test("List search highlights cleaned summaries and preserves literal Markdown matches", () => {
+  const c = listSetup();
+  const summary = "Imported **4,280 records**.";
+  const t = listThread("library", {checkpoint: {id: 2, summary}});
+  for (const query of ["4,280", "**4,280"]) {
+    c.render([t], {search: {query, status: "ready", items: new Map()}});
+    const text = c.host.querySelectorAll(".tl-text")[0];
+    assert.equal(text.text, query.startsWith("*") ? summary : "Imported 4,280 records.");
+    assert.equal(text.querySelectorAll("mark")[0].text, query);
+  }
+});
+
+test("List previews retain the matching destination and accessible evidence under an active request", () => {
+  const c = listSetup();
+  const thread = listThread("archive", {open_ask: {question: "Approve **export**?"}});
+  const excerpt = "See [audit](https://example.org/catalog).";
+  const items = new Map([["archive", {matches: [{excerpt}]}]]);
+  for (const query of ["audit", "catalog"]) {
+    c.render([thread], {search: {query, status: "ready", items}});
+    assert.equal(c.host.querySelectorAll(".tl-text")[0].text, "Approve export?");
+    const description = c.control("archive", "open").attrs["aria-description"];
+    assert.ok(description.endsWith("Saved message: " + (query === "audit" ? "See audit." : excerpt)));
+  }
+});
+
 test("filtered List counts one thread for a matching title and multiple passages", () => {
   const c = listSetup();
   const title = "Collection ".repeat(20) + "catalog";
