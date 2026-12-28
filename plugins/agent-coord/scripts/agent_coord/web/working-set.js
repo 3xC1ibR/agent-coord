@@ -11,6 +11,10 @@ const WorkingSet = (() => {
   const DIMENSION_HEADINGS = {group: "Groups", domain: "Domains", workspace: "Workspaces"};
   const parked = t => t.attention === "archived" || t.snoozed || t.attention === "later" && !grouping.awaitsUser(t);
   const running = t => t.attention !== "archived" && grouping.status(t).key === "running";
+  function closeOperation(t) {
+    if (!t || t.attention === "archived") return null;
+    return ["running", "needs input"].includes(t.status) && !t.native_subagent ? "stop-and-close" : "close";
+  }
   function cleanPreviewText(text) {
     const markdown = typeof module !== "undefined" ? require("./markdown.js") : globalThis.messageMarkdown;
     if (typeof text !== "string" || !markdown?.inlineText || !/[`*]|(?:^|\s)_|\]\(|<https?:/.test(text)) return text;
@@ -1106,6 +1110,16 @@ const WorkingSet = (() => {
         pageIdx = Math.max(0, groups.findIndex(g => g.key === pageKey)); pageKey = groups[pageIdx].key;
         signature = nextSignature; save(); paint(!changedContext, changedContext || pageKey !== prevPageKey || level !== prevLevel);
       },
+      currentThread(id) {
+        if (!active() || !id) return null;
+        const t = byId.get(id);
+        if (!t) return null;
+        const currentGroup = groups[pageIdx];
+        if (currentGroup && !currentGroup.aggregate &&
+            !currentGroup.levels.some(list => list.some(item => item.thread_id === id))) return null;
+        return t;
+      },
+      contextKey() { return context; },
       destroy() {
         chooserOpen = false;
         syncInert(false);
@@ -1698,7 +1712,7 @@ const WorkingSet = (() => {
       },
     };
   }
-  return {create, derive, levelOf, columnOf, needsReply, groupFor, createList, listSections, placementOf, requestOf,
+  return {create, derive, levelOf, columnOf, closeOperation, needsReply, groupFor, createList, listSections, placementOf, requestOf,
     dismissible, markable, escalates, parentOf, familyActivity, statusMark, sortPins, requestLabels: REQUEST_LABELS};
 })();
 if (typeof module !== "undefined") module.exports = WorkingSet;

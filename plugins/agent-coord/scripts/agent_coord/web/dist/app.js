@@ -2995,6 +2995,10 @@ const WorkingSet = (() => {
   const DIMENSION_HEADINGS = { group: "Groups", domain: "Domains", workspace: "Workspaces" };
   const parked = (t) => t.attention === "archived" || t.snoozed || t.attention === "later" && !grouping.awaitsUser(t);
   const running = (t) => t.attention !== "archived" && grouping.status(t).key === "running";
+  function closeOperation(t) {
+    if (!t || t.attention === "archived") return null;
+    return ["running", "needs input"].includes(t.status) && !t.native_subagent ? "stop-and-close" : "close";
+  }
   function cleanPreviewText(text) {
     const markdown = typeof module !== "undefined" ? require("./markdown.js") : globalThis.messageMarkdown;
     if (typeof text !== "string" || !markdown?.inlineText || !/[`*]|(?:^|\s)_|\]\(|<https?:/.test(text)) return text;
@@ -4238,6 +4242,17 @@ const WorkingSet = (() => {
         save();
         paint(!changedContext, changedContext || pageKey !== prevPageKey || level !== prevLevel);
       },
+      currentThread(id) {
+        if (!active() || !id) return null;
+        const t = byId.get(id);
+        if (!t) return null;
+        const currentGroup = groups[pageIdx];
+        if (currentGroup && !currentGroup.aggregate && !currentGroup.levels.some((list) => list.some((item) => item.thread_id === id))) return null;
+        return t;
+      },
+      contextKey() {
+        return context;
+      },
       destroy() {
         chooserOpen = false;
         syncInert(false);
@@ -4859,6 +4874,7 @@ const WorkingSet = (() => {
     derive,
     levelOf,
     columnOf,
+    closeOperation,
     needsReply,
     groupFor,
     createList,
@@ -23126,7 +23142,7 @@ async function respondFromList(thread) {
   const id = thread.open_ask?.id;
   if (thread.status !== "needs input" && id != null && inspector.openItems?.some((ask) => ask.id === id && !ask.snoozed)) inspector.open(id);
 }
-function threadMenuItems(thread, { inbox = false, response = null, includeClose = false } = {}) {
+function threadMenuItems(thread, { inbox = false, response = null, includeClose = false, onClose = null } = {}) {
   thread = { ...thread };
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -23165,24 +23181,15 @@ function threadMenuItems(thread, { inbox = false, response = null, includeClose 
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
   }
-  if (inbox || includeClose) {
-    if (thread.attention !== "archived") {
-      const interruptStatus = thread.native_subagent ? "" : thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
-      items.push({
-        section: "closure",
-        wide: true,
-        interruptStatus,
-        label: interruptStatus ? "Stop and close" : "Close thread",
-        run: () => action(() => toggleThreadClosed(thread))
-      });
-    } else if (includeClose) {
-      items.push({
-        section: "closure",
-        wide: true,
-        label: "Reopen thread",
-        run: () => action(() => toggleThreadClosed(thread))
-      });
-    }
+  if ((inbox || includeClose) && thread.attention !== "archived") {
+    const interruptStatus = thread.native_subagent ? "" : thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
+    items.push({
+      section: "closure",
+      wide: true,
+      interruptStatus,
+      label: interruptStatus ? "Stop and close" : "Close thread",
+      run: () => action(() => onClose ? onClose(thread) : toggleThreadClosed(thread))
+    });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -23495,6 +23502,42 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, 
   host.hidden = !atlas;
   if (workingHost) workingHost.hidden = !workingSet;
   if (workingSet && workingHost && !$("welcome").hidden) {
+    const snapshotFocusClose = (thread) => ({
+      id: thread?.thread_id || null,
+      expectedOp: WorkingSet.closeOperation(thread),
+      expectedNav: state.navigationRevision,
+      expectedSelected: state.selected,
+      expectedWorkspace: state.projectCwd || "all",
+      expectedPlacement: $("view").value,
+      expectedContext: state.workingSet?.contextKey?.()
+    });
+    const makeFocusCloseValidator = (snapshot) => {
+      let notified = false;
+      return () => {
+        const { id, expectedOp, expectedNav, expectedSelected, expectedWorkspace, expectedPlacement, expectedContext } = snapshot;
+        const reject = (reason) => {
+          if (!notified) {
+            notified = true;
+            state.threadActions?.notify("close-stale:" + id, reason);
+          }
+          return null;
+        };
+        if (!id || !expectedOp) return null;
+        if (state.overviewLayout?.mode !== "working-set" || $("welcome").hidden || state.navigationRevision !== expectedNav || state.selected !== expectedSelected || (state.projectCwd || "all") !== expectedWorkspace || $("view").value !== expectedPlacement || state.workingSet?.contextKey?.() !== expectedContext) {
+          return reject("Conversation view changed; close cancelled.");
+        }
+        if (state.closing.has(id) || state.pendingCloses?.has(id)) return null;
+        const focusThread = state.workingSet?.currentThread?.(id);
+        const sessionThread = (state.sessions || []).find((item) => item.thread_id === id);
+        if (!focusThread || !sessionThread) return reject("Conversation is no longer in this view.");
+        const currentOp = WorkingSet.closeOperation(sessionThread);
+        if (!currentOp) return reject("Conversation is already closed.");
+        if (currentOp !== expectedOp) {
+          return reject(currentOp === "stop-and-close" ? "Conversation started running; choose Stop and close to interrupt and close it." : "Conversation status changed; choose Close thread to confirm.");
+        }
+        return sessionThread;
+      };
+    };
     state.workingSet ||= WorkingSet.create({
       document,
       window,
@@ -23502,8 +23545,35 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, 
       isActive: () => state.overviewLayout?.mode === "working-set" && !$("welcome").hidden,
       renderCard: (thread, needsReply) => {
         const card = threadCard({ ...thread, attention_target_thread_id: null, can_handle_response: false }, false, needsReply);
+        const close = card.querySelector?.('[data-action="close"]');
+        if (close) {
+          const cardSnapshot = snapshotFocusClose(thread);
+          close.onclick = (event) => {
+            event.stopPropagation();
+            const resolveTarget = makeFocusCloseValidator(cardSnapshot);
+            action(() => toggleThreadClosed(thread, () => {
+            }, { resolveTarget }), close);
+          };
+        }
         const more = card.querySelector?.('[data-action="more"]');
-        if (more) more.onclick = (event) => state.threadActions.showMenu(more, thread.title, threadMenuItems(thread, { includeClose: true }), event);
+        if (more) {
+          more.onclick = (event) => {
+            const live = state.workingSet?.currentThread?.(thread.thread_id);
+            const session = (state.sessions || []).find((item) => item.thread_id === thread.thread_id);
+            const current = live && session ? session : null;
+            if (!current || current.attention === "archived") {
+              event.stopPropagation();
+              state.threadActions?.notify("close-stale:" + thread.thread_id, "Conversation is no longer in this view.");
+              return;
+            }
+            const menuSnapshot = snapshotFocusClose(current);
+            state.threadActions.showMenu(more, current.title, threadMenuItems(current, {
+              includeClose: true,
+              onClose: () => toggleThreadClosed(current, () => {
+              }, { resolveTarget: makeFocusCloseValidator(menuSnapshot) })
+            }), event);
+          };
+        }
         return card;
       },
       onOpen: (id) => action(() => select(id)),
@@ -28900,7 +28970,13 @@ async function threadClosedWhenDone(id) {
 }
 $("close-when-done").onclick = () => action(onHeaderThread((thread) => toggleCloseWhenDone(thread.thread_id)));
 async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess = () => {
-}) {
+}, options = {}) {
+  const resolveTarget = options?.resolveTarget;
+  if (resolveTarget) {
+    const live = resolveTarget();
+    if (!live) return;
+    thread = live;
+  }
   const id = thread?.thread_id || state.selected;
   if (!id || !thread || state.closing.has(id) || state.confirmingCloses?.has(id)) return;
   const reopening = thread.attention === "archived";
@@ -28914,6 +28990,11 @@ async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess 
       state.confirmingCloses.delete(id);
     }
     if (!closeOptions) return;
+  }
+  if (resolveTarget) {
+    const live = resolveTarget();
+    if (!live) return;
+    thread = live;
   }
   const previous = { ...thread, thread_id: id };
   const snapshot = reopening ? null : state.threadActions?.captureClose(id);

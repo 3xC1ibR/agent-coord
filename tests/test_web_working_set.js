@@ -909,6 +909,35 @@ test("Focus compact modal isolates background siblings, shortcuts and external f
   assert.equal(c.doc.events.keydown, undefined);
   assert.equal(c.doc.events.focusin, undefined);
 });
+test("WorkingSet closeOperation and live currentThread track Focus eligibility across status, group, filter and visibility changes", () => {
+  assert.equal(WorkingSet.closeOperation(thread("idle")), "close");
+  assert.equal(WorkingSet.closeOperation(thread("failed", {response_state: "failed"})), "close");
+  assert.equal(WorkingSet.closeOperation(thread("run", {status: "running"})), "stop-and-close");
+  assert.equal(WorkingSet.closeOperation(thread("ask", {status: "needs input"})), "stop-and-close");
+  assert.equal(WorkingSet.closeOperation(thread("sub", {status: "running", native_subagent: true})), "close");
+  assert.equal(WorkingSet.closeOperation(thread("arch", {attention: "archived"})), null);
+  assert.equal(WorkingSet.closeOperation(null), null);
+
+  const c = setup();
+  const a = thread("a", {project_id: "g1", project_name: "Alpha"});
+  const b = thread("b", {project_id: "g2", project_name: "Beta"});
+  c.render([a, b]);
+  assert.equal(c.ui.currentThread("a").thread_id, "a");
+  assert.equal(c.ui.currentThread("missing"), null);
+  const initialCtx = c.ui.contextKey();
+  // Switching to Alpha excludes Beta from currentThread
+  c.selectGroup("Alpha");
+  assert.equal(c.ui.currentThread("a").thread_id, "a");
+  assert.equal(c.ui.currentThread("b"), null);
+  // Filtered render removing Alpha makes currentThread return null
+  c.render([b]);
+  assert.equal(c.ui.currentThread("a"), null);
+  // Context change updates contextKey, and leaving Focus returns null
+  c.render([a, b], {placement: "later"});
+  assert.notEqual(c.ui.contextKey(), initialCtx);
+  c.enable(false);
+  assert.equal(c.ui.currentThread("a"), null);
+});
 
 // List overview: Attention, Working and Idle rows over the same grouping as Focus.
 const NOW = 1_000_000;
