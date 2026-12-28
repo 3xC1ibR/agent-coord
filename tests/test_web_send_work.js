@@ -411,3 +411,283 @@ test("Send work controls use Send work naming consistently instead of colliding 
   assert.equal(h.$("send-work-logo").title, "Send work");
   assert.equal(h.palette.dialog.getAttribute("aria-label"), "Send work");
 });
+
+test("a held Send cannot follow a reordered match, and Tab keeps the displayed destination", async () => {
+  const h = setup(path => {
+    if (path.endsWith("suggest")) return {candidates: [{id: "remote", title: "Remote review", running: true}]};
+    return {receipt: {id: 1, state: "accepted"}};
+  });
+  h.palette.toggle();
+  h.type("Deploy");
+  const submit = h.$("send-work-submit");
+  assert.equal(submit.title, "Send");
+  submit.onpointerdown();
+  await h.advance(450);
+  assert.equal(submit.title, "Queue request");
+  submit.onclick({detail: 1});
+  assert.equal(h.calls.some(call => call.path.endsWith("/send")), false);
+  h.key("Tab");
+  assert.equal(h.$("send-work-target-name").textContent, "Remote review");
+  h.type("Updated request");
+  assert.equal(submit.title, "Queue request");
+  submit.onpointerdown();
+  submit.onclick({detail: 1});
+  await settle();
+  assert.deepEqual(h.calls.at(-1).body.destination, {kind: "thread", id: "remote"});
+});
+
+test("the dialog action identifies reopening, creating and routing without sending", () => {
+  const h = setup();
+  h.threads[0].attention = "archived";
+  h.palette.toggle();
+  h.type("Deploy");
+  const submit = h.$("send-work-submit");
+  assert.equal(submit.title, "Reopen and send");
+  h.key("ArrowUp");
+  assert.equal(submit.title, "Send for routing");
+  h.key("ArrowUp");
+  assert.equal(submit.title, "Start conversation");
+  assert.equal(h.$("send-work-help").textContent.includes("Tab"), false);
+  h.type("/model");
+  assert.equal(submit.title, "Apply command");
+  assert.equal(h.calls.some(call => call.path.endsWith("/send")), false);
+});
+
+test("Space requires an uninterrupted destination and consequence until release", async () => {
+  for (const change of ["replace", "remove", "queue", "reopen", "blur", "visibilitychange", "compositionstart", "interrupt"]) {
+    const h = setup();
+    const {palette, document} = h;
+    palette.toggle();
+    h.type("Deploy");
+    const submit = h.$("send-work-submit");
+    const release = () => {
+      const event = new Event("keyup", {cancelable: true});
+      submit.dispatchEvent(Object.assign(event, {key: " "}));
+      assert(event.defaultPrevented);
+    };
+    submit.focus();
+    assert(h.key(" ", submit).defaultPrevented);
+    const original = palette.rows;
+    if (change === "blur") submit.dispatchEvent(new Event("blur"));
+    else if (change === "interrupt") h.key("Escape", submit);
+    else if (["visibilitychange", "compositionstart"].includes(change)) document.dispatchEvent(new Event(change));
+    else {
+      palette.rows = change === "remove" ? [] : change === "replace" ? original.slice(1) :
+        [{...original[0], running: change === "queue", closed: change === "reopen"}];
+      palette.render();
+      palette.rows = original;
+      palette.render();
+    }
+    h.key(" ", submit, {repeat: true});
+    release();
+    assert.equal(h.calls.length, 0, change);
+    h.key(" ", submit);
+    palette.render();
+    release();
+    release();
+    await settle();
+    assert.equal(h.calls.length, 1, change);
+    assert.equal(h.calls[0].body.destination.id, "release");
+  }
+});
+
+test("submit preserves assistive clicks and ignores composing or repeating activation", async () => {
+  const h = setup();
+  h.palette.toggle();
+  h.type("Deploy");
+  const submit = h.$("send-work-submit");
+  submit.focus();
+  assert(h.key("Enter", submit, {repeat: true}).defaultPrevented);
+  assert(h.key(" ", submit, {isComposing: true}).defaultPrevented);
+  submit.dispatchEvent(Object.assign(new Event("keyup"), {key: " "}));
+  assert.equal(h.calls.length, 0);
+  assert(!h.key("Enter", submit).defaultPrevented);
+  submit.onclick({detail: 0});
+  await settle();
+  assert.equal(h.calls.length, 1);
+});
+
+test("dialog separates delivery consequences from matching excerpts before selection", () => {
+  const h = setup();
+  h.threads[0].turn_active = true;
+  h.threads[1].attention = "archived";
+  h.palette.toggle();
+  const [running, closed, fresh, dispatcher] = h.palette.list.children;
+  assert.equal(h.palette.locked, null);
+  assert.deepEqual(running.children.map(node => node.textContent),
+    ["Release deployment", "Running · request will queue", "Deploy the app"]);
+  assert.deepEqual(closed.children.map(node => node.textContent),
+    ["Gradient theme", "Closed · will reopen", "App appearance"]);
+  assert.equal(fresh.children[1].textContent, "Start in this project (work)");
+  assert.equal(fresh.children[1].title, "/work");
+  assert.match(dispatcher.children[1].textContent, /choose where to send/);
+  running.onclick();
+  assert.equal(h.$("send-work-submit").title, "Queue request");
+  h.palette.list.children[1].onclick();
+  assert.equal(h.$("send-work-submit").title, "Reopen and send");
+  h.$("send-work-unlock").onclick();
+  assert.equal(h.palette.locked, null);
+  assert.equal(h.calls.length, 0);
+});
+
+test("dialog keeps a remote consequence with its recipient and leaves the pinned format intact", async () => {
+  const h = setup(() => ({candidates: [{id: "release", title: "Release deployment", running: true}]}));
+  h.palette.toggle();
+  h.type("Deploy");
+  await h.advance(450);
+  h.key("Tab");
+  h.type("Deploy today");
+  const [title, status, excerpt] = h.palette.list.children[h.palette.active].children;
+  assert.equal(title.textContent, "Release deployment");
+  assert.equal(status.textContent, "Running · request will queue");
+  assert.equal(excerpt.textContent, "");
+  assert.equal(h.$("send-work-submit").title, "Queue request");
+  h.palette.close();
+  h.threads[0].turn_active = true;
+  h.palette.pin(true);
+  assert.equal(h.palette.docked, true);
+  assert.deepEqual(h.palette.list.children[0].children.map(node => node.textContent),
+    ["Release deployment", "Running · request will queue · Deploy the app"]);
+  assert.equal(h.palette.list.children.at(-2).children[1].textContent, "Start in this project");
+});
+
+test("Enter cue follows editor eligibility without changing route names or requiring selection", async () => {
+  const h = setup(), {palette} = h;
+  const enter = h.$("send-work-enter"), help = h.$("send-work-help"), submit = h.$("send-work-submit");
+  palette.toggle();
+  assert.equal(enter.hidden, true);
+  assert.match(help.textContent, /↑ ↓ Switch · Tab accepts the suggestion/);
+  h.type("Deploy");
+  assert.equal(enter.hidden, false);
+  assert.equal(submit.getAttribute("aria-label"), "Send");
+  palette.input.dispatchEvent(new Event("compositionstart"));
+  assert.equal(enter.hidden, true);
+  assert.equal(help.getAttribute("aria-hidden"), "true");
+  h.key("Enter", palette.input, {isComposing: true});
+  assert.equal(h.calls.length, 0);
+  palette.input.dispatchEvent(new Event("compositionend"));
+  assert.equal(enter.hidden, false);
+  h.key("Tab");
+  assert.equal(help.textContent, "");
+  assert.equal(enter.hidden, false);
+  h.key("ArrowUp");
+  assert.equal(submit.getAttribute("aria-label"), "Send for routing");
+  assert.equal(enter.hidden, false);
+  h.key("ArrowUp");
+  assert.equal(submit.getAttribute("aria-label"), "Start conversation");
+  assert.equal(help.textContent, "Shift + Enter for a new line");
+  assert.equal(enter.hidden, false);
+  h.$("send-work-unlock").onclick();
+  h.key("Enter");
+  assert.equal(enter.hidden, true);
+  assert.equal(submit.getAttribute("aria-label"), "Sending…");
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].body.destination.id, "release");
+});
+
+test("slash commands, touch and pinned entry do not advertise editor Enter submission", () => {
+  const h = setup(), {palette} = h;
+  const enter = h.$("send-work-enter");
+  palette.toggle();
+  h.type("/new");
+  assert.equal(enter.hidden, true);
+  assert.equal(h.$("send-work-help").textContent, "");
+  palette.view.matchMedia = () => ({matches: true});
+  h.type("Deploy");
+  assert.equal(enter.hidden, true);
+  assert.equal(h.$("send-work-help").textContent, "Tap a match to keep it");
+  palette.view.matchMedia = () => ({matches: false});
+  palette.render();
+  assert.equal(enter.hidden, false);
+  palette.close();
+  palette.pin(true);
+  assert.equal(enter.hidden, true);
+  assert.equal(h.calls.length, 0);
+});
+
+test("a failed request describes the selected destination and retry until the selection or draft changes", async () => {
+  const detail = "<b>Unknown delivery state</b>\nCheck the receipt.";
+  for (const transition of ["click", "arrow", "unlock", "edit", "command", "workspace"]) {
+    const h = setup(async () => { throw new Error(detail); });
+    h.threads[1].title = h.threads[0].title;
+    const {palette, $} = h, submit = $("send-work-submit");
+    palette.toggle(); h.type("Release"); h.key("Tab");
+    assert.equal($("send-work-unlock").textContent, "Resume matching");
+    assert.equal(palette.input.getAttribute("aria-describedby"), "send-work-selection-help");
+    await palette.send();
+    assert.equal(palette.error.textContent, detail);
+    assert.equal(palette.error.getAttribute("aria-labelledby"), "send-work-target-name");
+    assert.equal(submit.getAttribute("aria-describedby"), "send-work-target-name send-work-error");
+    assert.equal(submit.getAttribute("aria-label"), "Retry send");
+    assert.equal(palette.input.value, "Release");
+    if (transition === "click") palette.list.children[1].onclick();
+    if (transition === "arrow") h.key("ArrowDown");
+    if (transition === "unlock") $("send-work-unlock").onclick();
+    if (transition === "edit") h.type("Release later");
+    if (transition === "command") h.type("/new");
+    if (transition === "workspace") h.workspace("/other");
+    assert.equal(palette.error.hidden, true, transition);
+    assert.equal(palette.error.textContent, "");
+    assert.equal(submit.getAttribute("aria-describedby"), undefined);
+    assert.doesNotMatch(submit.getAttribute("aria-label"), /Retry/);
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test("a late rejection after unlocking or leaving the project cannot replace the current state", async () => {
+  for (const transition of ["project", "unlock"]) {
+    let reject;
+    const h = setup(() => new Promise((resolve, fail) => { reject = fail; }));
+    h.palette.toggle(); h.type("deploy"); const pending = h.palette.send();
+    if (transition === "project") { h.workspace("/other"); h.workspace("/work"); }
+    else h.$("send-work-unlock").onclick();
+    reject(new Error("Late rejection")); await pending;
+    assert.equal(h.palette.error.hidden, true);
+    assert.equal(h.palette.input.value, "deploy");
+    assert.doesNotMatch(h.palette.submitLabel(), /Retry/);
+  }
+});
+
+test("new conversation names the project literally and settings changes end retry eligibility", async () => {
+  const h = setup(async () => { throw new Error("Unknown receipt"); });
+  h.workspace("/work/<project>/"); h.palette.toggle(); h.type("/new"); await h.palette.send();
+  assert.equal(h.$("send-work-project").textContent, "in <project>");
+  assert.equal(h.$("send-work-unlock").textContent, "Change");
+  h.type("Review"); await h.palette.send();
+  assert.equal(h.palette.submitLabel(), "Retry new conversation");
+  h.palette.draft.yolo = !h.palette.draft.yolo; h.palette.render();
+  assert.equal(h.palette.error.hidden, true);
+  assert.equal(h.palette.submitLabel(), "Start conversation");
+});
+
+test("retry labels preserve delivery consequences and request identity", async () => {
+  for (const [destination, label] of [
+    [{kind: "dispatcher"}, "Retry routing"],
+    [{kind: "thread", id: "release", running: true}, "Retry queueing"],
+    [{kind: "thread", id: "release", closed: true}, "Retry reopen and send"],
+  ]) {
+    const h = setup(async () => { throw new Error("Unknown receipt"); });
+    h.palette.toggle(); h.type("Review"); h.palette.locked = destination;
+    await h.palette.send();
+    assert.equal(h.palette.submitLabel(), label);
+    await h.palette.send();
+    assert.deepEqual(h.calls[0].body, h.calls[1].body);
+  }
+});
+
+test("saving a dispatcher profile clears the prior routing failure", async () => {
+  const h = setup(path => {
+    if (path === "send-work/send") throw new Error("Routing failed");
+    assert.equal(path, "send-work/dispatcher-settings");
+    return {};
+  });
+  h.palette.toggle(); h.type("Review"); h.palette.locked = {kind: "dispatcher"};
+  await h.palette.send();
+  assert.equal(h.palette.submitLabel(), "Retry routing");
+  h.$("send-work-profile-save").disabled = false;
+  h.$("send-work-profile-client").value = "codex";
+  await h.palette.saveProfile();
+  assert.equal(h.palette.error.hidden, true);
+  assert.equal(h.palette.submitLabel(), "Send for routing");
+});
