@@ -11,6 +11,7 @@ class Element {
   get value() { return this._value ?? (this.tag === "select" ? this.options[0]?.value || "" : ""); }
   set value(value) { this._value = value; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
+  removeAttribute(name) { delete this.attributes[name]; }
   setAttribute(name, value) { this.attributes[name] = value; }
   showModal() { this.open = true; }
   close() { this.open = false; this.listeners.close?.(); }
@@ -795,4 +796,77 @@ test("desktop interval prompt keeps the active selection edge visible through re
   assert.equal(away.visible, false);
   await page.setViewportSize({width: 1120, height: 535});
   assert.equal((await measure()).scroll, away.scroll);
+});
+
+test("active hours identify only the fields that need correction and clear on recovery", async t => {
+  const {ui, $, calls} = setup(t);
+  await ui.open();
+  const repeat = $("schedule-repeat"), hint = $("schedule-hours-guidance");
+  const fields = [$("schedule-hours-start"), $("schedule-hours-end")];
+  const expectInvalid = (...invalid) => {
+    assert.equal(hint.hidden, !invalid.length);
+    fields.forEach((field, i) => {
+      assert.equal(field.attributes["aria-invalid"], invalid.includes(i) ? "true" : undefined);
+      assert.equal(field.attributes["aria-describedby"], invalid.includes(i) ? "schedule-hours-guidance" : undefined);
+    });
+  };
+  repeat.value = "interval";
+  repeat.onchange();
+  fields[0].value = "18:00";
+  fields[0].oninput();
+  expectInvalid(1);
+  assert.match(hint.textContent, /end time/);
+  await ui.save();
+  assert.match($("schedule-error").textContent, /both/);
+  assert.equal($("schedule-preview").textContent, "Invalid schedule");
+  fields[1].value = "18:00";
+  fields[1].oninput();
+  expectInvalid(0, 1);
+  assert.ok($("schedule-error").hidden);
+  fields[0].value = "";
+  fields[0].oninput();
+  expectInvalid(0);
+  assert.match(hint.textContent, /start time/);
+  repeat.value = "daily";
+  repeat.onchange();
+  expectInvalid();
+  repeat.value = "interval";
+  repeat.onchange();
+  expectInvalid(0);
+  fields[0].value = "23:00";
+  fields[0].oninput();
+  expectInvalid();
+  assert.match($("schedule-preview").textContent, /overnight/);
+  assert.equal(calls.some(call => call.path === "schedules" && call.body), false);
+  for (const frequency of ["daily", "interval", "weekly"]) {
+    repeat.value = frequency;
+    repeat.onchange();
+    assert.match($("schedule-availability").textContent, /^One run can start up to .*late\.[\s\S]*Other missed runs are skipped\./);
+  }
+});
+
+test("desktop interval prompt and phone run settings maintain reading order on rotation", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  await page.addScriptTag({path: require.resolve("../plugins/agent-coord/scripts/agent_coord/web/schedules.js")});
+  await page.evaluate(() => {
+    const field = id => document.getElementById("schedule-" + id);
+    ScheduledPromptsUI.prototype.trackEditorFocus.call({document, $: id => document.getElementById(id)});
+    field("dialog").showModal();
+    field("model").add(new Option("Model", "model"));
+    field("effort").add(new Option("High", "high"));
+    field("full-access").checked = true;
+    field("effort").focus();
+  });
+  for (const width of [320, 820, 390]) {
+    await page.setViewportSize({width, height: 568});
+    await page.waitForFunction(compact => {
+      const model = document.querySelector("#schedule-model"), time = document.querySelector("#schedule-time");
+      return Boolean(time.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING) === compact;
+    }, width < 800);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "schedule-effort");
+    assert.equal(await page.locator("#schedule-model").inputValue(), "model");
+    assert.equal(await page.locator("#schedule-effort").inputValue(), "high");
+    assert.ok(await page.locator("#schedule-full-access").isChecked());
+    assert.ok(await page.locator("#schedule-permissions").isVisible());
+  }
 });

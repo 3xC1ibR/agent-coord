@@ -140,6 +140,7 @@
       for (const id of [...DAYS.map(day => "schedule-day-" + day), "schedule-hours-start", "schedule-hours-end"]) {
         this.$(id).oninput = () => this.previewTime();
       }
+      this.$("schedule-form").addEventListener("reset", () => queueMicrotask(() => this.repeatChanged()));
       this.$("schedule-form").onsubmit = event => { event.preventDefault(); return this.save(); };
       this.$("schedules-dialog").addEventListener("close", () => { clearInterval(this.timer); });
     }
@@ -192,6 +193,23 @@
         }
         reveal();
       });
+      // Keep Tab order and reading order aligned with the columns. Move the
+      // original controls so model options and permission choices survive rotation.
+      const execution = this.$("schedule-execution");
+      const compact = matchMedia("(max-width: 799px)");
+      const placeSettings = () => {
+        const column = compact.matches ? body.lastElementChild : body.firstElementChild;
+        if (execution.parentNode === column) return;
+        const focused = this.document.activeElement;
+        if (column.moveBefore) column.moveBefore(execution, null);
+        else {
+          column.append(execution);
+          if (execution.contains(focused)) focused.focus({preventScroll: true});
+        }
+        requestAnimationFrame(reveal);
+      };
+      compact.addEventListener("change", placeSettings);
+      placeSettings();
       observer.observe(prompt);
       observer.observe(body);
       for (const column of body.children) observer.observe(column);
@@ -207,7 +225,10 @@
     error(id, error) {
       const message = this.$(id);
       if (id === "schedule-error" && error && this.previewError === error.message) {
-        this.$("schedule-preview").textContent = "Invalid schedule";
+        // The alert supplies the actionable error on submit.
+        const preview = this.$("schedule-preview");
+        preview.setAttribute("aria-live", "off");
+        preview.textContent = "Invalid schedule";
       }
       message.hidden = !error;
       message.textContent = error?.message || "";
@@ -351,9 +372,9 @@
         note.push(`This prompt can start up to ${late} late.`, "After that, choose Run now to start it.");
       } else {
         note.push(`One run can start up to ${late} late.`);
-        if (!windowed) note.push("Other missed runs are skipped.");
-        else if (interval) note.push("It starts within its days and hours or is skipped.");
-        else note.push("It starts on a selected day or is skipped.");
+        if (interval) note.push("It must start within its days and hours.");
+        else if (windowed) note.push("It must start on a selected day.");
+        note.push("Other missed runs are skipped.");
       }
       if (!once) note.push("Runs wait for the previous run to end.");
       if (this.supportsWindows) note.push("Ribbon Field must be running.");
@@ -362,7 +383,32 @@
       this.previewTime();
     }
 
+    describeHours() {
+      const start = this.$("schedule-hours-start"), end = this.$("schedule-hours-end");
+      const guidance = this.$("schedule-hours-guidance");
+      const active = !this.$("schedule-hours").hidden;
+      const equal = active && !!start.value && start.value === end.value;
+      const missingStart = active && !start.value && !!end.value;
+      const missingEnd = active && !!start.value && !end.value;
+      const text = equal ? "Choose different times, or clear both to run all day." :
+        missingStart ? "Enter a start time, or clear the end time to run all day." :
+        missingEnd ? "Enter an end time, or clear the start time to run all day." : "";
+      guidance.hidden = !text;
+      if (guidance.textContent !== text) guidance.textContent = text;
+      for (const [field, missing] of [[start, missingStart], [end, missingEnd]]) {
+        if (equal || missing) {
+          field.setAttribute("aria-invalid", "true");
+          field.setAttribute("aria-describedby", "schedule-hours-guidance");
+        } else {
+          field.removeAttribute("aria-invalid");
+          field.removeAttribute("aria-describedby");
+        }
+      }
+    }
+
     previewTime(locale) {
+      this.describeHours();
+      this.$("schedule-preview").setAttribute("aria-live", "polite");
       if (this.targetThread || this.$("schedule-model").value) this.error("schedule-error", null);
       try {
         this.previewError = null;
@@ -377,12 +423,15 @@
           (repeat ? "\n" + repeat + overnight + detail : "");
       } catch (error) {
         this.previewError = error.message;
-        this.$("schedule-preview").textContent = "Invalid schedule. " + error.message;
+        const preview = this.$("schedule-preview");
+        const message = "Invalid schedule. " + error.message;
+        if (preview.textContent !== message) preview.textContent = message;
       }
     }
 
     async save() {
       if (this.saving || this.opening) return;
+      this.describeHours();
       this.saving = true; this.$("schedule-save").disabled = true; this.error("schedule-error", null);
       try {
         const [client, model] = JSON.parse(this.$("schedule-model").value || "[]");

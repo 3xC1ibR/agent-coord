@@ -1129,8 +1129,22 @@ body.monitor-page { display: block; height: auto; min-height: 100dvh; }
   cursor: pointer;
   font-size: var(--text-md);
 }
-#schedule-days input { margin: 0; align-self: center; }
-#schedule-days label:has(:checked) { border-color: var(--accent); background: var(--tint); color: var(--accent); }
+#schedule-days input { margin: 0; align-self: center; accent-color: var(--ink); outline: none; }
+#schedule-hours-guidance {
+  color: var(--danger);
+  font-size: var(--text-md);
+  font-weight: 600;
+  margin: calc(-1 * var(--space-2)) 0 var(--space-4);
+}
+#schedule-hours input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 var(--rule-width) var(--danger);
+}
+#schedule-hours input:focus-visible { outline-offset: var(--space-0-5); }
+@media (forced-colors: active) {
+  #schedule-hours input[aria-invalid="true"] { border: var(--space-0-5) dashed CanvasText; }
+  #schedule-form #schedule-days label:has(:focus-visible) { outline-color: Highlight; }
+}
 #schedule-days label:has(:focus-visible) { outline: var(--space-0-5) solid var(--accent); outline-offset: var(--space-0-5); }
 .schedule-review {
   display: flex;
@@ -1149,6 +1163,12 @@ body.monitor-page { display: block; height: auto; min-height: 100dvh; }
 @media (max-width: 799px) {
   #schedule-form { --schedule-padding: var(--space-4); }
   .schedule-form-body { display: block; }
+  #schedule-execution:has(#schedule-settings:not([hidden])) {
+    margin-top: var(--space-4);
+    padding-top: var(--space-4);
+    border-top: var(--rule-width) solid var(--line);
+  }
+  .schedule-fields:has(#schedule-workspace-field:not([hidden])) { padding-bottom: 0; }
   .schedule-fields + .schedule-fields { padding-top: 0; border: 0; }
   .schedule-review { flex-direction: column; align-items: stretch; padding-block: var(--space-3); }
 }
