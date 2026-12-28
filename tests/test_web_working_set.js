@@ -297,7 +297,7 @@ test("Attention map totals include working and completed cards independently of 
   assert(cell().classList.contains("ws-selected"));
   assert.equal(cell().querySelector(".ws-cell-unread").attrs["aria-hidden"], "true");
   assert.equal(cell().querySelector(".ws-cell-need").textContent, "2 need you");
-  assert.ok(cell().querySelector(".ws-cell-need-mark"));
+  assert.equal(cell().querySelector(".ws-cell-need-mark"), null, "no orange diamond mark that could be confused with failure");
   c.render([working, done, {...blocked, unread_result: false}, review]);
   assert.equal(cell().querySelector(".ws-cell-count").textContent, "4");
   assert.equal(cell().querySelector(".ws-cell-unread"), null);
@@ -731,7 +731,7 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   const cellOf = (g, l) => c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === g && n.dataset.level === String(l));
   const cellNeedText = cell => cell.querySelector(".ws-cell-need")?.textContent || "";
   assert.equal(cellNeedText(cellOf("group:g1", 0)), "2 need you");
-  assert.ok(cellOf("group:g1", 0).querySelector(".ws-cell-need-mark"));
+  assert.equal(cellOf("group:g1", 0).querySelector(".ws-cell-need-mark"), null);
   assert.equal(cellNeedText(cellOf("group:g2", 0)), "1 needs you");
   assert.equal(cellOf("group:g3", 0).querySelector(".ws-cell-need"), null);
   assert.equal(cellOf("group:g3", 1).querySelector(".ws-cell-unread"), null, "working-only group has no unread cue in Replies");
@@ -2058,4 +2058,36 @@ test("Focus unread predicate stays consistent across counts and title marks for 
   assert.doesNotMatch(levels()[2].getAttribute("aria-label"), /unread/);
   assert.equal(activePage().querySelector('[data-card-thread="closed-cp"]').querySelector(".ws-unread-mark"), null);
   ui.destroy();
+});
+
+test("Focus table renders state-invariant cell format across Attention, Replies and Idle without orange diamonds or bare bang codes", () => {
+  const c = setup();
+  const list = [
+    thread("ask", {project_id: "g1", project_name: "Branch operations", status: "needs input", response_state: "input"}),
+    thread("review", {project_id: "g1", project_name: "Branch operations", unhandled_response: true, unread_result: true, attention_reason: "review"}),
+    thread("update", {project_id: "g2", project_name: "Public programs", unhandled_response: true, unread_result: true, attention_reason: "update"}),
+    thread("idle-1", {project_id: "g2", project_name: "Public programs"}),
+  ];
+  c.render(list);
+  const snapshotCells = () => c.host.querySelectorAll(".ws-cell").map(cell => ({
+    group: cell.dataset.group,
+    level: cell.dataset.level,
+    count: cell.querySelector(".ws-cell-count")?.textContent || "",
+    need: cell.querySelector(".ws-cell-need")?.textContent || "",
+    hasUnread: Boolean(cell.querySelector(".ws-cell-unread")),
+    hasDiamond: Boolean(cell.querySelector(".ws-cell-need-mark")),
+    ariaLabel: cell.getAttribute("aria-label"),
+  }));
+  const onAttn = snapshotCells();
+  c.selectLevel(1);
+  const onReplies = snapshotCells();
+  c.selectLevel(2);
+  const onIdle = snapshotCells();
+  assert.deepEqual(onReplies, onAttn, "switching to Replies does not change any cell format or content");
+  assert.deepEqual(onIdle, onAttn, "switching to Idle does not change any cell format or content");
+  assert.equal(onAttn.some(x => x.hasDiamond), false, "no orange diamond marks exist in the table");
+  assert.equal(onAttn.some(x => x.need.includes("!")), false, "no cryptic !N codes exist in the table");
+  const legendText = c.host.querySelector(".ws-map-legend")?.querySelectorAll("span").map(n => n.textContent).join(" ");
+  assert.match(legendText, /unread/);
+  assert.match(legendText, /need you/);
 });

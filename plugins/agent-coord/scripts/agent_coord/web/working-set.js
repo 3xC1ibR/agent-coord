@@ -309,17 +309,9 @@ const WorkingSet = (() => {
         unreadMark.setAttribute("role", "img");
         unreadMark.setAttribute("aria-label", "Unread");
         unreadMark.title = "Unread";
-        const titleSpan = [...(titleRow.children || [])].find(n => !n.classList?.contains("card-state") && !n.classList?.contains("sr-only"));
-        if (titleSpan && titleRow.insertBefore) {
-          const line = el("span", "ws-title-line");
-          titleRow.insertBefore(line, titleSpan);
-          titleSpan.remove?.();
-          line.append(unreadMark, titleSpan);
-        } else if (titleRow.prepend) {
-          titleRow.prepend(unreadMark);
-        } else {
-          titleRow.append(unreadMark);
-        }
+        const stateNode = titleRow.querySelector?.(".card-state, .sr-only");
+        if (stateNode && titleRow.insertBefore) titleRow.insertBefore(unreadMark, stateNode);
+        else titleRow.append(unreadMark);
       }
       const stateBadge = card.querySelector?.(".card-state");
       const meta = card.querySelector?.(".card-meta");
@@ -757,9 +749,6 @@ const WorkingSet = (() => {
             const dot = el("span", "ws-cell-unread"); dot.setAttribute("aria-hidden", "true"); main.append(dot);
           }
           main.append(el("span", "ws-cell-count", count ? String(count) : ""));
-          if (actionCount) {
-            const mark = el("span", "ws-cell-need-mark"); mark.setAttribute("aria-hidden", "true"); main.append(mark);
-          }
           cell.append(main);
           if (actionCount) {
             const need = el("span", "ws-cell-need", needPhrase(actionCount));
@@ -788,11 +777,11 @@ const WorkingSet = (() => {
       });
       const legend = el("div", "ws-map-legend");
       legend.setAttribute("aria-hidden", "true");
-      const needKey = el("span", "ws-legend-item");
-      needKey.append(el("span", "ws-legend-need"), el("span", "", "needs you"));
       const unreadKey = el("span", "ws-legend-item");
       unreadKey.append(el("span", "ws-legend-unread"), el("span", "", "unread"));
-      legend.append(needKey, unreadKey);
+      const needKey = el("span", "ws-legend-item");
+      needKey.append(el("span", "ws-legend-need-text", "need you"), el("span", "", "subset of total"));
+      legend.append(unreadKey, needKey);
       const foot = el("div", "ws-map-foot"), label = el("label", "", "Group by "), dimensionSelect = el("select");
       dimensionSelect.setAttribute("aria-label", "Focus grouping");
       for (const value of GROUPINGS) {
