@@ -664,38 +664,56 @@ test("Settings phone notifications distinguish missing availability, explicit se
       RemoteAccessPanel: class { open() {} },
     });
     env.window = env; env.parent = env;
-    vm.runInNewContext(pushSource, env);
-    vm.runInNewContext(desktopSource, env);
-    env.PhoneNotifications = env.PhoneNotifications || vm.runInNewContext(pushSource + "\nPhoneNotifications;", env);
-    env.TurnNotifications = env.TurnNotifications || vm.runInNewContext(desktopSource + "\nTurnNotifications;", env);
+    let instance = null;
+    const BasePhone = vm.runInNewContext(pushSource + "\nPhoneNotifications;", {});
+    const BaseDesktop = vm.runInNewContext(desktopSource + "\nTurnNotifications;", {});
+    env.PhoneNotifications = class extends BasePhone {
+      constructor(opts) { super(opts, env); instance = this; }
+    };
+    env.TurnNotifications = class extends BaseDesktop {
+      constructor(opts) { super(opts, env); }
+    };
     vm.runInNewContext(settingsSource, env);
-    return {$, env, alerts};
+    return {$, env, alerts, instance: () => instance};
   }
 
-  // 1. Missing availability ({enabled: false}) -> honest unavailable state & explanation, no false denial inference.
+  // 1. Missing availability ({enabled: false}) -> hides inert button, shows concise known-state status without guessing cause/denial/device.
   const missing = mountNotifications({pushResponse: async () => ({ok: true, json: async () => ({enabled: false})})});
   await settle(); await settle(); await settle();
-  assert.equal(missing.$("notifications").disabled, true);
-  assert.equal(missing.$("notifications").textContent, "Phone notifications unavailable");
+  assert.equal(missing.$("notifications").hidden, true);
   assert.equal(missing.$("notification-availability").hidden, false);
-  assert.match(missing.$("notification-availability").textContent, /not available from this server/i);
-  assert.match(missing.$("notifications").getAttribute("aria-describedby"), /notification-availability/);
+  assert.equal(missing.$("notification-availability").textContent, "Phone notifications are currently unavailable.");
+  assert.doesNotMatch(missing.$("notification-availability").textContent, /denied|blocked|Home Screen|server|package|Mac/i);
 
-  // 2. Explicit unavailable with real server error -> preserves exact server error without duplicating in #notification-availability.
-  const explicit = mountNotifications({pushResponse: async () => ({ok: true, json: async () => ({available: false, enabled: false, error: "This server needs the Web Push package."})})});
+  // 2. Explicit unavailable with real server error -> hides inert button, preserves exact server guidance once without duplicating in #notification-availability.
+  let serverPayload = {available: false, enabled: false, error: "This server needs the Web Push package."};
+  const explicit = mountNotifications({pushResponse: async () => ({ok: true, json: async () => serverPayload})});
   await settle(); await settle(); await settle();
-  assert.equal(explicit.$("notifications").textContent, "Phone notifications unavailable");
+  assert.equal(explicit.$("notifications").hidden, true);
   assert.equal(explicit.$("notification-availability").hidden, true);
+  assert.equal(explicit.instance().message.textContent, "This server needs the Web Push package.");
   assert.match(explicit.$("notifications").getAttribute("aria-describedby"), /notification-client-status/);
+
+  // 2b. Transitioning from server-unavailable back to actionable restores the real button and clears unavailable status.
+  serverPayload = {available: true, enabled: false, publicKey: "BAAA"};
+  await explicit.instance().start();
+  await settle(); await settle();
+  assert.equal(explicit.$("notifications").hidden, false);
+  assert.equal(explicit.$("notifications").disabled, false);
+  assert.equal(explicit.$("notifications").textContent, "Enable phone notifications");
+  assert.equal(explicit.$("notification-availability").hidden, true);
+  assert.equal(explicit.instance().message.textContent, "");
 
   // 3. Delayed loading distinguishes checking from unavailable, then settles to enabled without false unavailable text.
   let resolvePush;
   const delayed = mountNotifications({pushResponse: () => new Promise(r => { resolvePush = () => r({ok: true, json: async () => ({available: true, enabled: false, publicKey: "BAAA"})}); })});
   await settle(); await settle();
+  assert.equal(delayed.$("notifications").hidden, false);
   assert.equal(delayed.$("notifications").disabled, true);
   assert.match(delayed.$("notification-availability").textContent, /Checking phone notifications/);
   resolvePush();
   await settle(); await settle(); await settle();
+  assert.equal(delayed.$("notifications").hidden, false);
   assert.equal(delayed.$("notifications").disabled, false);
   assert.equal(delayed.$("notifications").textContent, "Enable phone notifications");
   assert.equal(delayed.$("notification-availability").hidden, true);
@@ -703,6 +721,7 @@ test("Settings phone notifications distinguish missing availability, explicit se
   // 4. Desktop denied surfaces browser recovery guidance visibly.
   const desk = mountNotifications({remote: false, permission: "denied"});
   await settle(); await settle();
+  assert.equal(desk.$("notifications").hidden, false);
   assert.equal(desk.$("notifications").disabled, true);
   assert.equal(desk.$("notifications").textContent, "Notifications blocked");
   assert.equal(desk.$("notification-availability").hidden, false);

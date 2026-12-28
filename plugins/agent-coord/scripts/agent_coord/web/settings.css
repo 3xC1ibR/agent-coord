@@ -469,6 +469,20 @@ body.settings-page {
   gap: var(--space-2);
 }
 
+.settings-device-alert-controls.is-unavailable .settings-inline-status,
+.settings-device-alert-controls.is-unavailable .settings-actions small {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--marker-width) solid var(--line-strong);
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 500;
+  line-height: var(--leading-normal);
+  overflow-wrap: break-word;
+}
+
 .settings-check-copy {
   display: flex;
   flex-direction: column;

@@ -833,13 +833,22 @@
     // The iPhone wrapper already owns APNs permission and device registration.
     const nativePhone = config.remote && window.parent.document.querySelector("#native-notification-style");
     const notificationButton = $("notifications"), notificationAvailability = $("notification-availability");
+    const notificationActions = notificationButton?.closest?.(".settings-actions") || notificationButton?.parentElement || null;
+    const notificationControls = notificationAvailability?.closest?.(".settings-device-alert-controls") || notificationActions?.parentElement || null;
+    const setUnavailableStyle = active => {
+      if (!notificationControls?.classList) return;
+      if (active) notificationControls.classList.add("is-unavailable");
+      else notificationControls.classList.remove("is-unavailable");
+    };
     const setNotificationDescription = ids => {
       const joined = ids.filter(Boolean).join(" ");
       if (joined) notificationButton?.setAttribute?.("aria-describedby", joined);
     };
     if (nativePhone) {
       notificationButton.hidden = true;
+      if (notificationActions) notificationActions.hidden = true;
       if (notificationAvailability) notificationAvailability.hidden = true;
+      setUnavailableStyle(false);
       $("notification-description").textContent = "Manage iPhone notifications in Connection settings.";
     } else if (config.remote) {
       const pushState = {phase: "loading", info: null};
@@ -870,42 +879,49 @@
         const clientText = clientMessage?.textContent?.trim() || "";
         const denied = window.Notification?.permission === "denied";
         clientMessage?.classList?.remove?.("settings-field-error");
-        if (pushState.phase === "loading") {
+        const setControlsMode = ({buttonHidden = false, unavailable = false, availabilityText = ""}) => {
+          notificationButton.hidden = buttonHidden;
+          setUnavailableStyle(unavailable);
           if (notificationAvailability) {
-            notificationAvailability.textContent = "Checking phone notifications…";
-            notificationAvailability.hidden = false;
-            setNotificationDescription(["notification-description", "notification-availability"]);
+            notificationAvailability.textContent = availabilityText;
+            notificationAvailability.hidden = !availabilityText;
           }
+          const testVisible = Boolean(notifications.testButton && !notifications.testButton.hidden);
+          if (notificationActions) notificationActions.hidden = buttonHidden && !testVisible && !clientText;
+        };
+        if (pushState.phase === "loading") {
+          setControlsMode({buttonHidden: false, unavailable: false, availabilityText: "Checking phone notifications…"});
+          setNotificationDescription(["notification-description", "notification-availability"]);
           return;
         }
         if (pushState.phase === "unsupported") {
-          if (notificationAvailability) { notificationAvailability.textContent = ""; notificationAvailability.hidden = true; }
+          setControlsMode({buttonHidden: false, unavailable: false, availabilityText: ""});
           setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
           return;
         }
         if (pushState.phase === "failed") {
-          if (notificationAvailability) { notificationAvailability.textContent = ""; notificationAvailability.hidden = true; }
+          setControlsMode({buttonHidden: false, unavailable: false, availabilityText: ""});
           clientMessage?.classList?.add?.("settings-field-error");
           setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
           return;
         }
         if (notifications.busy) {
-          if (notificationAvailability) { notificationAvailability.textContent = ""; notificationAvailability.hidden = true; }
+          setControlsMode({buttonHidden: false, unavailable: false, availabilityText: ""});
           setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
           return;
         }
         const info = pushState.info || notifications.info || null;
-        const unavailable = Boolean(info && !info.available);
-        if (unavailable && !denied) {
-          notificationButton.textContent = "Phone notifications unavailable";
-          if (!clientText && notificationAvailability) {
-            notificationAvailability.textContent = "Phone push delivery is not available from this server right now.";
-            notificationAvailability.hidden = false;
-            setNotificationDescription(["notification-description", "notification-availability"]);
-            return;
-          }
+        const serverUnavailable = Boolean(info && !info.available);
+        if (serverUnavailable && !denied) {
+          setControlsMode({
+            buttonHidden: true,
+            unavailable: true,
+            availabilityText: clientText ? "" : "Phone notifications are currently unavailable.",
+          });
+          setNotificationDescription(["notification-description", clientText ? clientMessage?.id : "notification-availability"]);
+          return;
         }
-        if (notificationAvailability) { notificationAvailability.textContent = ""; notificationAvailability.hidden = true; }
+        setControlsMode({buttonHidden: false, unavailable: false, availabilityText: ""});
         setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
       };
       if (typeof notifications.render === "function") {
