@@ -3094,9 +3094,15 @@ const WorkingSet = (() => {
     let selectedGroup;
     const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set();
     let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
-    let pressedPointer = null, restoringFocus = false, clearKeyTimer = null;
+    let pressedPointer = null, restoringFocus = false, clearKeyTimer = null, chooserOpen = false;
+    let lastCompact = null, lastNavFocus = null;
     let keyState = { active: false, key: null, sig: null, control: null, blocked: false };
     const active = () => host && !host.hidden && host.isConnected && isActive();
+    const isCompact = () => {
+      const w = typeof window2.innerWidth === "number" ? window2.innerWidth : host?.clientWidth || 1100;
+      const h = typeof window2.innerHeight === "number" ? window2.innerHeight : host?.clientHeight || 700;
+      return w <= 720 || h <= 460;
+    };
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text);
       b.type = "button";
@@ -3104,6 +3110,35 @@ const WorkingSet = (() => {
       if (label) b.setAttribute("aria-label", label);
       return b;
     };
+    const needPhrase = (n) => n + (n === 1 ? " needs you" : " need you");
+    const countPhrase = (n) => n ? n + (n === 1 ? " conversation" : " conversations") : "Empty";
+    function groupStats(g) {
+      const attn = g?.levels?.[0] || [], replies = g?.levels?.[1] || [], idle = g?.levels?.[2] || [];
+      const action2 = attn.filter((t) => ["blocked", "attention"].includes(columnOf(t))).length;
+      const attnUnread = attn.filter((t) => t.unread_result || t.unread).length;
+      const repliesAction = replies.filter((t) => ["blocked", "attention"].includes(columnOf(t))).length;
+      const repliesUnread = replies.filter((t) => t.unread_result || t.unread).length;
+      const idleUnread = idle.filter((t) => t.unread_result || t.unread).length;
+      const unreadIds = /* @__PURE__ */ new Set(), allIds = /* @__PURE__ */ new Set();
+      for (const list of [attn, replies, idle]) {
+        for (const t of list) {
+          allIds.add(t.thread_id);
+          if (t.unread_result || t.unread) unreadIds.add(t.thread_id);
+        }
+      }
+      return {
+        attn: attn.length,
+        replies: replies.length,
+        idle: idle.length,
+        action: action2,
+        attnUnread,
+        repliesAction,
+        repliesUnread,
+        idleUnread,
+        unreadTotal: unreadIds.size,
+        total: allIds.size
+      };
+    }
     function resetKeyState() {
       if (clearKeyTimer) {
         window2.clearTimeout?.(clearKeyTimer);
@@ -3117,6 +3152,8 @@ const WorkingSet = (() => {
       if (control.dataset?.thread) return "thread:" + control.dataset.thread + ":" + (control.dataset.action || "open");
       if (control.classList?.contains("ws-cell")) return "cell:" + control.dataset.group + ":" + control.dataset.level;
       if (control.classList?.contains("ws-level")) return "level:" + control.dataset.level;
+      if (control.classList?.contains("ws-group-toggle")) return "group-toggle";
+      if (control.classList?.contains("ws-chooser-close")) return "chooser-close";
       if (control.classList?.contains("ws-more")) return "more:" + (control.closest?.("[data-section]")?.dataset?.section || "");
       if (control.closest?.(".ws-empty-links")) return "empty:" + control.dataset.targetLevel;
       if (control.tagName === "SELECT" || control.tagName === "select") return "grouping";
@@ -3186,6 +3223,8 @@ const WorkingSet = (() => {
       if (focused.dataset?.thread) return { kind: "thread", thread: focused.dataset.thread, action: focused.dataset.action || "" };
       if (focused.classList?.contains("ws-cell")) return { kind: "cell", group: focused.dataset.group, level: focused.dataset.level };
       if (focused.classList?.contains("ws-level")) return { kind: "level", level: focused.dataset.level };
+      if (focused.classList?.contains("ws-group-toggle")) return { kind: "toggle" };
+      if (focused.classList?.contains("ws-chooser-close")) return { kind: "chooser-close" };
       if (focused.tagName === "SELECT" || focused.tagName === "select") return { kind: "grouping" };
       if (focused.classList?.contains("ws-more")) return { kind: "more", section: focused.closest?.("[data-section]")?.dataset?.section || "" };
       if (focused.closest?.(".ws-empty-links")) return { kind: "empty", targetLevel: focused.dataset.targetLevel };
@@ -3195,15 +3234,21 @@ const WorkingSet = (() => {
     function restoreFocus(saved) {
       if (!saved) return;
       const page = tracks[level]?.children[pageIdx === 0 ? 0 : 1];
+      const compact = isCompact();
       let target = null;
       if (saved.kind === "thread") {
         target = [...page?.querySelectorAll("[data-thread]") || []].find((e) => e.dataset.thread === saved.thread && (e.dataset.action || "") === saved.action) || page?.querySelector(".ws-page-title");
       } else if (saved.kind === "cell") {
-        target = [...minimap?.querySelectorAll(".ws-cell") || []].find((e) => e.dataset.group === saved.group && e.dataset.level === saved.level) || minimap?.querySelector('.ws-cell[aria-current="true"]');
+        if (compact && !chooserOpen) target = minimap?.querySelector(".ws-group-toggle");
+        else target = [...minimap?.querySelectorAll(".ws-cell") || []].find((e) => e.dataset.group === saved.group && e.dataset.level === saved.level) || minimap?.querySelector('.ws-cell[aria-current="true"]') || minimap?.querySelector(".ws-chooser-close");
       } else if (saved.kind === "level") {
         target = [...minimap?.querySelectorAll(".ws-level") || []].find((e) => e.dataset.level === saved.level) || minimap?.querySelector('.ws-level[aria-pressed="true"]');
+      } else if (saved.kind === "toggle") {
+        target = compact ? minimap?.querySelector(".ws-group-toggle") : minimap?.querySelector('.ws-cell[aria-current="true"]');
+      } else if (saved.kind === "chooser-close") {
+        target = compact && chooserOpen ? minimap?.querySelector(".ws-chooser-close") : minimap?.querySelector('.ws-cell[aria-current="true"]');
       } else if (saved.kind === "grouping") {
-        target = minimap?.querySelector("select");
+        target = compact && !chooserOpen ? minimap?.querySelector(".ws-group-toggle") : minimap?.querySelector("select");
       } else if (saved.kind === "more") {
         target = [...page?.querySelectorAll(".ws-more") || []].find((e) => (e.closest?.("[data-section]")?.dataset?.section || "") === saved.section) || page?.querySelector(".ws-page-title");
       } else if (saved.kind === "empty") {
@@ -3440,26 +3485,198 @@ const WorkingSet = (() => {
       }, true);
       return page;
     }
+    function syncMatrixToCurrent() {
+      const matrix = minimap?.querySelector?.(".ws-matrix");
+      const matrixHead = matrix?.querySelector?.(".ws-matrix-head");
+      const currentRow = matrix?.querySelector?.('.ws-group-row[data-current-group="true"]');
+      if (!matrix || !currentRow) return;
+      if (typeof currentRow.offsetLeft === "number" && typeof matrix.clientWidth === "number" && matrix.scrollWidth > matrix.clientWidth) {
+        const left = currentRow.offsetLeft, right = left + currentRow.offsetWidth;
+        if (left < matrix.scrollLeft) matrix.scrollLeft = left;
+        else if (right > matrix.scrollLeft + matrix.clientWidth) matrix.scrollLeft = right - matrix.clientWidth;
+      }
+      if (typeof currentRow.offsetTop === "number" && typeof matrix.clientHeight === "number" && matrix.scrollHeight > matrix.clientHeight) {
+        const headH = matrixHead?.offsetHeight || 0;
+        const top = currentRow.offsetTop - headH, bottom = currentRow.offsetTop + currentRow.offsetHeight;
+        if (top < matrix.scrollTop) matrix.scrollTop = Math.max(0, top);
+        else if (bottom > matrix.scrollTop + matrix.clientHeight) matrix.scrollTop = bottom - matrix.clientHeight;
+      }
+    }
+    function syncChooserState() {
+      if (!host || !minimap) return;
+      const compact = isCompact();
+      const prevCompact = lastCompact;
+      lastCompact = compact;
+      const wasOpen = chooserOpen;
+      if (!compact && chooserOpen) chooserOpen = false;
+      const modalOpen = compact && chooserOpen;
+      host.classList.toggle("ws-chooser-open", modalOpen);
+      const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
+      const closeBtn = minimap.querySelector?.(".ws-chooser-close");
+      const chooser = minimap.querySelector?.(".ws-chooser");
+      const backdrop = minimap.querySelector?.(".ws-chooser-backdrop");
+      const labels = minimap.querySelector?.(".ws-labels");
+      if (toggleBtn) {
+        toggleBtn.setAttribute("aria-expanded", String(modalOpen));
+        toggleBtn.inert = modalOpen || !compact;
+      }
+      if (labels) labels.inert = modalOpen;
+      if (viewport) viewport.inert = modalOpen;
+      if (backdrop) backdrop.hidden = !modalOpen;
+      if (chooser) {
+        chooser.inert = compact && !modalOpen;
+        chooser.setAttribute("aria-hidden", String(compact && !modalOpen));
+        if (modalOpen) {
+          chooser.setAttribute("role", "dialog");
+          chooser.setAttribute("aria-modal", "true");
+          chooser.setAttribute("aria-label", (DIMENSION_HEADINGS[dimension] || "Groups") + " and states");
+        } else {
+          chooser.removeAttribute?.("role");
+          chooser.removeAttribute?.("aria-modal");
+          chooser.removeAttribute?.("aria-label");
+        }
+      }
+      const activeEl = document2.activeElement;
+      const droppedToBody = !activeEl || activeEl === document2.body;
+      if (compact && !modalOpen && (chooser?.contains?.(activeEl) || prevCompact === false && droppedToBody && ["cell", "grouping", "chooser-close"].includes(lastNavFocus))) {
+        restoringFocus = true;
+        try {
+          toggleBtn?.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      } else if (!compact && (wasOpen && (activeEl === closeBtn || droppedToBody) || activeEl === toggleBtn || activeEl === closeBtn || prevCompact === true && droppedToBody && ["toggle", "chooser-close"].includes(lastNavFocus))) {
+        const fallback = minimap.querySelector?.('.ws-cell[aria-current="true"]') || minimap.querySelector?.('.ws-level[aria-pressed="true"]');
+        restoringFocus = true;
+        try {
+          fallback?.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      }
+    }
+    function openChooser() {
+      if (!isCompact() || chooserOpen) return;
+      chooserOpen = true;
+      syncChooserState();
+      syncMatrixToCurrent();
+      const target = minimap.querySelector?.('.ws-cell[aria-current="true"]') || minimap.querySelector?.(".ws-chooser-close");
+      restoringFocus = true;
+      try {
+        target?.focus?.({ preventScroll: true });
+      } finally {
+        restoringFocus = false;
+      }
+    }
+    function closeChooser(restoreTrigger = true) {
+      if (!chooserOpen) return;
+      chooserOpen = false;
+      syncChooserState();
+      if (restoreTrigger) {
+        const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
+        restoringFocus = true;
+        try {
+          toggleBtn?.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      }
+    }
+    function chooseFromMap(i, n) {
+      const wasOpen = chooserOpen;
+      if (wasOpen) chooserOpen = false;
+      const changed = i !== pageIdx || n !== level;
+      if (changed) go(i, n);
+      else syncChooserState();
+      if (wasOpen) {
+        const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
+        restoringFocus = true;
+        try {
+          toggleBtn?.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      }
+    }
     function drawMinimap(syncScroll = false) {
       const existingMatrix = minimap.querySelector(".ws-matrix");
       const previousScrollLeft = existingMatrix?.scrollLeft || 0;
       const previousScrollTop = existingMatrix?.scrollTop || 0;
       minimap.replaceChildren();
-      const body = el("div", "ws-map-body"), labels = el("div", "ws-labels"), matrix = el("div", "ws-matrix");
+      const body = el("div", "ws-map-body"), labels = el("div", "ws-labels");
       const currentGroup = groups[pageIdx];
+      const currentStats = groupStats(currentGroup);
       LEVELS.forEach((label2, n) => {
-        const items = currentGroup?.levels[n] || [];
-        const hasAction = n === 0 && items.some((t) => ["blocked", "attention"].includes(columnOf(t)));
-        const hasUnread = n === 1 && items.length > 0;
+        const count = [currentStats.attn, currentStats.replies, currentStats.idle][n];
         const b = button("", "ws-level", () => go(pageIdx, n));
         b.dataset.level = String(n);
         b.setAttribute("aria-pressed", String(n === level));
-        b.append(el("span", "ws-level-name", label2));
-        const badge = el("span", "ws-level-count tabular-nums" + (hasAction ? " ws-level-urgent" : hasUnread ? " ws-level-unread" : ""), String(items.length));
+        const head = el("span", "ws-level-head");
+        head.append(el("span", "ws-level-name", label2));
+        const badge = el("span", "ws-level-count tabular-nums", String(count));
         badge.setAttribute("aria-hidden", "true");
-        b.append(badge);
+        head.append(badge);
+        b.append(head);
+        const labelParts = [label2, countPhrase(count)];
+        const detail = el("span", "ws-level-detail");
+        detail.setAttribute("aria-hidden", "true");
+        if (n === 0) {
+          if (currentStats.action) {
+            detail.append(el("span", "ws-need-text", needPhrase(currentStats.action)));
+            labelParts.push(needPhrase(currentStats.action));
+          }
+          if (currentStats.attnUnread) {
+            detail.append(el("span", "ws-unread-text", currentStats.attnUnread + " unread"));
+            labelParts.push(currentStats.attnUnread + " unread");
+          }
+        } else if (n === 1) {
+          if (currentStats.repliesAction) {
+            detail.append(el("span", "ws-need-text", needPhrase(currentStats.repliesAction)));
+            labelParts.push(needPhrase(currentStats.repliesAction));
+          }
+        } else if (currentStats.idleUnread) {
+          detail.append(el("span", "ws-unread-text", currentStats.idleUnread + " unread"));
+          labelParts.push(currentStats.idleUnread + " unread");
+        }
+        if (detail.children.length) b.append(detail);
+        b.setAttribute("aria-label", labelParts.join(" · "));
         labels.append(b);
       });
+      const toggleBtn = button("", "ws-group-toggle", () => chooserOpen ? closeChooser(true) : openChooser());
+      toggleBtn.setAttribute("aria-haspopup", "dialog");
+      toggleBtn.setAttribute("aria-controls", "ws-group-chooser");
+      toggleBtn.setAttribute("aria-expanded", String(isCompact() && chooserOpen));
+      const toggleName = el("span", "ws-group-toggle-name", currentGroup?.name || "All groups");
+      const toggleSummary = el("span", "ws-group-toggle-summary");
+      const summaryParts = [];
+      if (currentStats.action) {
+        toggleSummary.append(el("span", "ws-need-text", needPhrase(currentStats.action)));
+        summaryParts.push(needPhrase(currentStats.action));
+      }
+      if (currentStats.unreadTotal) {
+        toggleSummary.append(el("span", "ws-unread-text", currentStats.unreadTotal + " unread"));
+        summaryParts.push(currentStats.unreadTotal + " unread");
+      }
+      if (!currentStats.action && !currentStats.unreadTotal) {
+        const neutral = countPhrase(currentStats.total);
+        toggleSummary.append(el("span", "ws-neutral-text", neutral));
+        summaryParts.push(neutral);
+      }
+      if (dimension !== "group") summaryParts.push("Grouped by " + (GROUPING_LABELS[dimension] || dimension));
+      const chevron = el("span", "ws-group-toggle-chevron", "▾");
+      chevron.setAttribute("aria-hidden", "true");
+      toggleBtn.append(toggleName, toggleSummary, chevron);
+      toggleBtn.setAttribute("aria-label", [currentGroup?.name || "All groups", ...summaryParts, "Switch group or grouping"].join(" · "));
+      const backdrop = el("div", "ws-chooser-backdrop");
+      backdrop.hidden = !(isCompact() && chooserOpen);
+      backdrop.onclick = () => closeChooser(true);
+      const chooser = el("div", "ws-chooser");
+      chooser.id = "ws-group-chooser";
+      const chooserHead = el("div", "ws-chooser-head");
+      chooserHead.append(el("span", "ws-chooser-title", "Switch " + (GROUPING_LABELS[dimension] || "group").toLowerCase()));
+      const closeBtn = button("Done", "quiet ws-chooser-close", () => closeChooser(true), "Close group chooser");
+      chooserHead.append(closeBtn);
+      const matrix = el("div", "ws-matrix");
       const matrixHead = el("div", "ws-matrix-head");
       matrixHead.setAttribute("aria-hidden", "true");
       matrixHead.append(
@@ -3475,14 +3692,25 @@ const WorkingSet = (() => {
         row.dataset.currentGroup = String(i === pageIdx);
         const groupLabel = el("span", "ws-group-label", g.name);
         groupLabel.title = g.name;
-        groupLabel.onclick = () => go(i, level);
+        groupLabel.onclick = () => chooseFromMap(i, level);
         const cells = el("div", "ws-cells");
         LEVELS.forEach((label2, n) => {
           const items = g.levels[n], count = items.length;
           const unread = items.filter((t) => t.unread_result || t.unread).length;
           const blocked = items.filter((t) => columnOf(t) === "blocked").length;
           const attention = items.filter((t) => columnOf(t) === "attention").length;
-          const cell = button("", "ws-cell", () => go(i, n));
+          const actionCount = blocked + attention;
+          const cell = button("", "ws-cell", () => chooseFromMap(i, n));
+          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
+          if (n === 0 && actionCount) {
+            const need = el("span", "ws-cell-need", needPhrase(actionCount));
+            need.setAttribute("aria-hidden", "true");
+            cell.append(need);
+          } else if (n === 2 && unread) {
+            const sub = el("span", "ws-cell-sub ws-unread-text", unread + " unread");
+            sub.setAttribute("aria-hidden", "true");
+            cell.append(sub);
+          }
           if (blocked || attention) {
             const marker = el("span", "ws-cell-action", "!");
             marker.setAttribute("aria-hidden", "true");
@@ -3493,15 +3721,14 @@ const WorkingSet = (() => {
             dot.setAttribute("aria-hidden", "true");
             cell.append(dot);
           }
-          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
           cell.dataset.group = g.key;
           cell.dataset.level = String(n);
           cell.classList.toggle("ws-here", i === pageIdx);
           cell.classList.toggle("ws-selected", i === pageIdx && n === level);
           cell.classList.toggle("ws-cell-empty", !count);
-          cell.classList.toggle("ws-has-action", Boolean(blocked || attention));
+          cell.classList.toggle("ws-has-action", Boolean(actionCount));
           cell.classList.toggle("ws-has-unread", Boolean(unread));
-          const details = [count ? count + (count === 1 ? " conversation" : " conversations") : "Empty"];
+          const details = [countPhrase(count)];
           if (unread) details.push(unread + " unread");
           if (blocked) details.push(blocked + " blocked");
           if (attention) details.push(attention + " needing attention");
@@ -3524,24 +3751,13 @@ const WorkingSet = (() => {
       dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value);
       label.append(dimensionSelect);
       foot.append(label);
-      body.append(labels, matrix);
-      minimap.append(body, foot);
+      chooser.append(chooserHead, matrix, foot);
+      body.append(labels, toggleBtn, backdrop, chooser);
+      minimap.append(body);
       matrix.scrollLeft = previousScrollLeft;
       matrix.scrollTop = previousScrollTop;
-      if (syncScroll) {
-        const currentRow = matrix.querySelector?.('.ws-group-row[data-current-group="true"]');
-        if (currentRow && typeof currentRow.offsetLeft === "number" && typeof matrix.clientWidth === "number" && matrix.scrollWidth > matrix.clientWidth) {
-          const left = currentRow.offsetLeft, right = left + currentRow.offsetWidth;
-          if (left < matrix.scrollLeft) matrix.scrollLeft = left;
-          else if (right > matrix.scrollLeft + matrix.clientWidth) matrix.scrollLeft = right - matrix.clientWidth;
-        }
-        if (currentRow && typeof currentRow.offsetTop === "number" && typeof matrix.clientHeight === "number" && matrix.scrollHeight > matrix.clientHeight) {
-          const headH = matrixHead.offsetHeight || 0;
-          const top = currentRow.offsetTop - headH, bottom = currentRow.offsetTop + currentRow.offsetHeight;
-          if (top < matrix.scrollTop) matrix.scrollTop = Math.max(0, top);
-          else if (bottom > matrix.scrollTop + matrix.clientHeight) matrix.scrollTop = bottom - matrix.clientHeight;
-        }
-      }
+      syncChooserState();
+      if (syncScroll) syncMatrixToCurrent();
     }
     function layout() {
       if (!active()) return;
@@ -3561,11 +3777,13 @@ const WorkingSet = (() => {
         panes[n].inert = n !== level;
         panes[n].setAttribute("aria-hidden", String(n !== level));
       });
+      syncChooserState();
     }
     function paint(remember = true, syncMapScroll = false) {
       if (remember) rememberScroll();
       if (keyState.active) keyState.blocked = true;
       const nothingOpen = !!emptyState && !["later", "archived"].includes(placement) && groups.every((g) => g.levels.every((items) => !items.length));
+      if (nothingOpen) chooserOpen = false;
       host.classList.toggle("ws-nothing-open", nothingOpen);
       if (nothingOpen) {
         emptyHost ||= el("div", "ws-overview-empty");
@@ -3617,7 +3835,31 @@ const WorkingSet = (() => {
       go(pageIdx, next === 1 && groups[pageIdx]?.levels[1].length === 0 ? next + direction : next);
     }
     function keydown(event) {
-      if (!active() || event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.target?.closest?.("input, textarea, select, button, a, summary, [contenteditable], [role=menu], [role=tablist]") || document2.querySelector("dialog[open], .thread-action-menu, .overview-layout-menu") || document2.body.classList.contains("navigation-open")) return;
+      if (!active() || event.defaultPrevented || event.isComposing) return;
+      if (chooserOpen && isCompact()) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeChooser(true);
+          return;
+        }
+        if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          const chooser = minimap?.querySelector?.(".ws-chooser");
+          const focusables = [...chooser?.querySelectorAll?.("button, select, a[href], input, summary") || []].filter((n) => !n.disabled);
+          if (focusables.length) {
+            const first = focusables[0], last = focusables[focusables.length - 1];
+            if (event.shiftKey && (document2.activeElement === first || !chooser.contains(document2.activeElement))) {
+              event.preventDefault();
+              last.focus?.();
+            } else if (!event.shiftKey && (document2.activeElement === last || !chooser.contains(document2.activeElement))) {
+              event.preventDefault();
+              first.focus?.();
+            }
+          }
+        }
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.target?.closest?.("input, textarea, select, button, a, summary, [contenteditable], [role=menu], [role=tablist]") || document2.querySelector("dialog[open], .thread-action-menu, .overview-layout-menu") || document2.body.classList.contains("navigation-open")) return;
       const actions = { ArrowUp: () => stepLevel(-1), ArrowDown: () => stepLevel(1), ArrowLeft: () => go(pageIdx - 1, level), ArrowRight: () => go(pageIdx + 1, level), g: () => changeGrouping(GROUPINGS[(GROUPINGS.indexOf(dimension) + 1) % GROUPINGS.length]) };
       if (actions[event.key]) {
         event.preventDefault();
@@ -3715,6 +3957,8 @@ const WorkingSet = (() => {
       });
       host.addEventListener("focusin", (event) => {
         const targetEl = event.target;
+        const captured = captureFocus(targetEl);
+        lastNavFocus = captured && ["cell", "level", "toggle", "chooser-close", "grouping", "map"].includes(captured.kind) ? captured.kind : null;
         const hover = window2.threadHover;
         if (hover && !hover.isPinned?.() && (targetEl?.closest?.(".ws-minimap") || targetEl?.closest?.(".ws-card") && !targetEl.closest?.(".session[data-thread]"))) {
           hover.hide();
@@ -3812,11 +4056,17 @@ const WorkingSet = (() => {
         }
         pressedPointer = null;
       }, true);
+      const trackOutsideFocus = (event) => {
+        if (!host?.contains?.(event.target)) lastNavFocus = null;
+      };
+      document2.addEventListener?.("focusin", trackOutsideFocus);
       window2.addEventListener?.("blur", resetKeyState);
+      window2.addEventListener?.("resize", layout);
       host.replaceChildren(viewport, minimap);
       document2.addEventListener("keydown", keydown);
       observer = new window2.ResizeObserver(layout);
       observer.observe(host);
+      host._cleanupOutsideFocus = trackOutsideFocus;
     }
     return {
       render(threads, target, options = {}) {
@@ -3830,6 +4080,7 @@ const WorkingSet = (() => {
         }
         const changedContext = context !== nextContext;
         if (changedContext) {
+          chooserOpen = false;
           rememberScroll();
           context = nextContext;
           restore("agent-coord.working-set:v3:" + context, options.placement);
@@ -3858,7 +4109,9 @@ const WorkingSet = (() => {
       },
       destroy() {
         document2.removeEventListener("keydown", keydown);
+        if (host?._cleanupOutsideFocus) document2.removeEventListener?.("focusin", host._cleanupOutsideFocus);
         window2.removeEventListener?.("blur", resetKeyState);
+        window2.removeEventListener?.("resize", layout);
         window2.clearTimeout(wheelTimer);
         resetKeyState();
         observer?.disconnect();

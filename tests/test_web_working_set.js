@@ -60,7 +60,7 @@ function setup({data = new Map(), broken = false, onGroupChange} = {}) {
   const selectLevel = n => host.querySelectorAll(".ws-level")[n].onclick();
   const selectGroup = key => host.querySelectorAll(".ws-cell").find(cell => cell.title.startsWith(key + " · ") && cell.dataset.level === page().dataset.level).onclick();
   const event = extra => ({target: page(), deltaX: 0, deltaY: 0, preventDefault() { this.prevented = true; }, ...extra});
-  return {ui, doc, host, data, observers, rendered, opened, read, dismissed, render, key, page, ids, selectLevel, selectGroup, event,
+  return {ui, doc, win, host, data, observers, rendered, opened, read, dismissed, render, key, page, ids, selectLevel, selectGroup, event,
     advance: n => { timestamp += n; }, enable: value => { enabled = value; }};
 }
 
@@ -689,6 +689,135 @@ test("Focus keyboard activation reveals obscured actions before activating, guar
   const selectSpace = keyEvt(" ", selectEl);
   c.host.emit("keydown", selectSpace);
   assert.equal(selectSpace.prevented, false);
+});
+test("Focus navigator distinguishes independent needs-you and unread counts without repeating summaries and updates live across read and dismiss", () => {
+  const c = setup();
+  const list = [
+    thread("ask", {project_id: "g1", project_name: "Branch operations", status: "needs input", response_state: "input"}),
+    thread("review", {project_id: "g1", project_name: "Branch operations", unhandled_response: true, unread_result: true, attention_reason: "review"}),
+    thread("failed", {project_id: "g2", project_name: "Reader services", response_state: "failed", unhandled_response: true, unread_result: true, attention_reason: "blocked"}),
+    thread("update", {project_id: "g2", project_name: "Reader services", unhandled_response: true, unread_result: true, attention_reason: "update"}),
+    thread("working", {project_id: "g3", project_name: "Collections", status: "running", response_state: "working"}),
+    thread("idle-one", {project_id: "g3", project_name: "Collections"}),
+  ];
+  c.render(list);
+  const levels = () => c.host.querySelectorAll(".ws-level");
+  const levelDetailText = idx => levels()[idx].querySelectorAll(".ws-need-text, .ws-unread-text").map(n => n.textContent);
+  // All groups Attention: 5 total (3 need you, 3 unread -> 3+3=6 > 5 proving independence); Replies to read: 3 total (2 need you, no redundant '3 unread')
+  assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "5");
+  assert.deepEqual(levelDetailText(0), ["3 need you", "3 unread"]);
+  assert.match(levels()[0].getAttribute("aria-label"), /5 conversations · 3 need you · 3 unread/);
+  assert.equal(levels()[1].querySelector(".ws-level-count").textContent, "3");
+  assert.deepEqual(levelDetailText(1), ["2 need you"]);
+  assert.equal(levels()[2].querySelector(".ws-level-count").textContent, "1");
+  assert.deepEqual(levelDetailText(2), []);
+  // Named group cells carry clear text action counts without color-only signals
+  const cellOf = (g, l) => c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === g && n.dataset.level === String(l));
+  assert.equal(cellOf("group:g1", 0).querySelector(".ws-cell-need").textContent, "2 need you");
+  assert.equal(cellOf("group:g2", 0).querySelector(".ws-cell-need").textContent, "1 needs you");
+  assert.equal(cellOf("group:g3", 0).querySelector(".ws-cell-need"), null);
+  // Switching selected group to Reader services shows 2 total, 1 needs you, 2 unread (1+2 > 2)
+  cellOf("group:g2", 0).onclick();
+  assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "2");
+  assert.deepEqual(levelDetailText(0), ["1 needs you", "2 unread"]);
+  // Switching to working-only Collections shows neutral total with zero sublines
+  cellOf("group:g3", 0).onclick();
+  assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "1");
+  assert.deepEqual(levelDetailText(0), []);
+  // Return to All groups and verify Dismiss vs Mark read live updates
+  cellOf("overview:all", 0).onclick();
+  const afterDismiss = list.map(t => t.thread_id === "failed" ? {...t, response_state: "idle", unhandled_response: false, unread_result: false, attention_reason: null} : t);
+  c.render(afterDismiss);
+  assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "4");
+  assert.deepEqual(levelDetailText(0), ["2 need you", "2 unread"]);
+  assert.equal(cellOf("group:g2", 0).querySelector(".ws-cell-need"), null);
+  const afterRead = afterDismiss.map(t => t.thread_id === "update" ? {...t, unhandled_response: false, unread_result: false, attention_reason: null} : t);
+  c.render(afterRead);
+  assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "3");
+  assert.deepEqual(levelDetailText(0), ["2 need you", "1 unread"]);
+});
+test("Focus compact disclosure and accessible Group Chooser manage modal inertness, dismissal, removed destinations and viewport transitions", () => {
+  const c = setup();
+  c.win.innerWidth = 390;
+  c.win.innerHeight = 844;
+  const list = [
+    thread("ask", {project_id: "g1", project_name: "Branch operations", domain: "ops", status: "needs input", response_state: "input"}),
+    thread("upd", {project_id: "g2", project_name: "Public programs", domain: "events", unhandled_response: true, unread_result: true, attention_reason: "update"}),
+  ];
+  c.render(list);
+  const toggle = () => c.host.querySelector(".ws-group-toggle");
+  const chooser = () => c.host.querySelector(".ws-chooser");
+  const backdrop = () => c.host.querySelector(".ws-chooser-backdrop");
+  const done = () => c.host.querySelector(".ws-chooser-close");
+  const viewport = () => c.host.querySelector(".ws-viewport");
+  const labels = () => c.host.querySelector(".ws-labels");
+
+  // Closed by default on phones with explicit group + independent counts summary
+  assert.equal(toggle().getAttribute("aria-expanded"), "false");
+  assert.equal(toggle().getAttribute("aria-haspopup"), "dialog");
+  assert.match(toggle().getAttribute("aria-label"), /All groups · 1 needs you · 1 unread · Switch group or grouping/);
+  assert.equal(chooser().inert, true);
+  assert.equal(chooser().getAttribute("aria-hidden"), "true");
+  assert.equal(viewport().inert, false);
+
+  // Open chooser -> dialog modal, background inert, focus enters current cell
+  toggle().onclick();
+  assert.equal(c.host.classList.contains("ws-chooser-open"), true);
+  assert.equal(toggle().getAttribute("aria-expanded"), "true");
+  assert.equal(chooser().getAttribute("role"), "dialog");
+  assert.equal(chooser().getAttribute("aria-modal"), "true");
+  assert.equal(viewport().inert, true);
+  assert.equal(labels().inert, true);
+  assert.equal(c.doc.activeElement.dataset.group, "overview:all");
+
+  // Escape dismisses chooser and returns focus to disclosure
+  const esc = c.key("Escape", c.doc.activeElement, {stopPropagation() { this.stopped = true; }});
+  assert.equal(esc.prevented, true);
+  assert.equal(c.host.classList.contains("ws-chooser-open"), false);
+  assert.equal(c.doc.activeElement, toggle());
+
+  // Done and backdrop each dismiss and return focus to disclosure
+  toggle().onclick();
+  done().onclick();
+  assert.equal(c.host.classList.contains("ws-chooser-open"), false);
+  assert.equal(c.doc.activeElement, toggle());
+  toggle().onclick();
+  backdrop().onclick();
+  assert.equal(c.host.classList.contains("ws-chooser-open"), false);
+  assert.equal(c.doc.activeElement, toggle());
+
+  // Choosing a destination navigates, closes chooser, updates toggle, returns focus
+  toggle().onclick();
+  const eventsCell = c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === "group:g2" && n.dataset.level === "0");
+  eventsCell.onclick();
+  assert.equal(c.host.classList.contains("ws-chooser-open"), false);
+  assert.equal(c.page().dataset.key, "group:g2");
+  assert.match(toggle().getAttribute("aria-label"), /Public programs · 1 unread/);
+  assert.equal(c.doc.activeElement, toggle());
+
+  // Live refresh removing the selected domain while chooser is open falls back to All groups without stranding focus
+  toggle().onclick();
+  const sel = chooser().querySelector("select");
+  sel.value = "domain"; sel.onchange();
+  const domEvents = c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === "domain:events" && n.dataset.level === "0");
+  domEvents.onclick();
+  toggle().onclick();
+  c.render([list[0]]);
+  assert.equal(c.host.classList.contains("ws-chooser-open"), true);
+  assert.equal(c.page().dataset.key, "overview:all");
+  assert.equal(chooser().contains(c.doc.activeElement), true);
+  assert.equal(c.doc.activeElement.dataset.group, "overview:all");
+
+  // Resizing compact (open chooser, browser drops focus to body) -> desktop closes chooser and restores rail focus
+  c.doc.activeElement = c.doc.body;
+  c.win.innerWidth = 1360; c.win.innerHeight = 850;
+  c.observers[0].callback();
+  assert.equal(c.host.classList.contains("ws-chooser-open"), false);
+  assert.equal(c.doc.activeElement.classList.contains("ws-cell"), true);
+  // Resizing desktop -> compact moves focus cleanly from hidden cell to .ws-group-toggle
+  c.win.innerWidth = 390; c.win.innerHeight = 844;
+  c.observers[0].callback();
+  assert.equal(c.doc.activeElement, toggle());
 });
 
 // List overview: Attention, Working and Idle rows over the same grouping as Focus.
