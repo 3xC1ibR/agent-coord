@@ -2824,20 +2824,12 @@ class TranscriptStore:
                    FROM thread_turns WHERE thread_id = ? ORDER BY turn_seq ASC""",
                 (thread_id,),
             ).fetchall()
-        entries = [
-            (
-                row["turn_id"],
-                row["status"],
-                row["compact_offset"],
-                row["compact_length"],
-                row["full_offset"],
-                row["full_length"],
-                row["file_generation"],
-                None,
-            )
-            for row in rows
-        ]
-        return entries
+        return [self._index_entry(row, None) for row in rows]
+
+    @staticmethod
+    def _index_entry(row, stamp):
+        return (row["turn_id"], row["status"], row["compact_offset"], row["compact_length"],
+                row["full_offset"], row["full_length"], row["file_generation"], stamp)
 
     def _admit_storage_format(self):
         if self._format_admitted:
@@ -3446,18 +3438,18 @@ class TranscriptStore:
             return next((turn for turn in turns if str(turn.get("id") or "") == turn_id), saved)
         return self._with_live(thread_id, read)
 
-    def read_full_history(self, thread_id: str) -> dict | None:
+    def read_full_history(self, thread_id: str, *, for_update=False) -> dict | None:
         """Reconstruct complete lossless history from turns.full.jsonl + meta.json."""
         with generations.reading_directory(self.directory_for(thread_id)) as present:
             if not present:
                 return None
-            return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live))
+            return self._with_live(thread_id, lambda live: self._read_full_history(thread_id, live, for_update=for_update))
 
-    def _read_full_history(self, thread_id: str, live) -> dict | None:
+    def _read_full_history(self, thread_id: str, live, *, for_update=False) -> dict | None:
         with self.store.reading(), self.store._connection() as db:
             if not db.in_transaction:
                 db.execute("BEGIN")
-            _, metadata, journal_coverage = transcript_head(db, thread_id)
+            revision, metadata, journal_coverage = transcript_head(db, thread_id)
             if live is not None:
                 live.transcript_coverage = journal_coverage
             has_table = db.execute(
@@ -3481,8 +3473,17 @@ class TranscriptStore:
 
         turns: list[dict] = []
         if rows:
-            for raw_line in read_generation_rows(self.directory_for(thread_id), rows, "full"):
-                turns.append(self._retained(thread_id, json.loads(raw_line.decode("utf-8", "surrogatepass"))))
+            # A cold resume will save again shortly. Populate the existing
+            # revision-checked comparison index from the committed bytes
+            # before retention, live replay or any caller can change them.
+            entries = []
+            for row, raw_line in zip(rows, read_generation_rows(self.directory_for(thread_id), rows, "full"), strict=True):
+                turn = json.loads(raw_line.decode("utf-8", "surrogatepass"))
+                if for_update:
+                    entries.append(self._index_entry(row, _quick_turn_stamp(turn)))
+                turns.append(self._retained(thread_id, turn))
+            if for_update:
+                self._index_cache[thread_id] = (revision, entries)
 
         if has_live:
             turns = self._merge_live_tail(thread_id, turns, live)

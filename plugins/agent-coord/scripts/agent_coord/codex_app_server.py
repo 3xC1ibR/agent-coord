@@ -134,7 +134,7 @@ class CodexRPC:
         self.on_event = on_event
         self.command = command or ["codex", "app-server"]
         self.process = None
-        self.pending: dict[int, Future] = {}
+        self.pending: dict[int | str, Future] = {}
         self.pending_methods = {}
         self.lock = threading.RLock()
         self.start_lock = threading.Lock()
@@ -261,13 +261,18 @@ class CodexRPC:
         future: Future = Future()
         projection = getattr(self.store, "provider_projection", None)
         request_id = None
+        from .coordinator_projection import CODEX_QUERY_PREFIX, codex_query
+
         def register():
             nonlocal request_id
             with self.lock:
-                self.next_id += 1
-                request_id = self.next_id
+                if projection is not None and codex_query(method, params or {}):
+                    request_id = CODEX_QUERY_PREFIX + uuid.uuid4().hex
+                else:
+                    self.next_id += 1
+                    request_id = self.next_id
+                    self.pending_methods[request_id] = method
                 self.pending[request_id] = future
-                self.pending_methods[request_id] = method
             return {"id": request_id, "method": method, "params": params or {}}
         try:
             # A concurrent checkpoint must not save a pending initialization
@@ -987,11 +992,9 @@ class BrowserSessions:
         finally:
             lock.release()
 
-    def _loaded_codex_threads(self, identities=None) -> list[dict]:
-        """Describe threads the running Codex app-server holds (default: all), without their turns."""
+    def _loaded_codex_threads(self, identities) -> list[dict]:
+        """Read current provider status when deciding whether a family can be released."""
         threads = []
-        if identities is None:
-            identities = self.rpc.request("thread/loaded/list", {}).get("data") or []
         for identity in identities:
             try:
                 threads.append(self.rpc.request("thread/read", {"threadId": identity, "includeTurns": False})["thread"])
@@ -1033,6 +1036,27 @@ class BrowserSessions:
                 lock.release()
         return released
 
+    def _codex_family_metadata(self, identities):
+        """Only ancestry is needed here. Fall back for older or unindexed threads."""
+        for offset in range(0, len(identities), 100):
+            batch = identities[offset:offset + 100]
+            found = {}
+            if len(batch) > 1:
+                try:
+                    page = self.rpc.request("thread/list", {
+                        "includedThreadIds": batch, "limit": len(batch),
+                        "sourceKinds": ["subAgentThreadSpawn", "subAgent", "appServer", "cli", "vscode"],
+                    })
+                    found = {row["id"]: row for row in page.get("data") or []
+                             if row.get("id") in batch and row.get("sessionId") and "parentThreadId" in row}
+                except CoordinationError:
+                    pass
+            missing = [tid for tid in batch if tid not in found]
+            found.update((row["id"], row) for row in self._loaded_codex_threads(missing))
+            for tid in batch:
+                if tid in found:
+                    yield found[tid]
+
     def _restore_subagents(self, root: str) -> None:
         """Subscribe again to a resumed conversation's subagents that Codex still holds.
 
@@ -1041,7 +1065,13 @@ class BrowserSessions:
         app-server is asked, because it can outlive the runtime that released them.
         """
         try:
-            for thread in self._loaded_codex_threads():
+            listed = self.rpc.request("thread/loaded/list", {}).get("data") or []
+            # Browser conversations already have subscriptions. An unknown
+            # child can survive a coordinator restart, so check it even when
+            # our record of released children is empty.
+            with self.lock:
+                candidates = [tid for tid in listed if tid != root and tid not in self.loaded]
+            for thread in self._codex_family_metadata(candidates):
                 if thread.get("sessionId") == root and thread.get("parentThreadId") and thread["id"] != root:
                     self.rpc.request("thread/resume", {"threadId": thread["id"], "excludeTurns": True})
                     with self.lock:
@@ -1784,12 +1814,12 @@ class BrowserSessions:
                         SELECT 1 FROM turn_completions c WHERE c.thread_id = t.thread_id AND c.turn_key = t.turn_key)))""",
                 (self.store.clock(), int(active), activity, int(active), thread_id, turn_id, int(active))).rowcount)
 
-    def _load_history_unlocked(self, thread_id: str) -> dict:
+    def _load_history_unlocked(self, thread_id: str, *, for_update=False) -> dict:
         with self.lock:
             existing = self.histories.get(thread_id)
             if existing is not None:
                 return existing
-        saved = read_history(self.store, thread_id)
+        saved = read_history(self.store, thread_id, for_update=for_update)
         loaded = saved if saved is not None else {"id": thread_id, "turns": []}
         restore_timing(self.store, loaded)
         with self.lock:
@@ -1955,7 +1985,7 @@ class BrowserSessions:
         # isolated writer queue without acquiring state.sqlite3's writer lock.
         del thread_id, history
 
-    def _remember_thread(self, thread: dict) -> dict:
+    def _remember_thread(self, thread: dict, *, copy_result=True) -> dict:
         thread_id = thread["id"]
         self._load_history_unlocked(thread_id)
         with self.lock:
@@ -2008,7 +2038,9 @@ class BrowserSessions:
             if thread_id in self.dirty_histories:
                 self._save_history(thread_id)
             snap, _ = self._snapshot_for_save_locked(thread_id)
-        return copy.deepcopy(snap)
+        # Internal reconciliation only inspects the saved turns. Public
+        # readers still receive private copies of completed history.
+        return copy.deepcopy(snap) if copy_result else snap
 
     def _capture_history(self, method: str, params: dict) -> dict | None:
         """Keep a display mirror for active turns; flush to SQLite only on turn completion."""
@@ -2665,7 +2697,7 @@ class BrowserSessions:
                 self.history_rpc = None
                 raise
 
-    def _read_thread(self, thread_id: str) -> dict:
+    def _read_thread(self, thread_id: str, *, copy_result=True) -> dict:
         provider = self._rpc(thread_id)
         if provider is not self.rpc:
             reconcile = getattr(provider, "reconcile_history", None)
@@ -2742,7 +2774,7 @@ class BrowserSessions:
                     turn.update(copy.deepcopy(current))
                     turn["items"] = list(items.values())
         thread["historyUnavailable"] = False
-        return self._remember_thread(thread)
+        return self._remember_thread(thread, copy_result=copy_result)
 
     def events_after(self, sequence: int, timeout=15) -> dict:
         # Stream readers need only committed events and their contiguous cursor.
@@ -4330,7 +4362,16 @@ class BrowserSessions:
             with self.store._connection() as db:
                 db.execute("UPDATE browser_sessions SET archived = 0 WHERE thread_id = ?", (thread_id,))
         if thread_id not in self.loaded:
-            result = self._resume_provider_thread(self._rpc(thread_id), thread_id, record)
+            # Overlap the saved transcript read with Codex reopening its
+            # rollout. The persistence barrier above must precede both reads.
+            loading = None
+            if record["client"] == "codex" and thread_id not in self.histories:
+                loading = self.external_history_reader.submit(self._load_history_unlocked, thread_id, for_update=True)
+            try:
+                result = self._resume_provider_thread(self._rpc(thread_id), thread_id, record)
+            finally:
+                if loading is not None and not loading.cancel():
+                    loading.result()
             if record["client"] == "codex":
                 self._restore_subagents(thread_id)
             self._capture_settings(thread_id, result)
@@ -4339,7 +4380,7 @@ class BrowserSessions:
                 self.loaded.add(thread_id)
                 self.loaded_clients[thread_id] = record["client"]
             if not callable(getattr(self._rpc(thread_id), "reconcile_history", None)):
-                self._remember_thread(result["thread"])
+                self._remember_thread(result["thread"], copy_result=False)
 
     def read(
         self,
@@ -5393,9 +5434,22 @@ class BrowserSessions:
             reconciled = not loaded or (believed_running and not targeted_steer) or continuation is not None
             if reconciled:
                 with self.store._writer.measure_request("send.reconcile_history"):
-                    native_detail = self.read(thread_id)
-                if continuation is not None:
-                    self._check_failed_turn(thread_id, continuation, native_detail["thread"])
+                    if record["client"] == "codex" and continuation is None:
+                        # Resume has already run under the conversation lock.
+                        # Reconcile the native transcript and missed completion
+                        # without constructing the discarded UI detail response.
+                        with self.lock:
+                            revision = self.turn_revisions.get(thread_id, 0)
+                        thread = self._read_thread(thread_id, copy_result=False)
+                        self._reconcile_turn(thread_id, thread, revision)
+                    else:
+                        native_detail = self.read(thread_id)
+                        if continuation is not None:
+                            self._check_failed_turn(thread_id, continuation, native_detail["thread"])
+                    if record["client"] == "codex":
+                        # A committed turn/start can be delivered after a crash.
+                        # Save any turns discovered outside Ribbon Field first.
+                        self._await_persistence(thread_id, before_input=True)
             send_stage("turn_validation")
             if reconciled or was_archived:
                 record = self._record(thread_id)

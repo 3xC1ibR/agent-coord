@@ -207,6 +207,25 @@ def unpack(value, texts=None):
     return value
 
 
+# A query has no adapter transition to recover. Its caller and future live
+# only in this process. Its ID cannot alias a numeric command after restart.
+CODEX_QUERY_PREFIX = "ribbon-query-"
+
+
+def codex_query(method, params):
+    return (method in ("thread/loaded/list", "thread/turns/list")
+            or (method == "thread/list" and "includedThreadIds" in params)
+            or (method == "thread/read" and params.get("includeTurns") is False))
+
+
+def _query_id(message):
+    identity = message.get("id")
+    if not isinstance(identity, str) or not identity.startswith(CODEX_QUERY_PREFIX):
+        return False
+    suffix = identity[len(CODEX_QUERY_PREFIX):]
+    return len(suffix) == 32 and all(c in "0123456789abcdef" for c in suffix)
+
+
 def is_streaming_frame(provider: str, stream: str, message: dict | None) -> bool:
     """Return True when a transport frame is a pure streaming delta/item update."""
     if stream == "stderr":
@@ -1121,8 +1140,14 @@ class CoordinatorProjection:
                 self.in_event.commands.append((identity, channel, "write", json.dumps(value)))
                 return
             identity = "initialized:" + channel if message.get("method") == "initialized" else uuid.uuid4().hex
-            with self.store._writer.measure_request("provider.prepare_command_checkpoint"):
-                completions, encoded = self._encode_checkpoint()
+            # Keep the intent and transport receipt even for read-only RPCs.
+            # Only numeric commands change the saved Codex counter/methods.
+            query = (answer_key is None and _query_id(message)
+                     and self.channels[channel]["provider"] == "codex"
+                     and codex_query(message.get("method"), message.get("params") or {}))
+            if not query:
+                with self.store._writer.measure_request("provider.prepare_command_checkpoint"):
+                    completions, encoded = self._encode_checkpoint()
             if answer_key is not None:
                 # One fresh transport identity per explicit attempt. Keep the
                 # binding, never the user's decision or private answer text.
@@ -1137,12 +1162,14 @@ class CoordinatorProjection:
                     (prefix + "*",),
                 ).fetchone():
                     raise CoordinationError("Previous answer delivery is unresolved. Review it before answering again.")
-                self._save(db, encoded, self.cursor)
+                if not query:
+                    self._save(db, encoded, self.cursor)
                 db.execute(
                     "INSERT OR IGNORE INTO coordinator_commands VALUES (?,?,?,?, 'pending',NULL)",
                     (identity, channel, "write", value_json),
                 )
-            self._finish_checkpoint(completions, self.cursor)
+            if not query:
+                self._finish_checkpoint(completions, self.cursor)
         with self.store._writer.measure_request("provider.deliver_command"):
             self.deliver(identity, channel, "write", value, answer_key=answer_key)
 
@@ -1458,6 +1485,18 @@ class CoordinatorProjection:
             first_entry = self.channels.get(first_event["channel"])
             if first_entry is None:
                 raise TransportError("Event belongs to a transport missing from the saved adapter state.")
+            # A pure query reply can only complete a process-local future.
+            # Keep earlier frames replayable until the next normal checkpoint
+            # or watermark. Never treat a provider request as a reply.
+            if (first_entry["provider"] == "codex" and first_event["stream"] == "stdout"
+                    and isinstance(first_message, dict) and "method" not in first_message
+                    and ("result" in first_message or "error" in first_message) and _query_id(first_message)):
+                if not first_entry.get("closed"):
+                    first_entry["callback"](first_message)
+                self.cursor = first_event["sequence"]
+                self._dirty_cursor = True
+                return decoded[1:] or None
+
             if not first_entry.get("closed") and is_streaming_frame(
                 first_entry["provider"], first_event["stream"], first_message
             ) and not self._opens_provider_turn(first_entry, first_message):

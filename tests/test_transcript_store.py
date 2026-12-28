@@ -20,6 +20,7 @@ from agent_coord.history_persistence import CHUNK_BYTES, MARKER, read_history
 from agent_coord.history_window import PREVIEW_CHARACTERS
 from agent_coord.store import CoordinationStore
 from agent_coord.thread_search import search_threads
+from agent_coord import transcript_store
 from agent_coord.transcript_store import (
     TranscriptStore,
     migrate_database,
@@ -440,6 +441,23 @@ class TranscriptStoreTests(unittest.TestCase):
         # Lossless full turn pread recovers exact 3,000-char tool output.
         full_t0 = self.transcripts.read_turn_full("t-1", "turn-0")
         self.assertEqual(full_t0, turns[0])
+
+    def test_cold_update_reuses_the_read_and_detects_mutation_and_revision_change(self):
+        turns = [_make_turn(seq, tool_chars=8192) for seq in range(3)]
+        self.transcripts.save_turns("cold", {"id": "cold", "turns": turns})
+        writer = TranscriptStore(self.store)
+        self.addCleanup(writer.close)
+        history = writer.read_full_history("cold", for_update=True)
+        history["turns"][1]["items"][1]["aggregatedOutput"] += " revised"
+        with patch("agent_coord.transcript_store._encode_line", wraps=transcript_store._encode_line) as encode:
+            result = writer.save_turns("cold", history)
+        self.assertEqual(result["written_turns"], 1)
+        self.assertFalse(any(call.args[0].get("id") in {"turn-0", "turn-2"} for call in encode.call_args_list))
+        self.assertEqual(self.transcripts.read_full_history("cold"), history)
+        # An intervening writer invalidates the index from the cold read.
+        self.transcripts.save_turns("cold", {"id": "cold", "turns": turns})
+        self.assertEqual(writer.save_turns("cold", history)["written_turns"], 1)
+        self.assertEqual(self.transcripts.read_full_history("cold"), history)
 
     def test_o1_incremental_save_never_reserializes_unchanged_prior_turns(self):
         turns = [_make_turn(seq, tool_chars=1024) for seq in range(15)]

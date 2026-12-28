@@ -326,6 +326,7 @@ def read_history(
     store: Any,
     thread_id: str,
     *,
+    for_update: bool = False,
     windows: SavedHistoryWindows | None = None,
     live_turn: str | None = None,
     before_seq: int | None = None,
@@ -342,7 +343,7 @@ def read_history(
         if window is not None:
             return window
     else:
-        full = store.transcripts.read_full_history(thread_id)
+        full = store.transcripts.read_full_history(thread_id, for_update=for_update)
         if full is not None:
             return full
 
