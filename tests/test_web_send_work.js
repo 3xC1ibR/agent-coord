@@ -605,3 +605,89 @@ test("slash commands, touch and pinned entry do not advertise editor Enter submi
   assert.equal(enter.hidden, true);
   assert.equal(h.calls.length, 0);
 });
+
+test("a failed request describes the selected destination and retry until the selection or draft changes", async () => {
+  const detail = "<b>Unknown delivery state</b>\nCheck the receipt.";
+  for (const transition of ["click", "arrow", "unlock", "edit", "command", "workspace"]) {
+    const h = setup(async () => { throw new Error(detail); });
+    h.threads[1].title = h.threads[0].title;
+    const {palette, $} = h, submit = $("send-work-submit");
+    palette.toggle(); h.type("Release"); h.key("Tab");
+    assert.equal($("send-work-unlock").textContent, "Resume matching");
+    assert.equal(palette.input.getAttribute("aria-describedby"), "send-work-selection-help");
+    await palette.send();
+    assert.equal(palette.error.textContent, detail);
+    assert.equal(palette.error.getAttribute("aria-labelledby"), "send-work-target-name");
+    assert.equal(submit.getAttribute("aria-describedby"), "send-work-target-name send-work-error");
+    assert.equal(submit.getAttribute("aria-label"), "Retry send");
+    assert.equal(palette.input.value, "Release");
+    if (transition === "click") palette.list.children[1].onclick();
+    if (transition === "arrow") h.key("ArrowDown");
+    if (transition === "unlock") $("send-work-unlock").onclick();
+    if (transition === "edit") h.type("Release later");
+    if (transition === "command") h.type("/new");
+    if (transition === "workspace") h.workspace("/other");
+    assert.equal(palette.error.hidden, true, transition);
+    assert.equal(palette.error.textContent, "");
+    assert.equal(submit.getAttribute("aria-describedby"), undefined);
+    assert.doesNotMatch(submit.getAttribute("aria-label"), /Retry/);
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test("a late rejection after unlocking or leaving the project cannot replace the current state", async () => {
+  for (const transition of ["project", "unlock"]) {
+    let reject;
+    const h = setup(() => new Promise((resolve, fail) => { reject = fail; }));
+    h.palette.toggle(); h.type("deploy"); const pending = h.palette.send();
+    if (transition === "project") { h.workspace("/other"); h.workspace("/work"); }
+    else h.$("send-work-unlock").onclick();
+    reject(new Error("Late rejection")); await pending;
+    assert.equal(h.palette.error.hidden, true);
+    assert.equal(h.palette.input.value, "deploy");
+    assert.doesNotMatch(h.palette.submitLabel(), /Retry/);
+  }
+});
+
+test("new conversation names the project literally and settings changes end retry eligibility", async () => {
+  const h = setup(async () => { throw new Error("Unknown receipt"); });
+  h.workspace("/work/<project>/"); h.palette.toggle(); h.type("/new"); await h.palette.send();
+  assert.equal(h.$("send-work-project").textContent, "in <project>");
+  assert.equal(h.$("send-work-unlock").textContent, "Change");
+  h.type("Review"); await h.palette.send();
+  assert.equal(h.palette.submitLabel(), "Retry new conversation");
+  h.palette.draft.yolo = !h.palette.draft.yolo; h.palette.render();
+  assert.equal(h.palette.error.hidden, true);
+  assert.equal(h.palette.submitLabel(), "Start conversation");
+});
+
+test("retry labels preserve delivery consequences and request identity", async () => {
+  for (const [destination, label] of [
+    [{kind: "dispatcher"}, "Retry routing"],
+    [{kind: "thread", id: "release", running: true}, "Retry queueing"],
+    [{kind: "thread", id: "release", closed: true}, "Retry reopen and send"],
+  ]) {
+    const h = setup(async () => { throw new Error("Unknown receipt"); });
+    h.palette.toggle(); h.type("Review"); h.palette.locked = destination;
+    await h.palette.send();
+    assert.equal(h.palette.submitLabel(), label);
+    await h.palette.send();
+    assert.deepEqual(h.calls[0].body, h.calls[1].body);
+  }
+});
+
+test("saving a dispatcher profile clears the prior routing failure", async () => {
+  const h = setup(path => {
+    if (path === "send-work/send") throw new Error("Routing failed");
+    assert.equal(path, "send-work/dispatcher-settings");
+    return {};
+  });
+  h.palette.toggle(); h.type("Review"); h.palette.locked = {kind: "dispatcher"};
+  await h.palette.send();
+  assert.equal(h.palette.submitLabel(), "Retry routing");
+  h.$("send-work-profile-save").disabled = false;
+  h.$("send-work-profile-client").value = "codex";
+  await h.palette.saveProfile();
+  assert.equal(h.palette.error.hidden, true);
+  assert.equal(h.palette.submitLabel(), "Send for routing");
+});

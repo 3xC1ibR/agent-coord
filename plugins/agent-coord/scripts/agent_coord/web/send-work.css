@@ -133,6 +133,38 @@ dialog.send-work-dialog #send-work-target {
   overflow-y: auto;
   line-height: var(--leading-snug);
 }
+.send-work-dialog #send-work-project {
+  grid-column: 1;
+  grid-row: 2;
+  overflow-wrap: anywhere;
+  max-height: 12dvh;
+  overflow-y: auto;
+  color: var(--send-secondary);
+  font-size: var(--text-md);
+}
+.send-work-dialog #send-work-target:has(#send-work-project:not([hidden]), #send-work-error) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: var(--space-1);
+}
+.send-work-dialog #send-work-target:has(#send-work-project:not([hidden])) #send-work-unlock {
+  grid-column: 2;
+  grid-row: 1 / 3;
+}
+.send-work-dialog #send-work-target:has(#send-work-error):has(#send-work-prefix:not([hidden])) {
+  grid-template-columns: auto minmax(0, 1fr) fit-content(40%);
+}
+.send-work-dialog #send-work-target #send-work-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  max-height: 14dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--danger);
+}
 .send-work-dialog #send-work-unlock { color: var(--accent); padding-inline: var(--space-3); }
 .send-work-dialog #send-work-results {
   flex: 0 1 auto;
@@ -248,12 +280,23 @@ dialog.send-work-dialog #send-work-settings {
   dialog.send-work-dialog[open] { --send-control: var(--hit-target); --send-inset: var(--space-3); }
 }
 @media (min-width: 601px) {
+  .send-work-dialog #send-work-actions #send-work-target:not([hidden]) { min-width: 56%; }
+  .send-work-dialog #send-work-actions:has(#send-work-target:not([hidden])) #send-work-submit { flex-shrink: 1; }
   body.mobile-chat dialog.send-work-dialog[open] { width: min(var(--dialog-lg), calc(100vw - var(--space-4))); margin-block: auto; }
 }
 @media (max-width: 600px) {
   body.mobile-chat dialog.send-work-dialog[open] { margin-block: auto var(--space-2); bottom: calc(100dvh - var(--mobile-viewport-height, 100dvh) - var(--mobile-viewport-top, 0px)); }
   .send-work-dialog #send-work-actions { flex-direction: column; gap: var(--space-2); }
   .send-work-dialog #send-work-actions #send-work-target { width: 100%; flex: none; }
+  .send-work-dialog #send-work-actions:has(#send-work-error) {
+    padding-block: var(--space-2);
+    gap: var(--space-1);
+  }
+  .send-work-dialog #send-work-actions:has(#send-work-error) #send-work-unlock {
+    width: min-content;
+    overflow-wrap: normal;
+    padding-inline: var(--space-2);
+  }
   .send-work-dialog #send-work-submit { width: 100%; }
   .send-work-dialog #send-work-actions:has(#send-work-enter:not([hidden])) {
     flex-flow: row wrap;

@@ -17486,6 +17486,7 @@ class SendWorkPalette {
   }
   setWorkspace(cwd) {
     if (this.cwd === cwd) return;
+    this.clearFailure();
     if (this.cwd) this.drafts.set(this.cwd, { message: this.input.value, locked: this.locked, draft: this.draft });
     const saved = this.drafts.get(cwd);
     this.cwd = cwd;
@@ -17638,6 +17639,10 @@ class SendWorkPalette {
     try {
       await this.api("send-work/dispatcher-settings", { cwd, settings });
       if (cwd !== this.cwd || generation !== this.profileGeneration) return;
+      if (this.failedSubmission?.destination.kind === "dispatcher") {
+        this.clearFailure();
+        this.render();
+      }
       this.closeProfile();
       this.$("profile-toggle").focus();
       this.hint.textContent = "Dispatcher settings saved for this project.";
@@ -17683,6 +17688,7 @@ class SendWorkPalette {
     if (!match) return;
     const command = match[1].toLowerCase(), argument = (match[2] || "").trim();
     const rest = this.input.value.slice(match[0].length);
+    this.clearFailure();
     this.cancelSuggestions();
     this.error.hidden = true;
     this.configuring = true;
@@ -17930,7 +17936,26 @@ class SendWorkPalette {
       }
     }, 450);
   }
+  projectName() {
+    return this.cwd?.split("/").filter(Boolean).pop() || this.cwd || "";
+  }
+  matchesSubmission(body) {
+    const row = this.locked;
+    if (this.docked || !row || this.cwd !== body.cwd || this.input.value !== body.message || row.kind !== body.destination.kind) return false;
+    if (row.kind === "thread") return row.id === body.destination.id;
+    return row.kind !== "new" || JSON.stringify(body.settings) === JSON.stringify(this.draft);
+  }
+  clearFailure() {
+    if (!this.failedSubmission) return;
+    this.failedSubmission = null;
+    this.error.hidden = true;
+    this.error.textContent = "";
+    this.error.removeAttribute("aria-labelledby");
+    this.$("submit").removeAttribute("aria-describedby");
+    this.content.insertBefore(this.error, this.hint);
+  }
   render() {
+    if (this.failedSubmission && !this.matchesSubmission(this.failedSubmission)) this.clearFailure();
     if (this.submitPress && this.submitPress.key !== this.destinationKey()) this.submitPress = null;
     this.list.replaceChildren();
     this.rows.forEach((match, index) => {
@@ -17948,8 +17973,8 @@ class SendWorkPalette {
       if (this.docked) {
         detail.textContent = [consequence, row.summary].filter(Boolean).join(" · ");
       } else if (row.kind === "new") {
-        const project = this.cwd?.split("/").filter(Boolean).pop() || this.cwd;
-        detail.textContent = project ? "Start in this project (" + project + ")" : "Start in this project";
+        const project2 = this.projectName();
+        detail.textContent = project2 ? "Start in this project (" + project2 + ")" : "Start in this project";
         detail.title = this.cwd || "";
       } else if (row.kind === "dispatcher") {
         detail.textContent = "Let the dispatcher choose where to send this request.";
@@ -17984,6 +18009,12 @@ class SendWorkPalette {
     target.hidden = !this.locked;
     this.$("prefix").hidden = !this.docked && this.locked?.kind !== "thread";
     this.$("target-name").textContent = this.locked?.title || "";
+    const project = this.$("project");
+    project.hidden = this.docked || this.locked?.kind !== "new" || !this.projectName();
+    project.textContent = project.hidden ? "" : "in " + this.projectName();
+    project.title = project.hidden ? "" : this.cwd;
+    this.$("unlock").textContent = confirm ? "Resume matching" : "Change";
+    if (this.failedSubmission) this.error.hidden = false;
     this.settings.hidden = this.locked?.kind !== "new";
     this.settings.setAttribute("aria-label", "New conversation settings");
     this.$("new-settings-label").hidden = this.settings.hidden;
@@ -18023,6 +18054,9 @@ class SendWorkPalette {
   }
   updateGuidance() {
     const enter = this.$("enter");
+    this.input.removeAttribute("aria-describedby");
+    this.$("unlock").removeAttribute("title");
+    this.input.title = this.cwd ? "Send work in " + this.cwd : "Choose a project";
     if (this.docked) {
       enter.hidden = true;
       return;
@@ -18032,6 +18066,12 @@ class SendWorkPalette {
     const command = this.input.value.trimStart().startsWith("/");
     const editing = !command && !this.slash.composing && !this.sending && !this.configuring;
     enter.hidden = touch || !editing || this.$("submit").disabled;
+    if (!touch && editing && this.locked && this.locked.kind !== "new") {
+      const description = this.$("selection-help");
+      this.input.setAttribute("aria-describedby", description.id);
+      this.input.title += " · " + description.textContent;
+      this.$("unlock").title = description.textContent;
+    }
     let help = "";
     if (!command) {
       if (!this.locked) help = touch ? "Tap a match to keep it" : "↑ ↓ Switch · Tab accepts the suggestion";
@@ -18045,6 +18085,12 @@ class SendWorkPalette {
     if (this.docked) return "Send";
     if (this.input.value.trimStart().startsWith("/")) return "Apply command";
     const row = this.locked || this.rows[this.active];
+    if (this.failedSubmission) {
+      if (row.kind === "new") return "Retry new conversation";
+      if (row.kind === "dispatcher") return "Retry routing";
+      if (row.running) return "Retry queueing";
+      return row.closed ? "Retry reopen and send" : "Retry send";
+    }
     if (row?.kind === "new") return "Start conversation";
     if (row?.kind === "dispatcher") return "Send for routing";
     if (row?.running) return "Queue request";
@@ -18058,11 +18104,13 @@ class SendWorkPalette {
     }
     const row = this.locked || this.rows[this.active];
     if (this.sending || !row || !this.input.value.trim()) return;
+    this.clearFailure();
     this.locked = row;
     this.cancelSuggestions();
     this.sending = true;
     this.error.hidden = true;
     this.render();
+    const generation = this.generation, docked = this.docked;
     const destination = row.kind === "thread" ? { kind: "thread", id: row.id } : { kind: row.kind };
     const cwd = this.cwd, body = { cwd, message: this.input.value, destination };
     if (row.kind === "new") body.settings = { ...this.draft };
@@ -18087,7 +18135,14 @@ class SendWorkPalette {
       this.showReceipt();
       this.pollReceipt();
     } catch (error) {
-      if (this.cwd === cwd) {
+      if (docked && this.docked && this.cwd === cwd) {
+        this.error.textContent = error.message;
+        this.error.hidden = false;
+      } else if (!docked && generation === this.generation && this.matchesSubmission(body)) {
+        this.failedSubmission = body;
+        this.$("target").append(this.error);
+        this.error.setAttribute("aria-labelledby", this.$("target-name").id);
+        this.$("submit").setAttribute("aria-describedby", this.$("target-name").id + " " + this.error.id);
         this.error.textContent = error.message;
         this.error.hidden = false;
       }
