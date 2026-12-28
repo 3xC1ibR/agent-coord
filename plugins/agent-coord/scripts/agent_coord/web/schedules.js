@@ -49,11 +49,66 @@
     if (recurrence.active_hours) parts.push(`${recurrence.active_hours.start}–${recurrence.active_hours.end}`);
     return parts.filter(Boolean).join(" · ");
   }
+  function previewRepeatLabel(rule, locale) {
+    if (!rule?.active_hours) return repeatLabel(rule);
+    // Active hours are wall times. Use a fixed UTC date on both sides of the
+    // formatter so neither the device zone nor a DST transition shifts them.
+    const clock = new Intl.DateTimeFormat(locale, {timeZone: "UTC", timeStyle: "short"});
+    const wallTime = value => clock.format(new Date(`2000-01-01T${value}Z`));
+    const {start, end} = rule.active_hours;
+    return repeatLabel({...rule, active_hours: {start: wallTime(start), end: wallTime(end)}});
+  }
   function upcomingPrompts(items, {threadId, matches = () => true} = {}) {
     return items.filter(item => ["scheduled", "waiting", "starting"].includes(item.state) &&
       (!threadId || item.target_thread_id === threadId) && matches(item))
       .sort((a, b) => a.run_at - b.run_at || a.id.localeCompare(b.id));
   }
+  function promptViewport(prompt) {
+    const style = getComputedStyle(prompt);
+    return {
+      width: prompt.clientWidth, height: prompt.clientHeight, scroll: prompt.scrollTop,
+      font: style.font, lineHeight: parseFloat(style.lineHeight), padding: parseFloat(style.paddingTop),
+      inset: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+    };
+  }
+
+  function retainPromptSelection(prompt, previous, current) {
+    const edge = prompt.selectionDirection === "backward" ? prompt.selectionStart : prompt.selectionEnd;
+    // Textareas expose offsets but no line rectangles. Measure wrapping only
+    // on resize, including the rest of the word at the active edge.
+    const doc = prompt.ownerDocument;
+    const mirror = doc.createElement("div");
+    mirror.inert = true;
+    Object.assign(mirror.style, {position: "fixed", visibility: "hidden", whiteSpace: "pre-wrap",
+      overflowWrap: "break-word", pointerEvents: "none"});
+    const text = prompt.value;
+    const end = text.indexOf("\n", edge);
+    mirror.textContent = text.slice(0, end < 0 ? text.length : end) + "\u200b";
+    const range = doc.createRange();
+    range.setStart(mirror.firstChild, edge);
+    range.setEnd(mirror.firstChild, edge + 1);
+    const lineTop = view => {
+      mirror.style.width = (view.width - view.inset) + "px";
+      mirror.style.font = view.font;
+      mirror.style.lineHeight = view.lineHeight + "px";
+      const rect = range.getBoundingClientRect();
+      const center = rect.top + rect.height / 2 - mirror.getBoundingClientRect().top;
+      return view.padding + Math.floor(center / view.lineHeight) * view.lineHeight;
+    };
+    doc.body.append(mirror);
+    try {
+      const oldTop = lineTop(previous) - previous.scroll;
+      if (oldTop < -1 || oldTop + previous.lineHeight > previous.height + 1) return;
+      const top = lineTop(current);
+      const bottom = top + current.lineHeight;
+      if (top < current.scroll) prompt.scrollTop = top - current.padding;
+      else if (bottom > current.scroll + current.height) prompt.scrollTop = bottom + current.padding - current.height;
+      current.scroll = prompt.scrollTop;
+    } finally {
+      mirror.remove();
+    }
+  }
+
   class ScheduledPromptsUI {
     constructor({document, api, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence = true, supportsWindows = true}) {
       Object.assign(this, {document, api, getDraft, getThread, openThread, onSaved, onError, onChange, supportsRecurrence, supportsWindows});
@@ -74,15 +129,90 @@
       this.$("schedule-prompt").onclick = () => this.open().catch(onError);
       this.$("scheduled-prompts").onclick = () => this.showList().catch(onError);
       this.$("new-schedule").onclick = () => this.open().catch(onError);
-      this.$("schedule-model").onchange = () => this.efforts();
+      this.$("schedule-model").onchange = () => {
+        this.efforts();
+        if (this.$("schedule-model").value) this.error("schedule-error", null);
+      };
+      this.trackEditorFocus();
       this.$("schedule-time").oninput = () => this.previewTime();
       this.$("schedule-repeat").onchange = () => this.repeatChanged();
       this.$("schedule-interval").oninput = () => this.previewTime();
       for (const id of [...DAYS.map(day => "schedule-day-" + day), "schedule-hours-start", "schedule-hours-end"]) {
         this.$(id).oninput = () => this.previewTime();
       }
+      this.$("schedule-form").addEventListener("reset", () => queueMicrotask(() => this.repeatChanged()));
       this.$("schedule-form").onsubmit = event => { event.preventDefault(); return this.save(); };
       this.$("schedules-dialog").addEventListener("close", () => { clearInterval(this.timer); });
+    }
+
+    trackEditorFocus() {
+      const body = this.$("schedule-form").querySelector?.(".schedule-form-body");
+      if (!body) return;
+      // A deliberate scroll takes precedence until keyboard navigation or a new focus.
+      let manual = false, follow = true;
+      const update = scrolling => {
+        const field = this.document.activeElement;
+        if (!body.contains(field)) return;
+        const target = field.type === "checkbox" ? field.labels[0] : field;
+        const bounds = body.getBoundingClientRect(), rect = target.getBoundingClientRect();
+        const visible = rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+        if (scrolling) {
+          follow = visible;
+        } else if (follow && !visible && rect.height <= bounds.height) {
+          target.scrollIntoView({block: "nearest", behavior: "instant"});
+        }
+      };
+      const reveal = () => update(false);
+      const resume = () => {
+        manual = false;
+        follow = true;
+        requestAnimationFrame(reveal);
+      };
+      body.addEventListener("focusin", resume);
+      body.addEventListener("keydown", event => { if (event.key === "Tab") resume(); });
+      for (const type of ["wheel", "touchmove"]) {
+        body.addEventListener(type, () => { manual = true; }, {passive: true});
+      }
+      body.addEventListener("scroll", () => { if (manual) update(true); });
+      const prompt = this.$("schedule-message");
+      let previous;
+      prompt.addEventListener("focus", () => { previous = promptViewport(prompt); });
+      prompt.addEventListener("scroll", () => {
+        // Reflow can scroll the text before ResizeObserver runs.
+        if (previous?.width === prompt.clientWidth && previous.height === prompt.clientHeight) {
+          previous.scroll = prompt.scrollTop;
+        }
+      });
+      const observer = new ResizeObserver(entries => {
+        if (this.document.activeElement === prompt && entries.some(entry => entry.target === prompt)) {
+          const current = promptViewport(prompt);
+          if (previous && this.targetThread && !this.$("schedule-hours").hidden) {
+            retainPromptSelection(prompt, previous, current);
+          }
+          previous = current;
+        }
+        reveal();
+      });
+      // Keep Tab order and reading order aligned with the columns. Move the
+      // original controls so model options and permission choices survive rotation.
+      const execution = this.$("schedule-execution");
+      const compact = matchMedia("(max-width: 799px)");
+      const placeSettings = () => {
+        const column = compact.matches ? body.lastElementChild : body.firstElementChild;
+        if (execution.parentNode === column) return;
+        const focused = this.document.activeElement;
+        if (column.moveBefore) column.moveBefore(execution, null);
+        else {
+          column.append(execution);
+          if (execution.contains(focused)) focused.focus({preventScroll: true});
+        }
+        requestAnimationFrame(reveal);
+      };
+      compact.addEventListener("change", placeSettings);
+      placeSettings();
+      observer.observe(prompt);
+      observer.observe(body);
+      for (const column of body.children) observer.observe(column);
     }
 
     node(tag, text, className) {
@@ -92,7 +222,18 @@
       return node;
     }
 
-    error(id, error) { this.$(id).hidden = !error; this.$(id).textContent = error?.message || ""; }
+    error(id, error) {
+      const message = this.$(id);
+      if (id === "schedule-error" && error && this.previewError === error.message) {
+        // The alert supplies the actionable error on submit.
+        const preview = this.$("schedule-preview");
+        preview.setAttribute("aria-live", "off");
+        preview.textContent = "Invalid schedule";
+      }
+      message.hidden = !error;
+      message.textContent = error?.message || "";
+      if (error && id === "schedule-error") message.scrollIntoView?.({block: "nearest"});
+    }
 
     async open(item = null) {
       const draft = item ? {settings: item.settings, message: item.message, mentions: item.mentions} : this.getDraft();
@@ -111,9 +252,12 @@
         this.mentions?.restore(this.requestId, draft.message || "", draft.mentions || []);
         this.$("schedule-workspace").value = draft.settings.cwd || "";
         this.$("schedule-full-access").checked = !!draft.settings.yolo;
+        const title = this.targetThread && this.getThread?.(this.targetThread)?.title;
         this.$("schedule-destination").textContent = this.targetThread ?
-          "Sends your message in this existing thread, using its settings at delivery. If busy, it waits for the current turn and queued messages." :
-          "Starts a new thread. Include everything the agent needs to work independently.";
+          "To existing thread · " + (title?.trim() ? title : this.targetThread) : "Start a new thread";
+        this.$("schedule-delivery").textContent = this.targetThread ?
+          "Uses the thread’s settings at delivery. Waits for the current turn and queued messages." :
+          "Include everything the agent needs to work independently.";
         for (const id of ["schedule-workspace-field", "schedule-settings", "schedule-permissions"]) this.$(id).hidden = !!this.targetThread;
         for (const id of ["schedule-workspace", "schedule-model", "schedule-effort", "schedule-full-access"]) this.$(id).disabled = !!this.targetThread;
         const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(0, 0, 0, 0);
@@ -133,6 +277,9 @@
         this.$("schedule-effort").replaceChildren();
         this.$("schedule-dialog").showModal();
         if (this.targetThread) return;
+        const loading = this.node("option", "Loading models…");
+        loading.value = "";
+        this.$("schedule-model").append(loading);
         const results = await Promise.allSettled(["codex", "claude", "antigravity", "kimi", "muse"].map(async client => {
           const models = (await this.api("models?client=" + client)).data;
           this.catalogs.set(client, models);
@@ -141,6 +288,7 @@
           if (results[index].status === "rejected") this.catalogs.delete(client);
         }
         const picker = this.$("schedule-model");
+        picker.replaceChildren();
         for (const [client, models] of this.catalogs) {
           const group = this.node("optgroup"); group.label = client === "muse" ? "Muse Code" : client === "kimi" ? "Kimi Code" : client === "antigravity" ? "Google Antigravity" : client === "codex" ? "Codex" : "Claude Code";
           for (const model of models) {
@@ -216,27 +364,74 @@
       const once = this.$("schedule-repeat").value === "none";
       // The window capability also identifies a backend with starting deadlines.
       const late = durationLabel(this.editing?.starting_deadline_seconds ?? DEFAULT_STARTING_DEADLINE_SECONDS);
-      this.$("schedule-availability").textContent = !this.supportsWindows ? (once ?
-        "Keep your Mac awake and Ribbon Field running. Missed prompts wait for you to choose Run now." :
-        "Keep your Mac awake and Ribbon Field running. Missed runs are skipped. Each run waits for the previous run to finish.") : once ?
-        `Ribbon Field must be running. A prompt delayed by sleep or a busy thread still starts up to ${late} late; after that it waits for you to choose Run now.` :
-        `Ribbon Field must be running. A delayed run starts once, up to ${late} late and within its days and hours; later runs are skipped. Each run waits for the previous run to finish.`;
-      if (!this.supportsRecurrence) this.$("schedule-availability").textContent += " Recurring jobs will be available after the runtime update completes.";
+      const note = [];
+      if (!this.supportsWindows) {
+        note.push("Keep your Mac awake and Ribbon Field running.",
+          once ? "Missed prompts wait for you to choose Run now." : "Missed runs are skipped.");
+      } else if (once) {
+        note.push(`This prompt can start up to ${late} late.`, "After that, choose Run now to start it.");
+      } else {
+        note.push(`One run can start up to ${late} late.`);
+        if (interval) note.push("It must start within its days and hours.");
+        else if (windowed) note.push("It must start on a selected day.");
+        note.push("Other missed runs are skipped.");
+      }
+      if (!once) note.push("Runs wait for the previous run to end.");
+      if (this.supportsWindows) note.push("Ribbon Field must be running.");
+      if (!this.supportsRecurrence) note.push("Recurring jobs will be available after the runtime update completes.");
+      this.$("schedule-availability").textContent = note.join("\n");
       this.previewTime();
     }
 
-    previewTime() {
+    describeHours() {
+      const start = this.$("schedule-hours-start"), end = this.$("schedule-hours-end");
+      const guidance = this.$("schedule-hours-guidance");
+      const active = !this.$("schedule-hours").hidden;
+      const equal = active && !!start.value && start.value === end.value;
+      const missingStart = active && !start.value && !!end.value;
+      const missingEnd = active && !!start.value && !end.value;
+      const text = equal ? "Choose different times, or clear both to run all day." :
+        missingStart ? "Enter a start time, or clear the end time to run all day." :
+        missingEnd ? "Enter an end time, or clear the start time to run all day." : "";
+      guidance.hidden = !text;
+      if (guidance.textContent !== text) guidance.textContent = text;
+      for (const [field, missing] of [[start, missingStart], [end, missingEnd]]) {
+        if (equal || missing) {
+          field.setAttribute("aria-invalid", "true");
+          field.setAttribute("aria-describedby", "schedule-hours-guidance");
+        } else {
+          field.removeAttribute("aria-invalid");
+          field.removeAttribute("aria-describedby");
+        }
+      }
+    }
+
+    previewTime(locale) {
+      this.describeHours();
+      this.$("schedule-preview").setAttribute("aria-live", "polite");
+      if (this.targetThread || this.$("schedule-model").value) this.error("schedule-error", null);
       try {
-        const date = new Date(scheduledTime(this.$("schedule-time").value, 0, this.timezone) * 1000);
-        const repeat = repeatLabel(this.recurrence());
+        this.previewError = null;
+        const date = new Date(scheduledTime(this.$("schedule-time").value, Date.now(), this.timezone) * 1000);
+        const rule = this.recurrence();
+        const repeat = previewRepeatLabel(rule, locale);
+        const hours = rule?.active_hours;
+        const overnight = hours && hours.start > hours.end ? " overnight" : "";
         const detail = this.$("schedule-repeat").value === "monthly" ? " · Last day in shorter months" : "";
-        this.$("schedule-preview").textContent = date.toLocaleString(undefined, {timeZone: this.timezone, dateStyle: "medium", timeStyle: "short"}) +
-          (repeat ? " · " + repeat + detail : "");
-      } catch { this.$("schedule-preview").textContent = "Choose a valid date, time, and repeat schedule."; }
+        const first = date.toLocaleString(locale, {timeZone: this.timezone, dateStyle: "medium", timeStyle: "short"});
+        this.$("schedule-preview").textContent = (repeat ? "First run" : "Once") + " · " + first + " · " + this.timezone +
+          (repeat ? "\n" + repeat + overnight + detail : "");
+      } catch (error) {
+        this.previewError = error.message;
+        const preview = this.$("schedule-preview");
+        const message = "Invalid schedule. " + error.message;
+        if (preview.textContent !== message) preview.textContent = message;
+      }
     }
 
     async save() {
       if (this.saving || this.opening) return;
+      this.describeHours();
       this.saving = true; this.$("schedule-save").disabled = true; this.error("schedule-error", null);
       try {
         const [client, model] = JSON.parse(this.$("schedule-model").value || "[]");

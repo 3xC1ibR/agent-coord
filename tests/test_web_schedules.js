@@ -11,6 +11,7 @@ class Element {
   get value() { return this._value ?? (this.tag === "select" ? this.options[0]?.value || "" : ""); }
   set value(value) { this._value = value; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
+  removeAttribute(name) { delete this.attributes[name]; }
   setAttribute(name, value) { this.attributes[name] = value; }
   showModal() { this.open = true; }
   close() { this.open = false; this.listeners.close?.(); }
@@ -463,7 +464,7 @@ test("interval schedules save selected weekdays and active hours, and restore th
   for (const day of ["saturday", "sunday"]) c.$("schedule-day-" + day).checked = false;
   c.$("schedule-hours-start").value = "08:00";
   c.$("schedule-hours-end").value = "18:00";
-  c.ui.previewTime();
+  c.ui.previewTime("en-GB");
   assert.match(c.$("schedule-preview").textContent, /Every 15 minutes · Mon–Fri · 08:00–18:00/);
   await c.ui.save();
   assert.deepEqual(c.calls.find(call => call.path === "schedules" && call.body).body.recurrence,
@@ -545,6 +546,39 @@ test("availability text describes the starting deadline instead of a one-minute 
   assert.match(c.$("schedule-availability").textContent, /within its days and hours/);
 });
 
+test("delay instructions separate the runtime requirement and follow recurrence changes on an edit", async t => {
+  const {ui, $} = setup(t);
+  await ui.open(scheduled("overnight", {target_thread_id: "target", starting_deadline_seconds: 90,
+    recurrence: {frequency: "interval", minutes: 45, active_hours: {start: "19:00", end: "07:00"}}}));
+  const note = () => $("schedule-availability").textContent;
+  for (const frequency of ["interval", "none", "daily", "weekly", "none"]) {
+    $("schedule-repeat").value = frequency;
+    $("schedule-repeat").onchange();
+    const lines = note().split("\n");
+    assert.match(lines[0], /up to 90 seconds late/);
+    assert.ok(lines.includes("Ribbon Field must be running."));
+    assert.equal(note().includes("Run now"), frequency === "none");
+    assert.equal(note().includes("skipped"), frequency !== "none");
+    assert.equal(note().includes("previous run"), frequency !== "none");
+    assert.equal(note().includes("within its days and hours"), frequency === "interval");
+    assert.equal(note().includes("on a selected day"), frequency === "daily");
+    if (frequency !== "none") assert.match(lines[0], /^One run/);
+  }
+});
+
+test("a runtime with recurrence but no windows makes no late start promise", async t => {
+  const {ui, $} = setup(t);
+  ui.supportsWindows = false;
+  await ui.open();
+  $("schedule-repeat").value = "daily";
+  $("schedule-repeat").onchange();
+  const note = $("schedule-availability").textContent;
+  assert.match(note, /Keep your Mac awake and Ribbon Field running/);
+  assert.match(note, /Missed runs are skipped/);
+  assert.match(note, /previous run/);
+  assert.doesNotMatch(note, /Run now|late|runtime update|days and hours/);
+});
+
 test("availability text uses the saved starting deadline and the older backend's policy", async t => {
   const c = setup(t);
   await c.ui.open(scheduled("short", {starting_deadline_seconds: 900}));
@@ -557,4 +591,282 @@ test("availability text uses the saved starting deadline and the older backend's
   assert.equal(durationLabel(3600), "1 hour");
   assert.equal(durationLabel(90), "90 seconds");
   assert.equal(durationLabel(120), "2 minutes");
+});
+
+test("schedule editor resolves only the saved target and displays literal titles or the original ID", async t => {
+  const {ui, $} = setup(t);
+  const title = "Reports <b>Q4</b> & **status**";
+  const lookups = [];
+  ui.getThread = id => {
+    lookups.push(id);
+    return id === "saved" ? {title} : null;
+  };
+  for (const id of ["saved", "missing"]) {
+    await ui.open(scheduled("edit", {target_thread_id: id}));
+    assert.ok($("schedule-destination").textContent.endsWith(id === "saved" ? title : id));
+    assert.equal($("schedule-workspace").disabled, true);
+    $("schedule-dialog").close();
+  }
+  await ui.open();
+  assert.deepEqual(lookups, ["saved", "missing"]);
+  assert.match($("schedule-destination").textContent, /new thread/);
+  assert.equal($("schedule-workspace").disabled, false);
+});
+
+test("schedule preview retains the first run zone and identifies an overnight window", async t => {
+  const {ui, $} = setup(t);
+  await ui.open(scheduled("night", {target_thread_id: "target", timezone: "America/New_York",
+    run_at: Date.parse("2035-01-10T02:30Z") / 1000,
+    recurrence: {frequency: "interval", minutes: 45, active_hours: {start: "19:00", end: "07:00"}}}));
+  ui.previewTime("en-GB");
+  assert.match($("schedule-preview").textContent, /21:30.*America\/New_York\s+Every 45 minutes · 19:00–07:00 overnight/);
+  $("schedule-hours-end").value = "";
+  ui.previewTime();
+  assert.match($("schedule-preview").textContent, /both active-hours/);
+  $("schedule-repeat").value = "none";
+  ui.repeatChanged();
+  assert.doesNotMatch($("schedule-preview").textContent, /overnight|invalid/i);
+  assert.match($("schedule-preview").textContent, /Once.*America\/New_York/);
+});
+
+test("interval confirmation localizes the first instant and keeps wall minutes across New York clock changes", async t => {
+  const {ui, $} = setup(t);
+  const zone = "America/New_York";
+  for (const [instant, start, end, us, gb] of [
+    ["2035-03-11T06:59Z", "00:00", "12:00",
+      ["Mar 11, 2035, 1:59 AM", "12:00 AM–12:00 PM"], ["11 Mar 2035, 01:59", "00:00–12:00"]],
+    ["2035-03-11T07:05Z", "02:15", "17:09",
+      ["Mar 11, 2035, 3:05 AM", "2:15 AM–5:09 PM"], ["11 Mar 2035, 03:05", "02:15–17:09"]],
+    ["2035-03-11T16:00Z", "12:00", "00:00",
+      ["Mar 11, 2035, 12:00 PM", "12:00 PM–12:00 AM overnight"], ["11 Mar 2035, 12:00", "12:00–00:00 overnight"]],
+    ["2035-11-04T04:00Z", "19:17", "01:35",
+      ["Nov 4, 2035, 12:00 AM", "7:17 PM–1:35 AM overnight"], ["4 Nov 2035, 00:00", "19:17–01:35 overnight"]],
+    ["2035-11-04T07:01Z", "01:35", "02:17",
+      ["Nov 4, 2035, 2:01 AM", "1:35 AM–2:17 AM"], ["4 Nov 2035, 02:01", "01:35–02:17"]],
+  ]) {
+    const recurrence = {frequency: "interval", minutes: 45, active_hours: {start, end}};
+    const run_at = Date.parse(instant) / 1000;
+    await ui.open(scheduled("clock", {target_thread_id: "target", timezone: zone, run_at, recurrence}));
+    for (const [locale, [first, hours]] of [["en-US", us], ["en-GB", gb]]) {
+      ui.previewTime(locale);
+      // ICU versions differ in the space preceding AM and PM.
+      assert.equal($("schedule-preview").textContent.replace(/[\u00a0\u202f]/g, " "),
+        `First run · ${first} · ${zone}\nEvery 45 minutes · ${hours}`);
+    }
+    assert.equal(scheduledTime($("schedule-time").value, 0, zone), run_at);
+    assert.deepEqual(ui.recurrence().active_hours, {start, end});
+    assert.equal(repeatLabel(recurrence), `Every 45 minutes · ${start}–${end}`);
+    $("schedule-dialog").close();
+  }
+});
+
+let webkit;
+try { ({webkit} = require("../demo/node_modules/playwright")); } catch { /* Optional browser dependency. */ }
+
+async function scheduleEditorPage(t) {
+  const {readFileSync} = require("node:fs");
+  const {resolve} = require("node:path");
+  const web = resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+  const browser = await webkit.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1120, height: 800}});
+  const markup = readFileSync(resolve(web, "index.html"), "utf8");
+  await page.setContent(markup.slice(markup.indexOf('<dialog id="schedule-dialog"'), markup.indexOf('<dialog id="schedules-dialog"')));
+  await page.addStyleTag({path: resolve(web, "dist/app.css")});
+  return page;
+}
+
+test("desktop interval prompt uses spare height without moving the footer", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  await page.evaluate(() => {
+    const field = id => document.getElementById("schedule-" + id);
+    for (const id of ["workspace-field", "settings", "permissions"]) field(id).hidden = true;
+    for (const id of ["days", "hours", "interval-field"]) field(id).hidden = false;
+    field("repeat").value = "interval";
+    field("destination").textContent = "Existing thread";
+    field("delivery").textContent = "Send to this thread";
+    field("message").value = "A line of text\n".repeat(40);
+    field("dialog").showModal();
+  });
+  const measure = height => page.evaluate(height => {
+    const prompt = document.getElementById("schedule-message");
+    prompt.style.height = height;
+    prompt.style.alignSelf = height === "auto" ? "start" : "";
+    const body = document.querySelector(".schedule-form-body");
+    return {
+      height: prompt.getBoundingClientRect().height,
+      footer: document.getElementById("schedule-save").getBoundingClientRect().top,
+      overflow: body.scrollHeight - body.clientHeight,
+      lines: Math.floor((prompt.clientHeight - 2 * parseFloat(getComputedStyle(prompt).paddingTop)) /
+        parseFloat(getComputedStyle(prompt).lineHeight)),
+    };
+  }, height);
+  const compact = await measure("auto");
+  const expanded = await measure("");
+  assert.ok(expanded.height >= 200 && expanded.height <= 220);
+  assert.ok(expanded.lines >= compact.lines + 3);
+  assert.equal(expanded.footer, compact.footer);
+  assert.equal(expanded.overflow, 0);
+  assert.equal((await measure("156px")).height, 156);
+  await page.setViewportSize({width: 1120, height: 510});
+  assert.equal((await measure("")).height, compact.height);
+  await page.setViewportSize({width: 1120, height: 800});
+  await page.locator("#schedule-hours").evaluate(node => { node.hidden = true; });
+  assert.equal((await measure("")).height, compact.height);
+});
+
+test("desktop new thread gives the prompt more room while reserving a full weekday row", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  const measure = (existing, days) => page.evaluate(({existing, days}) => {
+    const field = id => document.getElementById("schedule-" + id);
+    const width = node => node.getBoundingClientRect().width;
+    for (const id of ["workspace-field", "settings", "permissions"]) field(id).hidden = existing;
+    field("days").hidden = !days;
+    if (!field("dialog").open) field("dialog").showModal();
+    return {
+      prompt: width(field("message")), timing: width(field("time")), dialog: width(field("dialog")),
+      targets: Array.from(field("days").querySelectorAll("label"), label => {
+        const {width, height, top} = label.getBoundingClientRect();
+        return {width, height, top};
+      }),
+    };
+  }, {existing, days});
+  const existing = await measure(true, false);
+  const once = await measure(false, false);
+  assert.ok(once.prompt > existing.prompt && once.prompt > once.timing);
+  assert.equal(once.dialog, existing.dialog);
+  for (const width of [1120, 800]) {
+    await page.setViewportSize({width, height: 800});
+    const initial = await measure(false, false);
+    const recurring = await measure(false, true);
+    assert.equal(recurring.targets.length, 7);
+    assert.ok(recurring.targets.every(day => day.width >= 44 && day.height >= 44 && day.top === recurring.targets[0].top));
+    assert.equal((await measure(false, false)).prompt, initial.prompt);
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  const phone = await measure(false, false);
+  assert.equal(phone.prompt, phone.timing);
+});
+
+test("desktop interval prompt keeps the active selection edge visible through resize", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  await page.addScriptTag({path: require.resolve("../plugins/agent-coord/scripts/agent_coord/web/schedules.js")});
+  await page.evaluate(() => {
+    const field = id => document.getElementById("schedule-" + id);
+    for (const id of ["workspace-field", "settings", "permissions"]) field(id).hidden = true;
+    for (const id of ["days", "hours", "interval-field"]) field(id).hidden = false;
+    field("repeat").value = "interval";
+    ScheduledPromptsUI.prototype.trackEditorFocus.call({
+      document, targetThread: "existing", $: id => document.getElementById(id),
+    });
+    field("dialog").showModal();
+    field("message").value = "Line of text\n".repeat(35);
+    field("message").focus();
+  });
+  const prompt = page.locator("#schedule-message");
+  const measure = () => prompt.evaluate(async input => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const style = getComputedStyle(input);
+    const row = parseFloat(style.lineHeight);
+    const top = parseFloat(style.paddingTop) + 6 * row - input.scrollTop;
+    return {
+      visible: top >= -1 && top + row <= input.clientHeight + 1,
+      selection: [input.selectionStart, input.selectionEnd, input.selectionDirection],
+      focus: document.activeElement === input, scroll: input.scrollTop,
+    };
+  });
+  for (const direction of ["forward", "backward"]) {
+    await prompt.evaluate((input, direction) => {
+      const edge = input.value.indexOf("Line", 6 * "Line of text\n".length) + 1;
+      if (direction === "backward") input.setSelectionRange(edge, edge + 150, direction);
+      else input.setSelectionRange(0, edge, direction);
+      input.scrollTop = 0;
+    }, direction);
+    const before = await measure();
+    assert.ok(before.visible);
+    for (const height of [535, 800]) {
+      await page.setViewportSize({width: 1120, height});
+      const after = await measure();
+      assert.ok(after.focus && after.visible);
+      assert.deepEqual(after.selection, before.selection);
+    }
+  }
+  await prompt.evaluate(input => { input.scrollTop = 300; });
+  const away = await measure();
+  assert.equal(away.visible, false);
+  await page.setViewportSize({width: 1120, height: 535});
+  assert.equal((await measure()).scroll, away.scroll);
+});
+
+test("active hours identify only the fields that need correction and clear on recovery", async t => {
+  const {ui, $, calls} = setup(t);
+  await ui.open();
+  const repeat = $("schedule-repeat"), hint = $("schedule-hours-guidance");
+  const fields = [$("schedule-hours-start"), $("schedule-hours-end")];
+  const expectInvalid = (...invalid) => {
+    assert.equal(hint.hidden, !invalid.length);
+    fields.forEach((field, i) => {
+      assert.equal(field.attributes["aria-invalid"], invalid.includes(i) ? "true" : undefined);
+      assert.equal(field.attributes["aria-describedby"], invalid.includes(i) ? "schedule-hours-guidance" : undefined);
+    });
+  };
+  repeat.value = "interval";
+  repeat.onchange();
+  fields[0].value = "18:00";
+  fields[0].oninput();
+  expectInvalid(1);
+  assert.match(hint.textContent, /end time/);
+  await ui.save();
+  assert.match($("schedule-error").textContent, /both/);
+  assert.equal($("schedule-preview").textContent, "Invalid schedule");
+  fields[1].value = "18:00";
+  fields[1].oninput();
+  expectInvalid(0, 1);
+  assert.ok($("schedule-error").hidden);
+  fields[0].value = "";
+  fields[0].oninput();
+  expectInvalid(0);
+  assert.match(hint.textContent, /start time/);
+  repeat.value = "daily";
+  repeat.onchange();
+  expectInvalid();
+  repeat.value = "interval";
+  repeat.onchange();
+  expectInvalid(0);
+  fields[0].value = "23:00";
+  fields[0].oninput();
+  expectInvalid();
+  assert.match($("schedule-preview").textContent, /overnight/);
+  assert.equal(calls.some(call => call.path === "schedules" && call.body), false);
+  for (const frequency of ["daily", "interval", "weekly"]) {
+    repeat.value = frequency;
+    repeat.onchange();
+    assert.match($("schedule-availability").textContent, /^One run can start up to .*late\.[\s\S]*Other missed runs are skipped\./);
+  }
+});
+
+test("desktop interval prompt and phone run settings maintain reading order on rotation", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  await page.addScriptTag({path: require.resolve("../plugins/agent-coord/scripts/agent_coord/web/schedules.js")});
+  await page.evaluate(() => {
+    const field = id => document.getElementById("schedule-" + id);
+    ScheduledPromptsUI.prototype.trackEditorFocus.call({document, $: id => document.getElementById(id)});
+    field("dialog").showModal();
+    field("model").add(new Option("Model", "model"));
+    field("effort").add(new Option("High", "high"));
+    field("full-access").checked = true;
+    field("effort").focus();
+  });
+  for (const width of [320, 820, 390]) {
+    await page.setViewportSize({width, height: 568});
+    await page.waitForFunction(compact => {
+      const model = document.querySelector("#schedule-model"), time = document.querySelector("#schedule-time");
+      return Boolean(time.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING) === compact;
+    }, width < 800);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "schedule-effort");
+    assert.equal(await page.locator("#schedule-model").inputValue(), "model");
+    assert.equal(await page.locator("#schedule-effort").inputValue(), "high");
+    assert.ok(await page.locator("#schedule-full-access").isChecked());
+    assert.ok(await page.locator("#schedule-permissions").isVisible());
+  }
 });
