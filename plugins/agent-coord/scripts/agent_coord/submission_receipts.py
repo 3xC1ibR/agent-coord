@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 
+from .database_writer import send_stage
 from .store import CoordinationError
 
 # A retry of the same request arrives within minutes. After this long a completed receipt keeps
@@ -122,6 +123,7 @@ class SubmissionReceipts:
         return True
 
     def run(self, thread_id, body, callback, *, queued=False, on_complete_db=None, guard=None):
+        send_stage("receipt_prepare")
         key = body.get("requestId")
         if key is None:
             key = str(uuid.uuid4())
@@ -133,6 +135,7 @@ class SubmissionReceipts:
         encoded = json.dumps({"body": semantic, "queued": queued}, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         now = self.store.clock()
+        send_stage("receipt_reserve")
         with self.store.database_operation("submission_receipts.reserve", priority="foreground"), self.store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             inserted = db.execute(
@@ -163,12 +166,14 @@ class SubmissionReceipts:
         if outermost:
             self._local.effects = []
         try:
+            send_stage("delivery")
             result = callback()
             effects = list(self._local.effects) if outermost else []
         except Exception as error:
             from .codex_app_server import BrowserBusyError, BrowserNotSubmittedError
             state = "rejected" if isinstance(error, (BrowserBusyError, BrowserNotSubmittedError)) else "uncertain"
             try:
+                send_stage("receipt_fail")
                 with self.store.database_operation("submission_receipts.fail", priority="foreground"), self.store._connection() as db:
                     db.execute("UPDATE browser_submission_receipts SET state=?, error=?, updated_at=? WHERE thread_id=? AND request_id=?",
                                (state, str(error)[:2000], self.store.clock(), thread_id, key))
@@ -182,6 +187,7 @@ class SubmissionReceipts:
         finally:
             if outermost:
                 self._local.effects = None
+        send_stage("receipt_complete")
         effect_failure: list[Exception] = []
         try:
             if result.get("acceptedMessage"):
@@ -219,6 +225,7 @@ class SubmissionReceipts:
             if state == "uncertain":
                 raise SubmissionUncertainError(str(effect_failure[0])) from effect_failure[0]
             raise effect_failure[0]
+        send_stage("after_commit")
         for _, after_commit in effects:
             if after_commit is not None:
                 after_commit()

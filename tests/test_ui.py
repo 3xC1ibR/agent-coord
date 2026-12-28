@@ -735,6 +735,32 @@ class BrowserHTTPTests(unittest.TestCase):
                     self.assertIn("before sending again", result["error"])
                 self.assertEqual(call.call_count, 1)
 
+    def test_send_trace_covers_lock_receipt_and_provider_without_input(self):
+        identity = self.sessions.create({})["session"]["thread_id"]
+        body = {"message": "Private prompt", "requestId": "private-key"}
+        path = "/api/browser/sessions/" + identity + "/messages"
+        request = urllib.request.Request(self.url + path, data=json.dumps(body).encode(),
+                                         headers={"X-Agent-Coord-Token": self.token, "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            trace_id = response.headers["X-Ribbon-Field-Send-Trace"]
+        self.assertEqual(self.request(path, body)[0], 200)
+        first, replay = self.request("/api/browser/performance")[1]["send_traces"]
+        self.assertEqual(first["id"], trace_id)
+        self.assertNotEqual(first["id"], replay["id"])
+        self.assertEqual(first["status"], 200)
+        stages = [stage["name"] for stage in first["stages"]]
+        for stage in ("receipt_reserve", "conversation_lock_wait", "preflight", "resume",
+                      "provider_start", "accepted_input", "receipt_complete", "publish", "response"):
+            self.assertIn(stage, stages)
+        self.assertEqual(stages[stages.index("conversation_lock_wait") + 1], "conversation_locked")
+        self.assertIn("send.provider_start", [span["name"] for span in first["spans"]])
+        self.assertNotIn("provider_start", [stage["name"] for stage in replay["stages"]])
+        self.assertAlmostEqual(sum(stage["duration_ms"] for stage in first["stages"]),
+                               first["duration_ms"], delta=0.05)
+        for private in (identity, body["message"], body["requestId"]):
+            self.assertNotIn(private, json.dumps([first, replay]))
+
     def test_performance_reports_latency_and_errors_without_conversation_content(self):
         private_message = "private message excluded from metrics"
         with patch.object(self.sessions, "submit", side_effect=sqlite3.OperationalError("database is locked")):
@@ -744,6 +770,7 @@ class BrowserHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(metrics["requests"]["send_acceptance"]["count"], 1)
         self.assertEqual(metrics["requests"]["send_acceptance"]["errors"], 1)
+        self.assertEqual(metrics["send_traces"][0]["status"], 503)
         self.assertIn("p95_ms", metrics["writer_hold"])
         self.assertNotIn(private_message, json.dumps(metrics))
 

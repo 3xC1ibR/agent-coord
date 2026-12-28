@@ -34,6 +34,27 @@ class DatabaseWriterTests(unittest.TestCase):
         desktop_runtime._OWNED_DATABASES.add(self.identity)
         self.addCleanup(desktop_runtime._OWNED_DATABASES.discard, self.identity)
 
+    def test_send_traces_are_bounded_and_isolated_between_request_threads(self):
+        writer = self.store._writer
+        barrier = threading.Barrier(2)
+        def trace(name):
+            with writer.trace_send(time.monotonic()):
+                writer_module.send_stage(name)
+                barrier.wait(timeout=3)
+                return writer.finish_send(200)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            identities = list(pool.map(trace, ("first", "second")))
+        traces = {t["id"]: t for t in writer.snapshot()["send_traces"]}
+        for identity, name in zip(identities, ("first", "second")):
+            self.assertEqual([s["name"] for s in traces[identity]["stages"]], ["admission", name])
+        for _ in range(129):
+            with writer.trace_send(time.monotonic()):
+                for _ in range(65):
+                    writer_module.send_stage("retry")
+        traces = writer.snapshot()["send_traces"]
+        self.assertEqual(len(traces), 128)
+        self.assertTrue(all(t["status"] == 500 and t["truncated"] and len(t["stages"]) == 64 for t in traces))
+
     def test_runtime_writers_share_admission_across_store_instances(self):
         other = CoordinationStore(self.path)
         self.assertIs(other._writer, self.store._writer)

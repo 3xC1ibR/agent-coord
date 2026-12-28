@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 import weakref
 
 from .sqlite_compatibility import SQLITE_BUSY
@@ -124,6 +125,19 @@ def system_performance_snapshot():
             "process": {"cpu_seconds": cpu_seconds, "peak_resident_memory_bytes": peak_resident_bytes}}
 
 
+_send = threading.local()
+
+
+def send_stage(name):
+    """Start a fixed, content-free stage on the HTTP request thread."""
+    trace = getattr(_send, "trace", None)
+    if trace is not None:
+        if len(trace["stages"]) < 64:
+            trace["stages"].append((name, time.monotonic()))
+        else:
+            trace["truncated"] = True
+
+
 class DatabaseWriter:
     def __init__(self, database_path: Path | None = None):
         self.database_path = database_path
@@ -143,6 +157,7 @@ class DatabaseWriter:
         self.named_operations = set()
         self.inferred_operations = set()
         self.requests = {}
+        self.send_traces = deque(maxlen=128)
         self.slow_operations = deque(maxlen=32)
         self.slow_operation_count = 0
         self.scope_sequence = 0
@@ -354,6 +369,39 @@ class DatabaseWriter:
                 elif entry[:2] > self.slow_writer_scopes[0][:2]:
                     heapq.heapreplace(self.slow_writer_scopes, entry)
 
+    @contextmanager
+    def trace_send(self, started):
+        """Keep one request timeline, including errors and repeated attempts.
+
+        Never use client-supplied identifiers. Nested provider timings overlap
+        the outer stages and are reported separately from their durations.
+        """
+        previous = getattr(_send, "trace", None)
+        trace = {"id": uuid.uuid4().hex, "started_at": time.time(), "started": started,
+                 "stages": [("admission", started)], "spans": [], "truncated": False}
+        _send.trace = trace
+        try:
+            yield
+        finally:
+            self.finish_send(500)
+            _send.trace = previous
+
+    def finish_send(self, status):
+        trace = getattr(_send, "trace", None)
+        if trace is None:
+            return None
+        _send.trace = None
+        end = time.monotonic()
+        start = trace.pop("started")
+        stages = trace["stages"]
+        trace.update(status=int(status), duration_ms=round((end - start) * 1000, 3),
+                     stages=[{"name": name, "start_ms": round((at - start) * 1000, 3),
+                              "duration_ms": round((until - at) * 1000, 3)}
+                             for (name, at), (_, until) in zip(stages, stages[1:] + [(None, end)])])
+        with self.condition:
+            self.send_traces.append(trace)
+        return trace["id"]
+
     def record_request(self, operation, duration_ms, status):
         with self.condition:
             key = operation if operation in self.requests or len(self.requests) < 64 else "other"
@@ -372,7 +420,16 @@ class DatabaseWriter:
             status = 500
             raise
         finally:
-            self.record_request(operation, (time.monotonic() - started) * 1000, status)
+            elapsed = (time.monotonic() - started) * 1000
+            trace = getattr(_send, "trace", None)
+            if trace is not None and operation.startswith(("send.", "provider.")):
+                if len(trace["spans"]) < 64:
+                    trace["spans"].append({"name": operation, "status": status,
+                                           "start_ms": round((started - trace["started"]) * 1000, 3),
+                                           "duration_ms": round(elapsed, 3)})
+                else:
+                    trace["truncated"] = True
+            self.record_request(operation, elapsed, status)
 
     def snapshot(self):
         with self.condition:
@@ -382,6 +439,7 @@ class DatabaseWriter:
             return {"schema_version": 1, "sample_capacity": 2048, "operation_sample_capacity": 256,
                     "thread_switch_interval_ms": sys.getswitchinterval() * 1000,
                     "named_operation_capacity": 64, "inferred_operation_capacity": 64,
+                    "send_traces": list(self.send_traces),
                     "request_latency_kind": "server_processing_before_response_body",
                     "completed_scopes": self.completed, "failed_scopes": self.failures,
                     "admission_timeouts": self.timeouts, "queue_depth": len(self.queue),

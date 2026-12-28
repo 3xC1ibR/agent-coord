@@ -25,6 +25,7 @@ from typing import Any, Callable
 from .context import client_environment
 from .permission_modes import (CLAUDE_MODES, codex_effective_mode, codex_modes, codex_options, is_legacy_yolo,
                                legacy_mode, requested_mode, selected_mode, selection, validate_mode)
+from .database_writer import send_stage
 from .store import CoordinationError, CoordinationStore, _json_scopes
 from .browser_queue import BrowserMessageQueue
 from .thread_inventory import WAKE_PAUSES, has_table, wake_acknowledged, wake_attention_key, wake_fields
@@ -5079,6 +5080,7 @@ class BrowserSessions:
                 )
             else:
                 result = self._submit(thread_id, body, queued=queued, on_complete_db=record_inline_activity, guard=guard)
+        send_stage("publish")
         if mark_quiet and not quiet_recorded and not result.get("command"):
             self.store.threads.update(thread_id, quiet=True, return_thread=False, origin=origin)
             self._publish("browser/changed", {"threadId": thread_id})
@@ -5173,11 +5175,14 @@ class BrowserSessions:
         # Enter means deliver this user message. The visible turn can finish
         # while reconciliation or native steering is in flight. Only a proven
         # rejection permits one handoff; a lost response must never be replayed.
+        send_stage("conversation_lock_wait")
         with self._thread_lock(thread_id):
+            send_stage("conversation_locked")
             accepted_input = {}
             try:
                 result = self.send(thread_id, body, accepted_input=accepted_input)
             except BrowserTurnChangedError as rejected:
+                send_stage("handoff")
                 expected_turn = rejected.attempted_turn_id or body.get("expectedTurnId")
                 if not expected_turn or (body.get("expectedTurnId") and self._record(thread_id)["client"] == "kimi"):
                     raise
@@ -5207,6 +5212,7 @@ class BrowserSessions:
         submitted to the provider. An exception it raises proves that nothing
         was submitted and surfaces as ``BrowserNotSubmittedError``.
         """
+        send_stage("send_lock_wait")
         with self._thread_lock(thread_id):
             submission = {"started": False}
             try:
@@ -5250,9 +5256,11 @@ class BrowserSessions:
         if "quiet" in body and not isinstance(body["quiet"], bool):
             raise CoordinationError("Quiet must be true or false.")
         mark_quiet = body.get("quiet") is True
+        send_stage("persistence_barrier")
         with self.store._writer.measure_request("send.persistence_barrier"):
             ordinary_input = not (automatic or recovery or start_only or coordination_delivery or completed_turn_id)
             self._await_persistence(thread_id, before_input=ordinary_input)
+        send_stage("input")
         message, images = message_images(body)
         if literal or preserve_text or body.get("mentions"):
             message = body["message"]  # Selected ranges refer to the untrimmed composer text.
@@ -5267,6 +5275,7 @@ class BrowserSessions:
         if "expectedTurnId" in body:
             expected_turn = self._text(expected_turn, "Expected turn ID", 200)
         with self._thread_lock(thread_id):
+            send_stage("preflight")
             from .desktop_runtime import _OWNED_DATABASES
             owned = self.store._database_identity in _OWNED_DATABASES
             unsafe_epoch = self.store._writer.search_unsafe_epoch
@@ -5332,6 +5341,7 @@ class BrowserSessions:
                     if len(steer_cache) >= 1024:
                         steer_cache.clear()
                     steer_cache[(thread_id, pre_active_turn)] = (unsafe_epoch, dict(record))
+            send_stage("eligibility")
             if automatic:
                 # The wake worker has claimed the message durably. Closed is
                 # organization, while Stop/failure/queued user input remain gates.
@@ -5356,6 +5366,7 @@ class BrowserSessions:
                 return self._command(thread_id, message)
             loaded = thread_id in self.loaded
             was_archived = bool(record["archived"])
+            send_stage("resume")
             self._resume_thread(thread_id, record)
             with self.lock:
                 believed_running = thread_id in self.active
@@ -5367,12 +5378,14 @@ class BrowserSessions:
                               and not automatic and not recovery and completed_turn_id is None
                               and not message.lstrip().startswith("/"))
             continuation = body.get("continueAfterTurnId")
+            send_stage("reconcile")
             reconciled = not loaded or (believed_running and not targeted_steer) or continuation is not None
             if reconciled:
                 with self.store._writer.measure_request("send.reconcile_history"):
                     native_detail = self.read(thread_id)
                 if continuation is not None:
                     self._check_failed_turn(thread_id, continuation, native_detail["thread"])
+            send_stage("turn_validation")
             if reconciled or was_archived:
                 record = self._record(thread_id)
             if recovery:
@@ -5428,12 +5441,14 @@ class BrowserSessions:
                     raise BrowserBusyError("The turn is starting. Wait a moment before steering.")
                 if not turn_id:
                     self.active[thread_id] = None
+            send_stage("prepare_input")
             text = provider_message(message, mentions)
             if provenance_label:
                 # The provider text ends with the label, after any references.
                 text = label_automatic_prompt(text, provenance_label)
             inputs = ([{"type": "text", "text": text}] if message else [])
             inputs.extend({"type": "image", "url": image["url"]} for image in images)
+            send_stage("dispatch_context")
             dispatch_context = self.dispatch.prepare_context(thread_id)
             if dispatch_context:
                 inputs.insert(0, {"type": "text", "text": dispatch_context["text"]})
@@ -5455,6 +5470,7 @@ class BrowserSessions:
                     self.starting_notification_context[thread_id] = {"origin": "user", "owner_thread_id": thread_id}
                 try:
                     with self.navigation.sending(thread_id, source_window):
+                        send_stage("provider_steer")
                         with self.store._writer.measure_request("send.provider_steer"):
                             submission["started"] = True
                             result = self._rpc(thread_id).request("turn/steer", {**params, "expectedTurnId": turn_id})
@@ -5476,6 +5492,7 @@ class BrowserSessions:
                 finally:
                     with self.lock:
                         self.starting_notification_context.pop(thread_id, None)
+                send_stage("confirm_steer")
                 self.dispatch.confirm_context(thread_id, dispatch_context)
                 self._record_accepted_input(
                     thread_id,
@@ -5510,6 +5527,7 @@ class BrowserSessions:
                 params["effort"] = record["effort"]
             if record["client"] == "codex" and record["service_tier"]:
                 params["serviceTier"] = record["service_tier"]
+            send_stage("provider_options")
             params.update(self._permission_options(record, turn=True))
             try:
                 if input_origin:
@@ -5548,12 +5566,14 @@ class BrowserSessions:
                     submission["started"] = True
                     try:
                         # Per provider, so a cold-start tail is attributable (bounded: five clients).
+                        send_stage("provider_start")
                         with self.store._writer.measure_request("send.provider_start"), \
                                 self.store._writer.measure_request("send.provider_start." + record["client"]):
                             result = rpc.request("turn/start", params)
                     except ProviderCommandRejected:
                         submission["started"] = False
                         raise
+                    send_stage("provider_response")
                     if coordination_delivery:
                         native_turn = result.get('turn', {}).get('id')
                         self.message_delivery.bind(token, native_turn)
@@ -5574,12 +5594,14 @@ class BrowserSessions:
                     self.starting_notification_context.pop(thread_id, None)
             if result.get("model"):
                 self._capture_settings(thread_id, result)
+            send_stage("confirm_start")
             self.dispatch.confirm_context(thread_id, dispatch_context)
             with self.lock:
                 # A fast completed event may arrive before the request response.
                 if thread_id in self.active:
                     self.active[thread_id] = result["turn"]["id"]
             # Some app-server versions omit input items from turn/started.
+            send_stage("accepted_input")
             self._record_accepted_input(thread_id, result["turn"]["id"], context,
                                         user_input=not automatic and not recovery and not input_origin,
                                         original_request=message or "\n".join("[Image]" for _ in images),

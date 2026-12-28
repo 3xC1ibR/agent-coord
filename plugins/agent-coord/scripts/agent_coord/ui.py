@@ -35,6 +35,7 @@ from .ui_error_alerts import UiErrorAlertLedger, client_report as report_client_
 from .image_inputs import MAX_MESSAGE_BODY_BYTES
 from .managed_pty import read_delegation_output
 from .navigation import NavigationStore
+from .database_writer import send_stage
 from .store import CoordinationError, CoordinationStore
 from .thread_control import ThreadControlWorker
 from .app_control import AppControlWorker
@@ -585,6 +586,8 @@ def _handler(
             operation = getattr(self, "_metric_operation", None)
             if operation:
                 processing_ms = (time.monotonic() - self._metric_started) * 1000
+                if operation == "send_acceptance":
+                    trace_id = store._writer.finish_send(status)
                 store._writer.record_request(operation, processing_ms, int(status))
                 self._metric_operation = None
             negotiable = (content_type.startswith("application/json") and getattr(self, "headers", None) is not None
@@ -597,6 +600,8 @@ def _handler(
             try:
                 self.send_response(status.value)
                 if operation == "send_acceptance":
+                    if trace_id:
+                        self.send_header("X-Ribbon-Field-Send-Trace", trace_id)
                     self.send_header("Server-Timing", f"submission;dur={processing_ms:.3f}")
                 self.send_header("Content-Type", content_type)
                 if status != HTTPStatus.NOT_MODIFIED:
@@ -988,6 +993,7 @@ def _handler(
             return externalize_detail(payload, thread_id)
 
         def _json(self, status: HTTPStatus, payload: Any, *, error: BaseException | None = None) -> None:
+            send_stage("response")
             recorded = (int(status) >= 400 and isinstance(payload, dict)
                         and self._record_alert(status, payload.get("error"), error))
             self._send(status, "application/json; charset=utf-8", json.dumps(payload).encode(), alert_recorded=recorded)
@@ -1553,6 +1559,13 @@ def _handler(
 
         def do_POST(self) -> None:
             self._start_metrics("POST")
+            if self._metric_operation == "send_acceptance":
+                with store._writer.trace_send(self._metric_started):
+                    self._post_request()
+            else:
+                self._post_request()
+
+        def _post_request(self):
             with browser_sessions.admission.enter() as admitted:
                 if not admitted:
                     self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": browser_sessions.admission.message(
@@ -1577,6 +1590,7 @@ def _handler(
                         browser_sessions.inventory_changed()
 
         def _admitted_POST(self) -> None:
+            send_stage("authorization")
             path = urlparse(self.path).path
             if self._external_work_path(path):
                 self._external_work()
@@ -1613,6 +1627,7 @@ def _handler(
                     self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request body is empty or too large."})
                     return
                 self.connection.settimeout(10)
+                send_stage("upload")
                 raw_body = self.rfile.read(length)
                 self._body_read = True
                 if len(raw_body) < length:
@@ -1620,6 +1635,7 @@ def _handler(
                     # early. Its request is incomplete, not a server defect.
                     self._json(HTTPStatus.BAD_REQUEST, {"error": "Request body is incomplete."})
                     return
+                send_stage("decode")
                 body = json.loads(raw_body)
                 if not isinstance(body, dict):
                     raise ValueError("Expected a JSON object.")
@@ -2070,6 +2086,7 @@ def _handler(
                 if len(route) == 4:
                     result = browser_sessions.update(thread_id, body)
                 elif len(route) == 5 and route[4] == "messages":
+                    send_stage("routing")
                     result = browser_sessions.submit(thread_id, body)
                 elif len(route) == 5 and route[4] == "review-failed-turn":
                     result = self._conversation_images(browser_sessions.review_failed_turn(thread_id, body.get("turnId")), thread_id)
