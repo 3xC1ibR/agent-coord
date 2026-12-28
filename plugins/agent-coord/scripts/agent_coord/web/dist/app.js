@@ -21301,13 +21301,123 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       };
     }
     const nativePhone = config.remote && window.parent.document.querySelector("#native-notification-style");
+    const notificationButton = $2("notifications"), notificationAvailability = $2("notification-availability");
+    const setNotificationDescription = (ids) => {
+      const joined = ids.filter(Boolean).join(" ");
+      if (joined) notificationButton?.setAttribute?.("aria-describedby", joined);
+    };
     if (nativePhone) {
-      $2("notifications").hidden = true;
+      notificationButton.hidden = true;
+      if (notificationAvailability) notificationAvailability.hidden = true;
       $2("notification-description").textContent = "Manage iPhone notifications in Connection settings.";
+    } else if (config.remote) {
+      const pushState = { phase: "loading", info: null };
+      const pushApi = async (path, body) => {
+        const cutoff = errorSnapshot();
+        if (path === "push/status") pushState.phase = "loading";
+        try {
+          const result = await api2(path, body);
+          if (path === "push/status" || path === "push/subscribe" || path === "push/unsubscribe") {
+            pushState.info = result;
+            pushState.phase = "ready";
+          }
+          clearErrorFor("notifications", cutoff);
+          return result;
+        } catch (error) {
+          if (path === "push/status") {
+            pushState.info = null;
+            pushState.phase = "failed";
+          }
+          throw error;
+        }
+      };
+      const notifications2 = new PhoneNotifications({
+        button: notificationButton,
+        api: pushApi,
+        listen: false,
+        selected: () => null,
+        openThread: (id) => {
+          location.href = "/#" + encodeURIComponent(id);
+        },
+        onError: (error) => reportFor("notifications", error)
+      });
+      if (notifications2.message && !notifications2.message.id) notifications2.message.id = "notification-client-status";
+      const syncPhoneNotificationState = () => {
+        const clientMessage = notifications2.message;
+        const clientText = clientMessage?.textContent?.trim() || "";
+        const denied = window.Notification?.permission === "denied";
+        clientMessage?.classList?.remove?.("settings-field-error");
+        if (pushState.phase === "loading") {
+          if (notificationAvailability) {
+            notificationAvailability.textContent = "Checking phone notifications…";
+            notificationAvailability.hidden = false;
+            setNotificationDescription(["notification-description", "notification-availability"]);
+          }
+          return;
+        }
+        if (pushState.phase === "unsupported") {
+          if (notificationAvailability) {
+            notificationAvailability.textContent = "";
+            notificationAvailability.hidden = true;
+          }
+          setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
+          return;
+        }
+        if (pushState.phase === "failed") {
+          if (notificationAvailability) {
+            notificationAvailability.textContent = "";
+            notificationAvailability.hidden = true;
+          }
+          clientMessage?.classList?.add?.("settings-field-error");
+          setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
+          return;
+        }
+        if (notifications2.busy) {
+          if (notificationAvailability) {
+            notificationAvailability.textContent = "";
+            notificationAvailability.hidden = true;
+          }
+          setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
+          return;
+        }
+        const info = pushState.info || notifications2.info || null;
+        const unavailable = Boolean(info && !info.available);
+        if (unavailable && !denied) {
+          notificationButton.textContent = "Phone notifications unavailable";
+          if (!clientText && notificationAvailability) {
+            notificationAvailability.textContent = "Phone push delivery is not available from this server right now.";
+            notificationAvailability.hidden = false;
+            setNotificationDescription(["notification-description", "notification-availability"]);
+            return;
+          }
+        }
+        if (notificationAvailability) {
+          notificationAvailability.textContent = "";
+          notificationAvailability.hidden = true;
+        }
+        setNotificationDescription(["notification-description", clientText ? clientMessage?.id : ""]);
+      };
+      if (typeof notifications2.render === "function") {
+        const originalRender = notifications2.render.bind(notifications2);
+        notifications2.render = () => {
+          originalRender();
+          syncPhoneNotificationState();
+        };
+      }
+      $2("notification-description").textContent = "Background alerts for this device, including when Ribbon Field is closed.";
+      syncPhoneNotificationState();
+      notifications2.start().then(() => {
+        if (typeof notifications2.supported === "function" && !notifications2.supported()) pushState.phase = "unsupported";
+        else if (pushState.phase === "loading") pushState.phase = "ready";
+        syncPhoneNotificationState();
+      }).catch((error) => {
+        pushState.phase = "failed";
+        syncPhoneNotificationState();
+        reportFor("notifications", error);
+      });
     } else {
-      const Notifications = config.remote ? PhoneNotifications : TurnNotifications;
-      const notifications2 = new Notifications({
-        button: $2("notifications"),
+      const notifications2 = new TurnNotifications({
+        button: notificationButton,
         api: api2,
         listen: false,
         selected: () => null,
@@ -21316,10 +21426,21 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         },
         onError: (error) => reportFor("notifications", error)
       });
-      if (config.remote) {
-        $2("notification-description").textContent = "Background alerts for this device, including when Ribbon Field is closed.";
-        notifications2.start().catch((error) => reportFor("notifications", error));
+      const syncDesktopNotificationState = () => {
+        if (!notificationAvailability) return;
+        const guidance = notificationButton.disabled && notificationButton.title ? notificationButton.title : "";
+        notificationAvailability.textContent = guidance;
+        notificationAvailability.hidden = !guidance;
+        setNotificationDescription(["notification-description", guidance ? "notification-availability" : ""]);
+      };
+      if (typeof notifications2.render === "function") {
+        const originalRender = notifications2.render.bind(notifications2);
+        notifications2.render = () => {
+          originalRender();
+          syncDesktopNotificationState();
+        };
       }
+      syncDesktopNotificationState();
     }
     const speechMounted = window.agentCoordSpeech.mountSettings($2("speech-settings"), config);
     attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");

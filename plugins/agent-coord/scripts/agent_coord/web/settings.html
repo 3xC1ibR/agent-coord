@@ -127,18 +127,27 @@
         </div>
         <div class="settings-group">
           <div id="standing-notifications-row" class="settings-row settings-row-full" hidden>
-            <div class="settings-check-header">
-              <label id="standing-notifications-setting" class="settings-check-row" hidden><input id="standing-notifications" type="checkbox" disabled><span>Distinguish role and pinned notifications</span></label>
-              <span class="settings-scope">Every device</span>
-            </div>
+            <label id="standing-notifications-setting" class="settings-check-row settings-check-scoped" hidden>
+              <input id="standing-notifications" type="checkbox" disabled>
+              <span class="settings-check-copy">
+                <span class="settings-check-title">Distinguish role and pinned notifications</span>
+                <span class="settings-row-scope">Applies on every device</span>
+              </span>
+            </label>
             <p id="standing-notifications-status" class="settings-inline-status" role="status" hidden></p>
           </div>
-          <div class="settings-row settings-row-full">
-            <div class="settings-check-header">
+          <div class="settings-row settings-row-device-alerts">
+            <div class="settings-row-info">
+              <div class="settings-row-head">
+                <span class="settings-row-label" id="device-alerts-title">Device alerts</span>
+                <span class="settings-row-scope">This device only</span>
+              </div>
               <p id="notification-description" class="settings-row-hint">Alerts for finished turns, approvals, and reminders on this device.</p>
-              <span class="settings-scope">This device</span>
             </div>
-            <div class="settings-actions"><button id="notifications" type="button" aria-pressed="false" disabled>Loading notifications…</button></div>
+            <div class="settings-device-alert-controls">
+              <div class="settings-actions"><button id="notifications" type="button" aria-pressed="false" aria-describedby="notification-description" disabled>Loading notifications…</button></div>
+              <p id="notification-availability" class="settings-inline-status" role="status" hidden></p>
+            </div>
           </div>
         </div>
       </section>

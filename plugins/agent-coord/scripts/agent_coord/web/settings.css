@@ -439,11 +439,45 @@ body.settings-page {
 }
 
 /* Checkboxes: always meet 32px+ fine and 44px+ touch targets with centered alignment. */
-.settings-check-header {
+.settings-row-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.settings-row-scope {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-snug);
+  white-space: nowrap;
+}
+
+.settings-row-device-alerts {
+  align-items: start;
+}
+
+.settings-device-alert-controls {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-check-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.settings-check-title {
+  color: var(--ink);
+  font-size: var(--text-base);
+  font-weight: 500;
+  line-height: var(--leading-snug);
 }
 
 .settings-check-row,
@@ -461,6 +495,15 @@ body.settings-page {
   line-height: var(--leading-snug);
   color: var(--ink);
   cursor: pointer;
+}
+
+#standing-notifications-setting.settings-check-scoped:not([hidden]) {
+  align-items: flex-start;
+}
+
+#standing-notifications-setting.settings-check-scoped #standing-notifications {
+  align-self: flex-start;
+  margin-top: var(--space-0-5);
 }
 
 #launch-metrics-enabled,
@@ -489,6 +532,15 @@ body.settings-page {
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
+}
+
+.settings-actions small:empty {
+  display: none;
+}
+
+.settings-actions small.settings-field-error {
+  color: var(--danger);
+  font-weight: 500;
 }
 
 .settings-section button {
@@ -654,12 +706,6 @@ body.settings-page {
   .settings-row,
   .settings-panel-body {
     padding: var(--space-3);
-  }
-
-  .settings-check-header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--space-1);
   }
 }
 

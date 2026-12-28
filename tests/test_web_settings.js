@@ -611,3 +611,100 @@ test("Settings stylesheet scopes scroll-margin-top to scrollable content control
   assert.match(css, /\.settings-section\s*\{[^}]*scroll-margin-top\s*:\s*0\s*;/,
     "sections keep scroll-margin-top: 0 to avoid double-counting jump offsets");
 });
+
+test("Settings phone notifications distinguish missing availability, explicit server error, loading, busy, and desktop guidance", async () => {
+  const pushSource = fs.readFileSync(require.resolve(root + "push-notifications.js"), "utf8");
+  const desktopSource = fs.readFileSync(require.resolve(root + "notifications.js"), "utf8");
+  function mountNotifications({remote = true, pushResponse, permission = "default", supported = true} = {}) {
+    const nodes = new Map(), alerts = [];
+    class Element extends EventTarget {
+      constructor(id = "") {
+        super();
+        this.id = id; this.hidden = false; this.textContent = ""; this.value = "";
+        this.disabled = false; this.title = ""; this.children = []; this.attributes = {};
+        this.classes = new Set(); this.className = "";
+      }
+      setAttribute(k, v) { this.attributes[k] = v; }
+      removeAttribute(k) { delete this.attributes[k]; }
+      getAttribute(k) { return this.attributes[k] ?? null; }
+      get classList() {
+        const c = this.classes;
+        return {add: (...n) => n.forEach(x => c.add(x)), remove: (...n) => n.forEach(x => c.delete(x)), contains: x => c.has(x)};
+      }
+      after() {}
+      before() {}
+      append(...items) { this.children.push(...items); }
+      replaceChildren(...items) { this.children = items; }
+    }
+    const $ = id => { if (!nodes.has(id)) nodes.set(id, new Element(id)); return nodes.get(id); };
+    $("notification-availability").hidden = true;
+    $("settings-error").hidden = true;
+    const reg = {pushManager: {getSubscription: async () => null, subscribe: async () => ({toJSON: () => ({endpoint: "https://push.test/1"})})}};
+    const document = Object.assign(new EventTarget(), {
+      getElementById: $, createElement: () => new Element(),
+      querySelector: () => null, querySelectorAll: () => [], hidden: false, visibilityState: "visible", hasFocus: () => false,
+    });
+    const env = Object.assign(new EventTarget(), {
+      document, isSecureContext: true, PushManager: supported ? {} : undefined, atob,
+      Notification: supported ? Object.assign(function Notification() {}, {permission, requestPermission: async () => permission}) : undefined,
+      navigator: {clipboard: {}, serviceWorker: supported ? {register: async () => reg, ready: Promise.resolve(reg), addEventListener() {}, removeEventListener() {}} : undefined},
+      localStorage: {getItem: () => null, setItem() {}},
+      location: {origin: "https://ribbon.test", href: "/settings", pathname: "/settings"},
+      setInterval: () => 1, clearInterval() {},
+      createErrorAlertReporter: () => ({toast: err => alerts.push(err.message || String(err))}),
+      fetch: async url => {
+        if (url.endsWith("config")) return {ok: true, json: async () => ({remote, token: "t", cwd: "/w"})};
+        if (url.includes("/models?client=")) return {ok: true, json: async () => ({data: []})};
+        if (url.endsWith("launch-metrics")) return {ok: true, json: async () => ({available: false, enabled: false})};
+        if (url.endsWith("push/status")) return pushResponse();
+        return {ok: true, json: async () => ({})};
+      },
+      agentCoordSpeech: {mountSettings: async () => {}},
+      agentCoordJev: {mountSettings: () => {}},
+      RemoteAccessPanel: class { open() {} },
+    });
+    env.window = env; env.parent = env;
+    vm.runInNewContext(pushSource, env);
+    vm.runInNewContext(desktopSource, env);
+    env.PhoneNotifications = env.PhoneNotifications || vm.runInNewContext(pushSource + "\nPhoneNotifications;", env);
+    env.TurnNotifications = env.TurnNotifications || vm.runInNewContext(desktopSource + "\nTurnNotifications;", env);
+    vm.runInNewContext(settingsSource, env);
+    return {$, env, alerts};
+  }
+
+  // 1. Missing availability ({enabled: false}) -> honest unavailable state & explanation, no false denial inference.
+  const missing = mountNotifications({pushResponse: async () => ({ok: true, json: async () => ({enabled: false})})});
+  await settle(); await settle(); await settle();
+  assert.equal(missing.$("notifications").disabled, true);
+  assert.equal(missing.$("notifications").textContent, "Phone notifications unavailable");
+  assert.equal(missing.$("notification-availability").hidden, false);
+  assert.match(missing.$("notification-availability").textContent, /not available from this server/i);
+  assert.match(missing.$("notifications").getAttribute("aria-describedby"), /notification-availability/);
+
+  // 2. Explicit unavailable with real server error -> preserves exact server error without duplicating in #notification-availability.
+  const explicit = mountNotifications({pushResponse: async () => ({ok: true, json: async () => ({available: false, enabled: false, error: "This server needs the Web Push package."})})});
+  await settle(); await settle(); await settle();
+  assert.equal(explicit.$("notifications").textContent, "Phone notifications unavailable");
+  assert.equal(explicit.$("notification-availability").hidden, true);
+  assert.match(explicit.$("notifications").getAttribute("aria-describedby"), /notification-client-status/);
+
+  // 3. Delayed loading distinguishes checking from unavailable, then settles to enabled without false unavailable text.
+  let resolvePush;
+  const delayed = mountNotifications({pushResponse: () => new Promise(r => { resolvePush = () => r({ok: true, json: async () => ({available: true, enabled: false, publicKey: "BAAA"})}); })});
+  await settle(); await settle();
+  assert.equal(delayed.$("notifications").disabled, true);
+  assert.match(delayed.$("notification-availability").textContent, /Checking phone notifications/);
+  resolvePush();
+  await settle(); await settle(); await settle();
+  assert.equal(delayed.$("notifications").disabled, false);
+  assert.equal(delayed.$("notifications").textContent, "Enable phone notifications");
+  assert.equal(delayed.$("notification-availability").hidden, true);
+
+  // 4. Desktop denied surfaces browser recovery guidance visibly.
+  const desk = mountNotifications({remote: false, permission: "denied"});
+  await settle(); await settle();
+  assert.equal(desk.$("notifications").disabled, true);
+  assert.equal(desk.$("notifications").textContent, "Notifications blocked");
+  assert.equal(desk.$("notification-availability").hidden, false);
+  assert.match(desk.$("notification-availability").textContent, /browser settings/);
+});
