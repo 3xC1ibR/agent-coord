@@ -12560,7 +12560,25 @@ else globalThis.PermissionMenu = PermissionMenu;
       body.addEventListener("scroll", () => {
         if (manual) update(true);
       });
-      const observer = new ResizeObserver(reveal);
+      const prompt = this.$("schedule-message");
+      let endVisible = false, width, height;
+      const rememberEnd = () => {
+        width = prompt.clientWidth;
+        height = prompt.clientHeight;
+        endVisible = prompt.scrollHeight - prompt.scrollTop <= prompt.clientHeight + 1;
+      };
+      prompt.addEventListener("scroll", () => {
+        if (width === prompt.clientWidth && height === prompt.clientHeight) rememberEnd();
+      });
+      prompt.addEventListener("focus", rememberEnd);
+      const observer = new ResizeObserver((entries) => {
+        if (this.document.activeElement === prompt && this.targetThread && !this.$("schedule-hours").hidden && entries.some((entry) => entry.target === prompt)) {
+          if (endVisible && prompt.selectionEnd === prompt.value.length) prompt.scrollTop = prompt.scrollHeight;
+          rememberEnd();
+        }
+        reveal();
+      });
+      observer.observe(prompt);
       observer.observe(body);
       for (const column of body.children) observer.observe(column);
     }

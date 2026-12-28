@@ -1066,6 +1066,17 @@ body.monitor-page { display: block; height: auto; min-height: 100dvh; }
     --schedule-timing-minimum: calc(7 * var(--hit-target) + 6 * var(--space-1) + 2 * var(--schedule-padding) + var(--rule-width));
   }
 }
+@media (min-width: 800px) and (min-height: 600px) {
+  /* Let the timing column set the available height. Titles and references
+     take their natural space before the prompt uses the remainder. */
+  .schedule-form-body:has(#schedule-hours:not([hidden])) .schedule-fields:has(#schedule-workspace-field[hidden]) {
+    display: flex;
+    flex-direction: column;
+    & .mention-editor { flex: auto; display: grid; grid-template-rows: 1fr auto; }
+    & .mention-editor > label { display: grid; grid-template-rows: auto 1fr; }
+    & #schedule-message { height: min(100%, var(--panel-md)); }
+  }
+}
 .schedule-fields { min-width: 0; padding: var(--schedule-padding); }
 .schedule-fields + .schedule-fields { border-inline-start: 1px solid var(--line); }
 #schedule-title { margin: 0 0 var(--space-4); font-size: var(--text-xl); }

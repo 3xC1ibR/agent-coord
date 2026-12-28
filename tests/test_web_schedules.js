@@ -662,7 +662,7 @@ test("interval confirmation localizes the first instant and keeps wall minutes a
 let webkit;
 try { ({webkit} = require("../demo/node_modules/playwright")); } catch { /* Optional browser dependency. */ }
 
-test("desktop new thread gives the prompt more room while reserving a full weekday row", {skip: !webkit}, async t => {
+async function scheduleEditorPage(t) {
   const {readFileSync} = require("node:fs");
   const {resolve} = require("node:path");
   const web = resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
@@ -672,6 +672,50 @@ test("desktop new thread gives the prompt more room while reserving a full weekd
   const markup = readFileSync(resolve(web, "index.html"), "utf8");
   await page.setContent(markup.slice(markup.indexOf('<dialog id="schedule-dialog"'), markup.indexOf('<dialog id="schedules-dialog"')));
   await page.addStyleTag({path: resolve(web, "dist/app.css")});
+  return page;
+}
+
+test("desktop interval prompt uses spare height without moving the footer", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
+  await page.evaluate(() => {
+    const field = id => document.getElementById("schedule-" + id);
+    for (const id of ["workspace-field", "settings", "permissions"]) field(id).hidden = true;
+    for (const id of ["days", "hours", "interval-field"]) field(id).hidden = false;
+    field("repeat").value = "interval";
+    field("destination").textContent = "Existing thread";
+    field("delivery").textContent = "Send to this thread";
+    field("message").value = "A line of text\n".repeat(40);
+    field("dialog").showModal();
+  });
+  const measure = height => page.evaluate(height => {
+    const prompt = document.getElementById("schedule-message");
+    prompt.style.height = height;
+    prompt.style.alignSelf = height === "auto" ? "start" : "";
+    const body = document.querySelector(".schedule-form-body");
+    return {
+      height: prompt.getBoundingClientRect().height,
+      footer: document.getElementById("schedule-save").getBoundingClientRect().top,
+      overflow: body.scrollHeight - body.clientHeight,
+      lines: Math.floor((prompt.clientHeight - 2 * parseFloat(getComputedStyle(prompt).paddingTop)) /
+        parseFloat(getComputedStyle(prompt).lineHeight)),
+    };
+  }, height);
+  const compact = await measure("auto");
+  const expanded = await measure("");
+  assert.ok(expanded.height >= 200 && expanded.height <= 220);
+  assert.ok(expanded.lines >= compact.lines + 3);
+  assert.equal(expanded.footer, compact.footer);
+  assert.equal(expanded.overflow, 0);
+  assert.equal((await measure("156px")).height, 156);
+  await page.setViewportSize({width: 1120, height: 510});
+  assert.equal((await measure("")).height, compact.height);
+  await page.setViewportSize({width: 1120, height: 800});
+  await page.locator("#schedule-hours").evaluate(node => { node.hidden = true; });
+  assert.equal((await measure("")).height, compact.height);
+});
+
+test("desktop new thread gives the prompt more room while reserving a full weekday row", {skip: !webkit}, async t => {
+  const page = await scheduleEditorPage(t);
   const measure = (existing, days) => page.evaluate(({existing, days}) => {
     const field = id => document.getElementById("schedule-" + id);
     const width = node => node.getBoundingClientRect().width;

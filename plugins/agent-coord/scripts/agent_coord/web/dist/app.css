@@ -4283,6 +4283,24 @@ body.monitor-page {
     --schedule-timing-minimum: calc(7 * var(--hit-target) + 6 * var(--space-1) + 2 * var(--schedule-padding) + var(--rule-width));
   }
 }
+@media (min-width: 800px) and (min-height: 600px) {
+  .schedule-form-body:has(#schedule-hours:not([hidden])) .schedule-fields:has(#schedule-workspace-field[hidden]) {
+    display: flex;
+    flex-direction: column;
+  }
+  .schedule-form-body:has(#schedule-hours:not([hidden])) .schedule-fields:has(#schedule-workspace-field[hidden]) .mention-editor {
+    flex: auto;
+    display: grid;
+    grid-template-rows: 1fr auto;
+  }
+  .schedule-form-body:has(#schedule-hours:not([hidden])) .schedule-fields:has(#schedule-workspace-field[hidden]) .mention-editor > label {
+    display: grid;
+    grid-template-rows: auto 1fr;
+  }
+  .schedule-form-body:has(#schedule-hours:not([hidden])) .schedule-fields:has(#schedule-workspace-field[hidden]) #schedule-message {
+    height: min(100%, var(--panel-md));
+  }
+}
 .schedule-fields {
   min-width: 0;
   padding: var(--schedule-padding);
