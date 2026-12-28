@@ -1108,6 +1108,7 @@ test("moving a dock row cancels a held pointer or Space without blocking a fresh
   const {panel, selected} = setup();
   panel.update([thread("root"), thread("child", "root")], "root", "root");
   const card = panel.cardEls.get("child"), events = panel.host.events;
+  card.focus();
   let top = 110;
   card.getBoundingClientRect = () => ({left: 24, top, width: 300, height: 62});
   const event = {target: card, key: " ", preventDefault() {}, stopPropagation() { this.stopped = true; }};
@@ -1151,4 +1152,46 @@ test("phone branch controls retain the footer spacer when duration is absent", (
   const footer = panel.cardEls.get("root").querySelector(".agent-tree-card-footer");
   assert.deepEqual(footer.children.map(child => child.tagName), ["span", "button"]);
   assert.equal(footer.children[0].textContent, "");
+});
+
+test("docked Space requires uninterrupted focus, position and keyboard origin", () => {
+  const {panel, selected} = setup();
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const card = panel.cardEls.get("child"), events = panel.host.events;
+  card.focus();
+  let top = 100;
+  card.getBoundingClientRect = () => ({left: 20, top, width: 280, height: 62});
+  const space = {target: card, key: " ", preventDefault() {}, stopPropagation() {}};
+  for (const interrupt of [
+    () => events.keydown({...space, key: "Escape"}),
+    () => { events.focusout(space); card.focus(); },
+    () => { top++; panel.transform(); top--; panel.transform(); },
+    () => events.pointerdown(space),
+  ]) {
+    events.keydown(space);
+    interrupt();
+    events.keydown({...space, repeat: true});
+    events.keyup(space);
+    assert.deepEqual(selected, []);
+  }
+  events.pointerdown(space);
+  events.keyup(space);
+  assert.deepEqual(selected, []);
+  events.keydown(space);
+  events.keydown({...space, repeat: true});
+  events.keyup(space);
+  events.keyup(space);
+  assert.deepEqual(selected, ["child"]);
+});
+
+test("docked Enter does not consume the next assistive click on another card", () => {
+  const {panel, selected} = setup();
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const target = panel.cardEls.get("child");
+  target.focus();
+  const enter = {key: "Enter", target, preventDefault() {}};
+  panel.host.events.keydown(enter);
+  panel.keydown(enter);
+  assert.deepEqual(selected, ["child"]);
+  panel.host.events.click({target: panel.cardEls.get("root"), preventDefault() { assert.fail("blocked click"); }});
 });

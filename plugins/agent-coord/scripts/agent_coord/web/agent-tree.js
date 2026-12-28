@@ -217,14 +217,37 @@ const AgentTree = (() => {
         return [control, this.root, control === this.attention ? this.nextAttention :
           control === this.locate ? this.selected : control.getAttribute("aria-label")];
       };
+      // Only a continuous Space press can activate a docked card on release.
+      // Native button clicks and pointer presses have their own destination.
+      const cancelSpace = () => { this.cardSpace = null; };
+      host.addEventListener("focusout", cancelSpace);
+      window.addEventListener?.("blur", cancelSpace);
+      const changed = (pressed, target) => {
+        const current = destination(target);
+        return pressed.some((value, index) => value !== current?.[index]);
+      };
+      this.validateCardSpace = () => {
+        if (!this.cardSpace) return;
+        const [card, , id] = this.cardSpace;
+        if (!this.docked || this.document.activeElement !== card || this.cardEls.get(id) !== card ||
+            changed(this.cardSpace, card)) cancelSpace();
+      };
       const remember = e => {
+        cancelSpace();
         this.press = destination(e.target);
         this.cancelPress = false;
       };
       host.addEventListener("pointerdown", remember, true);
       host.addEventListener("keydown", e => {
+        if (e.key !== " ") cancelSpace();
         if (e.key !== "Enter" && e.key !== " ") return;
         if (e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
+        if (this.docked && e.target.dataset.agentId) {
+          // Enter activates on keydown. Neither key generates a native click.
+          if (e.key === " " && !e.isComposing && this.document.activeElement === e.target)
+            this.cardSpace = destination(e.target);
+          return;
+        }
         if (e.target.dataset.requestId && this.attentionAdjustment(e.target)) {
           e.preventDefault(); e.stopPropagation();
           this.cancelPress = true;
@@ -234,14 +257,17 @@ const AgentTree = (() => {
         remember(e);
       }, true);
       const moved = target => {
-        const pressed = this.press, current = destination(target);
+        const pressed = this.press;
         this.press = null;
-        return this.cancelPress || pressed && pressed.some((value, index) => value !== current?.[index]);
+        return this.cancelPress || pressed && changed(pressed, target);
       };
       host.addEventListener("keyup", e => {
         if (e.key !== " " || !this.docked || !e.target.dataset.agentId) return;
         e.preventDefault();
-        if (this.press && !moved(e.target)) this.activateCard(e.target.dataset.agentId);
+        this.validateCardSpace();
+        const card = this.cardSpace?.[0];
+        cancelSpace();
+        if (card === e.target && !e.isComposing) this.activateCard(card.dataset.agentId);
       });
       host.addEventListener("click", e => {
         if (moved(e.target)) {
@@ -695,6 +721,7 @@ const AgentTree = (() => {
     transform() {
       if (!this.view) return;
       this.scene.style.transform = `translate(${this.view.x}px, ${this.view.y}px) scale(${this.view.scale})`;
+      this.validateCardSpace();
       this.zoomLabel.textContent = Math.round(this.view.scale * 100) + "%";
     }
     reveal(id, focus = true) {
