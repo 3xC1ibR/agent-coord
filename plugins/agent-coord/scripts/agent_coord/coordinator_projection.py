@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import copy
 import hashlib
+from itertools import islice
 import json
 import logging
 import os
@@ -142,6 +143,38 @@ def pack(value, encode_text=None):
     if isinstance(value, (tuple, list, deque)):
         return [pack(v, encode_text) for v in value]
     raise TypeError("Unsupported coordinator state: " + type(value).__name__)
+
+
+def _checkpoint_json(state, encode_text):
+    """Emit the existing packed JSON without a second full tree of containers.
+
+    A long-lived coordinator can have thousands of entries in each map.
+    Pack bounded groups so their temporary lists die before the next group
+    and the JSON encoder releases the interpreter between groups.
+    """
+    def encode(packed):
+        # pack has already recursively copied the containers into a tree.
+        return json.dumps(packed, separators=(",", ":"), check_circular=False).encode()
+
+    def section(value):
+        if not isinstance(value, dict) or len(value) <= 64:
+            return encode(pack(value, encode_text))
+        entries = iter(value.items())
+        groups = []
+        while batch := dict(islice(entries, 64)):
+            # Join array contents, preserving order, key types and blob references.
+            groups.append(encode(pack(batch, encode_text)["$map"])[1:-1])
+        return b'{"$map":[' + b','.join(groups) + b']}'
+
+    def fields(mapping):
+        pairs = []
+        for key, value in mapping.items():
+            # Browser and Claude are themselves collections of per-thread maps.
+            data = fields(value) if mapping is state and key in ("browser", "claude") else section(value)
+            pairs.append(b'[' + encode(pack(key, encode_text)) + b',' + data + b']')
+        return b'{"$map":[' + b','.join(pairs) + b']}'
+
+    return fields(state)
 
 
 def _unpack_hashable(value, texts):
@@ -507,8 +540,7 @@ class CoordinatorProjection:
             return ref
 
         snapshot = self.state(durable=True, published_completions=completions)
-        packed = pack(snapshot, encode_text=record_text)
-        encoded = zlib.compress(json.dumps(packed, separators=(",", ":")).encode("utf-8"), level=1)
+        encoded = zlib.compress(_checkpoint_json(snapshot, record_text), level=1)
         self._pending_blob_names = referenced_blobs
         return completions, encoded
 

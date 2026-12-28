@@ -110,6 +110,22 @@ class ThreadInventoryTests(unittest.TestCase):
         self.assertEqual((len(small_connections), len(large_connections)), (1, 1))
         self.assertFalse(any(query.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for query in large))
 
+    def test_current_turn_and_session_metadata_share_one_status_read(self):
+        for identity in ("first", "second"):
+            self.register(identity, browser=True)
+            self.store.threads.start_turn(identity, prompt="Request", turn_id=identity)
+            self.store.threads.finish_turn(identity)
+        with self.trace() as (queries, _):
+            with self.store.reading(), self.store._connection() as db:
+                inventory = ThreadInventory(self.store.threads, db, cards_only=True, thread_ids=["second"])
+                inventory.load_runtime(db)
+        self.assertEqual(set(inventory.sessions), {"second"})
+        self.assertEqual(set(inventory.executions), {"second"})
+        self.assertEqual(inventory.completion("second"), self.store.threads.get("second")["turn_completion"])
+        status_reads = [sql for sql in queries if "last_tool_json" in sql or "execution_snapshots" in sql
+                        or "c.completed_at" in sql]
+        self.assertEqual(len(status_reads), 1, status_reads)
+
     def test_batch_matches_individual_reads_for_status_attention_and_lineage(self):
         for thread_id in ("parent", "running", "question", "result", "stale", "fork", "archived-fork"):
             self.register(thread_id, browser=True)

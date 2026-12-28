@@ -77,29 +77,34 @@ def _alive(pid):
         return False
 
 
-def read_many(store, db, thread_ids):
-    """One indexed batch for session and thread lists, including durable asks.
+# Both the inventory and individual reads join the exact current turn.
+EXECUTION_FIELDS = """s.session_id, s.turn_active, t.turn_id AS current_turn_id,
+        c.status AS completion_status, c.completed_at, stop.requested_at AS stop_at,
+        x.runtime_id, x.turn_id, x.state, x.source, x.observed_at, x.pending_json, x.permissions_json,
+        r.pid, r.heartbeat_at, r.closed_at, a.id AS ask_id, a.created_at AS ask_created_at,
+        w.wait_seconds AS turn_wait_seconds, w.waiting_since AS turn_waiting_since"""
 
-    Snapshot age is not wait age: a permission request may legitimately remain
-    unanswered for hours. Runtime heartbeat and process liveness bound freshness.
-    """
-    rows = db.execute("""SELECT s.session_id, s.turn_active, s.last_seen_at, s.ended_at,
-        t.turn_id AS current_turn_id, t.turn_started_at,
-        c.status AS completion_status, c.completed_at,
-        stop.requested_at AS stop_at,
-        x.*, r.pid, r.heartbeat_at, r.closed_at,
-        a.id AS ask_id, a.created_at AS ask_created_at,
-        w.wait_seconds AS turn_wait_seconds, w.waiting_since AS turn_waiting_since
-        FROM json_each(?) ids JOIN sessions s ON s.session_id = ids.value
-        LEFT JOIN work_threads t ON t.thread_id = s.session_id
+EXECUTION_JOINS = """
         LEFT JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
         LEFT JOIN turn_stop_requests stop ON stop.thread_id = t.thread_id AND stop.turn_id = t.turn_id
         LEFT JOIN execution_snapshots x ON x.thread_id = s.session_id
         LEFT JOIN execution_runtimes r ON r.runtime_id = x.runtime_id
         LEFT JOIN turn_wait_accounting w ON w.thread_id = s.session_id AND w.turn_id = t.turn_id
         LEFT JOIN asks a ON a.id = (SELECT id FROM asks WHERE session_id = s.session_id
-            AND status = 'open' AND blocking = 1 ORDER BY id LIMIT 1)""",
-        (json.dumps(list(thread_ids)),)).fetchall()
+            AND status = 'open' AND blocking = 1 ORDER BY id LIMIT 1)"""
+
+
+def read_many(store, db, thread_ids):
+    """One indexed batch for session and thread lists, including durable asks."""
+    rows = db.execute(f"""SELECT {EXECUTION_FIELDS}
+        FROM json_each(?) ids JOIN sessions s ON s.session_id = ids.value
+        LEFT JOIN work_threads t ON t.thread_id = s.session_id
+        {EXECUTION_JOINS}""", (json.dumps(list(thread_ids)),)).fetchall()
+    return project_executions(store, rows)
+
+
+def project_executions(store, rows):
+    """Snapshot age is not wait age. Runtime heartbeat and process liveness bound freshness."""
     now, processes, result = store.clock(), {}, {}
     for row in rows:
         value = {"state": "unknown", "source": "unavailable", "freshness": "unknown",

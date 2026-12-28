@@ -102,9 +102,7 @@ class ThreadInventory:
             if str(error) != "no such table: browser_inbox_wake":
                 raise
             self.wake_pauses = {}  # CLI-only stores need no browser schema.
-        self.rows, self.associations = self._base(db)
-        from .execution_state import read_many
-        self.executions = read_many(threads.store, db, [row["thread_id"] for row in self.rows])
+        self._base(db)
         if any(row["thread_id"] not in self.associations for row in self.rows):
             # Keep even incomplete legacy rows on the same read snapshot.
             # Registration/maintenance owns durable association repair.
@@ -128,19 +126,6 @@ class ThreadInventory:
         self.notification_contexts = {row["thread_id"]: dict(row) for row in db.execute("""
             SELECT n.* FROM work_threads t CROSS JOIN turn_notification_context n
             ON n.thread_id = t.thread_id AND n.turn_key = t.turn_key
-            WHERE """ + self._where, self.params)}
-        self.automatic_turns = {row[0] for row in db.execute("""SELECT t.thread_id FROM work_threads t
-            WHERE """ + self._where + """ AND EXISTS (SELECT 1 FROM messages m
-                WHERE m.recipient_session_id = t.thread_id AND m.wake_turn_id = t.turn_id)""", self.params)}
-        # Walk each thread's checkpoint index from the newest entry instead of
-        # grouping every checkpoint by phase.
-        self.prior = {row["thread_id"]: row["phase"] for row in db.execute("""
-            SELECT thread_id, phase FROM (SELECT t.thread_id, (SELECT c.phase FROM thread_checkpoints c
-                WHERE c.thread_id = t.thread_id AND c.phase != 'finished' ORDER BY c.id DESC LIMIT 1) AS phase
-            FROM work_threads t WHERE """ + self._where + """) WHERE phase IS NOT NULL""", self.params)}
-        self.completions = {row["thread_id"]: dict(row) for row in db.execute("""
-            SELECT c.thread_id, c.id, c.status, c.completed_at FROM work_threads t
-            CROSS JOIN turn_completions c ON c.thread_id = t.thread_id AND c.turn_key = t.turn_key
             WHERE """ + self._where, self.params)}
         self.prior_responses = prior_responses(db, (context for thread_id, context in self.notification_contexts.items()
                                                    if uses_prior_receipts(context, self.completions.get(thread_id))))
@@ -171,21 +156,46 @@ class ThreadInventory:
             self.classifications[(row["completion_id"], row["checkpoint_id"], row["model"], row["policy_version"])] = row
 
     def _base(self, db):
-        rows = db.execute(self.threads._SELECT +
+        # Each join is at most one row per conversation. Reuse the same
+        # session, turn and completion lookups instead of transferring each
+        # column group separately across SQLite's per-row interpreter handoff.
+        from .execution_state import EXECUTION_FIELDS, EXECUTION_JOINS, project_executions
+        self.rows = db.execute(self.threads._SELECT +
             " WHERE " + self._where + " ORDER BY t.updated_at DESC, t.thread_id",
             self.params).fetchall()
-        associations = {}
-        for row in db.execute("""
-            SELECT o.thread_id, o.repository_id, r.name AS repository_name,
-                   r.root AS repository_root, o.project_id, p.name AS project_name
-            FROM thread_organization o
-            LEFT JOIN work_repositories r ON r.id = o.repository_id
+        rows = db.execute(f"""
+            SELECT {EXECUTION_FIELDS}, c.id AS completion_id,
+                   s.last_seen_at, s.ended_at, s.last_tool_json,
+                   o.thread_id AS organized, o.repository_id, repo.name AS repository_name,
+                   repo.root AS repository_root, o.project_id, p.name AS project_name,
+                   EXISTS (SELECT 1 FROM messages m WHERE m.recipient_session_id = t.thread_id
+                           AND m.wake_turn_id = t.turn_id) AS automatic_turn,
+                   (SELECT cp.phase FROM thread_checkpoints cp WHERE cp.thread_id = t.thread_id
+                    AND cp.phase != 'finished' ORDER BY cp.id DESC LIMIT 1) AS prior_phase
+            FROM work_threads t JOIN sessions s ON s.session_id = t.thread_id
+            {EXECUTION_JOINS}
+            LEFT JOIN thread_organization o ON o.thread_id = t.thread_id
+            LEFT JOIN work_repositories repo ON repo.id = o.repository_id
             LEFT JOIN named_projects p ON p.id = o.project_id
-            WHERE o.thread_id IN (
-        """ + self.selected + ")", self.params):
-            association = dict(row)
-            associations[association.pop("thread_id")] = association
-        return rows, associations
+            WHERE {self._where}""", self.params).fetchall()
+        store = self.threads.store
+        self.executions = project_executions(store, rows)
+        self.associations, self._session_rows, self.completions = {}, {}, {}
+        self.automatic_turns, self.prior = set(), {}
+        for row in rows:
+            identity = row["session_id"]
+            self._session_rows[identity] = {key: row[key] for key in (
+                "last_seen_at", "ended_at", "turn_active", "last_tool_json")}
+            if row["organized"] is not None:
+                self.associations[identity] = {key: row[key] for key in (
+                    "repository_id", "repository_name", "repository_root", "project_id", "project_name")}
+            if row["completion_id"] is not None:
+                self.completions[identity] = {"thread_id": identity, "id": row["completion_id"],
+                                              "status": row["completion_status"], "completed_at": row["completed_at"]}
+            if row["automatic_turn"]:
+                self.automatic_turns.add(identity)
+            if row["prior_phase"] is not None:
+                self.prior[identity] = row["prior_phase"]
 
     def completion(self, thread_id):
         row = self.completions.get(thread_id)
@@ -205,17 +215,14 @@ class ThreadInventory:
     def load_runtime(self, db):
         """Load the app-only fields without starting or resuming providers."""
         self.notification_owners = available_owners(db, self.threads.store)
-        # Cards need only presence, activity and the last tool. Leave scope
-        # decoding and ISO timestamp formatting to full session reads.
         from .store import _json_object
         store = self.threads.store
         now = store.clock()
         self.sessions = {
-            row["session_id"]: {"presence": store._session_presence(row, now),
-                                "turn_active": bool(row["turn_active"]),
-                                "last_tool": _json_object(row["last_tool_json"])}
-            for row in db.execute("""SELECT session_id, last_seen_at, ended_at, turn_active, last_tool_json
-                FROM sessions WHERE session_id IN (""" + self.selected + ")", self.params)
+            identity: {"presence": store._session_presence(row, now),
+                       "turn_active": bool(row["turn_active"]),
+                       "last_tool": _json_object(row["last_tool_json"])}
+            for identity, row in self._session_rows.items()
         }
         self.browser = set(json.loads(db.execute(
             "SELECT json_group_array(thread_id) FROM browser_sessions WHERE thread_id IN (" + self.selected + ")",

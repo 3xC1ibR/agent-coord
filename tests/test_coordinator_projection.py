@@ -138,6 +138,24 @@ class ProjectionTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             pack(object())
 
+    def test_batched_checkpoint_matches_original_encoding_across_map_boundaries(self):
+        from agent_coord.coordinator_projection import _checkpoint_json
+        for size in (0, 64, 65, 128, 129):
+            with self.subTest(size=size):
+                entries = {("thread", index): {index: ["雪", None, True, {index}]} for index in range(size)}
+                state = {"browser": {"requests": entries}, "claude": {"blocks": entries},
+                         "channels": entries, "events": [], "sequence": 4}
+                if size:
+                    entries[("thread", size - 1)] = "x" * 16384
+                references = []
+                def reference(text):
+                    references.append(text)
+                    return ["digest"]
+                expected = json.dumps(pack(state, reference), separators=(",", ":")).encode()
+                references.clear()
+                self.assertEqual(_checkpoint_json(state, reference), expected)
+                self.assertEqual(references, ["x" * 16384] * (3 if size else 0))
+
     def test_projection_lock_is_distinct_from_sessions_lock_and_encodes_outside_sessions_lock(self):
         self.assertIsNot(self.projection.projection_lock, self.sessions.lock)
         observed_locked = []
