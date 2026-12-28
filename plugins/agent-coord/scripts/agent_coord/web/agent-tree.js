@@ -208,9 +208,11 @@ const AgentTree = (() => {
       const destination = target => {
         const control = target.closest("button, [role=treeitem]");
         if (!control) return null;
-        if (control.dataset.requestId) {
+        const card = this.docked && control.closest("[role=treeitem]");
+        if (control.dataset.requestId || card) {
           const rect = control.getBoundingClientRect();
-          return [control, this.root, control.dataset.requestId, rect.left, rect.top, rect.width, rect.height];
+          return [control, this.root, control.dataset.requestId || card.dataset.agentId,
+            card?.classList.contains("compact"), rect.left, rect.top, rect.width, rect.height];
         }
         return [control, this.root, control === this.attention ? this.nextAttention :
           control === this.locate ? this.selected : control.getAttribute("aria-label")];
@@ -231,10 +233,18 @@ const AgentTree = (() => {
         }
         remember(e);
       }, true);
-      host.addEventListener("click", e => {
-        const pressed = this.press, current = destination(e.target);
+      const moved = target => {
+        const pressed = this.press, current = destination(target);
         this.press = null;
-        if (this.cancelPress || pressed && pressed.some((value, index) => value !== current?.[index])) {
+        return this.cancelPress || pressed && pressed.some((value, index) => value !== current?.[index]);
+      };
+      host.addEventListener("keyup", e => {
+        if (e.key !== " " || !this.docked || !e.target.dataset.agentId) return;
+        e.preventDefault();
+        if (this.press && !moved(e.target)) this.activateCard(e.target.dataset.agentId);
+      });
+      host.addEventListener("click", e => {
+        if (moved(e.target)) {
           e.preventDefault(); e.stopPropagation();
         }
       }, true);
@@ -455,7 +465,7 @@ const AgentTree = (() => {
         card = this.el("article", "agent-tree-card"); card.dataset.agentId = item.id; card.setAttribute("role", "treeitem");
         card.onclick = e => {
           if (e.target.closest("button")) return;
-          if (this.compact.has(item.id)) this.openClosed(item.id); else this.onSelect(item.id);
+          this.activateCard(item.id);
         };
         this.cardEls.set(item.id, card);
         this.scene.append(card);
@@ -485,7 +495,7 @@ const AgentTree = (() => {
       for (const item of nodes) {
         item.y = y;
         item.h = this.cardEls.get(item.id).offsetHeight || CARD_H;
-        y += item.h + 12;
+        y += item.h + 5;
         positions.set(item.id, item);
         const parent = positions.get(item.parent);
         if (parent) {
@@ -584,15 +594,17 @@ const AgentTree = (() => {
         // A subagent reports to its parent, so its card points to its transcript.
         || (!t.native_subagent ? "No update yet." : t.native_subagent.state === "working"
           ? "Working for its parent conversation." : "Finished. Open it to read its transcript.");
-      const model = subagent ? ["Subagent", t.native_subagent.role || t.native_subagent.name].filter(Boolean).join(" · ")
-        : t.model || t.session?.model || t.client || "Agent";
+      const modelName = t.model || t.session?.model;
+      const model = subagent ? ["Subagent", t.native_subagent.role || t.native_subagent.name, this.docked && modelName].filter(Boolean).join(" · ")
+        : modelName || t.client || "Agent";
       const footer = [duration(t), !t.browser_session ? "Read only" : "", t.unread_result ? "Unread reply" : ""].filter(Boolean).join(" · ");
       const opened = value.key === "closed" && this.view.opened.has(id) && id !== this.root;
       const signature = JSON.stringify([this.docked, !!source, t.client, t.title, model, value, summary, footer, kids.length, this.view.collapsed.has(id), opened]);
       if (signature === card.dataset.content) return;
       card.dataset.content = signature;
       const heading = this.el("div", "agent-tree-card-heading"), identity = this.el("div", "agent-tree-identity");
-      const logo = this.providerLogo?.(t.client); if (logo) identity.append(logo);
+      const logo = this.providerLogo?.(t.client, this.docked ? t.client : null);
+      if (logo && !this.docked) identity.append(logo);
       const copy = this.el("div"); const title = this.el("strong", "", t.title || "Untitled agent"); title.title = t.title || "";
       copy.append(title);
       const modelLabel = this.el("span", "agent-tree-model", this.docked && source ? "Fork · " + model : model);
@@ -601,24 +613,33 @@ const AgentTree = (() => {
       identity.append(copy);
       heading.append(identity, this.el("span", "agent-tree-status", value.label));
       const task = this.el("p", "agent-tree-task", summary); task.title = summary;
-      const foot = this.el("div", "agent-tree-card-footer"); if (this.docked) foot.append(modelLabel);
-      foot.append(this.el("span", "", footer));
+      const foot = this.el("div", "agent-tree-card-footer");
+      if (this.docked) {
+        if (logo) foot.append(logo);
+        else if (t.client && t.client !== model) foot.append(this.el("span", "", t.client));
+        foot.append(modelLabel);
+        card.setAttribute("aria-description", [summary, t.client, model, footer].filter(Boolean).join(" · "));
+      } else card.removeAttribute("aria-description");
+      if (footer || !this.docked) foot.append(this.el("span", "", footer));
+      const actions = this.docked && (kids.length || opened) ? this.el("div", "agent-tree-card-actions") : foot;
       if (kids.length) {
         const folded = this.view.collapsed.has(id);
         const fold = this.button(this.docked ? (folded ? "▸ " : "▾ ") + kids.length :
           (folded ? "+" : "") + kids.length + (folded ? " ▸" : " ▾"),
           (folded ? "Expand" : "Collapse") + " children of " + (t.title || "agent"),
           () => this.fold(id));
-        fold.dataset.action = "fold"; fold.classList.add("agent-tree-fold"); fold.setAttribute("aria-expanded", String(!folded)); foot.append(fold);
+        fold.dataset.action = "fold"; fold.classList.add("agent-tree-fold"); fold.setAttribute("aria-expanded", String(!folded)); actions.append(fold);
       }
       if (opened) {
         const minimize = this.button("Minimize", "Minimize closed agent " + (t.title || "agent"), () => this.minimizeClosed(id));
-        minimize.dataset.action = "minimize"; minimize.classList.add("agent-tree-fold"); foot.append(minimize);
+        minimize.dataset.action = "minimize"; minimize.classList.add("agent-tree-fold"); actions.append(minimize);
       }
       card.replaceChildren(heading, task, foot);
+      if (actions !== foot) card.append(actions);
     }
     renderCompact(card, id, t, kids) {
       const title = t.title || "Untitled agent";
+      card.removeAttribute("aria-description");
       card.classList.toggle("selected", false); card.dataset.status = "closed";
       card.classList.toggle("agent-tree-subagent", !!t.native_subagent);
       card.tabIndex = -1;
@@ -658,7 +679,8 @@ const AgentTree = (() => {
       if (!fullFit && selected) {
         const s = this.view.scale, left = this.view.x + selected.x * s, top = this.view.y + selected.y * s;
         if (left < 0 || left + selected.w * s > w) this.view.x = w / 2 - (selected.x + selected.w / 2) * s;
-        if (top < 0 || top + selected.h * s > h) this.view.y = h / 2 - (selected.y + selected.h / 2) * s;
+        if (top < 0 || top + selected.h * s > h)
+          this.view.y = Math.max(0, (h - selected.h * s) / 2) - selected.y * s;
       }
       this.view.fitted = true; this.view.fullFit = fullFit; this.transform();
     }
@@ -777,15 +799,34 @@ const AgentTree = (() => {
       this.reveal(id);
       this.onSelect(id);
     }
+    activateCard(id) {
+      if (this.compact.has(id)) this.openClosed(id);
+      else this.onSelect(id);
+    }
     keydown(e) {
       const card = e.target.closest("[role=treeitem]");
       if (!card || e.target.closest("button")) return;
       const id = card.dataset.agentId, order = this.visibleTree.family(this.root).filter(id => this.cardEls.has(id));
+      // Full requests can exceed the dock height. Page within the focused
+      // conversation without changing the recipient or skipping its footer.
+      if (this.docked && (e.key === "PageDown" || e.key === "PageUp") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const item = this.positioned.nodes.find(row => row.id === id);
+        const height = this.viewport.clientHeight, scale = this.view.scale;
+        if (item && item.h * scale > height) {
+          e.preventDefault();
+          const step = height * (e.key === "PageDown" ? -.8 : .8);
+          const top = -item.y * scale, bottom = top + height - item.h * scale;
+          this.view.y = Math.max(bottom, Math.min(top, this.view.y + step));
+          this.view.fitted = false;
+          this.transform();
+        }
+        return;
+      }
       let target;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        if (e.repeat) return;
-        if (this.compact.has(id)) this.openClosed(id); else this.onSelect(id);
+        if (e.repeat || (this.docked && e.key === " ")) return;
+        this.activateCard(id);
         return;
       }
       if (e.key === "ArrowDown") target = order[Math.min(order.length - 1, order.indexOf(id) + 1)];

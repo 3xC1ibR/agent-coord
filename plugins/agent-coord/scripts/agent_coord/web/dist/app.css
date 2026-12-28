@@ -20932,8 +20932,29 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   height: auto;
   border-radius: var(--radius-md);
   box-shadow: none;
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-1) var(--space-3);
+  gap: 0;
+}
+.agent-map .agent-tree-card:not(.compact) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  line-height: var(--leading-tight);
+}
+.agent-map .agent-tree-card:not(.compact) > :not(.agent-tree-card-actions) {
+  grid-column: 1;
+}
+.agent-map .agent-tree-card-actions {
+  grid-column: 2;
+  grid-row: 1 / 4;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-1);
+  align-self: start;
+  justify-content: center;
+  height: 100%;
+  max-height: var(--panel-2xs);
+  min-height: min-content;
+  margin-left: var(--space-2);
 }
 .agent-map .agent-tree-card.compact {
   height: var(--hit-target);
@@ -20952,9 +20973,16 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   outline-color: var(--ink);
   outline-offset: var(--space-0-5);
 }
+.agent-map .agent-tree-card-heading {
+  flex-wrap: wrap;
+  row-gap: var(--space-0-5);
+}
+.agent-map .agent-tree-identity {
+  flex-basis: var(--panel-2xs);
+}
 .agent-map .agent-tree-identity strong {
   font-size: var(--text-base);
-  line-height: var(--leading-normal);
+  line-height: var(--leading-tight);
   white-space: normal;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -20962,6 +20990,8 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   -webkit-box-orient: vertical;
 }
 .agent-map .agent-tree-status {
+  padding-block: 0;
+  line-height: var(--leading-snug);
   font-size: var(--text-sm);
   font-weight: 600;
   background: transparent;
@@ -20982,18 +21012,33 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
 }
 .agent-map .agent-tree-task {
   font-size: var(--text-md);
+  line-height: var(--leading-snug);
   color: var(--ink);
   margin: 0;
 }
+.agent-map .agent-tree-card:is([data-status=waiting], [data-status=failed]) .agent-tree-task {
+  display: block;
+  white-space: pre-wrap;
+}
 .agent-map .agent-tree-card-footer {
+  min-height: 0;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: 0 var(--space-2);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.agent-map .agent-tree-card-footer :is(svg, img) {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  flex: none;
+}
+.agent-map .agent-tree-card-footer > span {
+  flex: 0 1 auto;
 }
 .agent-map .agent-tree-model {
   font-size: inherit;
   margin: 0;
-  flex: 0 1 auto;
+  white-space: normal;
   max-width: 100%;
 }
 .agent-map :is(.agent-tree-summary, .agent-tree-card-footer, .agent-tree-model, .agent-tree-zoom) {

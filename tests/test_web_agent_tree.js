@@ -1077,3 +1077,78 @@ test("a shifted attention row requires a fresh press", () => {
   panel.host.events.click(event);
   assert.equal(event.stopped, false);
 });
+
+test("dock measures variable rows, preserves literal requests and exposes provider information", () => {
+  const {panel} = setup();
+  const question = "Compare <source> & <copy>?\n".repeat(12);
+  const failure = "Failed on <entry>. ".repeat(12);
+  const records = [thread("root"), thread("child", "root", {
+    client: "codex", model: "review-model", checkpoint: {id: 2, next_action: question, next_actor: "user"},
+    turn_started_at: 100, turn_completion: {completed_at: 175}}),
+    thread("leaf", "child", {response_state: "failed", checkpoint: {summary: failure}})];
+  panel.update(records, "root", "root");
+  const child = panel.cardEls.get("child");
+  assert.equal(child.querySelector(".agent-tree-task").textContent, question);
+  assert.equal(panel.cardEls.get("leaf").querySelector(".agent-tree-task").textContent, failure);
+  assert.match(child.attrs["aria-description"], /codex · review-model · 1m 15s/);
+  assert.ok(child.querySelector(".agent-tree-card-actions").querySelector(".agent-tree-fold"));
+  for (const [id, height] of [["root", 62], ["child", 220], ["leaf", 135]]) panel.cardEls.get(id).offsetHeight = height;
+  panel.render();
+  const rows = panel.positioned.nodes;
+  for (const [i, row] of rows.slice(1).entries()) {
+    const gap = row.y - rows[i].y - rows[i].h;
+    assert.ok(gap >= 4 && gap <= 6);
+  }
+  panel.update([], "root", "root");
+  assert.equal(panel.cardEls.size, 0);
+  assert.equal(panel.viewport.hidden, true);
+});
+
+test("moving a dock row cancels a held pointer or Space without blocking a fresh selection", () => {
+  const {panel, selected} = setup();
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const card = panel.cardEls.get("child"), events = panel.host.events;
+  let top = 110;
+  card.getBoundingClientRect = () => ({left: 24, top, width: 300, height: 62});
+  const event = {target: card, key: " ", preventDefault() {}, stopPropagation() { this.stopped = true; }};
+  events.pointerdown(event);
+  top += 10;
+  events.click(event);
+  assert.ok(event.stopped);
+  events.keydown(event);
+  panel.keydown(event);
+  top += 10;
+  events.keyup(event);
+  assert.deepEqual(selected, []);
+  events.keydown(event);
+  panel.keydown(event);
+  events.keyup(event);
+  assert.deepEqual(selected, ["child"]);
+});
+
+test("keyboard paging reaches the footer of a long request without changing focus or recipient", () => {
+  const {panel, doc, selected} = setup();
+  panel.viewport.clientHeight = 250;
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const card = panel.cardEls.get("child");
+  card.offsetHeight = 600;
+  panel.render();
+  panel.reveal("child");
+  const item = panel.positioned.nodes.find(row => row.id === "child");
+  for (const [key, top] of [["PageDown", -200], ["PageDown", -350], ["PageUp", -150], ["PageUp", 0]]) {
+    panel.keydown({key, target: card, preventDefault() {}});
+    assert.equal(item.y + panel.view.y, top);
+    assert.equal(doc.activeElement, card);
+    assert.deepEqual(selected, []);
+  }
+});
+
+test("phone branch controls retain the footer spacer when duration is absent", () => {
+  const {panel, doc} = setup();
+  doc.body = doc.createElement("body");
+  doc.body.classList.add("mobile-chat");
+  panel.update([thread("root"), thread("child", "root")], "root", "root");
+  const footer = panel.cardEls.get("root").querySelector(".agent-tree-card-footer");
+  assert.deepEqual(footer.children.map(child => child.tagName), ["span", "button"]);
+  assert.equal(footer.children[0].textContent, "");
+});
