@@ -12705,8 +12705,24 @@ else globalThis.PermissionMenu = PermissionMenu;
       for (const id of ["schedule-hours-start", "schedule-hours-end"]) this.$(id).disabled = !(windowed && interval);
       const once = this.$("schedule-repeat").value === "none";
       const late = durationLabel(this.editing?.starting_deadline_seconds ?? DEFAULT_STARTING_DEADLINE_SECONDS);
-      this.$("schedule-availability").textContent = !this.supportsWindows ? once ? "Keep your Mac awake and Ribbon Field running. Missed prompts wait for you to choose Run now." : "Keep your Mac awake and Ribbon Field running. Missed runs are skipped. Each run waits for the previous run to finish." : once ? `Ribbon Field must be running. A delayed prompt starts up to ${late} late. After that, choose Run now.` : `Ribbon Field must be running. Runs wait for the previous run to finish. A delayed run starts once, up to ${late} late and within its days and hours. Otherwise it’s skipped.`;
-      if (!this.supportsRecurrence) this.$("schedule-availability").textContent += " Recurring jobs will be available after the runtime update completes.";
+      const note = [];
+      if (!this.supportsWindows) {
+        note.push(
+          "Keep your Mac awake and Ribbon Field running.",
+          once ? "Missed prompts wait for you to choose Run now." : "Missed runs are skipped."
+        );
+      } else if (once) {
+        note.push(`This prompt can start up to ${late} late.`, "After that, choose Run now to start it.");
+      } else {
+        note.push(`One run can start up to ${late} late.`);
+        if (!windowed) note.push("Other missed runs are skipped.");
+        else if (interval) note.push("It starts within its days and hours or is skipped.");
+        else note.push("It starts on a selected day or is skipped.");
+      }
+      if (!once) note.push("Runs wait for the previous run to end.");
+      if (this.supportsWindows) note.push("Ribbon Field must be running.");
+      if (!this.supportsRecurrence) note.push("Recurring jobs will be available after the runtime update completes.");
+      this.$("schedule-availability").textContent = note.join("\n");
       this.previewTime();
     }
     previewTime() {

@@ -545,6 +545,39 @@ test("availability text describes the starting deadline instead of a one-minute 
   assert.match(c.$("schedule-availability").textContent, /within its days and hours/);
 });
 
+test("delay instructions separate the runtime requirement and follow recurrence changes on an edit", async t => {
+  const {ui, $} = setup(t);
+  await ui.open(scheduled("overnight", {target_thread_id: "target", starting_deadline_seconds: 90,
+    recurrence: {frequency: "interval", minutes: 45, active_hours: {start: "19:00", end: "07:00"}}}));
+  const note = () => $("schedule-availability").textContent;
+  for (const frequency of ["interval", "none", "daily", "weekly", "none"]) {
+    $("schedule-repeat").value = frequency;
+    $("schedule-repeat").onchange();
+    const lines = note().split("\n");
+    assert.match(lines[0], /up to 90 seconds late/);
+    assert.ok(lines.includes("Ribbon Field must be running."));
+    assert.equal(note().includes("Run now"), frequency === "none");
+    assert.equal(note().includes("skipped"), frequency !== "none");
+    assert.equal(note().includes("previous run"), frequency !== "none");
+    assert.equal(note().includes("within its days and hours"), frequency === "interval");
+    assert.equal(note().includes("on a selected day"), frequency === "daily");
+    if (frequency !== "none") assert.match(lines[0], /^One run/);
+  }
+});
+
+test("a runtime with recurrence but no windows makes no late start promise", async t => {
+  const {ui, $} = setup(t);
+  ui.supportsWindows = false;
+  await ui.open();
+  $("schedule-repeat").value = "daily";
+  $("schedule-repeat").onchange();
+  const note = $("schedule-availability").textContent;
+  assert.match(note, /Keep your Mac awake and Ribbon Field running/);
+  assert.match(note, /Missed runs are skipped/);
+  assert.match(note, /previous run/);
+  assert.doesNotMatch(note, /Run now|late|runtime update|days and hours/);
+});
+
 test("availability text uses the saved starting deadline and the older backend's policy", async t => {
   const c = setup(t);
   await c.ui.open(scheduled("short", {starting_deadline_seconds: 900}));

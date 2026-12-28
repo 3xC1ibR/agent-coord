@@ -1061,9 +1061,6 @@ body.monitor-page { display: block; height: auto; min-height: 100dvh; }
   .schedule-form-body:has(#schedule-workspace-field:not([hidden])) {
     grid-template-columns: minmax(0, 3fr) minmax(var(--schedule-timing-minimum, 0px), 2fr);
   }
-  .schedule-form-body:has(#schedule-workspace-field:not([hidden])) #schedule-availability {
-    text-wrap: balance;
-  }
   /* Reserve one row of seven day targets, their gaps, both insets and the divider. */
   .schedule-form-body:has(#schedule-days:not([hidden])) {
     --schedule-timing-minimum: calc(7 * var(--hit-target) + 6 * var(--space-1) + 2 * var(--schedule-padding) + var(--rule-width));
@@ -1080,6 +1077,13 @@ body.monitor-page { display: block; height: auto; min-height: 100dvh; }
   line-height: var(--leading-normal);
   margin: 0;
 }
+#schedule-availability {
+  margin-top: calc(-1 * var(--space-2));
+  white-space: pre-line;
+  text-wrap: balance;
+  line-height: var(--leading-snug);
+}
+#schedule-availability::first-line { color: var(--ink); font-weight: 600; }
 #schedule-delivery { margin: var(--space-1) 0 var(--space-4); }
 #schedule-form label, .schedule-days legend { font-size: var(--text-base); font-weight: 500; gap: var(--space-2); }
 #schedule-form :is(input:not([type=checkbox]), select, textarea, button), #schedule-permissions {
