@@ -490,6 +490,99 @@ test("production integration shares cards and uses seen receipt IDs without mark
   calls.length = 0; await config.onDismiss(t);
   assert.deepEqual(calls[0], ["dismiss", t]);
 });
+test("Focus cleans literal Markdown in previews, deduplicates pins, distinguishes update reasons, and suppresses repeated Idle phase labels", () => {
+  const c = setup();
+  const doc = c.doc;
+  const richUi = WorkingSet.create({
+    document: doc,
+    window: {performance: {now: () => 1000}, setTimeout: () => 1, clearTimeout() {}, ResizeObserver: class { observe() {} disconnect() {} }},
+    storage: null,
+    renderCard(t, needs) {
+      const card = doc.createElement("div"); card.className = "thread-card";
+      const btn = doc.createElement("button"); btn.className = "session"; btn.dataset.thread = t.thread_id;
+      const title = doc.createElement("div"); title.className = "session-title";
+      const state = doc.createElement("span");
+      state.className = t.response_state === "working" ? "sr-only" : "card-state";
+      state.textContent = t.response_state === "working" ? "Working" : t.work_phase === "finished" ? "Done" : "Planning";
+      title.append(state);
+      const summary = doc.createElement("p"); summary.className = "work-summary";
+      summary.textContent = t.checkpoint?.summary || ""; summary.title = summary.textContent;
+      const next = doc.createElement("div"); next.className = "next-action";
+      const copy = doc.createElement("span"); copy.className = "next-copy";
+      const textNode = {nodeType: 3, textContent: t.checkpoint?.next_action || ""};
+      copy.childNodes = [textNode]; next.title = t.checkpoint?.next_action || ""; next.append(copy);
+      const meta = doc.createElement("div"); meta.className = "card-meta";
+      if (t.pinned && needs) {
+        const pin = doc.createElement("span"); pin.className = "placement-label"; pin.textContent = "Pinned"; meta.append(pin);
+      }
+      btn.append(title, summary, next, meta);
+      card.append(btn);
+      return card;
+    },
+    onRead() {}, onDismiss() {},
+  });
+  const host = doc.createElement("section"); host.hidden = false; doc.body.append(host);
+  const items = [
+    thread("review", {project_id: "g1", project_name: "Ops", pinned: true, attention_reason: "review", unhandled_response: true, unread_result: true,
+      checkpoint: {next_actor: "user", next_action: "Approve **Saturday** hours", summary: "Covers **six branches** and `rota.csv`."}}),
+    thread("update", {project_id: "g2", project_name: "Events", work_phase: "finished", attention_reason: "update", unhandled_response: true, unread_result: true,
+      checkpoint: {summary: "Completed **all** deliveries."}}),
+    thread("active", {project_id: "g1", project_name: "Ops", status: "running", response_state: "working", checkpoint: {summary: "Importing `records.json`"}}),
+    thread("idle", {project_id: "g2", project_name: "Events", work_phase: "planning", pinned: true, checkpoint: {summary: "Draft ready."}}),
+  ];
+  richUi.render(items, host, {workspace: "/work"});
+  const activePage = () => host.querySelectorAll(".ws-page").find(p => p.attrs["aria-hidden"] === "false");
+  const reviewCard = activePage().querySelector('[data-card-thread="review"]');
+  assert.equal(reviewCard.dataset.wsTier, "review");
+  assert.equal(reviewCard.querySelector(".work-summary").textContent, "Covers six branches and rota.csv.");
+  assert.equal(reviewCard.querySelector(".next-copy").childNodes[0].textContent, "Approve Saturday hours");
+  assert.equal(reviewCard.querySelectorAll(".ws-pin").length, 1);
+  assert.equal(reviewCard.querySelector(".ws-card-group").textContent, "Ops");
+  const updateCard = activePage().querySelector('[data-card-thread="update"]');
+  assert.equal(updateCard.dataset.wsTier, "update");
+  assert.equal(updateCard.querySelector(".card-state").textContent, "Unread update");
+  assert.equal(updateCard.querySelector(".ws-meta-phase").textContent, "Done");
+  assert.ok(updateCard.querySelector(".card-actions").querySelector('[data-action="read"]'), "Mark read lives inside card-actions");
+  assert.equal(updateCard.querySelector(".ws-card-links"), null);
+  const workingCard = activePage().querySelector('[data-card-thread="active"]');
+  assert.equal(workingCard.dataset.wsTier, "working");
+  assert.ok(workingCard.querySelector(".card-state").classList.contains("ws-state-working"));
+  host.querySelectorAll(".ws-level")[2].onclick();
+  const idleCard = activePage().querySelector('[data-card-thread="idle"]');
+  assert.equal(idleCard.dataset.wsTier, "idle");
+  assert.equal(idleCard.querySelector(".card-state").hidden, true, "Redundant Idle phase badge is hidden");
+  assert.equal(idleCard.querySelectorAll(".ws-pin").length, 1);
+  richUi.destroy();
+});
+test("Focus marks neighbor pages inert, preserves nav focus and scroll on refresh, and guards shifted clicks", () => {
+  const c = setup();
+  const list = [
+    thread("a", {project_id: "g1", project_name: "Alpha", unhandled_response: true, attention_reason: "blocked"}),
+    thread("b", {project_id: "g2", project_name: "Beta", unhandled_response: true, attention_reason: "review"}),
+  ];
+  c.render(list);
+  const neighbor = c.host.querySelectorAll(".ws-page").find(p => p.attrs["aria-hidden"] === "true");
+  assert.equal(neighbor.inert, true, "Neighbor scrollable pages stay inert out of Tab order");
+  const cell = c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === "group:g1" && n.dataset.level === "0");
+  cell.focus();
+  c.page().scrollTop = 90;
+  c.render(list.map(t => ({...t, updated_at: t.updated_at + 60})));
+  assert.equal(c.doc.activeElement.dataset.group, "group:g1");
+  assert.equal(c.doc.activeElement.dataset.level, "0");
+  assert.equal(c.page().scrollTop, 90);
+  // Shifted pressed target: pointerdown on thread a dismiss, click lands on thread b dismiss -> suppressed
+  const btnA = c.page().querySelector('[data-card-thread="a"]').querySelector('[data-action="dismiss"]');
+  const btnB = c.page().querySelector('[data-card-thread="b"]').querySelector('[data-action="dismiss"]');
+  c.host.emit("pointerdown", {target: btnA});
+  let prevented = false, stopped = false;
+  c.host.emit("click", {detail: 1, target: btnB, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }});
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  // Boundary wheel upward at Attention (level 0) passes through without preventDefault
+  const upAtTop = c.event({deltaY: -180});
+  c.host.querySelector(".ws-viewport").emit("wheel", upAtTop);
+  assert.equal(upAtTop.prevented, undefined);
+});
 
 // List overview: Attention, Working and Idle rows over the same grouping as Focus.
 const NOW = 1_000_000;

@@ -7,8 +7,16 @@ const WorkingSet = (() => {
   const LEVELS = ["Attention", "Replies to read", "Idle"];
   const PHASES = ["new", "investigation", "planning", "orchestrating", "implementation", "validation", "deployment", "finished"];
   const GROUPINGS = ["group", "domain", "workspace"], ALL = "overview:all", CAP = 12;
+  const GROUPING_LABELS = {group: "Group", domain: "Domain", workspace: "Workspace"};
+  const DIMENSION_HEADINGS = {group: "Groups", domain: "Domains", workspace: "Workspaces"};
   const parked = t => t.attention === "archived" || t.snoozed || t.attention === "later" && !grouping.awaitsUser(t);
   const running = t => t.attention !== "archived" && grouping.status(t).key === "running";
+  function cleanPreviewText(text) {
+    const markdown = typeof module !== "undefined" ? require("./markdown.js") : globalThis.messageMarkdown;
+    if (typeof text !== "string" || !markdown?.inlineText || !/[`*]|(?:^|\s)_|\]\(|<https?:/.test(text)) return text;
+    const cleaned = markdown.inlineText(text);
+    return cleaned.trim() ? cleaned : text;
+  }
   function needsReply(t) {
     return !parked(t) && !grouping.acknowledgedRequest(t) && (t.status === "needs input" || t.response_state === "input" ||
       !t.checkpoint_stale && t.checkpoint?.next_actor === "user" && !!t.checkpoint.next_action);
@@ -30,6 +38,17 @@ const WorkingSet = (() => {
     return null;
   }
   function levelOf(t) { const column = columnOf(t); return column === "replies" ? 1 : column ? 0 : 2; }
+  function focusTier(t, levelIndex) {
+    if (levelIndex === 2) return {tier: "idle", label: ""};
+    if (!running(t) && (t.response_state === "failed" || t.turn_completion?.status === "failed")) return {tier: "failed", label: "Failed"};
+    if (running(t)) return {tier: "working", label: grouping.status(t).label || "Working"};
+    if (t.status === "stalled") return {tier: "urgent", label: "Stalled"};
+    if (t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed)) return {tier: "urgent", label: "Blocked"};
+    const col = columnOf(t), r = grouping.reason(t);
+    if (col === "blocked") return {tier: "urgent", label: r.label || "Blocked"};
+    if (col === "attention") return {tier: "review", label: r.label || "Review requested"};
+    return {tier: "update", label: t.unread_result ? "Unread update" : "Update"};
+  }
   const workspaceOf = t => t.project_cwd || t.cwd || "unknown";
   const folder = path => path.split("/").filter(Boolean).pop() || path;
   const touchOf = t => Math.max(t.turn_completion?.completed_at || 0, t.turn_started_at || 0, t.created_at || 0);
@@ -82,11 +101,61 @@ const WorkingSet = (() => {
     let selectedGroup;
     const positions = new Map(), scroll = new Map(), expanded = new Set();
     let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
+    let pressedPointer = null, pressedKey = null, restoringFocus = false;
     const active = () => host && !host.hidden && host.isConnected && isActive();
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text); b.type = "button"; b.onclick = fn;
       if (label) b.setAttribute("aria-label", label); return b;
     };
+    function controlSignature(target) {
+      const control = target?.closest?.("button, select, a[href], summary");
+      if (!control || !host?.contains?.(control)) return null;
+      if (control.dataset?.thread) return "thread:" + control.dataset.thread + ":" + (control.dataset.action || "open");
+      if (control.classList?.contains("ws-cell")) return "cell:" + control.dataset.group + ":" + control.dataset.level;
+      if (control.classList?.contains("ws-level")) return "level:" + control.dataset.level;
+      if (control.classList?.contains("ws-more")) return "more:" + (control.closest?.("[data-section]")?.dataset?.section || "");
+      if (control.closest?.(".ws-empty-links")) return "empty:" + control.dataset.targetLevel;
+      if (control.tagName === "SELECT" || control.tagName === "select") return "grouping";
+      return null;
+    }
+    function captureFocus(focused) {
+      if (!focused || !host?.contains?.(focused)) return null;
+      if (focused.dataset?.thread) return {kind: "thread", thread: focused.dataset.thread, action: focused.dataset.action || ""};
+      if (focused.classList?.contains("ws-cell")) return {kind: "cell", group: focused.dataset.group, level: focused.dataset.level};
+      if (focused.classList?.contains("ws-level")) return {kind: "level", level: focused.dataset.level};
+      if (focused.tagName === "SELECT" || focused.tagName === "select") return {kind: "grouping"};
+      if (focused.classList?.contains("ws-more")) return {kind: "more", section: focused.closest?.("[data-section]")?.dataset?.section || ""};
+      if (focused.closest?.(".ws-empty-links")) return {kind: "empty", targetLevel: focused.dataset.targetLevel};
+      if (focused.closest?.(".ws-minimap")) return {kind: "map"};
+      return null;
+    }
+    function restoreFocus(saved) {
+      if (!saved) return;
+      const page = tracks[level]?.children[pageIdx === 0 ? 0 : 1];
+      let target = null;
+      if (saved.kind === "thread") {
+        target = [...(page?.querySelectorAll("[data-thread]") || [])].find(e => e.dataset.thread === saved.thread && (e.dataset.action || "") === saved.action) ||
+          page?.querySelector(".ws-page-title");
+      } else if (saved.kind === "cell") {
+        target = [...(minimap?.querySelectorAll(".ws-cell") || [])].find(e => e.dataset.group === saved.group && e.dataset.level === saved.level) ||
+          minimap?.querySelector('.ws-cell[aria-current="true"]');
+      } else if (saved.kind === "level") {
+        target = [...(minimap?.querySelectorAll(".ws-level") || [])].find(e => e.dataset.level === saved.level) ||
+          minimap?.querySelector('.ws-level[aria-pressed="true"]');
+      } else if (saved.kind === "grouping") {
+        target = minimap?.querySelector("select");
+      } else if (saved.kind === "more") {
+        target = [...(page?.querySelectorAll(".ws-more") || [])].find(e => (e.closest?.("[data-section]")?.dataset?.section || "") === saved.section) ||
+          page?.querySelector(".ws-page-title");
+      } else if (saved.kind === "empty") {
+        target = [...(page?.querySelectorAll(".ws-empty-links button") || [])].find(e => e.dataset.targetLevel === saved.targetLevel) ||
+          page?.querySelector(".ws-page-title");
+      } else if (saved.kind === "map") {
+        target = minimap?.querySelector('.ws-level[aria-pressed="true"]');
+      }
+      restoringFocus = true;
+      try { target?.focus?.({preventScroll: true}); } finally { restoringFocus = false; }
+    }
     function save() {
       const value = {dimension, level, pageKey}; positions.set(positionKey, value);
       try { storage?.setItem(positionKey, JSON.stringify(value)); } catch { /* Navigation also works without storage. */ }
@@ -111,20 +180,106 @@ const WorkingSet = (() => {
     function rememberScroll() {
       for (const track of tracks) for (const page of track.children) scroll.set(page.dataset.level + ":" + page.dataset.key, page.scrollTop);
     }
-    function section(page, g, items, title, key, empty = "") {
+    function sanitizeCard(card, t, g, title, levelIndex) {
+      const summary = card.querySelector?.(".work-summary");
+      if (summary) {
+        const cleaned = cleanPreviewText(summary.textContent);
+        if (cleaned !== summary.textContent) summary.textContent = cleaned;
+        if (summary.title) summary.title = cleanPreviewText(summary.title);
+      }
+      const nextAction = card.querySelector?.(".next-action");
+      if (nextAction) {
+        if (nextAction.title) nextAction.title = cleanPreviewText(nextAction.title);
+        const copy = nextAction.querySelector?.(".next-copy");
+        if (copy?.childNodes) {
+          for (const node of copy.childNodes) {
+            if (node.nodeType === 3 && typeof node.textContent === "string") {
+              const cleaned = cleanPreviewText(node.textContent);
+              if (cleaned !== node.textContent) node.textContent = cleaned;
+            }
+          }
+        }
+      }
+      const tierInfo = focusTier(t, levelIndex);
+      const stateBadge = card.querySelector?.(".card-state");
+      const meta = card.querySelector?.(".card-meta");
+      if (levelIndex === 2) {
+        if (stateBadge && title && stateBadge.textContent?.trim() === title) {
+          stateBadge.classList?.add("ws-state-redundant");
+          stateBadge.setAttribute?.("aria-hidden", "true");
+          stateBadge.hidden = true;
+        }
+      } else if (tierInfo.tier === "update") {
+        const stage = grouping.phaseLabel(t);
+        if (stateBadge) {
+          stateBadge.textContent = tierInfo.label;
+          stateBadge.className = "card-state ws-state-update";
+        }
+        if (meta && stage && stage !== "New") {
+          const phaseMeta = el("span", "ws-meta-phase", stage);
+          const time = meta.querySelector?.(".card-time");
+          if (time && meta.insertBefore) meta.insertBefore(phaseMeta, time);
+          else meta.append(phaseMeta);
+        }
+      } else if (tierInfo.tier === "working") {
+        const hiddenState = !stateBadge && card.querySelector?.(".session-title")?.querySelector?.(".sr-only");
+        if (hiddenState) {
+          hiddenState.className = "card-state ws-state-working";
+          hiddenState.textContent = tierInfo.label;
+        } else if (stateBadge) {
+          stateBadge.classList?.add("ws-state-working");
+        }
+      } else if (stateBadge) {
+        stateBadge.classList?.add("ws-state-" + tierInfo.tier);
+      }
+      if (g.aggregate && meta) {
+        const origin = groupFor(t, byId, dimension, workspace);
+        if (origin?.name) {
+          const originNode = el("span", "ws-card-group", origin.name);
+          const time = meta.querySelector?.(".card-time");
+          if (time && meta.insertBefore) meta.insertBefore(originNode, time);
+          else meta.append(originNode);
+        }
+      }
+      return tierInfo;
+    }
+    function section(page, g, items, title, key, empty = "", levelIndex = 0) {
       if (!items.length && !empty) return;
       const section = el("section", "ws-section"); section.dataset.section = key;
       if (title) {
-        const heading = el("header", "ws-section-title"); heading.append(el("h4", "", title)); section.append(heading);
+        const heading = el("header", "ws-section-title");
+        heading.append(el("h4", "", title));
+        const count = el("span", "ws-section-count tabular-nums", String(items.length));
+        count.setAttribute("aria-hidden", "true");
+        heading.append(count);
+        section.append(heading);
       }
       const cards = el("div", "thread-cards"), expansionKey = g.key + ":" + key;
       for (const t of items.slice(0, expanded.has(expansionKey) ? Infinity : CAP)) {
         const wrap = el("div", "ws-card"), card = renderCard(t, needsReply(t));
         wrap.dataset.cardThread = t.thread_id;
         if (t.attention === "later") wrap.classList.add("ws-parked");
+        const tierInfo = sanitizeCard(card, t, g, title, levelIndex);
+        wrap.dataset.wsTier = tierInfo.tier;
+        wrap.dataset.wsLevel = String(levelIndex);
+        wrap.dataset.wsUnread = String(Boolean(t.unread_result));
         wrap.append(card);
-        const links = el("div", "ws-card-links");
-        if (t.pinned) links.append(el("span", "ws-pin", "Pinned"));
+        if (t.pinned) {
+          const existingPin = [...(card.querySelectorAll?.(".placement-label") || [])].find(n => n.textContent?.trim() === "Pinned");
+          if (existingPin) {
+            existingPin.classList?.add("ws-pin");
+          } else {
+            const pin = el("span", "ws-pin", "Pinned");
+            const meta = card.querySelector?.(".card-meta");
+            if (meta) {
+              const time = meta.querySelector?.(".card-time");
+              if (time && meta.insertBefore) meta.insertBefore(pin, time);
+              else meta.append(pin);
+            } else {
+              wrap.append(pin);
+            }
+          }
+        }
         const livePrompt = t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
         const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed";
         const canDismiss = Boolean(onDismiss && (t.can_handle_response ?? (t.unhandled_response || t.response_state === "failed")) &&
@@ -132,18 +287,23 @@ const WorkingSet = (() => {
         const canRead = Boolean(onRead && t.unread_result && !running(t) && t.attention !== "archived" && !livePrompt);
         const showDismiss = canDismiss && (stickyReason || !canRead);
         const showRead = canRead && !showDismiss;
-        if (showDismiss) {
-          const dismiss = button("Dismiss", "quiet ws-dismiss", event => { event?.stopPropagation(); onDismiss(t); }, "Dismiss response · " + t.title);
-          dismiss.dataset.thread = t.thread_id; dismiss.dataset.action = "dismiss";
-          const actions = card.querySelector(".card-actions") || el("div", "card-actions");
-          const end = el("div", "card-end-actions"); end.append(dismiss); actions.append(end);
-          if (!card.contains(actions)) card.append(actions);
+        if (showDismiss || showRead) {
+          const actions = card.querySelector?.(".card-actions") || el("div", "card-actions");
+          const end = actions.querySelector?.(".card-end-actions") || el("div", "card-end-actions");
+          if (showDismiss) {
+            const dismiss = button("Dismiss", "quiet ws-dismiss", event => { event?.stopPropagation?.(); onDismiss(t); }, "Dismiss response · " + t.title);
+            dismiss.dataset.thread = t.thread_id; dismiss.dataset.action = "dismiss";
+            end.append(dismiss);
+          }
+          if (showRead) {
+            const read = button("Mark read", "quiet ws-read", event => { event?.stopPropagation?.(); onRead(t); }, "Mark response read · " + t.title);
+            read.dataset.thread = t.thread_id; read.dataset.action = "read";
+            end.append(read);
+          }
+          if (!actions.contains?.(end)) actions.append(end);
+          if (!card.contains?.(actions)) card.append(actions);
         }
-        if (showRead) {
-          const read = button("Mark read", "quiet ws-read", () => onRead(t), "Mark response read · " + t.title);
-          read.dataset.thread = t.thread_id; read.dataset.action = "read"; links.append(read);
-        }
-        if (links.children.length) wrap.append(links); cards.append(wrap);
+        cards.append(wrap);
       }
       section.append(cards);
       if (!items.length) section.append(el("p", "ws-empty", empty));
@@ -154,89 +314,154 @@ const WorkingSet = (() => {
     }
     function makePage(g, i, n) {
       const page = el("section", "ws-page"); page.dataset.key = g.key; page.dataset.level = String(n); page.dataset.index = String(i);
-      const title = el("h2", "ws-page-title sr-only", g.name); title.tabIndex = -1; // Group tabs already show the visible name.
-      const heading = el("div", "ws-level-title"); heading.append(el("h3", "", LEVELS[n]));
+      const title = el("h2", "ws-page-title sr-only", g.name); title.tabIndex = -1; // Group index and header scope show the visible name.
+      const heading = el("div", "ws-level-title");
+      heading.append(el("h3", "", LEVELS[n]));
+      const scope = el("span", "ws-level-scope", g.name);
+      scope.setAttribute("aria-hidden", "true");
+      const total = el("span", "ws-level-total tabular-nums", String(g.levels[n].length));
+      total.setAttribute("aria-hidden", "true");
+      heading.append(scope, total);
       const items = g.levels[n];
       page.append(title, heading);
       if (!items.length) {
         page.append(el("p", "ws-empty", ["Nothing needs attention", "No replies to read", "No idle threads"][n] + (g.aggregate ? " across these groups." : " in this group.")));
         const links = el("div", "ws-empty-links");
-        g.levels.forEach((list, other) => { if (other !== n && list.length) links.append(button(LEVELS[other], "quiet", () => go(i, other))); }); page.append(links);
+        g.levels.forEach((list, other) => {
+          if (other !== n && list.length) {
+            const link = button(LEVELS[other], "quiet", () => go(i, other));
+            link.dataset.targetLevel = String(other);
+            links.append(link);
+          }
+        });
+        page.append(links);
       }
       if (n === 0) {
-        section(page, g, items, "", "attention");
+        section(page, g, items, "", "attention", "", n);
       } else if (n === 1) {
-        section(page, g, items, "", "replies");
+        section(page, g, items, "", "replies", "", n);
       } else {
         const board = el("div", "ws-phase-board"); board.setAttribute("aria-label", "Idle threads by phase");
         for (const phase of PHASES) {
           const list = items.filter(t => grouping.phase(t) === phase);
-          if (list.length) section(board, g, list, grouping.phaseLabel(list[0]), "phase-" + phase);
+          if (list.length) section(board, g, list, grouping.phaseLabel(list[0]), "phase-" + phase, "", n);
         }
         page.append(board);
       }
       page.addEventListener("click", event => { if (i !== pageIdx) { event.preventDefault(); event.stopPropagation(); go(i, level); } }, true);
       return page;
     }
-    function drawMinimap() {
-      const previousScroll = minimap.querySelector(".ws-matrix")?.scrollLeft || 0;
+    function drawMinimap(syncScroll = false) {
+      const existingMatrix = minimap.querySelector(".ws-matrix");
+      const previousScrollLeft = existingMatrix?.scrollLeft || 0;
+      const previousScrollTop = existingMatrix?.scrollTop || 0;
       minimap.replaceChildren();
       const body = el("div", "ws-map-body"), labels = el("div", "ws-labels"), matrix = el("div", "ws-matrix");
+      const currentGroup = groups[pageIdx];
       LEVELS.forEach((label, n) => {
-        const b = button(label, "ws-level", () => go(pageIdx, n)); b.setAttribute("aria-pressed", String(n === level)); labels.append(b);
+        const items = currentGroup?.levels[n] || [];
+        const hasAction = n === 0 && items.some(t => ["blocked", "attention"].includes(columnOf(t)));
+        const hasUnread = n === 1 && items.length > 0;
+        const b = button("", "ws-level", () => go(pageIdx, n));
+        b.dataset.level = String(n);
+        b.setAttribute("aria-pressed", String(n === level));
+        b.append(el("span", "ws-level-name", label));
+        const badge = el("span", "ws-level-count tabular-nums" + (hasAction ? " ws-level-urgent" : hasUnread ? " ws-level-unread" : ""), String(items.length));
+        badge.setAttribute("aria-hidden", "true");
+        b.append(badge);
+        labels.append(b);
+      });
+      const matrixHead = el("div", "ws-matrix-head");
+      matrixHead.setAttribute("aria-hidden", "true");
+      matrixHead.append(
+        el("span", "ws-matrix-col-group", DIMENSION_HEADINGS[dimension] || "Groups"),
+        el("span", "ws-matrix-col-state", "Attention"),
+        el("span", "ws-matrix-col-state", "Replies"),
+        el("span", "ws-matrix-col-state", "Idle"),
+      );
+      matrix.append(matrixHead);
+      groups.forEach((g, i) => {
+        const row = el("div", "ws-group-row");
+        row.dataset.group = g.key;
+        row.dataset.currentGroup = String(i === pageIdx);
+        const groupLabel = el("span", "ws-group-label", g.name);
+        groupLabel.title = g.name;
+        groupLabel.onclick = () => go(i, level);
         const cells = el("div", "ws-cells");
-        groups.forEach((g, i) => {
+        LEVELS.forEach((label, n) => {
           const items = g.levels[n], count = items.length;
           const unread = items.filter(t => t.unread_result || t.unread).length;
           const blocked = items.filter(t => columnOf(t) === "blocked").length;
           const attention = items.filter(t => columnOf(t) === "attention").length;
           const cell = button("", "ws-cell", () => go(i, n));
-          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
-          if (unread) {
-            const dot = el("span", "ws-cell-unread"); dot.setAttribute("aria-hidden", "true"); cell.append(dot);
-          }
           if (blocked || attention) {
             const marker = el("span", "ws-cell-action", "!"); marker.setAttribute("aria-hidden", "true"); cell.append(marker);
           }
+          if (unread) {
+            const dot = el("span", "ws-cell-unread"); dot.setAttribute("aria-hidden", "true"); cell.append(dot);
+          }
+          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
           cell.dataset.group = g.key; cell.dataset.level = String(n);
           cell.classList.toggle("ws-here", i === pageIdx); cell.classList.toggle("ws-selected", i === pageIdx && n === level);
+          cell.classList.toggle("ws-cell-empty", !count);
+          cell.classList.toggle("ws-has-action", Boolean(blocked || attention));
+          cell.classList.toggle("ws-has-unread", Boolean(unread));
           const details = [count ? count + (count === 1 ? " conversation" : " conversations") : "Empty"];
           if (unread) details.push(unread + " unread");
           if (blocked) details.push(blocked + " blocked");
           if (attention) details.push(attention + " needing attention");
           cell.title = [g.name, label, ...details].join(" · ");
           cell.setAttribute("aria-label", cell.title); cell.setAttribute("aria-current", String(i === pageIdx && n === level)); cells.append(cell);
-        }); matrix.append(cells);
+        });
+        row.append(groupLabel, cells);
+        matrix.append(row);
       });
-      body.append(labels, matrix); minimap.append(body);
       const foot = el("div", "ws-map-foot"), label = el("label", "", "Group by "), dimensionSelect = el("select");
       dimensionSelect.setAttribute("aria-label", "Focus grouping");
-      for (const value of GROUPINGS) { const o = el("option", "", value); o.value = value; o.selected = value === dimension; dimensionSelect.append(o); }
+      for (const value of GROUPINGS) {
+        const o = el("option", "", GROUPING_LABELS[value] || value);
+        o.value = value; o.selected = value === dimension;
+        dimensionSelect.append(o);
+      }
       dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value); label.append(dimensionSelect);
-      foot.append(el("span", "", "← → groups · ↑ ↓ state"), label); minimap.append(foot);
-      matrix.scrollLeft = previousScroll;
-      const left = pageIdx * 32;
-      if (left < matrix.scrollLeft) matrix.scrollLeft = left;
-      else if (left + 28 > matrix.scrollLeft + matrix.clientWidth) matrix.scrollLeft = left + 28 - matrix.clientWidth;
+      foot.append(label);
+      body.append(labels, matrix); minimap.append(body, foot);
+      matrix.scrollLeft = previousScrollLeft;
+      matrix.scrollTop = previousScrollTop;
+      if (syncScroll) {
+        const currentRow = matrix.querySelector?.('.ws-group-row[data-current-group="true"]');
+        if (currentRow && typeof currentRow.offsetLeft === "number" && typeof matrix.clientWidth === "number" && matrix.scrollWidth > matrix.clientWidth) {
+          const left = currentRow.offsetLeft, right = left + currentRow.offsetWidth;
+          if (left < matrix.scrollLeft) matrix.scrollLeft = left;
+          else if (right > matrix.scrollLeft + matrix.clientWidth) matrix.scrollLeft = right - matrix.clientWidth;
+        }
+        if (currentRow && typeof currentRow.offsetTop === "number" && typeof matrix.clientHeight === "number" && matrix.scrollHeight > matrix.clientHeight) {
+          const headH = matrixHead.offsetHeight || 0;
+          const top = currentRow.offsetTop - headH, bottom = currentRow.offsetTop + currentRow.offsetHeight;
+          if (top < matrix.scrollTop) matrix.scrollTop = Math.max(0, top);
+          else if (bottom > matrix.scrollTop + matrix.clientHeight) matrix.scrollTop = bottom - matrix.clientHeight;
+        }
+      }
     }
     function layout() {
       if (!active()) return;
-      const width = viewport.clientWidth, peek = width < 900 ? 12 : 52, gap = width < 900 ? 10 : 22, pageWidth = Math.max(180, width - 2 * (peek + gap));
+      const width = viewport.clientWidth, pageWidth = Math.max(180, width);
       vtrack.style.transform = "translateY(" + (-level * 100) + "%)";
       tracks.forEach((track, n) => {
         for (const page of track.children) {
           const i = Number(page.dataset.index), current = i === pageIdx && n === level;
-          page.style.left = (peek + gap + i * (pageWidth + gap)) + "px"; page.style.width = pageWidth + "px";
+          page.style.left = (i * pageWidth) + "px"; page.style.width = pageWidth + "px";
           page.classList.toggle("ws-neighbor", i !== pageIdx); page.setAttribute("aria-hidden", String(!current));
+          page.inert = !current;
           for (const child of page.children) child.inert = !current;
         }
-        track.style.transform = "translateX(" + (-pageIdx * (pageWidth + gap)) + "px)";
+        track.style.transform = "translateX(" + (-pageIdx * pageWidth) + "px)";
         panes[n].inert = n !== level; panes[n].setAttribute("aria-hidden", String(n !== level));
       });
     }
-    function paint(remember = true) {
+    function paint(remember = true, syncMapScroll = false) {
       if (remember) rememberScroll();
-      // Nothing open in this scope: one empty-state statement replaces the lanes and the mini-map.
+      // Nothing open in this scope: one empty-state statement replaces the lanes and the index.
       const nothingOpen = !!emptyState && !["later", "archived"].includes(placement) && groups.every(g => g.levels.every(items => !items.length));
       host.classList.toggle("ws-nothing-open", nothingOpen);
       if (nothingOpen) {
@@ -244,28 +469,22 @@ const WorkingSet = (() => {
         emptyHost.replaceChildren(emptyState());
         if (emptyHost.parentNode !== host) host.append(emptyHost);
       } else emptyHost?.remove();
-      const focused = host.contains(document.activeElement) ? document.activeElement : null;
-      const focusThread = focused?.dataset.thread, focusAction = focused?.dataset.action;
-      const focusMap = !!focused?.closest?.(".ws-minimap");
+      const savedFocus = captureFocus(host.contains(document.activeElement) ? document.activeElement : null);
       tracks.forEach((track, n) => {
-        // Only neighboring pages need DOM; the mini-map retains every group.
+        // Only neighboring pages need DOM; the index retains every group.
         const pages = groups.flatMap((g, i) => Math.abs(i - pageIdx) <= 1 ? [makePage(g, i, n)] : []);
         track.replaceChildren(...pages);
         for (const page of pages) page.scrollTop = scroll.get(n + ":" + page.dataset.key) || 0;
       });
-      drawMinimap(); layout();
-      if (focusThread) {
-        const page = tracks[level].children[pageIdx === 0 ? 0 : 1];
-        const target = [...(page?.querySelectorAll("[data-thread]") || [])].find(e => e.dataset.thread === focusThread && e.dataset.action === focusAction);
-        (target || page?.querySelector(".ws-page-title"))?.focus({preventScroll: true});
-      } else if (focusMap) minimap.querySelector('.ws-level[aria-pressed="true"]')?.focus({preventScroll: true});
+      drawMinimap(syncMapScroll); layout();
+      restoreFocus(savedFocus);
     }
     function go(i, n) {
       if (!groups.length) return;
       const nextIdx = Math.max(0, Math.min(groups.length - 1, i)), nextLevel = Math.max(0, Math.min(LEVELS.length - 1, n));
       if (pageIdx === nextIdx && level === nextLevel) return;
       const changedGroup = pageIdx !== nextIdx && dimension === "group";
-      pageIdx = nextIdx; level = nextLevel; pageKey = groups[pageIdx].key; save(); paint();
+      pageIdx = nextIdx; level = nextLevel; pageKey = groups[pageIdx].key; save(); paint(true, true);
       if (changedGroup) {
         const nextGroup = pageKey.startsWith("group:") ? pageKey.slice(6) : null;
         if (selectedGroup !== undefined) selectedGroup = nextGroup;
@@ -275,7 +494,7 @@ const WorkingSet = (() => {
     function changeGrouping(value) {
       if (!GROUPINGS.includes(value) || value === dimension) return;
       rememberScroll(); dimension = value; pageKey = ALL; pageIdx = 0; order = []; scroll.clear();
-      groups = derive(source, {dimension, workspace}); order = groups.slice(1).map(g => g.key); save(); paint(false);
+      groups = derive(source, {dimension, workspace}); order = groups.slice(1).map(g => g.key); save(); paint(false, true);
       if (selectedGroup != null) onGroupChange?.(null);
     }
     function stepLevel(direction) {
@@ -289,6 +508,11 @@ const WorkingSet = (() => {
       const actions = {ArrowUp: () => stepLevel(-1), ArrowDown: () => stepLevel(1), ArrowLeft: () => go(pageIdx - 1, level), ArrowRight: () => go(pageIdx + 1, level), g: () => changeGrouping(GROUPINGS[(GROUPINGS.indexOf(dimension) + 1) % GROUPINGS.length])};
       if (actions[event.key]) { event.preventDefault(); actions[event.key](); }
     }
+    function ancestorCanScroll(direction) {
+      const outer = host?.closest?.("#welcome, .welcome");
+      if (!outer || outer.scrollHeight <= outer.clientHeight + 1) return false;
+      return direction > 0 ? outer.scrollTop + outer.clientHeight < outer.scrollHeight - 1 : outer.scrollTop > 0;
+    }
     function wheel(event) {
       if (!active() || event.ctrlKey || event.metaKey) return;
       const now = window.performance.now(), unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
@@ -299,6 +523,7 @@ const WorkingSet = (() => {
       }
       const page = event.target.closest?.(".ws-page"), direction = Math.sign(event.deltaY);
       if (page && (direction > 0 ? page.scrollTop + page.clientHeight < page.scrollHeight - 1 : page.scrollTop > 0)) { lastNative = now; vertical = 0; return; }
+      if (!direction || ancestorCanScroll(direction) || level + direction < 0 || level + direction >= LEVELS.length) { vertical = 0; return; }
       event.preventDefault(); if (now < cooldown || now - lastNative < 320) return; vertical += event.deltaY * unit;
       if (Math.abs(vertical) > 140) { go(pageIdx, level + Math.sign(vertical)); vertical = 0; cooldown = now + 700; }
     }
@@ -312,19 +537,67 @@ const WorkingSet = (() => {
       viewport.addEventListener("wheel", wheel, {passive: false});
       viewport.addEventListener("touchstart", event => {
         const t = event.touches[0], page = event.target.closest?.(".ws-page");
+        const outer = host?.closest?.("#welcome, .welcome");
         touch = event.touches.length === 1 ? {x: t.clientX, y: t.clientY, page, top: !page || page.scrollTop <= 0,
-          bottom: !page || page.scrollTop + page.clientHeight >= page.scrollHeight - 1, scroll: page?.scrollTop || 0} : null;
+          bottom: !page || page.scrollTop + page.clientHeight >= page.scrollHeight - 1, scroll: page?.scrollTop || 0,
+          outerScroll: outer?.scrollTop || 0} : null;
       }, {passive: true});
       viewport.addEventListener("touchend", event => {
         if (!touch || !active()) return;
         const t = event.changedTouches[0], dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+        const outer = host?.closest?.("#welcome, .welcome");
+        const outerMoved = outer && Math.abs((outer.scrollTop || 0) - touch.outerScroll) > 2;
         if (Math.abs(dx) > 60 && Math.abs(dx) > 1.4 * Math.abs(dy)) {
           go(pageIdx - Math.sign(dx), level);
+        } else if (!outerMoved && Math.abs(dy) > 80 && Math.abs(dy) > 1.4 * Math.abs(dx) &&
+          (dy > 0 ? touch.top : touch.bottom) && (!touch.page || Math.abs(touch.page.scrollTop - touch.scroll) < 2)) {
+          const dir = -Math.sign(dy);
+          if (!ancestorCanScroll(dir)) go(pageIdx, level + dir);
         }
-        else if (Math.abs(dy) > 80 && Math.abs(dy) > 1.4 * Math.abs(dx) && (dy > 0 ? touch.top : touch.bottom) && (!touch.page || Math.abs(touch.page.scrollTop - touch.scroll) < 2)) go(pageIdx, level - Math.sign(dy));
         touch = null;
       }, {passive: true});
       viewport.addEventListener("touchcancel", () => { touch = null; });
+      host.addEventListener("focusin", event => {
+        const targetEl = event.target;
+        const hover = window.threadHover;
+        if (hover && !hover.isPinned?.() &&
+          (targetEl?.closest?.(".ws-minimap") || (targetEl?.closest?.(".ws-card") && !targetEl.closest?.(".session[data-thread]")))) {
+          hover.hide();
+        }
+        const cell = targetEl?.closest?.(".ws-cell");
+        const matrix = cell && minimap?.querySelector?.(".ws-matrix");
+        if (!restoringFocus && cell && matrix && typeof cell.getBoundingClientRect === "function" && typeof matrix.getBoundingClientRect === "function") {
+          const cb = cell.getBoundingClientRect(), mb = matrix.getBoundingClientRect();
+          if (cb.right > mb.right) matrix.scrollLeft += Math.ceil(cb.right - mb.right + 4);
+          else if (cb.left < mb.left) matrix.scrollLeft -= Math.ceil(mb.left - cb.left + 4);
+          const headH = matrix.querySelector?.(".ws-matrix-head")?.getBoundingClientRect?.().height || 0;
+          if (cb.bottom > mb.bottom) matrix.scrollTop += Math.ceil(cb.bottom - mb.bottom + 4);
+          else if (cb.top < mb.top + headH) matrix.scrollTop -= Math.ceil(mb.top + headH - cb.top + 4);
+        }
+      });
+      host.addEventListener("pointerdown", event => { pressedPointer = controlSignature(event.target); });
+      host.addEventListener("pointercancel", () => { pressedPointer = null; });
+      host.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") pressedKey = controlSignature(event.target);
+      });
+      host.addEventListener("keyup", () => { pressedKey = null; });
+      host.addEventListener("click", event => {
+        const currentSig = controlSignature(event.target);
+        if (event.detail > 0 && pressedPointer && currentSig && pressedPointer !== currentSig) {
+          pressedPointer = null;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (event.detail === 0 && pressedKey && currentSig && pressedKey !== currentSig) {
+          pressedKey = null;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        pressedPointer = null;
+        pressedKey = null;
+      }, true);
       host.replaceChildren(viewport, minimap); document.addEventListener("keydown", keydown);
       observer = new window.ResizeObserver(layout); observer.observe(host);
     }
@@ -337,6 +610,7 @@ const WorkingSet = (() => {
         if (signature === nextSignature) { layout(); return; }
         const changedContext = context !== nextContext;
         if (changedContext) { rememberScroll(); context = nextContext; restore("agent-coord.working-set:v3:" + context, options.placement); }
+        const prevPageKey = pageKey, prevLevel = level;
         if (controlled && (changedContext || selectedGroup !== options.selectedGroup)) {
           if (options.selectedGroup != null) dimension = "group";
           if (dimension === "group") pageKey = options.selectedGroup == null ? ALL : "group:" + options.selectedGroup;
@@ -348,7 +622,7 @@ const WorkingSet = (() => {
           groups.push({key: pageKey, name: options.groupName || "Unnamed group", levels: LEVELS.map(() => [])});
         }
         pageIdx = Math.max(0, groups.findIndex(g => g.key === pageKey)); pageKey = groups[pageIdx].key;
-        signature = nextSignature; save(); paint(!changedContext);
+        signature = nextSignature; save(); paint(!changedContext, changedContext || pageKey !== prevPageKey || level !== prevLevel);
       },
       destroy() { document.removeEventListener("keydown", keydown); window.clearTimeout(wheelTimer); observer?.disconnect(); host?.replaceChildren(); },
     };
