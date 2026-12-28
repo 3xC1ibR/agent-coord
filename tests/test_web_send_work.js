@@ -452,3 +452,57 @@ test("the dialog action identifies reopening, creating and routing without sendi
   assert.equal(submit.title, "Apply command");
   assert.equal(h.calls.some(call => call.path.endsWith("/send")), false);
 });
+
+test("Space requires an uninterrupted destination and consequence until release", async () => {
+  for (const change of ["replace", "remove", "queue", "reopen", "blur", "visibilitychange", "compositionstart", "interrupt"]) {
+    const h = setup();
+    const {palette, document} = h;
+    palette.toggle();
+    h.type("Deploy");
+    const submit = h.$("send-work-submit");
+    const release = () => {
+      const event = new Event("keyup", {cancelable: true});
+      submit.dispatchEvent(Object.assign(event, {key: " "}));
+      assert(event.defaultPrevented);
+    };
+    submit.focus();
+    assert(h.key(" ", submit).defaultPrevented);
+    const original = palette.rows;
+    if (change === "blur") submit.dispatchEvent(new Event("blur"));
+    else if (change === "interrupt") h.key("Escape", submit);
+    else if (["visibilitychange", "compositionstart"].includes(change)) document.dispatchEvent(new Event(change));
+    else {
+      palette.rows = change === "remove" ? [] : change === "replace" ? original.slice(1) :
+        [{...original[0], running: change === "queue", closed: change === "reopen"}];
+      palette.render();
+      palette.rows = original;
+      palette.render();
+    }
+    h.key(" ", submit, {repeat: true});
+    release();
+    assert.equal(h.calls.length, 0, change);
+    h.key(" ", submit);
+    palette.render();
+    release();
+    release();
+    await settle();
+    assert.equal(h.calls.length, 1, change);
+    assert.equal(h.calls[0].body.destination.id, "release");
+  }
+});
+
+test("submit preserves assistive clicks and ignores composing or repeating activation", async () => {
+  const h = setup();
+  h.palette.toggle();
+  h.type("Deploy");
+  const submit = h.$("send-work-submit");
+  submit.focus();
+  assert(h.key("Enter", submit, {repeat: true}).defaultPrevented);
+  assert(h.key(" ", submit, {isComposing: true}).defaultPrevented);
+  submit.dispatchEvent(Object.assign(new Event("keyup"), {key: " "}));
+  assert.equal(h.calls.length, 0);
+  assert(!h.key("Enter", submit).defaultPrevented);
+  submit.onclick({detail: 0});
+  await settle();
+  assert.equal(h.calls.length, 1);
+});

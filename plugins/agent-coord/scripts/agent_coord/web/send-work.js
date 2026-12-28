@@ -33,14 +33,7 @@ class SendWorkPalette {
     this.$("open").onclick = () => this.toggle();
     this.$("close").onclick = () => this.close();
     this.$("unlock").onclick = () => { this.locked = null; this.changed(); this.input.focus(); };
-    const submit = this.$("submit");
-    // Suggestions can change the recipient between pointer down and click.
-    let pressedDestination;
-    submit.onpointerdown = () => { pressedDestination = this.destinationKey(); };
-    submit.onclick = event => {
-      if (!this.docked && event?.detail && pressedDestination !== this.destinationKey()) return;
-      this.send();
-    };
+    this.bindSubmit();
     if (view.ResizeObserver) {
       this.inputObserver = new view.ResizeObserver(([entry]) => {
         if (!this.dialog.open || entry.contentRect.width === this.inputWidth) return;
@@ -357,9 +350,54 @@ class SendWorkPalette {
     return [...candidates, {id: "new", kind: "new", title: "New conversation", summary: "Start in this project"},
       {id: "dispatcher", kind: "dispatcher", title: "Ask dispatcher", summary: "Let it work out where this belongs"}];
   }
+  bindSubmit() {
+    const submit = this.$("submit");
+    const cancel = () => { this.submitPress = null; };
+    const composing = event => event.isComposing || event.keyCode === 229 || this.slash.composing;
+    submit.addEventListener("blur", cancel);
+    submit.addEventListener("pointercancel", cancel);
+    this.view.addEventListener?.("blur", cancel);
+    this.document.addEventListener("visibilitychange", cancel);
+    this.document.addEventListener("compositionstart", cancel, true);
+    submit.onpointerdown = () => {
+      this.submitPress = {source: "pointer", key: this.destinationKey()};
+    };
+    // A native Space click has the same detail as an assistive click. Own the
+    // Space sequence so a cancelled release cannot activate a different match.
+    submit.addEventListener("keydown", event => {
+      if (this.docked) return;
+      if (event.key !== " " || composing(event) || event.defaultPrevented) {
+        cancel();
+        if ((event.key === "Enter" && (event.repeat || composing(event))) ||
+            (event.key === " " && composing(event))) event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat && !submit.disabled) {
+        this.submitPress = {source: "space", key: this.destinationKey()};
+      }
+    });
+    submit.addEventListener("keyup", event => {
+      if (this.docked || event.key !== " ") return;
+      const press = this.submitPress;
+      cancel();
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      if (press?.source === "space" && press.key && press.key === this.destinationKey() &&
+          this.document.activeElement === submit && !submit.disabled && !composing(event)) this.send();
+    });
+    submit.onclick = event => {
+      const press = this.submitPress;
+      cancel();
+      if (!this.docked && event?.detail &&
+          (press?.source !== "pointer" || !press.key || press.key !== this.destinationKey())) return;
+      this.send();
+    };
+  }
   destinationKey() {
     const row = this.locked || this.rows[this.active];
-    return JSON.stringify([this.generation, row?.kind, row?.id, !!row?.running, !!row?.closed]);
+    if (!this.visible || !row) return null;
+    return JSON.stringify([this.generation, row.kind, row.id, !!row.running, !!row.closed]);
   }
   resizeInput() {
     this.input.style.height = "auto";
@@ -395,6 +433,8 @@ class SendWorkPalette {
     }, 450);
   }
   render() {
+    // Invalidate at each transition, even if the original choice later returns.
+    if (this.submitPress && this.submitPress.key !== this.destinationKey()) this.submitPress = null;
     this.list.replaceChildren();
     this.rows.forEach((row, index) => {
       const item = this.document.createElement("li"); item.id = "send-work-option-" + index;
