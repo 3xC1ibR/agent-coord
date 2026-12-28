@@ -5,6 +5,15 @@
 const LiveAtlas = (() => {
 const geometry = typeof module !== "undefined" ? require("./atlas-layout.js") : AtlasLayout;
 const grouping = typeof module !== "undefined" ? require("./thread-groups.js") : threadGrouping;
+function previewText(value) {
+  return String(value || "")
+    .replace(/^\s{0,3}```[^\n]*$/gm, "")
+    .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+    .replace(/^ {0,3}(?:#{1,6}|>)\s+/gm, "")
+    .replace(/(`+)([^\n]+?)\1/g, "$2")
+    .replace(/(\*{1,3}|~~)(?=\S)(.+?)\1/g, "$2")
+    .replace(/(^|[^\w])(_{1,2})(?=\S)(.+?)\2(?!\w)/g, "$1$3").trim();
+}
 function fieldFromThreads(threads, {workspace = "all", now = Date.now()} = {}) {
   const ms = value => Number.isFinite(value) ? value * 1000 : 0;
   const ids = new Set(threads.map(t => t.thread_id));
@@ -84,7 +93,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   const CANON = {frontend: "web", ui: "web", webui: "web", web: "web", api: "backend", server: "backend", services: "backend", ios: "mobile", phone: "mobile", mobileapp: "mobile", documentation: "docs", writing: "docs", ci: "infra", devops: "infra", tooling: "infra", shipping: "release", deploy: "release", analysis: "research", investigation: "research"};
   const norm = label => label.toLowerCase().replace(/[^a-z0-9/]+/g, "");
   const clusterKey = label => { if (!label) return "∅"; const n = norm(label); return CANON[n] || n; };
-  const LABEL_W = 175; // label boxes in screen pixels at the cluster's own zoom level
+  const targetSize = () => matchMedia("(pointer: coarse)").matches ? 44 : 32;
   const state = {grouping: savedGrouping(), phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, anim: null, hovered: null, selected: null, highlight: null, panel: "right", labels: "auto", targetScale: null, detailScale: null, fitted: true, fitKey: null};
   let canvas, svg, panel, toolbar, controls, legend, empty, clusters = new Map(), nodeEls = new Map(), api, currentField = null, drawnScale = 1;
   const W = () => canvas.clientWidth || 1000, H = () => canvas.clientHeight || 700;
@@ -251,11 +260,19 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return {left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale};
   };
   function domainLabels(list, k) {
-    // Full labels may extend beyond a hull; include their footprint when fitting.
+    // Keep positions stable while allowing captions to clear nearby territories.
+    const occupied = list.map(overviewBounds);
     return list.map(c => {
-      const rows = 2 + Number(c.needs > 0), width = Math.max(176, c.label.length * 7 + 16) * k;
-      return {key: c.key, x: c.x - width / 2, y: overviewBounds(c).top - (rows * 14 + 8) * k,
-        w: width, h: rows * 14 * k, scale: k, rows};
+      const rows = 2 + Number(c.needs > 0), w = Math.max(74, c.label.length * 7 + 12) * k;
+      const x = c.x - w / 2, h = rows * 14 * k;
+      let y = overviewBounds(c).top - h - 8 * k;
+      const obstacles = occupied.filter(b => x < b.right && x + w > b.left)
+        .sort((a, b) => b.top - a.top);
+      for (const b of obstacles) {
+        if (y < b.bottom && y + h > b.top) y = b.top - h - 4 * k;
+      }
+      occupied.push({left: x, right: x + w, top: y, bottom: y + h});
+      return {key: c.key, x, y, w, h, scale: k, rows};
     });
   }
   function placeOverviewMembers(c) {
@@ -278,12 +295,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     let previousY = Infinity;
     const rows = c.geometry.bands.map(band => {
       const tickY = c.y - AtlasLayout.radiusAt(c.geometry, -Math.PI / 2, band.outer);
-      const labelY = band.count ? Math.min(tickY, previousY - 15 * k) : tickY;
+      const labelY = band.count ? Math.min(tickY, previousY - targetSize() * k) : tickY;
       if (band.count) previousY = labelY;
       return {band, tickY, labelY};
     });
-    const top = Math.min(...rows.map(r => Math.min(r.tickY, r.labelY))) - 10 * k;
-    const bottom = c.y + 8 * k;
+    const top = Math.min(...rows.map(r => Math.min(r.tickY, r.labelY))) - targetSize() * k / 2;
+    const bottom = c.y + targetSize() * k / 2;
     return {x, y: top, w: 148 * k, h: bottom - top, rows};
   }
   function layout(field) {
@@ -320,28 +337,28 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         x0 = Math.min(x0, x - 12); y0 = Math.min(y0, y - 12); x1 = Math.max(x1, x + 12); y1 = Math.max(y1, y + 12);
       }
     }
-    const top = Math.max(76, (toolbar?.offsetHeight || 50) + 24), bottom = Math.max(86, (legend?.offsetHeight || 30) + 56);
+    const top = 12, bottom = 12;
     const availableHeight = Math.max(80, H() - top - bottom);
     const base = {x0, y0, x1, y1};
     let scale;
     for (let pass = 0; pass < 8; pass++) {
-      scale = Math.min(2.2, Math.max(80, W() - 120) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
+      scale = Math.min(4, Math.max(80, W() - 32) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
       ({x0, y0, x1, y1} = base);
       const rulerBoxes = list.filter(c => state.focus === c.key).map(c => phaseRuler(c, 1 / scale));
-      for (const box of [...domainLabels(list, 1 / scale), ...rulerBoxes]) { x0 = Math.min(x0, box.x); y0 = Math.min(y0, box.y); x1 = Math.max(x1, box.x + box.w); y1 = Math.max(y1, box.y + box.h); }
+      for (const box of [...domainLabels(list.filter(c => state.focus !== c.key), 1 / scale), ...rulerBoxes]) { x0 = Math.min(x0, box.x); y0 = Math.min(y0, box.y); x1 = Math.max(x1, box.x + box.w); y1 = Math.max(y1, box.y + box.h); }
     }
-    scale = Math.min(2.2, Math.max(80, W() - 120) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
+    scale = Math.min(4, Math.max(80, W() - 32) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
     return {x: (x0 + x1) / 2 - W() / (2 * scale), y: (y0 + y1) / 2 - (top + availableHeight / 2) / scale, w: W() / scale, h: H() / scale};
   }
   const allBounds = () => viewFor([...clusters.values()]);
   function fitAll(animate = true) { state.level = 0; state.focus = null; state.hub = null; state.selected = null; state.hovered = null; fitCurrent(animate); }
-  function fitCurrent(animate = true) { drawToolbar(currentField); const box = state.focus && clusters.has(state.focus) ? viewFor([clusters.get(state.focus)]) : allBounds(); state.detailScale = state.level > 0 ? W() / box.w : null; if (!state.level) state.overviewScale = W() / box.w; state.fitted = true; state.fitKey = JSON.stringify(box); setView(box, animate); draw(); }
+  function fitCurrent(animate = true) { const box = state.focus && clusters.has(state.focus) ? viewFor([clusters.get(state.focus)]) : allBounds(); state.detailScale = state.level > 0 ? W() / box.w : null; if (!state.level) state.overviewScale = W() / box.w; state.fitted = true; state.fitKey = JSON.stringify(box); setView(box, animate); draw(); }
   function focusCluster(key, animate = true) { const c = clusters.get(key); if (!c) return; if (state.focus !== key) state.historyExpanded = false; state.level = 1; state.focus = key; state.hub = null; state.selected = null; state.hovered = null; fitCurrent(animate); }
   function focusHub(id, animate = true) { const a = rootOf(id), c = clusterOf(id); if (!a || !c) return; if (state.focus !== c.key) state.historyExpanded = false; state.level = 2; state.focus = c.key; state.hub = a.id; state.hovered = null; fitCurrent(animate); }
   function back() { if (state.level === 2) focusCluster(state.focus); else if (state.level === 1) fitAll(); }
   function clusterOf(id) { for (const c of clusters.values()) if (c.members.some(a => a.id === id)) return c; const p = currentField.parent(id); return p ? clusterOf(p.id) : null; }
   function rootOf(id) { let a = currentField.byId(id); while (a && a.parentId && currentField.byId(a.parentId)) a = currentField.byId(a.parentId); return a; }
-  function flyTo(id) { const a = currentField.byId(id), c = clusterOf(id); if (!a || !c) return; state.highlight = id; const root = rootOf(id); if (root.id !== id) focusHub(id); else focusCluster(c.key); }
+  function flyTo(id) { const a = currentField.byId(id), c = clusterOf(id); if (!a || !c) return; state.selected = null; state.highlight = id; const root = rootOf(id); if (root.id !== id) focusHub(id); else focusCluster(c.key); }
   function toCanvas(dxPx, dyPx) { const k = state.view.w / W(); return {dx: dxPx * k, dy: dyPx * k}; }
   function zoomDetailAt(x, y) {
     if (state.focus) {
@@ -359,12 +376,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   /* ---------- Rendering ---------- */
   function build(stage) {
     stageRoot = stage; stage.classList.add("live-atlas"); stage.replaceChildren(); stage.dataset.panel = state.panel;
+    toolbar = $("nav", "toolbar"); toolbar.setAttribute("aria-label", "Atlas navigation"); stage.append(toolbar);
     canvas = $("div", "canvas"); stage.append(canvas);
     svg = svgEl("svg", {class: "atlas", "aria-label": "Domain atlas"}, canvas);
     empty = $("p", "canvas-empty"); empty.hidden = true; canvas.append(empty);
-    toolbar = $("div", "toolbar"); canvas.append(toolbar);
-    legend = $("div", "legend"); canvas.append(legend);
-    controls = $("div", "controls"); canvas.append(controls);
+    legend = $("div", "legend");
+    controls = $("div", "controls"); stage.append(controls);
     panel = $("aside", "panel"); panel.setAttribute("aria-label", "Agent family and needs you"); stage.append(panel);
     Mockup.drag(svg, {onStart: () => svg.classList.add("dragging"), onMove: ({mx, my}) => { state.fitted = false; const {dx, dy} = toCanvas(mx, my); cancelAnimationFrame(state.anim); state.view = {...state.view, x: state.view.x - dx, y: state.view.y - dy}; applyView(); }, onEnd: ({dragged, event}) => { svg.classList.remove("dragging"); if (!dragged && event.target === svg) back(); }});
     svg.addEventListener("wheel", e => {
@@ -375,11 +392,11 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       cancelAnimationFrame(state.anim);
       state.view = {x: v.x + (v.w - nw) * fx, y: v.y + (v.h - nh) * fy, w: nw, h: nh}; state.targetScale = viewScale();
       const changed = zoomDetailAt(v.x + v.w * fx, v.y + v.h * fy);
-      if (changed) { drawToolbar(currentField); drawPanel(currentField); }
+      if (changed) { draw(); return; }
       if (currentField && (changed || Math.abs(state.targetScale - drawnScale) / drawnScale > .18)) { layout(currentField); drawCanvas(currentField); }
       applyView();
     }, {passive: false});
-    resizeObserver?.observe(stage);
+    resizeObserver?.observe(canvas);
   }
   function drawToolbar(field) {
     svg.setAttribute("aria-label", state.grouping === "group" ? "Group atlas" : "Domain atlas");
@@ -392,19 +409,19 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       try { localStorage?.setItem("agent-coord.atlas-grouping", state.grouping); } catch { /* optional preference */ }
       loadLayout(field); layout(field); if (state.view) draw(); else fitAll(false);
     };
-    clustering.append(clusterSel); toolbar.append(clustering);
+    clustering.append(clusterSel);
     const crumb = $("span", "crumb");
     if (field.scale === "real") {
       const projectName = field.workspace && field.workspace !== "all" ? field.workspace.replace(/\/$/, "").split("/").pop() || field.workspace : "All projects";
       crumb.append($("b", null, projectName), $("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")), $("span", "muted", "›"));
     }
-    const all = $("button", null, state.grouping === "group" ? "All groups" : "All domains"); all.type = "button"; all.onclick = () => fitAll(); crumb.append(all);
+    const all = $("button", null, state.grouping === "group" ? "All groups" : "All domains"); all.dataset.focusKey = "overview"; all.type = "button"; all.onclick = () => fitAll(); crumb.append(all);
     const c = state.focus && clusters.get(state.focus);
     if (c) { crumb.append($("span", "muted", "›")); if (state.level === 2) { const b = $("button", null, c.label); b.type = "button"; b.onclick = () => focusCluster(c.key); crumb.append(b); } else crumb.append($("b", null, c.label)); if (c.source && state.level === 1) crumb.append($("small", null, c.source)); }
     if (state.level === 2 && field.byId(state.hub)) { const h = field.byId(state.hub); crumb.append($("span", "muted", "›"), $("b", null, h.name || h.title)); }
-    toolbar.append(crumb);
+    toolbar.append(crumb, clustering);
     const clusterNoun = state.grouping === "group" ? "group" : "domain";
-    toolbar.append($("span", "hint", state.level === 2 ? "Family highlighted · click to inspect · drag outside to pin · back inside to release · Esc goes back" : state.level === 1 ? "Click to inspect · drag around a contour · drag outside to pin" : `Click a ${clusterNoun} to zoom in · drag a ${clusterNoun} to move it · scroll to zoom`));
+    const hint = $("span", "hint", state.level === 2 ? "Family highlighted · click to inspect · drag outside to pin · back inside to release · Esc goes back" : state.level === 1 ? "Click to inspect · drag around a contour · drag outside to pin" : `Click a ${clusterNoun} to zoom in · drag a ${clusterNoun} to move it · scroll to zoom`);
     legend.replaceChildren();
     const geometry = $("span", null, "Center → rim: checkpoint phases");
     const needs = $("span"); needs.append($("i", "needs-you"), "Needs you");
@@ -415,62 +432,94 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const done = $("span", null, "Older finished: included in count · ◆ pinned");
     if (state.level === 0) legend.append($("span", null, "Size: thread count"), $("span", null, "Contours: core · in progress · rim"), needs, working, parent);
     else legend.append(geometry, parent, needs, working, done);
-    const selected = field.byId(state.selected), selectedCluster = selected && clusterOf(selected.id);
-    if (selected && selectedCluster && state.level > 0) {
-      const actions = $("span", "node-actions"), name = $("span", "selected-name", selected.name || selected.title);
-      name.title = selected.title; actions.append(name);
-      const pin = $("button", "btn small", selected._pinned ? "Return to phase layout" : "Pin freely");
-      pin.type = "button";
-      pin.title = selected._pinned ? "Restore this thread to its current phase band" : "Keep this position through phase changes; drag anywhere, or drag outside and back inside to restore phase placement";
-      pin.onclick = () => { if (selected._pinned) radial.unpin(selectedCluster.key, selected.id); else radial.pin(selectedCluster.key, selected.id); draw(); };
-      actions.append(pin); toolbar.append(actions);
-    }
     if (c) {
       const older = c.members.filter(a => olderFinished(field, a));
       if (older.length) {
         const history = $("button", "btn small", state.historyExpanded ? "Fold older finished" : `Show ${older.length} older finished`);
-        history.type = "button"; history.onclick = () => { state.historyExpanded = !state.historyExpanded; draw(); }; toolbar.append(history);
+        history.dataset.focusKey = "history"; history.type = "button"; history.onclick = () => { state.historyExpanded = !state.historyExpanded; draw(); }; toolbar.append(history);
       }
     }
     controls.replaceChildren();
-    const panelSel = $("select"); for (const [v, l] of [["right", "Panel: right"], ["bottom", "Panel: bottom"]]) { const o = $("option", null, l); o.value = v; o.selected = v === state.panel; panelSel.append(o); }
-    panelSel.onchange = () => { state.panel = panelSel.value; stageRoot.dataset.panel = state.panel; requestAnimationFrame(() => { layout(field); if (state.level > 0) fitCurrent(false); else setView(allBounds(), false); draw(); }); };
-    const labelSel = $("select"); for (const [v, l] of [["auto", "Labels: auto"], ["on", "Labels: on"], ["needs", "Labels: needs you"], ["off", "Labels: off"]]) { const o = $("option", null, l); o.value = v; o.selected = v === state.labels; labelSel.append(o); }
+    const panelSel = $("select"); panelSel.setAttribute("aria-label", "Panel position"); for (const [v, l] of [["right", "Panel: right"], ["bottom", "Panel: bottom"]]) { const o = $("option", null, l); o.value = v; o.selected = v === state.panel; panelSel.append(o); }
+    panelSel.onchange = () => { state.panel = panelSel.value; stageRoot.dataset.panel = state.panel; fitCurrent(false); };
+    const labelSel = $("select"); labelSel.setAttribute("aria-label", "Map labels"); for (const [v, l] of [["auto", "Labels: auto"], ["on", "Labels: on"], ["needs", "Labels: needs you"], ["off", "Labels: off"]]) { const o = $("option", null, l); o.value = v; o.selected = v === state.labels; labelSel.append(o); }
     labelSel.onchange = () => { state.labels = labelSel.value; resolveLabels(field); applyView(); };
     const fit = $("button", "btn small", "Fit"); fit.type = "button"; fit.onclick = () => fitCurrent();
     const reset = $("button", "btn small", "Reset layout"); reset.type = "button"; reset.onclick = () => { clusterPos.clear(); radial = AtlasLayout.create(); lastDraw.clear(); persist(); layout(field); fitAll(); };
-    controls.append(panelSel, labelSel, fit, reset);
+    const guide = $("details", "map-guide");
+    const summary = $("summary", null, "Map key");
+    guide.open = !!state.guideOpen;
+    guide.ontoggle = () => { if (guide.isConnected) state.guideOpen = guide.open; };
+    legend.append(hint); guide.append(summary, legend);
+    const index = $("select", "thread-index");
+    index.setAttribute("aria-label", "Locate thread");
+    const prompt = $("option", null, "Locate thread…"); prompt.value = ""; index.append(prompt);
+    for (const cluster of clusters.values()) {
+      const group = $("optgroup"); group.label = cluster.label;
+      const titles = new Set(), duplicates = new Set();
+      for (const agent of cluster.members) {
+        if (titles.has(agent.title)) duplicates.add(agent.title);
+        titles.add(agent.title);
+      }
+      for (const agent of cluster.members) {
+        const option = $("option", null, duplicates.has(agent.title) ? agent.title + " · " + agent.id : agent.title);
+        option.value = agent.id; group.append(option);
+      }
+      index.append(group);
+    }
+    index.onchange = () => {
+      const id = index.value;
+      if (!field.byId(id)) return;
+      flyTo(id); state.selected = id; draw();
+      nodeEls.get(id)?.focus({preventScroll: true});
+    };
+    controls.append(guide, index, labelSel, panelSel, fit, reset);
   }
   function drawPanel(field) {
     panel.replaceChildren();
     const selected = field.byId(state.selected);
+    panel.dataset.selectedId = selected?.id || "";
     if (selected) {
       const detail = $("section", "atlas-inspector"); detail.setAttribute("aria-label", "Selected thread");
-      detail.append($("h2", null, selected.title), $("p", "muted", nodeDoing(selected, field)));
-      if (selected.summary) detail.append($("p", null, selected.summary));
-      if (selected.next.action) detail.append($("p", null, selected.next.action));
+      detail.append($("h2", null, selected.title), $("p", "muted", [nodeDoing(selected, field), selected.client, clusterOf(selected.id)?.label].filter(Boolean).join(" · ")));
+      if (selected.next.action) detail.append($("p", "next-action", previewText(selected.next.action)));
+      if (selected.summary) detail.append($("p", "summary", previewText(selected.summary)));
       const open = $("button", "btn", "Open conversation"); open.type = "button"; open.onclick = () => onOpen(selected.id);
       const close = $("button", "btn", "Close preview"); close.type = "button"; close.onclick = () => { state.selected = null; draw(); };
-      detail.append(open, close); panel.append(detail);
+      const pin = $("button", "btn small", selected._pinned ? "Return to phase layout" : "Pin freely");
+      pin.dataset.focusKey = "pin:" + selected.id; pin.type = "button";
+      pin.title = selected._pinned ? "Restore this thread to its current phase band" : "Keep this position through phase changes; drag anywhere, or drag outside and back inside to restore phase placement";
+      pin.onclick = () => { if (selected._pinned) radial.unpin(clusterOf(selected.id).key, selected.id); else radial.pin(clusterOf(selected.id).key, selected.id); draw(); };
+      open.dataset.focusKey = "preview-open:" + selected.id; close.dataset.focusKey = "preview-close:" + selected.id;
+      detail.append(open, pin, close); panel.append(detail);
     }
     if (state.hub) drawFamilyPanel(field);
     const asks = field.asks();
-    const head = $("div", "panel-head"); head.append($("i"), "Needs you" + (asks.length ? " · " + asks.length : "")); panel.append(head);
-    if (!asks.length) { panel.append($("p", "calm", "Nothing needs you. Threads move inward when they need your attention. Pinned threads keep their chosen positions.")); return; }
+    const queue = $("section", "request-queue"); queue.setAttribute("aria-label", "Needs you"); panel.append(queue);
+    const head = $("h2", "panel-head"); head.append($("i"), "Needs you" + (asks.length ? " · " + asks.length : "")); queue.append(head);
+    if (!asks.length) { queue.append($("p", "calm", "Nothing needs you. Threads move inward when they need your attention. Pinned threads keep their chosen positions.")); return; }
     for (const a of asks) {
-      const item = $("div", "ask-item" + (state.highlight === a.id ? " located" : "")); item.tabIndex = 0;
-      item.onclick = e => { if (e.target.closest("button")) return; if (state.highlight === a.id && state.level > 0) { const el = nodeEls.get(a.id) || nodeEls.get(rootOf(a.id)?.id); api.peek(a.id, el || item); } else flyTo(a.id); };
-      item.onkeydown = e => { if (e.key === "Enter") item.click(); };
+      const item = $("article", "ask-item" + (state.highlight === a.id ? " located" : ""));
+      item.dataset.agentId = a.id;
       const top = $("div", "top"); top.append($("span", "kind", a.ask ? (a.ask.kind === "failure" ? "failed" : a.ask.kind) : "needs you"), AgentField.providerLogo(a.client, AgentField.PROVIDER_NAMES[a.client]), $("b", null, a.name || a.title), $("small", null, field.relativeTime(a.ask?.askedAt || a.updatedAt)));
       item.append(top);
       const parent = a.parentId && field.byId(a.parentId); const c = clusterOf(a.id);
       item.append($("div", "from", (parent ? "from " + (parent.name || parent.title) + " · " : "") + (c ? c.label : "") + (field.impact(a.id).length ? " · blocks " + field.impact(a.id).length : "")));
-      item.append($("div", "q", a.ask ? a.ask.question : a.next.action));
+      item.append($("div", "q", previewText(a.ask ? a.ask.question : a.next.action)));
       const act = $("div", "act");
       const open = $("button", "btn small", "Open conversation"); open.type = "button";
+      open.dataset.focusKey = "open:" + a.id;
       open.onclick = e => { e.stopPropagation(); onOpen(a.id); }; act.append(open);
-      act.append($("span", "locate", state.highlight === a.id ? "located" : "show on map ↗")); item.append(act);
-      panel.append(item);
+      const locate = $("button", "btn small locate", state.highlight === a.id ? "Inspect on map" : "Show on map");
+      locate.dataset.focusKey = "locate:" + a.id; locate.type = "button";
+      locate.onclick = () => {
+        if (state.highlight === a.id && state.level > 0) api.peek(a.id, nodeEls.get(a.id) || locate);
+        else flyTo(a.id);
+        nodeEls.get(a.id)?.focus({preventScroll: true});
+      };
+      item.onclick = event => { if (!event.target.closest("button")) locate.click(); };
+      act.append(locate); item.append(act);
+      queue.append(item);
     }
   }
   function drawFamilyPanel(field) {
@@ -483,7 +532,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const tree = $("ul", "family-tree"); tree.setAttribute("aria-label", "Parent and child agents");
     const branch = (a, list) => {
       const children = field.children(a.id), item = $("li"), button = $("button", "family-member");
-      button.type = "button"; button.dataset.agentId = a.id;
+      button.type = "button"; button.dataset.agentId = a.id; button.dataset.focusKey = "member:" + a.id;
       button.setAttribute("aria-current", String(a.id === (state.selected || root.id)));
       const dot = svgEl("svg", {class: "family-symbol", viewBox: "-9 -9 18 18", "aria-hidden": "true"}); drawSymbol(a, dot, 5, true);
       const text = $("span"); text.append($("b", null, a.name || a.title));
@@ -497,7 +546,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       };
       if (children.length) { const nested = $("ul"); item.append(nested); for (const child of children) branch(child, nested); }
     };
-    branch(root, tree); section.append(tree, $("p", null, "Lines connect parents and children. Select an agent to inspect its work."));
+    branch(root, tree); section.append(tree);
     panel.append(section);
   }
   function drawCanvas(field) {
@@ -519,7 +568,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const title = svgEl("title", {}, overview);
       title.textContent = `${c.label} · ${c.members.length} threads · last activity ${field.relativeTime(c.lastActivity)}`
         + (c.working ? ` · ${c.working} working` : "") + (c.needs ? ` · ${c.needs} need you` : "") + (c.source ? "\n" + c.source : "");
-      const activate = () => focusCluster(c.key);
+      const activate = () => { focusCluster(c.key); toolbar.querySelector(".crumb")?.querySelector("button")?.focus({preventScroll: true}); };
       overview.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
       overview.addEventListener("pointerdown", e => e.stopPropagation());
       Mockup.drag(overview, {onMove: ({mx, my}) => {
@@ -601,7 +650,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         svgEl("path", {class: "phase-ruler-line", d: `M${ruler.x + 5 * k} ${tickY} L${ruler.x + 10 * k} ${labelY} L${ruler.x + 13 * k} ${labelY}`}, key);
         const entry = svgEl("g", {class: "phase-entry", tabindex: 0, role: "button", "data-band": band.name,
           "aria-label": `Highlight ${band.count} ${names[band.name]} threads in ${c.label}`}, key);
-        svgEl("rect", {class: "phase-entry-hit", x: ruler.x + 12 * k, y: labelY - 8 * k, width: (ruler.w / k - 12) * k, height: 15 * k}, entry);
+        svgEl("rect", {class: "phase-entry-hit", x: ruler.x + 12 * k, y: labelY - targetSize() * k / 2, width: ruler.w - 12 * k, height: targetSize() * k}, entry);
         const label = svgEl("text", {class: "phase-label", x: ruler.x + 17 * k, y: labelY + 3 * k, style: `font-size:${10 * k}px;stroke-width:${3 * k}px`}, entry);
         label.textContent = names[band.name] + " · " + band.count;
         const preview = () => { state.phasePreview = {cluster: c.key, band: band.name}; applyPhasePreview(); };
@@ -632,11 +681,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
 
   function drawLineage(id) {
-    const layer = svg.querySelector(".sectors"); layer.replaceChildren();
+    const layer = svg.querySelector(".sectors");
+    if (!layer) return; // Removing a focused SVG element can synchronously dispatch blur.
+    layer.replaceChildren();
     const selectedRoot = rootOf(id)?.id, k = px();
     const activeFamily = selectedRoot && currentField.children(selectedRoot).length ? selectedRoot : null;
     for (const [nodeId, el] of nodeEls) {
-      const a = currentField.byId(nodeId), related = a._family === activeFamily;
+      const a = currentField.byId(nodeId);
+      if (!a) continue;
+      const related = a._family === activeFamily;
       el.classList.toggle("family-active", !!activeFamily && related);
       el.classList.toggle("family-muted", !!activeFamily && !related);
     }
@@ -693,6 +746,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     svgEl("circle", {class: "mark", r: r + 5 * k}, g);
     svgEl("circle", {class: "ring", r: r + 3 * k}, g);
     svgEl("circle", {class: "state", r: r + 2 * k}, g);
+    if (!far) svgEl("circle", {class: "node-hit", fill: "transparent", r: targetSize() * k / 2}, g);
     drawSymbol(a, g, r);
     if (a._pinned) { const pin = svgEl("text", {class: "pin-mark", x: r + 2 * k, y: -r, style: `font-size:${9 * k}px`}, g); pin.textContent = "◆"; }
     const doing = nodeDoing(a, field);
@@ -733,6 +787,16 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   function resolveLabels(field) {
     const boxes = [], k = px(), prominent = new Set();
+    const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    const focused = clusters.get(state.focus);
+    if (focused) {
+      boxes.push(phaseRuler(focused, k));
+      for (const a of focused.members) {
+        if (foldedFinished(field, a)) continue;
+        const r = radiusFor(a, false, k) + 2 * k;
+        boxes.push({x: a._x - r, y: a._y - r, w: 2 * r, h: 2 * r});
+      }
+    }
     if (state.focus) {
       const c = clusters.get(state.focus);
       for (const a of [...(c?.members || [])].filter(a => !field.needsUser(a) && a._band !== "finished").sort((a, b) => (b.userTurns || 0) - (a.userTurns || 0) || a.id.localeCompare(b.id)).slice(0, 3)) prominent.add(a.id);
@@ -744,13 +808,22 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const inFamily = state.hub && a._family === rootOf(state.hub)?.id;
       const eligible = essential || inFamily || (state.focus === clusterOf(a.id)?.key && field.children(a.id).length > 0) || prominent.has(a.id);
       el.classList.toggle("auto-label", eligible); el.classList.toggle("label-hidden", false);
-      if (!eligible || state.labels !== "auto") continue;
-      const left = labelLeft(a), r = radiusFor(a, state.level === 0, k);
-      const x = a._x + (left ? -r - 7 * k - LABEL_W * k : r + 7 * k), y = a._y - 10 * k;
-      const box = {x, y, w: LABEL_W * k, h: 16 * k};
-      const overlap = boxes.some(b => x < b.x + b.w && x + box.w > b.x && y < b.y + b.h && y + box.h > b.y);
-      el.classList.toggle("label-hidden", overlap && !essential);
-      if (!overlap || essential) boxes.push(box);
+      if (!focused || clusterOf(a.id) !== focused || !(eligible || state.labels === "on")) continue;
+      const preferred = labelLeft(a), gap = radiusFor(a, false, k) + 7 * k;
+      const width = Math.min((a.name || a.title).length, 29) * 6.3 * k;
+      const height = (state.selected === a.id ? 29 : 15) * k;
+      const candidates = [preferred, !preferred].map(left => ({
+        left, x: a._x + (left ? -gap - width : gap), y: a._y - 10 * k, w: width, h: height
+      }));
+      const clear = candidates.find(box => boxes.every(other => !overlaps(box, other)));
+      const chosen = clear || candidates[0];
+      for (const label of el.querySelectorAll(".node-label, .node-doing")) {
+        label.setAttribute("x", chosen.left ? -gap : gap);
+        label.setAttribute("text-anchor", chosen.left ? "end" : "start");
+      }
+      const hidden = !clear && state.labels === "auto" && a.id !== state.selected && a.id !== state.highlight;
+      el.classList.toggle("label-hidden", hidden);
+      if (!hidden) boxes.push(chosen);
     }
   }
   let draw = () => {};
@@ -771,10 +844,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     api = mockupApi; currentField = field; assignFamilySymbols(field);
     AgentField.DOMAINS = [...new Set(field.agents.flatMap(a => a.domains).map(clusterKey))];
     if (state.selected && !field.byId(state.selected)) state.selected = null;
-    if (state.hub && !field.byId(state.hub)) state.hub = null;
-    if (!svg || !svg.isConnected) { build(stage); layout(field); state.view = null; setView(allBounds(), false); } else layout(field);
-    if (changed && !state.view) { const box = allBounds(); state.overviewScale = W() / box.w; setView(box, false); }
+    if (state.highlight && !field.byId(state.highlight)) state.highlight = null;
+    if (state.hovered && !field.byId(state.hovered)) state.hovered = null;
+    if (state.hub && !field.byId(state.hub)) { state.hub = null; state.level = state.focus ? 1 : 0; }
+    if (!svg || !svg.isConnected) build(stage);
     draw = () => {
+      const active = document.activeElement;
+      const restore = active && stage.contains(active);
+      const controlKey = el => el.dataset.focusKey || el.getAttribute("aria-label") || el.textContent;
+      const scroll = panel.dataset.selectedId === (state.selected || "") ? panel.scrollTop : 0;
       layout(field);
       if (state.focus && !clusters.has(state.focus)) Object.assign(state, {level: 0, focus: null, hub: null, fitted: true, fitKey: null});
       drawToolbar(field);
@@ -783,6 +861,14 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         if (key !== state.fitKey) { state.fitKey = key; state.detailScale = state.level > 0 ? W() / box.w : null; if (!state.level) state.overviewScale = W() / box.w; setView(box, lastDraw.size > 0); }
       }
       drawCanvas(field); drawPanel(field); applyView();
+      panel.scrollTop = scroll;
+      if (restore && !stage.contains(active)) {
+        let target;
+        if (active.classList.contains("node")) target = nodeEls.get(active.dataset.agentId);
+        else target = [...stage.querySelectorAll("button, select, summary, .overview-hull, .phase-entry")]
+          .find(el => controlKey(el) === controlKey(active));
+        (target || toolbar.querySelector(".crumb").querySelector("button")).focus({preventScroll: true});
+      }
     };
     draw();
   }
@@ -794,7 +880,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   return {
     render(threads, stage, {workspace = "all", now = Date.now()} = {}) {
       const field = fieldFromThreads(threads, {workspace, now});
-      render(field, stage, {peek: (id, anchor) => { state.selected = id; drawPanel(field); onInspect?.(id, anchor); }});
+      render(field, stage, {peek: (id, anchor) => { state.selected = id; drawPanel(field); panel.scrollTop = 0; onInspect?.(id, anchor); }});
     },
     focusThread: flyTo,
     destroy() { resizeObserver?.disconnect(); document.removeEventListener("keydown", escape); cancelAnimationFrame(state.anim); persist(); stageRoot?.replaceChildren(); },

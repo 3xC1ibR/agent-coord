@@ -90,3 +90,65 @@ test('selected thread previews use real summaries, and Open conversation uses th
   c.render([]);assert.equal(c.host.querySelectorAll('.cluster').length,0);assert.equal(c.host.querySelector('.canvas-empty').hidden,false);
   c.ui.destroy();assert.equal(c.host.children.length,0);assert.equal(c.observers[0].disconnected,true);
 });
+
+test('request actions locate and open independently, including after refresh and removal', () => {
+  const c = setup();
+  const request = id => thread(id, {
+    title: 'Branch approval', status: 'needs input', response_state: 'input',
+    checkpoint: {next_actor: 'user', next_action: 'Approve **Saturday** hours?'}
+  });
+  const source = [request('north'), request('south')];
+  c.render(source);
+  const row = () => c.host.querySelectorAll('.ask-item').find(item => item.dataset.agentId === 'south');
+  const locate = row().querySelector('.locate');
+  assert.equal(row().onkeydown, undefined);
+  locate.onclick();
+  assert.deepEqual(c.opened, []);
+  assert.equal(c.doc.activeElement.dataset.agentId, 'south');
+  const open = row().querySelector('button');
+  open.focus();
+  c.render([...source].reverse());
+  assert.equal(c.doc.activeElement, row().querySelector('button'));
+  c.doc.activeElement.onclick({stopPropagation() {}});
+  assert.deepEqual(c.opened, ['south']);
+  c.render([source[0]]);
+  assert.equal(c.doc.activeElement.dataset.focusKey, 'overview');
+  assert.equal(c.host.querySelector('.located'), null);
+});
+
+test('thread index reaches each exact recipient and preview preserves identifier text', () => {
+  const c = setup();
+  const source = [thread('first'), thread('second', {
+    title: 'Thread first', checkpoint: {
+      summary: 'Reviewed **six branches** in branch_file_name.',
+      next_actor: 'agent', next_action: 'Update [the register](https://example.org).'
+    }
+  })];
+  c.render(source);
+  const index = c.host.querySelector('.thread-index');
+  assert.deepEqual(index.querySelectorAll('option').map(option => option.value), ['', 'first', 'second']);
+  index.value = 'second';
+  index.onchange();
+  const detail = c.host.querySelector('.atlas-inspector');
+  assert.equal(detail.querySelector('.summary').textContent, 'Reviewed six branches in branch_file_name.');
+  assert.equal(detail.querySelector('.next-action').textContent, 'Update the register.');
+  assert.equal(c.doc.activeElement.dataset.agentId, 'second');
+  detail.querySelector('button').onclick();
+  assert.deepEqual(c.opened, ['second']);
+});
+
+test('map controls are outside the drawing surface and zoom transfers keyboard focus', () => {
+  const c = setup();
+  c.render(sample());
+  const canvas = c.host.querySelector('.canvas');
+  assert.equal(canvas.querySelector('.toolbar'), null);
+  assert.equal(canvas.querySelector('.controls'), null);
+  assert(c.host.querySelectorAll('select').every(select => select.getAttribute('aria-label')));
+  const hull = c.host.querySelector('.overview-hull');
+  hull.focus();
+  hull.emit('keydown', {key: 'Enter'});
+  assert(c.host.contains(c.doc.activeElement));
+  const node = c.host.querySelector('.nodes').querySelector('.node');
+  c.host.querySelector('.sectors').remove();
+  assert.doesNotThrow(() => node.emit('blur'));
+});
