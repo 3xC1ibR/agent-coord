@@ -78,7 +78,7 @@ function setup() {
   class Element {
     constructor(tag) {
       Object.assign(this, {tagName: tag, children: [], dataset: {}, attrs: {}, events: {}, className: "",
-        style: {setProperty(k, v) { this[k] = v; }}, clientWidth: 900, clientHeight: 650});
+        style: {setProperty(k, v) { this[k] = v; }}, clientTop: 0, clientWidth: 900, clientHeight: 650});
     }
     get classList() { const read = () => new Set(this.className.split(/\s+/).filter(Boolean)); return {
       contains: n => read().has(n),
@@ -100,6 +100,13 @@ function setup() {
     querySelector(s) { for (const n of this.children) { if (n.matches(s)) return n; const found = n.querySelector(s); if (found) return found; } return null; }
     contains(n) { return this === n || this.children.some(c => c.contains(n)); }
     addEventListener(k, f) { this.events[k] = f; }
+    getBoundingClientRect() {
+      if (this.dataset.requestId) {
+        const top = this.parent.children.indexOf(this) * 44 - this.parent.scrollTop;
+        return {left: 0, top, width: 300, height: 44};
+      }
+      return {left: 0, top: 0, width: this.clientWidth, height: this.clientHeight};
+    }
     focus() { doc.activeElement = this; }
   }
   doc.createElement = tag => new Element(tag); doc.createElementNS = (_, tag) => new Element(tag);
@@ -1010,4 +1017,63 @@ test("attention rows retain logical focus and reject a held press on an identica
   panel.update(records.slice(0, 1), "root", "root");
   assert.equal(doc.activeElement, panel.cardEls.get("root"));
   assert.deepEqual(selected, []);
+});
+
+test("attention refresh preserves manual scroll and keeps visible focus reachable after resize and reorder", () => {
+  const {panel, doc, selected} = setup();
+  const records = [thread("root"), ...Array.from({length: 10}, (_, index) =>
+    thread("row" + index, "root", {created_at: index + 1, response_state: "failed"}))];
+  const refresh = () => panel.update(records, "root", "root");
+  refresh();
+  const list = panel.attentionList;
+  list.clientHeight = 220;
+  panel.openAttention();
+  const camera = {...panel.view};
+  for (const scroll of [21, 165, 0]) {
+    list.scrollTop = scroll;
+    list.events.scroll();
+    records[9].title += " updated";
+    refresh();
+    assert.equal(list.scrollTop, scroll);
+    assert.equal(doc.activeElement.dataset.requestId, "row0");
+  }
+  records[1].created_at = 20;
+  refresh();
+  assert.equal(list.scrollTop, 220);
+  assert.equal(doc.activeElement.dataset.requestId, "row0");
+  list.clientHeight = 100;
+  refresh();
+  assert.equal(list.scrollTop, 340);
+  list.clientHeight = 220;
+  refresh();
+  assert.equal(list.scrollTop, 340);
+  list.scrollTop = 0;
+  list.events.scroll();
+  records.splice(1, 1);
+  refresh();
+  assert.equal(doc.activeElement.dataset.requestId, "row9");
+  assert.equal(list.scrollTop, 176);
+  assert.deepEqual(panel.view, camera);
+  assert.deepEqual(selected, []);
+});
+
+test("a shifted attention row requires a fresh press", () => {
+  const {panel, doc} = setup();
+  panel.update([thread("root"), thread("a", "root", {response_state: "failed"}),
+    thread("b", "root", {response_state: "failed"})], "root", "root");
+  panel.openAttention();
+  const event = {target: doc.activeElement, preventDefault() {}, stopPropagation() { this.stopped = true; }};
+  panel.host.events.pointerdown(event);
+  panel.attentionList.scrollTop = 20;
+  panel.host.events.click(event);
+  assert.equal(event.stopped, true);
+  event.stopped = false;
+  event.key = " ";
+  panel.host.events.keydown(event);
+  assert.equal(event.stopped, true);
+  assert.equal(panel.attentionList.scrollTop, 0);
+  event.stopped = false;
+  panel.host.events.keydown(event);
+  panel.host.events.click(event);
+  assert.equal(event.stopped, false);
 });

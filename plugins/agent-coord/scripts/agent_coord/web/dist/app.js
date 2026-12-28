@@ -19121,6 +19121,17 @@ const AgentTree = (() => {
       this.attentionList.setAttribute("role", "group");
       this.attentionList.setAttribute("aria-label", "Agents needing attention");
       this.attentionToggle.setAttribute("aria-controls", this.attentionList.id);
+      this.attentionList.style.overflowAnchor = "none";
+      this.attentionList.addEventListener("focusin", () => {
+        this.attentionAway = false;
+      });
+      this.attentionList.addEventListener("scroll", () => {
+        const list = this.attentionList, active = this.document.activeElement;
+        if (!list.hidden && list.contains(active) && list.scrollTop !== this.attentionOffset) {
+          this.attentionOffset = list.scrollTop;
+          this.attentionAway = this.attentionAdjustment(active) !== 0;
+        }
+      });
       const actions = el("div", "agent-tree-attention");
       actions.append(this.attentionToggle, this.attentionList, this.attention);
       this.toolbar.append(this.summary, this.locate, actions);
@@ -19157,7 +19168,11 @@ const AgentTree = (() => {
       const destination = (target) => {
         const control = target.closest("button, [role=treeitem]");
         if (!control) return null;
-        return [control, this.root, control === this.attention ? this.nextAttention : control === this.locate ? this.selected : control.dataset.requestId || control.getAttribute("aria-label")];
+        if (control.dataset.requestId) {
+          const rect = control.getBoundingClientRect();
+          return [control, this.root, control.dataset.requestId, rect.left, rect.top, rect.width, rect.height];
+        }
+        return [control, this.root, control === this.attention ? this.nextAttention : control === this.locate ? this.selected : control.getAttribute("aria-label")];
       };
       const remember = (e) => {
         this.press = destination(e.target);
@@ -19169,6 +19184,13 @@ const AgentTree = (() => {
         if (e.repeat) {
           e.preventDefault();
           e.stopPropagation();
+          return;
+        }
+        if (e.target.dataset.requestId && this.attentionAdjustment(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.cancelPress = true;
+          this.restoreAttentionRow(e.target, false);
           return;
         }
         remember(e);
@@ -19696,7 +19718,7 @@ const AgentTree = (() => {
       this.attentionList.hidden = false;
       this.attentionToggle.setAttribute("aria-expanded", "true");
       this.renderAttention();
-      this.attentionList.scrollTop = 0;
+      this.attentionList.scrollTop = this.attentionOffset = 0;
       this.attentionList.children[0]?.focus({ preventScroll: true });
       this.document.addEventListener?.("pointerdown", this.outsideAttention, true);
       this.document.addEventListener?.("focusin", this.outsideAttention, true);
@@ -19712,8 +19734,29 @@ const AgentTree = (() => {
       this.attentionToggle.setAttribute("aria-expanded", "false");
       if (restore) this.restoreAttentionFocus();
     }
+    attentionAdjustment(row) {
+      const list = this.attentionList, rect = row.getBoundingClientRect();
+      const top = rect.top - list.getBoundingClientRect().top - list.clientTop;
+      const bottom = top + rect.height - list.clientHeight;
+      if (rect.height > list.clientHeight) {
+        const center = top + rect.height / 2;
+        return center < 0 || center >= list.clientHeight ? center - list.clientHeight / 2 : 0;
+      }
+      return top < -0.5 ? Math.floor(top) : bottom > 0.5 ? Math.ceil(bottom) : 0;
+    }
+    restoreAttentionRow(row, away, offset) {
+      const list = this.attentionList;
+      this.attentionAway = away;
+      if (away) list.scrollTop = offset;
+      else {
+        const delta = this.attentionAdjustment(row);
+        if (delta) list.scrollTop += delta;
+      }
+      this.attentionOffset = list.scrollTop;
+    }
     renderAttention() {
       const list = this.attentionList, active = this.document.activeElement;
+      const offset = list.scrollTop, away = this.attentionAway;
       list.style.maxHeight = this.viewport.clientHeight + "px";
       const titles = /* @__PURE__ */ new Map(), contexts = /* @__PURE__ */ new Map();
       const entries = this.attentionIds.map((id) => {
@@ -19726,7 +19769,10 @@ const AgentTree = (() => {
         return { id, title, context, key, reason: status(agent) };
       });
       const signature = JSON.stringify(entries);
-      if (signature === this.attentionSignature) return;
+      if (signature === this.attentionSignature) {
+        if (list.contains(active)) this.restoreAttentionRow(active, away, offset);
+        return;
+      }
       this.attentionSignature = signature;
       const index = Array.from(list.children).indexOf(active);
       const rows = entries.map(({ id, title, context, key, reason }) => {
@@ -19742,7 +19788,7 @@ const AgentTree = (() => {
       if (index >= 0) {
         const target = rows.find((row) => row.dataset.requestId === active.dataset.requestId) || rows[Math.min(index, rows.length - 1)];
         target.focus({ preventScroll: true });
-        target.scrollIntoView?.({ block: "nearest" });
+        this.restoreAttentionRow(target, away && target.dataset.requestId === active.dataset.requestId, offset);
       }
     }
     findAttention(id = this.nextAttention) {
