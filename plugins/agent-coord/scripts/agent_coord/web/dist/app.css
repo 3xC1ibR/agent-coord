@@ -20940,18 +20940,20 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   grid-template-columns: minmax(0, 1fr) auto;
   line-height: var(--leading-tight);
 }
-.agent-map .agent-tree-card:not(.compact) > :not(.agent-tree-card-actions) {
+.agent-map .agent-tree-card-heading {
+  grid-column: 1 / -1;
+}
+.agent-map :is(.agent-tree-task, .agent-tree-card-footer) {
   grid-column: 1;
 }
 .agent-map .agent-tree-card-actions {
   grid-column: 2;
-  grid-row: 1 / 4;
+  grid-row: 2 / 4;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  align-self: start;
+  margin-top: var(--space-0-5);
   justify-content: center;
-  height: 100%;
   max-height: var(--panel-2xs);
   min-height: min-content;
   margin-left: var(--space-2);
@@ -20973,13 +20975,6 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   outline-color: var(--ink);
   outline-offset: var(--space-0-5);
 }
-.agent-map .agent-tree-card-heading {
-  flex-wrap: wrap;
-  row-gap: var(--space-0-5);
-}
-.agent-map .agent-tree-identity {
-  flex-basis: var(--panel-2xs);
-}
 .agent-map .agent-tree-identity strong {
   font-size: var(--text-base);
   line-height: var(--leading-tight);
@@ -20990,6 +20985,9 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   -webkit-box-orient: vertical;
 }
 .agent-map .agent-tree-status {
+  max-width: 50%;
+  overflow-wrap: anywhere;
+  text-align: right;
   padding-block: 0;
   line-height: var(--leading-snug);
   font-size: var(--text-sm);

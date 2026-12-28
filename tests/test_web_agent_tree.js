@@ -1195,3 +1195,52 @@ test("docked Enter does not consume the next assistive click on another card", (
   assert.deepEqual(selected, ["child"]);
   panel.host.events.click({target: panel.cardEls.get("root"), preventDefault() { assert.fail("blocked click"); }});
 });
+
+let webkit;
+try { ({webkit} = require("../demo/node_modules/playwright")); } catch { /* Optional browser dependency. */ }
+test("docked rows keep depth insets and put disclosure below the trailing edge of the state", {skip: !webkit}, async () => {
+  const browser = await webkit.launch();
+  try {
+    const page = await browser.newPage();
+    const web = require("node:path").resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+    await page.setContent('<section class="agent-tree-panel"></section>');
+    await page.addStyleTag({path: web + "/dist/app.css"});
+    for (const script of ["thread-groups.js", "working-set.js", "views.js", "agent-tree.js"])
+      await page.addScriptTag({path: web + "/" + script});
+    const rows = await page.evaluate(records => {
+      const host = document.querySelector("section");
+      host.style.height = "700px";
+      const panel = new AgentTree.Panel({document, window, host});
+      const measurements = [];
+      for (const width of [520, 280]) {
+        host.style.width = width + "px";
+        host.style.setProperty("--text-sm", width === 280 ? "18px" : "12px");
+        panel.update(records, "root", "root");
+        for (const folded of [false, true]) {
+          if (folded) panel.fold("parent");
+          const root = panel.cardEls.get("root").getBoundingClientRect();
+          for (const card of panel.cardEls.values()) {
+            const box = selector => card.querySelector(selector)?.getBoundingClientRect();
+            const state = box(".agent-tree-status"), button = box("button");
+            const title = box("strong"), task = box("p"), footer = box(".agent-tree-card-footer");
+            const depth = Number(card.getAttribute("aria-level")) - 1;
+            const expected = root.left + 13 + depth * (width < 400 ? 16 : 24);
+            measurements.push({
+              aligned: [title, task, footer].every(r => Math.abs(r.left - expected) < 1),
+              inset: root.right - state.right, offset: state.top - title.top,
+              separate: !button || (button.top >= state.bottom + 2 && Math.min(button.width, button.height) >= 32 &&
+                button.left > Math.max(task.right, footer.right) && button.bottom <= card.getBoundingClientRect().bottom),
+            });
+          }
+        }
+        panel.fold("parent");
+      }
+      return measurements;
+    }, [thread("root"), thread("parent", "root", {title: "Long title ".repeat(8)}),
+      thread("leaf", "parent"), thread("peer", "root")]);
+    assert.equal(rows.length, 14);
+    for (const row of rows) {
+      assert.ok(row.aligned && row.separate && Math.abs(row.inset - 13) < 1 && Math.abs(row.offset) < 1, JSON.stringify(row));
+    }
+  } finally { await browser.close(); }
+});
