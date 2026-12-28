@@ -819,6 +819,81 @@ test("Focus compact disclosure and accessible Group Chooser manage modal inertne
   c.observers[0].callback();
   assert.equal(c.doc.activeElement, toggle());
 });
+test("Focus compact modal isolates background siblings, shortcuts and external focus without leaking inert state or capturing focus after leaving Focus", () => {
+  const c = setup();
+  c.win.innerWidth = 390;
+  c.win.innerHeight = 844;
+  const searchBar = c.doc.createElement("div");
+  const searchInput = c.doc.createElement("input");
+  searchBar.append(searchInput);
+  const preInert = c.doc.createElement("div");
+  preInert.inert = true;
+  c.doc.body.append(searchBar, preInert);
+
+  const list = [
+    thread("ask", {project_id: "g1", project_name: "Branch operations", status: "needs input", response_state: "input"}),
+    thread("upd", {project_id: "g2", project_name: "Public programs", unhandled_response: true, unread_result: true, attention_reason: "update"}),
+  ];
+  c.render(list);
+  const toggle = () => c.host.querySelector(".ws-group-toggle");
+  const chooser = () => c.host.querySelector(".ws-chooser");
+
+  // Open modal -> background sibling becomes inert, pre-existing inert node preserved
+  toggle().onclick();
+  assert.equal(searchBar.inert, true);
+  assert.equal(preInert.inert, true);
+
+  // Slash on a chooser cell is isolated (prevented + stopped), while native <select> keys are not prevented
+  const currentCell = chooser().querySelector('.ws-cell[aria-current="true"]');
+  const slashEvt = {key: "/", target: currentCell, prevented: false, stopped: false,
+    preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }};
+  chooser().emit("keydown", slashEvt);
+  assert.equal(slashEvt.prevented, true);
+  assert.equal(slashEvt.stopped, true);
+  const sel = chooser().querySelector("select");
+  const selectKey = {key: "d", target: sel, prevented: false, stopped: false,
+    preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }};
+  chooser().emit("keydown", selectKey);
+  assert.equal(selectKey.prevented, false, "Native select typing must not be prevented");
+  assert.equal(selectKey.stopped, true, "Select typing stays isolated inside modal");
+
+  // External focus attempt while modal is open is pulled back inside the chooser
+  c.doc.activeElement = searchInput;
+  c.doc.events.focusin({target: searchInput});
+  assert.equal(chooser().contains(c.doc.activeElement), true);
+
+  // Live refresh keeps background inert and modal focus contained
+  c.render(list.map(t => ({...t, updated_at: t.updated_at + 10})));
+  assert.equal(searchBar.inert, true);
+  assert.equal(chooser().contains(c.doc.activeElement), true);
+
+  // Escape dismisses modal, restores background inert=false without clobbering preInert, returns focus to disclosure
+  const esc = c.key("Escape", c.doc.activeElement, {stopPropagation() { this.stopped = true; }});
+  assert.equal(esc.prevented, true);
+  assert.equal(searchBar.inert, false);
+  assert.equal(preInert.inert, true);
+  assert.equal(c.doc.activeElement, toggle());
+
+  // Leaving Focus while modal is open releases inert state and never captures external focus
+  toggle().onclick();
+  assert.equal(searchBar.inert, true);
+  c.enable(false);
+  c.doc.activeElement = searchInput;
+  c.doc.events.focusin({target: searchInput});
+  assert.equal(searchBar.inert, false);
+  assert.equal(c.host.classList.contains("ws-chooser-open"), false);
+  assert.equal(c.doc.activeElement, searchInput, "Leaving Focus must never steal focus back");
+
+  // Re-open then destroy cleans up listeners and inert state cleanly
+  c.enable(true);
+  toggle().onclick();
+  assert.equal(searchBar.inert, true);
+  c.ui.destroy();
+  assert.equal(searchBar.inert, false);
+  assert.equal(preInert.inert, true);
+  assert.equal(c.doc.events.keydown, undefined);
+  assert.equal(c.doc.events.focusin, undefined);
+});
 
 // List overview: Attention, Working and Idle rows over the same grouping as Focus.
 const NOW = 1_000_000;

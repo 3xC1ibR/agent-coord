@@ -3092,8 +3092,8 @@ const WorkingSet = (() => {
     let workspace = "all", context = "", positionKey = "", dimension = "group", level = 0, pageKey = ALL, pageIdx = 0, order = [], signature = "";
     let emptyState = null, placement = "active", emptyHost = null;
     let selectedGroup;
-    const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set();
-    let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
+    const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set(), inerted = /* @__PURE__ */ new Set();
+    let wheelTimer, touch, observer, visibilityObserver, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
     let pressedPointer = null, restoringFocus = false, clearKeyTimer = null, chooserOpen = false;
     let lastCompact = null, lastNavFocus = null;
     let keyState = { active: false, key: null, sig: null, control: null, blocked: false };
@@ -3103,6 +3103,7 @@ const WorkingSet = (() => {
       const h = typeof window2.innerHeight === "number" ? window2.innerHeight : host?.clientHeight || 700;
       return w <= 720 || h <= 460;
     };
+    const isModalOpen = () => Boolean(chooserOpen && active() && isCompact());
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text);
       b.type = "button";
@@ -3502,8 +3503,74 @@ const WorkingSet = (() => {
         else if (bottom > matrix.scrollTop + matrix.clientHeight) matrix.scrollTop = bottom - matrix.clientHeight;
       }
     }
+    function syncInert(open, chooser, backdrop) {
+      const next = /* @__PURE__ */ new Set();
+      if (open && chooser) {
+        for (let cur = chooser; cur && cur !== document2.body; cur = cur.parentNode || cur.parent) {
+          const parent = cur.parentNode || cur.parent;
+          if (!parent?.children) break;
+          for (const sib of parent.children) {
+            if (!sib || typeof sib !== "object" || sib === cur || sib === backdrop) continue;
+            if (!sib.inert || inerted.has(sib)) next.add(sib);
+          }
+        }
+      }
+      for (const node2 of [...inerted]) {
+        if (!next.has(node2)) {
+          node2.inert = false;
+          inerted.delete(node2);
+        }
+      }
+      for (const node2 of next) {
+        if (!inerted.has(node2)) {
+          node2.inert = true;
+          inerted.add(node2);
+        }
+      }
+    }
+    function focusChooserEntry(chooser) {
+      const target = chooser?.querySelector?.('.ws-cell[aria-current="true"]') || chooser?.querySelector?.(".ws-chooser-close") || chooser?.querySelector?.("button, select");
+      if (!target) return;
+      restoringFocus = true;
+      try {
+        target.focus?.({ preventScroll: true });
+      } finally {
+        restoringFocus = false;
+      }
+      if (!isControlReachable(target)) revealControl(target);
+    }
+    function focusToggle() {
+      const toggleBtn = minimap?.querySelector?.(".ws-group-toggle");
+      if (!toggleBtn) return;
+      restoringFocus = true;
+      try {
+        toggleBtn.focus?.({ preventScroll: true });
+      } finally {
+        restoringFocus = false;
+      }
+      if (!isControlReachable(toggleBtn)) revealControl(toggleBtn);
+    }
     function syncChooserState() {
-      if (!host || !minimap) return;
+      if (!host || !minimap) {
+        syncInert(false);
+        return;
+      }
+      if (!active()) {
+        chooserOpen = false;
+        host.classList.toggle("ws-chooser-open", false);
+        const chooser2 = minimap.querySelector?.(".ws-chooser");
+        const backdrop2 = minimap.querySelector?.(".ws-chooser-backdrop");
+        const toggleBtn2 = minimap.querySelector?.(".ws-group-toggle");
+        syncInert(false);
+        if (backdrop2) backdrop2.hidden = true;
+        if (toggleBtn2) toggleBtn2.setAttribute("aria-expanded", "false");
+        if (chooser2) {
+          chooser2.removeAttribute?.("role");
+          chooser2.removeAttribute?.("aria-modal");
+          chooser2.removeAttribute?.("aria-label");
+        }
+        return;
+      }
       const compact = isCompact();
       const prevCompact = lastCompact;
       lastCompact = compact;
@@ -3516,6 +3583,7 @@ const WorkingSet = (() => {
       const chooser = minimap.querySelector?.(".ws-chooser");
       const backdrop = minimap.querySelector?.(".ws-chooser-backdrop");
       const labels = minimap.querySelector?.(".ws-labels");
+      syncInert(modalOpen, chooser, backdrop);
       if (toggleBtn) {
         toggleBtn.setAttribute("aria-expanded", String(modalOpen));
         toggleBtn.inert = modalOpen || !compact;
@@ -3539,12 +3607,7 @@ const WorkingSet = (() => {
       const activeEl = document2.activeElement;
       const droppedToBody = !activeEl || activeEl === document2.body;
       if (compact && !modalOpen && (chooser?.contains?.(activeEl) || prevCompact === false && droppedToBody && ["cell", "grouping", "chooser-close"].includes(lastNavFocus))) {
-        restoringFocus = true;
-        try {
-          toggleBtn?.focus?.({ preventScroll: true });
-        } finally {
-          restoringFocus = false;
-        }
+        focusToggle();
       } else if (!compact && (wasOpen && (activeEl === closeBtn || droppedToBody) || activeEl === toggleBtn || activeEl === closeBtn || prevCompact === true && droppedToBody && ["toggle", "chooser-close"].includes(lastNavFocus))) {
         const fallback = minimap.querySelector?.('.ws-cell[aria-current="true"]') || minimap.querySelector?.('.ws-level[aria-pressed="true"]');
         restoringFocus = true;
@@ -3556,31 +3619,17 @@ const WorkingSet = (() => {
       }
     }
     function openChooser() {
-      if (!isCompact() || chooserOpen) return;
+      if (!active() || !isCompact() || chooserOpen) return;
       chooserOpen = true;
       syncChooserState();
       syncMatrixToCurrent();
-      const target = minimap.querySelector?.('.ws-cell[aria-current="true"]') || minimap.querySelector?.(".ws-chooser-close");
-      restoringFocus = true;
-      try {
-        target?.focus?.({ preventScroll: true });
-      } finally {
-        restoringFocus = false;
-      }
+      focusChooserEntry(minimap.querySelector?.(".ws-chooser"));
     }
     function closeChooser(restoreTrigger = true) {
       if (!chooserOpen) return;
       chooserOpen = false;
       syncChooserState();
-      if (restoreTrigger) {
-        const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
-        restoringFocus = true;
-        try {
-          toggleBtn?.focus?.({ preventScroll: true });
-        } finally {
-          restoringFocus = false;
-        }
-      }
+      if (restoreTrigger && active()) focusToggle();
     }
     function chooseFromMap(i, n) {
       const wasOpen = chooserOpen;
@@ -3588,15 +3637,7 @@ const WorkingSet = (() => {
       const changed = i !== pageIdx || n !== level;
       if (changed) go(i, n);
       else syncChooserState();
-      if (wasOpen) {
-        const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
-        restoringFocus = true;
-        try {
-          toggleBtn?.focus?.({ preventScroll: true });
-        } finally {
-          restoringFocus = false;
-        }
-      }
+      if (wasOpen && active()) focusToggle();
     }
     function drawMinimap(syncScroll = false) {
       const existingMatrix = minimap.querySelector(".ws-matrix");
@@ -3672,6 +3713,12 @@ const WorkingSet = (() => {
       backdrop.onclick = () => closeChooser(true);
       const chooser = el("div", "ws-chooser");
       chooser.id = "ws-group-chooser";
+      chooser.addEventListener?.("keydown", (event) => {
+        if (!isModalOpen()) return;
+        const nativeControl = Boolean(event.target?.closest?.("select, input, textarea, [contenteditable]"));
+        if (!nativeControl && event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) event.preventDefault();
+        event.stopPropagation();
+      });
       const chooserHead = el("div", "ws-chooser-head");
       chooserHead.append(el("span", "ws-chooser-title", "Switch " + (GROUPING_LABELS[dimension] || "group").toLowerCase()));
       const closeBtn = button("Done", "quiet ws-chooser-close", () => closeChooser(true), "Close group chooser");
@@ -3760,7 +3807,10 @@ const WorkingSet = (() => {
       if (syncScroll) syncMatrixToCurrent();
     }
     function layout() {
-      if (!active()) return;
+      if (!active()) {
+        if (chooserOpen || inerted.size) syncChooserState();
+        return;
+      }
       const width = viewport.clientWidth, pageWidth = Math.max(180, width);
       vtrack.style.transform = "translateY(" + -level * 100 + "%)";
       tracks.forEach((track, n) => {
@@ -3834,29 +3884,85 @@ const WorkingSet = (() => {
       const next = level + direction;
       go(pageIdx, next === 1 && groups[pageIdx]?.levels[1].length === 0 ? next + direction : next);
     }
-    function keydown(event) {
-      if (!active() || event.defaultPrevented || event.isComposing) return;
-      if (chooserOpen && isCompact()) {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          closeChooser(true);
-          return;
-        }
-        if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-          const chooser = minimap?.querySelector?.(".ws-chooser");
-          const focusables = [...chooser?.querySelectorAll?.("button, select, a[href], input, summary") || []].filter((n) => !n.disabled);
-          if (focusables.length) {
-            const first = focusables[0], last = focusables[focusables.length - 1];
-            if (event.shiftKey && (document2.activeElement === first || !chooser.contains(document2.activeElement))) {
-              event.preventDefault();
-              last.focus?.();
-            } else if (!event.shiftKey && (document2.activeElement === last || !chooser.contains(document2.activeElement))) {
-              event.preventDefault();
-              first.focus?.();
-            }
+    function handleModalKeydown(event, inCapture) {
+      if (event.defaultPrevented || event.isComposing) return false;
+      if (!active()) {
+        if (chooserOpen || inerted.size) syncChooserState();
+        return false;
+      }
+      if (!isModalOpen()) return false;
+      const chooser = minimap?.querySelector?.(".ws-chooser");
+      if (!chooser) return false;
+      const inChooser = Boolean(event.target && chooser.contains(event.target));
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        closeChooser(true);
+        return true;
+      }
+      if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const focusables = [...chooser.querySelectorAll?.("button, select, a[href], input, summary") || []].filter((n) => !n.disabled);
+        if (focusables.length) {
+          const first = focusables[0], last = focusables[focusables.length - 1];
+          if (event.shiftKey && (document2.activeElement === first || !chooser.contains(document2.activeElement))) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            last.focus?.();
+            return true;
+          }
+          if (!event.shiftKey && (document2.activeElement === last || !chooser.contains(document2.activeElement))) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            first.focus?.();
+            return true;
           }
         }
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return true;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      const lower = (event.key || "").toLowerCase();
+      const appShortcut = mod && !event.altKey && (event.shiftKey && (lower === "k" || lower === "s") || !event.shiftKey && lower === "f");
+      if (appShortcut) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return true;
+      }
+      if (!inChooser) {
+        if (!mod && !event.altKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation?.();
+          focusChooserEntry(chooser);
+          return true;
+        }
+        return false;
+      }
+      const nativeControl = Boolean(event.target?.closest?.("select, input, textarea, [contenteditable]"));
+      if (!inCapture) {
+        if (!nativeControl && event.key === "/" && !mod && !event.altKey) event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return true;
+      }
+      return false;
+    }
+    const modalCaptureKeydown = (event) => {
+      handleModalKeydown(event, true);
+    };
+    function keydown(event) {
+      if (!active()) {
+        if (chooserOpen || inerted.size) syncChooserState();
+        return;
+      }
+      if (event.defaultPrevented || event.isComposing) return;
+      if (isModalOpen()) {
+        handleModalKeydown(event, false);
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.target?.closest?.("input, textarea, select, button, a, summary, [contenteditable], [role=menu], [role=tablist]") || document2.querySelector("dialog[open], .thread-action-menu, .overview-layout-menu") || document2.body.classList.contains("navigation-open")) return;
@@ -4057,15 +4163,34 @@ const WorkingSet = (() => {
         pressedPointer = null;
       }, true);
       const trackOutsideFocus = (event) => {
+        if (!active()) {
+          lastNavFocus = null;
+          if (chooserOpen || inerted.size) syncChooserState();
+          return;
+        }
         if (!host?.contains?.(event.target)) lastNavFocus = null;
+        if (!restoringFocus && isModalOpen()) {
+          const chooser = minimap?.querySelector?.(".ws-chooser");
+          if (chooser && !chooser.contains(event.target)) {
+            if (event.target?.closest?.("dialog[open]")) closeChooser(false);
+            else focusChooserEntry(chooser);
+          }
+        }
       };
-      document2.addEventListener?.("focusin", trackOutsideFocus);
+      document2.addEventListener?.("focusin", trackOutsideFocus, true);
+      window2.addEventListener?.("keydown", modalCaptureKeydown, true);
       window2.addEventListener?.("blur", resetKeyState);
       window2.addEventListener?.("resize", layout);
       host.replaceChildren(viewport, minimap);
       document2.addEventListener("keydown", keydown);
       observer = new window2.ResizeObserver(layout);
       observer.observe(host);
+      if (typeof window2.MutationObserver === "function") {
+        visibilityObserver = new window2.MutationObserver(() => {
+          if (!active() && (chooserOpen || inerted.size)) syncChooserState();
+        });
+        visibilityObserver.observe(host, { attributes: true, attributeFilter: ["hidden"] });
+      }
       host._cleanupOutsideFocus = trackOutsideFocus;
     }
     return {
@@ -4108,13 +4233,17 @@ const WorkingSet = (() => {
         paint(!changedContext, changedContext || pageKey !== prevPageKey || level !== prevLevel);
       },
       destroy() {
+        chooserOpen = false;
+        syncInert(false);
         document2.removeEventListener("keydown", keydown);
-        if (host?._cleanupOutsideFocus) document2.removeEventListener?.("focusin", host._cleanupOutsideFocus);
+        if (host?._cleanupOutsideFocus) document2.removeEventListener?.("focusin", host._cleanupOutsideFocus, true);
+        window2.removeEventListener?.("keydown", modalCaptureKeydown, true);
         window2.removeEventListener?.("blur", resetKeyState);
         window2.removeEventListener?.("resize", layout);
         window2.clearTimeout(wheelTimer);
         resetKeyState();
         observer?.disconnect();
+        visibilityObserver?.disconnect();
         host?.replaceChildren();
       }
     };
