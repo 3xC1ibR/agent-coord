@@ -411,3 +411,44 @@ test("Send work controls use Send work naming consistently instead of colliding 
   assert.equal(h.$("send-work-logo").title, "Send work");
   assert.equal(h.palette.dialog.getAttribute("aria-label"), "Send work");
 });
+
+test("a held Send cannot follow a reordered match, and Tab keeps the displayed destination", async () => {
+  const h = setup(path => {
+    if (path.endsWith("suggest")) return {candidates: [{id: "remote", title: "Remote review", running: true}]};
+    return {receipt: {id: 1, state: "accepted"}};
+  });
+  h.palette.toggle();
+  h.type("Deploy");
+  const submit = h.$("send-work-submit");
+  assert.equal(submit.title, "Send");
+  submit.onpointerdown();
+  await h.advance(450);
+  assert.equal(submit.title, "Queue request");
+  submit.onclick({detail: 1});
+  assert.equal(h.calls.some(call => call.path.endsWith("/send")), false);
+  h.key("Tab");
+  assert.equal(h.$("send-work-target-name").textContent, "Remote review");
+  h.type("Updated request");
+  assert.equal(submit.title, "Queue request");
+  submit.onpointerdown();
+  submit.onclick({detail: 1});
+  await settle();
+  assert.deepEqual(h.calls.at(-1).body.destination, {kind: "thread", id: "remote"});
+});
+
+test("the dialog action identifies reopening, creating and routing without sending", () => {
+  const h = setup();
+  h.threads[0].attention = "archived";
+  h.palette.toggle();
+  h.type("Deploy");
+  const submit = h.$("send-work-submit");
+  assert.equal(submit.title, "Reopen and send");
+  h.key("ArrowUp");
+  assert.equal(submit.title, "Send for routing");
+  h.key("ArrowUp");
+  assert.equal(submit.title, "Start conversation");
+  assert.equal(h.$("send-work-help").textContent.includes("Tab"), false);
+  h.type("/model");
+  assert.equal(submit.title, "Apply command");
+  assert.equal(h.calls.some(call => call.path.endsWith("/send")), false);
+});

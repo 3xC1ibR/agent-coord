@@ -19,7 +19,7 @@
     "project-scratchpad.css": "81137a80b1fe92946b1da885cbd794224a6611b097714d237edeff1b415e5e27",
     "provider-usage.css": "d04a2b1f4040f6bb108f7b454aee190e88e72da1bf23b5c2ace817286329aed4",
     "reviews.css": "a9aa120e21eec8070c78f1ed742fa5999c34ec97ba12a74515fcc51011546671",
-    "send-work.css": "5738db04730353e2d3345b97ac9adb83b45c19a9386c5b8efe721cc361865607",
+    "send-work.css": "7ad25a8a6331eb52e8c6ff724f3582ce09f9cfc9ebfe624a2e49db4b929e23fb",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
     "styles.css": "76f8112b723ae26e950be55f7015194261418d35327de9e4285ac536cebc4b1d",
@@ -103,7 +103,7 @@
     "roll-up.js": "2f3b71de920d582cfb9462036a710a9fa22969d36573b792cc06438dc2f57a8a",
     "schedules.js": "c800d629b0fb0e3455143215a298ec0ad157ef7503d900eebcfed8ac2e9c509e",
     "scratchpad.js": "2a9963161443787893ae87dcdb612703281f5a043c1039cdf95c538b1738b5e6",
-    "send-work.js": "ea70da5093ce5a079bd5cc70fd48c700f721ce222604b3f6871f6905e7d4ef90",
+    "send-work.js": "9b5a1c1dac2f75d35ad46661bcbf87b69c2704d0dda9eb98aeb9e296b2190eff",
     "settings.js": "811ec2f57fd6397e71fb7de2c50294e697b03850a01f6d7c13d9c9c03564e82f",
     "sidecars.js": "e0edf420f85b6a240350a951f2f85e377c15ddbf725b7352c0c5aa8537403411",
     "slash-commands.js": "7c5c57e0dba27b43fed03ee2073a826e8cedb78ef3fdc164a999353a52652996",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 551943,
-      "sha256": "f802274a52a2edcb2f7e3e3b7be47dc03c0e68464d7eb96fef6e66e46b0973d9"
+      "bytes": 557929,
+      "sha256": "f1603350aacf7870d1b6b464d011b600aeb682c446c7960410f8cde2ef3f0ca8"
     },
     "dist/app.js": {
-      "bytes": 1413722,
-      "sha256": "7785fb1cfa451ac2103a910fc765f029ad60334db5cf200ca8b8c432cdb97ab8"
+      "bytes": 1416159,
+      "sha256": "b6051de2cf8d17487ae04775b88f27c2169c56f6b26c1d1f7b1fd5e020d28c33"
     }
   },
   "version": 1

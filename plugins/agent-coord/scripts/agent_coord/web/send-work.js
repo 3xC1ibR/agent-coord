@@ -33,7 +33,22 @@ class SendWorkPalette {
     this.$("open").onclick = () => this.toggle();
     this.$("close").onclick = () => this.close();
     this.$("unlock").onclick = () => { this.locked = null; this.changed(); this.input.focus(); };
-    this.$("submit").onclick = () => this.send();
+    const submit = this.$("submit");
+    // Suggestions can change the recipient between pointer down and click.
+    let pressedDestination;
+    submit.onpointerdown = () => { pressedDestination = this.destinationKey(); };
+    submit.onclick = event => {
+      if (!this.docked && event?.detail && pressedDestination !== this.destinationKey()) return;
+      this.send();
+    };
+    if (view.ResizeObserver) {
+      this.inputObserver = new view.ResizeObserver(([entry]) => {
+        if (!this.dialog.open || entry.contentRect.width === this.inputWidth) return;
+        this.inputWidth = entry.contentRect.width;
+        this.resizeInput();
+      });
+      this.inputObserver.observe(this.input);
+    }
     this.$("pin").onclick = () => this.pin(!this.pinned);
     this.$("profile-toggle").onclick = () => this.openProfile();
     this.$("profile-close").onclick = () => this.closeProfile();
@@ -98,6 +113,9 @@ class SendWorkPalette {
     if (moved) {
       this.slash.close(); this.cancelSuggestions(); this.closeProfile();
       (docked ? this.dock : this.dialog).append(this.content);
+      const submit = this.$("submit"), close = this.$("close");
+      if (docked) close.parentElement?.insertBefore(submit, close);
+      else this.$("actions").append(submit);
       this.docked = docked;
     }
     this.dock.hidden = !docked;
@@ -339,10 +357,17 @@ class SendWorkPalette {
     return [...candidates, {id: "new", kind: "new", title: "New conversation", summary: "Start in this project"},
       {id: "dispatcher", kind: "dispatcher", title: "Ask dispatcher", summary: "Let it work out where this belongs"}];
   }
-  changed() {
-    this.cancelSuggestions(); this.error.hidden = true;
+  destinationKey() {
+    const row = this.locked || this.rows[this.active];
+    return JSON.stringify([this.generation, row?.kind, row?.id, !!row?.running, !!row?.closed]);
+  }
+  resizeInput() {
     this.input.style.height = "auto";
     this.input.style.height = Math.min(180, this.input.scrollHeight) + "px";
+  }
+  changed() {
+    this.cancelSuggestions(); this.error.hidden = true;
+    this.resizeInput();
     this.rows = this.choices(SendWorkPalette.matches(this.threads(), this.cwd, this.input.value));
     if (this.locked && !this.rows.some(r => r.id === this.locked.id)) this.rows.unshift(this.locked);
     this.active = this.locked ? this.rows.findIndex(r => r.id === this.locked.id) : 0;
@@ -373,6 +398,7 @@ class SendWorkPalette {
     this.list.replaceChildren();
     this.rows.forEach((row, index) => {
       const item = this.document.createElement("li"); item.id = "send-work-option-" + index;
+      item.setAttribute("data-kind", row.kind);
       item.setAttribute("role", "option"); item.setAttribute("aria-selected", String(index === this.active));
       const title = this.document.createElement("strong"); title.textContent = row.title;
       const detail = this.document.createElement("span");
@@ -383,8 +409,15 @@ class SendWorkPalette {
       this.list.append(item);
     });
     this.input.setAttribute("aria-activedescendant", "send-work-option-" + this.active);
-    this.list.children[this.active]?.scrollIntoView?.({block: "nearest"});
-    this.$("target").hidden = !this.locked;
+
+    const target = this.$("target");
+    const confirm = !this.docked && this.locked && this.locked.kind !== "new";
+    const container = confirm ? this.$("actions") : this.content;
+    if (target.parentElement !== container) {
+      container.insertBefore(target, confirm ? this.$("submit") : this.$("new-settings-label"));
+    }
+    target.hidden = !this.locked;
+    this.$("prefix").hidden = !this.docked && this.locked?.kind !== "thread";
     this.$("target-name").textContent = this.locked?.title || "";
     this.settings.hidden = this.locked?.kind !== "new";
     this.settings.setAttribute("aria-label", "New conversation settings");
@@ -407,9 +440,32 @@ class SendWorkPalette {
     }
     this.$("submit").disabled = this.sending || this.configuring || !this.input.value.trim();
     this.$("profile-toggle").disabled = !!(this.sending || this.configuring);
-    this.$("submit").setAttribute("aria-label", this.sending ? "Sending…" : "Send");
-    this.$("submit").title = this.sending ? "Sending…" : "Send";
+    const action = this.submitLabel();
+    this.$("submit").title = action;
+    this.$("submit").setAttribute("aria-label", action);
+    if (!this.docked) {
+      this.$("action").textContent = action;
+      const touch = this.view.matchMedia?.("(hover: none) and (pointer: coarse)").matches;
+      this.$("close").textContent = touch ? "Close" : "Esc";
+      let help = "";
+      if (!this.input.value.trimStart().startsWith("/") && !confirm) {
+        if (!this.locked) help = touch ? "Tap a match to keep it" : "↑ ↓ Choose · Tab keeps this match";
+        else if (!touch) help = "Shift + Enter for a new line";
+      }
+      this.$("help").textContent = help;
+    }
+    if (!this.list.hidden) this.list.children[this.active]?.scrollIntoView?.({block: "nearest"});
     this.input.disabled = !!(this.sending || this.configuring);
+  }
+  submitLabel() {
+    if (this.sending) return "Sending…";
+    if (this.docked) return "Send";
+    if (this.input.value.trimStart().startsWith("/")) return "Apply command";
+    const row = this.locked || this.rows[this.active];
+    if (row?.kind === "new") return "Start conversation";
+    if (row?.kind === "dispatcher") return "Send for routing";
+    if (row?.running) return "Queue request";
+    return row?.closed ? "Reopen and send" : "Send";
   }
   async send() {
     if (this.sending || this.configuring) return;
