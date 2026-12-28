@@ -60,6 +60,20 @@ body.settings-page {
   min-height: var(--control-md);
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-md);
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+#close-settings:hover:not(:disabled) {
+  background: var(--hover-bg);
+  border-color: var(--hover-line);
+  color: var(--ink);
+}
+
+#close-settings:active:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--hover-line);
 }
 
 .settings-mobile-nav {
@@ -301,24 +315,10 @@ body.settings-page {
   background: transparent;
 }
 
-.settings-row-status button {
-  min-height: var(--control-sm);
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--text-sm);
-  background: transparent;
-  color: var(--muted);
-}
-
 .settings-row-status.is-warning {
   padding: var(--space-3) var(--space-4);
   background: var(--paper);
   border-inline-start: var(--marker-width) solid var(--warm);
-}
-
-.settings-row-status.is-warning button {
-  background: var(--surface);
-  color: var(--ink);
-  border-color: var(--line-strong);
 }
 
 .settings-row-status.is-error {
@@ -589,6 +589,72 @@ body.settings-page {
   font-size: var(--text-md);
 }
 
+.settings-section button:not(.primary):not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.settings-section button:not(.primary):hover:not(:disabled) {
+  background: var(--hover-bg);
+  border-color: var(--hover-line);
+  color: var(--ink);
+}
+
+.settings-section button:not(.primary):active:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--hover-line);
+}
+
+.settings-section button:disabled,
+#close-settings:disabled {
+  border-color: var(--line);
+}
+
+.settings-section .settings-row-status button {
+  min-height: var(--control-sm);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.settings-section .settings-row-status button:hover:not(:disabled) {
+  background: var(--hover-bg);
+  border-color: var(--hover-line);
+  color: var(--ink);
+}
+
+.settings-section .settings-row-status button:active:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--hover-line);
+}
+
+.settings-section .settings-row-status button:disabled {
+  background: transparent;
+  border-color: var(--line);
+}
+
+.settings-section .settings-row-status.is-warning button:not(:disabled) {
+  min-height: var(--control-md);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-md);
+  font-weight: 500;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--hover-line);
+}
+
+.settings-section .settings-row-status.is-warning button:hover:not(:disabled) {
+  background: var(--hover-bg);
+  border-color: var(--ink);
+}
+
+.settings-section .settings-row-status.is-warning button:active:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--ink);
+}
+
 .settings-section audio {
   width: 100%;
   margin-top: var(--space-3);
@@ -703,13 +769,14 @@ body.settings-page {
   }
 
   .settings-section button,
-  .settings-row-status button,
+  .settings-section .settings-row-status button,
+  .settings-section .settings-row-status.is-warning button:not(:disabled),
   #close-settings {
     min-width: var(--hit-target);
     min-height: var(--hit-target);
   }
 
-  .settings-row-status button {
+  .settings-section .settings-row-status button {
     padding: var(--space-2) var(--space-3);
     font-size: var(--text-md);
   }
@@ -774,5 +841,12 @@ body.settings-page {
   .settings-row-status.is-error,
   .settings-row-hint.is-danger {
     border-inline-start: var(--marker-width) solid CanvasText;
+  }
+
+  .settings-section button:disabled,
+  #close-settings:disabled {
+    opacity: 1;
+    color: GrayText;
+    border-color: GrayText;
   }
 }

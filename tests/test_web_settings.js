@@ -742,3 +742,19 @@ test("Settings notification scope cues allow natural wrapping at enlarged text s
   assert.match(block, /min-width\s*:\s*0\s*;/,
     "scope cues shrink inside flex layouts without overflowing");
 });
+
+test("Settings stylesheet distinguishes enabled quiet actions from disabled buttons without altering navigation controls", () => {
+  const css = fs.readFileSync(require.resolve(root + "settings.css"), "utf8");
+  assert.match(css, /#close-settings\s*\{[^}]*background\s*:\s*transparent\s*;[^}]*color\s*:\s*var\(--ink\)\s*;[^}]*border-color\s*:\s*var\(--line-strong\)\s*;/,
+    "Done keeps quiet transparent treatment with --ink label and visible control boundary");
+  assert.match(css, /#close-settings:hover:not\(:disabled\)\s*\{[^}]*background\s*:\s*var\(--hover-bg\)\s*;/,
+    "Done retains hover feedback despite ID specificity");
+  assert.match(css, /\.settings-section\s+\.settings-row-status\s+button\s*\{[^}]*background\s*:\s*transparent\s*;[^}]*color\s*:\s*var\(--ink\)\s*;[^}]*border-color\s*:\s*var\(--line-strong\)\s*;/,
+    "healthy Refresh models uses quiet transparent background with --ink and visible boundary");
+  assert.match(css, /\.settings-section\s+\.settings-row-status\.is-warning\s+button:not\(:disabled\)\s*\{[^}]*background\s*:\s*var\(--surface\)\s*;[^}]*color\s*:\s*var\(--ink\)\s*;/,
+    "catalog-failure Refresh models elevates above healthy quiet action");
+  assert.match(css, /\.settings-section\s+button:disabled,\s*#close-settings:disabled\s*\{[^}]*border-color\s*:\s*var\(--line\)\s*;/,
+    "disabled Settings buttons retain distinct muted border");
+  assert.match(css, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.settings-section\s+button:disabled,\s*#close-settings:disabled\s*\{[^}]*color\s*:\s*GrayText\s*;/,
+    "forced colors distinguishes disabled buttons via GrayText");
+});
