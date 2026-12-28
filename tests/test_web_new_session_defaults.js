@@ -198,3 +198,70 @@ test("New conversation defaults distinguish stale cached catalogs after refresh 
   assert.equal(f.$("new-session-model-note").hidden, true);
   assert.equal(f.$("new-session-effort-note").hidden, true);
 });
+
+test("replacing an unlisted reasoning level clears stale notes and descriptions, and mixed cached/uncached refresh failures distinguish both", async () => {
+  const attrs = new WeakMap(), classes = new WeakMap();
+  const attach = node => {
+    node.setAttribute = (k, v) => { if (!attrs.has(node)) attrs.set(node, {}); attrs.get(node)[k] = v; };
+    node.removeAttribute = k => { if (attrs.has(node)) delete attrs.get(node)[k]; };
+    node.getAttribute = k => attrs.get(node)?.[k] ?? null;
+    node.classList = {
+      add: name => { if (!classes.has(node)) classes.set(node, new Set()); classes.get(node).add(name); },
+      remove: name => { classes.get(node)?.delete(name); },
+      has: name => Boolean(classes.get(node)?.has(name)),
+    };
+  };
+  let failClients = new Set(["muse"]);
+  let failStorage = false;
+  let storedValue = JSON.stringify({client: "codex", model: "codex-model", effort: "xhigh", yolo: true});
+  const store = {
+    getItem: () => storedValue,
+    setItem: (name, value) => { if (failStorage) throw Error("blocked"); assert.equal(name, key); storedValue = value; },
+  };
+  const f = fixture({store, api: (path, body) => {
+    const client = path.startsWith("models?client=") ? path.split("=")[1] : null;
+    if (client && failClients.has(client)) return Promise.reject(Error("offline"));
+    return f.request(path, body);
+  }});
+  for (const id of ["new-session-model", "new-session-effort", "new-session-defaults-status", "new-session-effort-note", "new-session-model-note", "new-session-permissions-description"]) {
+    attach(f.$(id));
+  }
+  await f.mount();
+  // Initially: unlisted xhigh flagged on effort + unrelated Muse failure retained.
+  assert.equal(f.$("new-session-effort-note").hidden, false);
+  assert.equal(f.$("new-session-effort").getAttribute("aria-describedby"), "new-session-effort-note");
+  assert.match(f.$("new-session-defaults-status").textContent, /Muse Code models could not load.*Saved reasoning level is not listed/);
+
+  // Failed persistence rolls back and preserves the unlisted warning cleanly.
+  failStorage = true;
+  f.$("new-session-effort").value = "high";
+  f.$("new-session-effort").onchange(); await settle();
+  assert.equal(f.$("new-session-effort").value, "xhigh");
+  assert.equal(f.$("new-session-effort-note").hidden, false);
+  assert.equal(f.$("new-session-effort").getAttribute("aria-describedby"), "new-session-effort-note");
+
+  // Replacing xhigh with valid high clears effort note + aria-describedby while retaining genuine Muse failure.
+  failStorage = false;
+  f.$("new-session-effort").value = "high";
+  f.$("new-session-effort").onchange();
+  assert.equal(f.$("new-session-effort-note").hidden, true);
+  assert.equal(f.$("new-session-effort").getAttribute("aria-describedby"), null);
+  assert.doesNotMatch(f.$("new-session-defaults-status").textContent, /not listed/i);
+  assert.match(f.$("new-session-defaults-status").textContent, /Saved on this device\..*Muse Code models could not load/);
+
+  // Mixed cached (Codex) + uncached (Muse) refresh failure distinguishes both in one notice.
+  failClients = new Set(["codex", "muse"]);
+  await f.$("refresh-new-session-models").onclick();
+  assert.match(f.$("new-session-defaults-status").textContent, /Could not refresh Codex models; showing previously loaded list\. Muse Code models could not load\./);
+
+  // Selected uncached (Muse) + cached (Codex) failure keeps saved choices and names both buckets.
+  f.$("new-session-model").value = JSON.stringify(["muse", ""]);
+  f.$("new-session-model").onchange(); await settle();
+  assert.match(f.$("new-session-defaults-status").textContent, /Muse Code models could not load\..*Could not refresh Codex; showing previously loaded list\./);
+
+  // Full recovery clears all warnings cleanly.
+  failClients = new Set();
+  await f.$("refresh-new-session-models").onclick();
+  assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), false);
+  assert.equal(f.$("new-session-defaults-status").textContent, "Models refreshed.");
+});
