@@ -37,7 +37,7 @@ jobs:
           # Exercise the CLI's minimum Python and the desktop runtime's minor version.
           - os: ubuntu-24.04
             python: '3.10'
-            database_latency_profile: standard
+            database_latency_profile: github-ubuntu-24.04
           - os: macos-15
             python: '3.12'
             database_latency_profile: github-macos-15

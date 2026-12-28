@@ -35,11 +35,12 @@ CORPUS_THREADS = 2000
 DEEP_THREAD_TURNS = 350
 CONCURRENT_STREAMING_TURNS = 10
 
-# p95 milliseconds for the same workload. Only the hosted macOS matrix job
-# opts into its measured runner envelope. See docs/responsiveness.md.
+# p95 milliseconds for the same workload. Only the hosted matrix jobs opt into
+# their measured runner envelopes. See docs/responsiveness.md.
 P95_LIMITS_MS = {
     "standard": {"open_latency": 15, "send_accept_latency": 15, "search_latency": 50, "writer_hold": 5},
     "github-macos-15": {"open_latency": 25, "send_accept_latency": 35, "search_latency": 50, "writer_hold": 7},
+    "github-ubuntu-24.04": {"open_latency": 19, "send_accept_latency": 27, "search_latency": 50, "writer_hold": 7},
 }
 
 

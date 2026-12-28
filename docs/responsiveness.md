@@ -494,7 +494,8 @@ streaming phase, and a completed receipt count equal to the number of accepted s
 
 | p95 wall time (ms) | Open | Send acceptance | Search | Writer hold |
 | --- | ---: | ---: | ---: | ---: |
-| Standard (default, including Linux CI and local Macs) | 15 | 15 | 50 | 5 |
+| Standard (default, including local Macs) | 15 | 15 | 50 | 5 |
+| GitHub-hosted `ubuntu-24.04`, Python 3.10 | 19 | 27 | 50 | 7 |
 | GitHub-hosted `macos-15`, Python 3.12 | 25 | 35 | 50 | 7 |
 
 The first failing commit changed browser scrolling. Across that single commit,
@@ -503,6 +504,14 @@ send p95 went from 13.752 to 25.802 ms for 677 and 675 sends, respectively.
 Both measurements recorded one reserve and one complete scope per send.
 [Last green run](https://github.com/3xC1ibR/agent-coord/actions/runs/45704438232)
 and [first failing run](https://github.com/3xC1ibR/agent-coord/actions/runs/45864202709).
+
+Hosted Linux machines also differ. `bd62a51b` changed only web files after
+`a0cd212c`, and failed the 15 ms send limit in two runs at 16.4 to 18.4 ms.
+[Both revisions on the same four machines](https://github.com/3xC1ibR/agent-coord/actions/runs/52267802520),
+measured alternately, agreed: send p95 was 11.4 to 15.1 ms on the fastest
+machine and 19.6 to 21.2 ms on the slowest. The Linux limits give the largest
+observed values (15.099, 21.232 and 5.352 ms) about 25–30% headroom. To judge a
+smaller change, measure both revisions alternately on one machine.
 
 Across 21 available macOS measurements on main from `b23b6af` through
 `176fa91`, the largest run-level p95 values were 19.925 ms for open,
