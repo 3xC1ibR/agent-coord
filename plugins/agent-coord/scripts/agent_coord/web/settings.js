@@ -23,7 +23,7 @@
     storage.setItem(key, JSON.stringify(saved));
     return saved;
   }
-  function mount({document, api, config, report, onState}) {
+  function mount({document, api, config, report, clearError, errorSnapshot, onState}) {
     const $ = id => document.getElementById(id);
     const model = $("new-session-model"), effort = $("new-session-effort"), permissions = $("new-session-permissions");
     const status = $("new-session-defaults-status"), statusRow = status?.closest?.(".settings-row-status");
@@ -136,9 +136,11 @@
       }
     }
     function save(next) {
+      const cutoff = errorSnapshot?.();
       try {
         preference = write(next);
         savedNotice = true;
+        clearError?.(cutoff);
         updatePermissionDescription();
         syncStatus();
         return true;
@@ -194,7 +196,7 @@
     const digits = String(text ?? "").trim().replace(/[\s,_]/g, "");
     return /^\d{1,9}$/.test(digits) ? Number(digits) : null;
   }
-  function mount({document, api, settings, report, onState, beginAsync, finishAsync}) {
+  function mount({document, api, settings, report, clearError, errorSnapshot, onState, beginAsync, finishAsync}) {
     const $ = id => document.getElementById(id);
     const section = $("antigravity-compaction-settings"), enabled = $("antigravity-compaction-enabled");
     const tokens = $("antigravity-compaction-tokens"), status = $("antigravity-compaction-status");
@@ -216,6 +218,10 @@
     };
     function render(message, kind = "idle") {
       const override = saved.environment_tokens;
+      const foreignFocus = typeof document.activeElement !== "undefined" && document.activeElement &&
+        document.activeElement !== document.body && document.activeElement !== document.documentElement &&
+        !section.contains?.(document.activeElement) ? document.activeElement : null;
+      const foreignTopBefore = foreignFocus?.getBoundingClientRect ? foreignFocus.getBoundingClientRect().top : null;
       section.hidden = false;
       tokens.removeAttribute("aria-invalid");
       status.classList.remove("settings-field-error");
@@ -248,9 +254,14 @@
         status.textContent = saved.custom ? "The default is " + format(saved.default_tokens) + " tokens." : "Using the default.";
         onState?.("");
       }
+      if (foreignTopBefore !== null && foreignFocus?.getBoundingClientRect && typeof globalThis.scrollBy === "function") {
+        const shift = foreignFocus.getBoundingClientRect().top - foreignTopBefore;
+        if (Math.abs(shift) > 0.5) globalThis.scrollBy(0, shift);
+      }
     }
     async function save(change, message, initiator) {
       const token = beginAsync?.(initiator, status);
+      const cutoff = errorSnapshot?.();
       saving = true; render("Saving…", "saving");
       try {
         saved = await api("antigravity/compaction", change);
@@ -258,6 +269,7 @@
         const text = typeof message === "function" ? message(saved) : message;
         const kind = /^Off\./.test(text) ? "idle" : "saved";
         render(text, kind);
+        clearError?.(cutoff);
         finishAsync?.(token, {initiator, statusNode: status, failed: false});
         return true;
       } catch (error) {
@@ -388,9 +400,9 @@
     }, {passive: true});
     window.addEventListener("resize", () => {
       const w = window.innerWidth || 0, h = window.innerHeight || 0;
-      const heightChanged = h !== lastViewport.height;
+      const sizeChanged = w !== lastViewport.width || h !== lastViewport.height;
       lastViewport = {width: w, height: h};
-      if (heightChanged && focusedWasVisible && focusedNode && document.activeElement === focusedNode) {
+      if (sizeChanged && focusedWasVisible && focusedNode && document.activeElement === focusedNode) {
         if (!isNodeVisible(focusedNode)) keepNodeInView(focusedNode);
         focusedWasVisible = isNodeVisible(focusedNode);
       }
@@ -556,25 +568,46 @@
     send: alert => token && fetch("/api/browser/diagnostics/errors", {method: "POST", cache: "no-store", keepalive: true,
       headers: {"Content-Type": "application/json", "X-Agent-Coord-Token": token}, body: JSON.stringify(alert)}),
   }) : null;
-  const report = error => {
-    alerts?.toast(error);
+  let errorSeq = 0;
+  const activeErrors = new Map();
+  const errorSnapshot = () => errorSeq;
+  function syncErrorBanner() {
     const banner = $("settings-error");
+    if (!banner) return;
+    const latest = [...activeErrors.values()].at(-1) || null;
+    const nextHidden = !latest;
+    const nextText = latest ? latest.message : "";
+    if (banner.hidden === nextHidden && banner.textContent === nextText) return;
     const anchor = document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement
       ? document.activeElement : null;
-    const anchorTopBefore = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect().top : null;
-    const beforeHeight = banner.hidden ? 0 : (banner.getBoundingClientRect?.().height || 0);
-    banner.textContent = error.message || String(error);
-    banner.hidden = false;
-    if (typeof window.scrollBy === "function") {
-      if (anchorTopBefore !== null && anchor?.getBoundingClientRect) {
-        const shift = anchor.getBoundingClientRect().top - anchorTopBefore;
-        if (Math.abs(shift) > 0.5) window.scrollBy(0, shift);
-      } else if ((window.scrollY || 0) > 0 && banner.getBoundingClientRect) {
-        const delta = banner.getBoundingClientRect().height - beforeHeight;
-        if (delta > 0.5) window.scrollBy(0, delta);
-      }
+    const ref = anchor || ((window.scrollY || 0) > 0
+      ? visibleSections().find(section => (section.getBoundingClientRect?.().bottom || 0) > headerBottom() + 4)
+      : null);
+    const refTopBefore = ref?.getBoundingClientRect ? ref.getBoundingClientRect().top : null;
+    banner.textContent = nextText;
+    banner.hidden = nextHidden;
+    if (typeof window.scrollBy === "function" && refTopBefore !== null && ref?.getBoundingClientRect) {
+      const shift = ref.getBoundingClientRect().top - refTopBefore;
+      if (Math.abs(shift) > 0.5) window.scrollBy(0, shift);
     }
+  }
+  const reportFor = (source, error) => {
+    alerts?.toast(error);
+    const id = ++errorSeq;
+    const key = source || ("unowned:" + id);
+    activeErrors.delete(key);
+    activeErrors.set(key, {id, message: error.message || String(error)});
+    syncErrorBanner();
+    return id;
   };
+  const clearErrorFor = (source, throughSeq = errorSeq) => {
+    if (!source || !activeErrors.has(source)) return;
+    const cutoff = typeof throughSeq === "number" ? throughSeq : errorSeq;
+    if (activeErrors.get(source).id > cutoff) return;
+    activeErrors.delete(source);
+    syncErrorBanner();
+  };
+  const report = error => reportFor(null, error);
   const desktop = window.agentCoordDesktop;
   $("close-settings").onclick = () => {
     if (desktop?.closeSettings) desktop.closeSettings().catch(report);
@@ -614,10 +647,16 @@
       return data;
     }
     const api = (path, body) => request("/api/browser/", path, body);
-    NewSessionDefaults.mount({document, api, config, report,
-      onState: state => setSectionState("new-session-defaults-section", state)}).catch(report);
+    NewSessionDefaults.mount({document, api, config,
+      report: error => reportFor("new-session-defaults", error),
+      clearError: cutoff => clearErrorFor("new-session-defaults", cutoff),
+      errorSnapshot,
+      onState: state => setSectionState("new-session-defaults-section", state)}).catch(error => reportFor("new-session-defaults", error));
     if (config.antigravityCompaction)
-      AntigravityCompactionSettings.mount({document, api, settings: config.antigravityCompaction, report,
+      AntigravityCompactionSettings.mount({document, api, settings: config.antigravityCompaction,
+        report: error => reportFor("antigravity-compaction", error),
+        clearError: cutoff => clearErrorFor("antigravity-compaction", cutoff),
+        errorSnapshot,
         onState: state => setSectionState("antigravity-compaction-settings", state), beginAsync, finishAsync});
     window.agentCoordJev.mountSettings($("jev-settings"), config);
     if (!config.remote) attachPanelScope("jev-settings", "This Mac");
@@ -629,6 +668,7 @@
         toggle.checked = metrics.enabled;
         toggle.onchange = async () => {
           const op = beginAsync(toggle);
+          const cutoff = errorSnapshot();
           toggle.disabled = true;
           if (metricsStatus) {
             metricsStatus.classList?.remove?.("settings-field-error", "settings-field-saved");
@@ -645,6 +685,7 @@
               metricsStatus.classList?.add?.("settings-field-saved");
             }
             setSectionState("launch-metrics-settings", "saved");
+            clearErrorFor("launch-metrics", cutoff);
             finishAsync(op, {initiator: toggle, statusNode: metricsStatus, failed: false});
           } catch (error) {
             toggle.checked = !toggle.checked;
@@ -654,7 +695,7 @@
               metricsStatus.classList?.add?.("settings-field-error");
             }
             setSectionState("launch-metrics-settings", "error");
-            report(error);
+            reportFor("launch-metrics", error);
             finishAsync(op, {initiator: toggle, statusNode: metricsStatus, failed: true});
           } finally {
             toggle.disabled = false;
@@ -672,6 +713,7 @@
       if (standingRow) standingRow.hidden = false;
       distinguish.onchange = async () => {
         const op = beginAsync(distinguish);
+        const cutoff = errorSnapshot();
         distinguish.disabled = true;
         if (standingStatus) {
           standingStatus.hidden = false;
@@ -688,6 +730,7 @@
             standingStatus.classList?.add?.("settings-field-saved");
           }
           setSectionState("notifications-section", "saved");
+          clearErrorFor("standing-notifications", cutoff);
           finishAsync(op, {initiator: distinguish, statusNode: standingStatus, failed: false});
         } catch (error) {
           distinguish.checked = saved;
@@ -697,7 +740,7 @@
             standingStatus.classList?.add?.("settings-field-error");
           }
           setSectionState("notifications-section", "error");
-          report(error);
+          reportFor("standing-notifications", error);
           finishAsync(op, {initiator: distinguish, statusNode: standingStatus, failed: true});
         } finally {
           distinguish.checked = saved;
@@ -713,15 +756,15 @@
     } else {
       const Notifications = config.remote ? PhoneNotifications : TurnNotifications;
       const notifications = new Notifications({button: $("notifications"), api, listen: false, selected: () => null,
-        openThread: id => { location.href = "/#" + encodeURIComponent(id); }, onError: report});
+        openThread: id => { location.href = "/#" + encodeURIComponent(id); }, onError: error => reportFor("notifications", error)});
       if (config.remote) {
         $("notification-description").textContent = "Background alerts for this device, including when Ribbon Field is closed.";
-        notifications.start().catch(report);
+        notifications.start().catch(error => reportFor("notifications", error));
       }
     }
     const speechMounted = window.agentCoordSpeech.mountSettings($("speech-settings"), config);
     attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");
-    speechMounted.then(() => attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device")).catch(report);
+    speechMounted.then(() => attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device")).catch(error => reportFor("speech", error));
     if (!config.remote) {
       $("remote-settings").hidden = false;
       const remote = new RemoteAccessPanel({document, container: $("remote-settings"), clipboard: navigator.clipboard,
@@ -732,12 +775,14 @@
     if (desktop?.fileEditor) {
       $("file-settings").hidden = false;
       const updateEditor = async action => {
+        const cutoff = errorSnapshot();
         try {
           const editor = await desktop.fileEditor(action);
           $("file-editor-name").textContent = editor.name;
           $("file-editor-name").title = editor.path || "";
           $("reset-file-editor").disabled = !editor.path;
-        } catch (error) { report(error); }
+          clearErrorFor("file-editor", cutoff);
+        } catch (error) { reportFor("file-editor", error); }
       };
       $("choose-file-editor").onclick = () => updateEditor("choose");
       $("reset-file-editor").onclick = () => updateEditor("reset");

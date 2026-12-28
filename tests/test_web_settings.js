@@ -357,3 +357,120 @@ test("Antigravity compaction updates its scope badge for environment overrides",
   assert.equal(overridden.$("antigravity-compaction-scope").textContent, "Mac environment override");
   assert.equal(overridden.$("antigravity-compaction-scope").classes.has("is-override"), true);
 });
+
+function errorBannerFixture(handler) {
+  const nodes = new Map(), alerts = [];
+  class Element extends EventTarget {
+    constructor() {
+      super();
+      this.hidden = true; this.textContent = ""; this.value = ""; this.checked = false;
+      this.disabled = false; this.children = []; this.attributes = {}; this.classes = new Set();
+    }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    removeAttribute(key) { delete this.attributes[key]; }
+    get classList() {
+      const classes = this.classes;
+      return {add: (...names) => names.forEach(n => classes.add(n)), remove: (...names) => names.forEach(n => classes.delete(n))};
+    }
+    click() { return this.onclick?.({preventDefault() {}}); }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+  }
+  const $ = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
+  const document = Object.assign(new EventTarget(), {
+    getElementById: $, createElement: () => new Element(), querySelector: () => null,
+  });
+  const env = Object.assign(new EventTarget(), {
+    document, location: {origin: "https://ribbon.test", href: "/settings", pathname: "/settings"},
+    navigator: {clipboard: {}},
+    localStorage: {getItem: () => null, setItem() {}},
+    createErrorAlertReporter: () => ({toast: error => alerts.push(error.message || String(error))}),
+    fetch: async (url, options) => {
+      if (url.endsWith("config")) {
+        return {ok: true, json: async () => ({
+          remote: false, token: "secret-token", cwd: "/workspace",
+          antigravityCompaction: {...compactionDefaults},
+          notificationPreferences: {distinguish_standing: true},
+        })};
+      }
+      if (url.includes("/models?client=")) return {ok: true, json: async () => ({data: []})};
+      if (url.endsWith("launch-metrics")) return {ok: true, json: async () => ({available: false, enabled: false})};
+      return handler(url, options ? JSON.parse(options.body || "null") : null);
+    },
+    agentCoordSpeech: {mountSettings: async () => {}},
+    agentCoordJev: {mountSettings: () => {}},
+    RemoteAccessPanel: class { open() {} },
+    TurnNotifications: class {},
+    PhoneNotifications: class { async start() {} },
+  });
+  env.window = env; env.parent = env;
+  vm.runInNewContext(settingsSource, env);
+  return {$, alerts};
+}
+
+test("Settings error banner clears only its own recovered failure and preserves durable reporting and unrelated identical-text errors", async () => {
+  let failCompaction = true, failNotif = false, releaseCompaction = null;
+  let currentCompaction = {...compactionDefaults}, currentStanding = true;
+  const f = errorBannerFixture(async (url, body) => {
+    if (url.endsWith("antigravity/compaction")) {
+      if (releaseCompaction) await new Promise(resolve => { releaseCompaction.wait = resolve; });
+      if (failCompaction) return {ok: false, status: 503, json: async () => ({error: "Could not save preferences."})};
+      if ("threshold_tokens" in body) currentCompaction = {...currentCompaction, threshold_tokens: body.threshold_tokens ?? currentCompaction.default_tokens, custom: body.threshold_tokens !== null};
+      return {ok: true, json: async () => ({...currentCompaction})};
+    }
+    if (url.endsWith("notifications/preferences")) {
+      if (failNotif) return {ok: false, status: 503, json: async () => ({error: "Could not save preferences."})};
+      currentStanding = body.distinguish_standing;
+      return {ok: true, json: async () => ({distinguish_standing: currentStanding})};
+    }
+    return {ok: true, json: async () => ({})};
+  });
+  await settle(); await settle();
+
+  const tokens = f.$("antigravity-compaction-tokens");
+  const standing = f.$("standing-notifications");
+  const banner = f.$("settings-error");
+
+  // 1. Compaction fails -> banner shows and durable alert fires.
+  tokens.value = "510000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(Object.assign(new Event("keydown", {cancelable: true}), {key: "Enter"}));
+  await settle(); await settle();
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.textContent, "Could not save preferences.");
+  assert.deepEqual(f.alerts, ["Could not save preferences."]);
+
+  // 2. Unrelated setting succeeds (standing notifications) -> compaction's unresolved banner error stays visible.
+  standing.checked = false;
+  await standing.onchange();
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.textContent, "Could not save preferences.");
+
+  // 3. Delayed compaction retry starts; while in flight, standing notifications fails with IDENTICAL text.
+  failCompaction = false;
+  releaseCompaction = {};
+  tokens.value = "510000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(Object.assign(new Event("keydown", {cancelable: true}), {key: "Enter"}));
+  await settle();
+  failNotif = true;
+  standing.checked = true;
+  await standing.onchange();
+  assert.deepEqual(f.alerts, ["Could not save preferences.", "Could not save preferences."]);
+
+  // Compaction retry now completes -> clears compaction's own error, but keeps standing notifications' identical-text failure.
+  const finish = releaseCompaction.wait;
+  releaseCompaction = null;
+  finish();
+  await settle(); await settle();
+  assert.equal(tokens.value, "510,000");
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.textContent, "Could not save preferences.");
+
+  // 4. Standing notifications retries and succeeds -> banner finally clears cleanly.
+  failNotif = false;
+  standing.checked = true;
+  await standing.onchange();
+  assert.equal(banner.hidden, true);
+  assert.equal(banner.textContent, "");
+});

@@ -20491,7 +20491,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     storage.setItem(key, JSON.stringify(saved));
     return saved;
   }
-  function mount({ document: document2, api: api2, config, report, onState }) {
+  function mount({ document: document2, api: api2, config, report, clearError, errorSnapshot, onState }) {
     const $2 = (id) => document2.getElementById(id);
     const model = $2("new-session-model"), effort = $2("new-session-effort"), permissions = $2("new-session-permissions");
     const status = $2("new-session-defaults-status"), statusRow = status?.closest?.(".settings-row-status");
@@ -20603,9 +20603,11 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       }
     }
     function save(next) {
+      const cutoff = errorSnapshot?.();
       try {
         preference = write(next);
         savedNotice = true;
+        clearError?.(cutoff);
         updatePermissionDescription();
         syncStatus();
         return true;
@@ -20667,7 +20669,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     const digits = String(text ?? "").trim().replace(/[\s,_]/g, "");
     return /^\d{1,9}$/.test(digits) ? Number(digits) : null;
   }
-  function mount({ document: document2, api: api2, settings, report, onState, beginAsync, finishAsync }) {
+  function mount({ document: document2, api: api2, settings, report, clearError, errorSnapshot, onState, beginAsync, finishAsync }) {
     const $2 = (id) => document2.getElementById(id);
     const section = $2("antigravity-compaction-settings"), enabled = $2("antigravity-compaction-enabled");
     const tokens = $2("antigravity-compaction-tokens"), status = $2("antigravity-compaction-status");
@@ -20689,6 +20691,8 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     };
     function render(message, kind = "idle") {
       const override = saved.environment_tokens;
+      const foreignFocus = typeof document2.activeElement !== "undefined" && document2.activeElement && document2.activeElement !== document2.body && document2.activeElement !== document2.documentElement && !section.contains?.(document2.activeElement) ? document2.activeElement : null;
+      const foreignTopBefore = foreignFocus?.getBoundingClientRect ? foreignFocus.getBoundingClientRect().top : null;
       section.hidden = false;
       tokens.removeAttribute("aria-invalid");
       status.classList.remove("settings-field-error");
@@ -20719,9 +20723,14 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         status.textContent = saved.custom ? "The default is " + format(saved.default_tokens) + " tokens." : "Using the default.";
         onState?.("");
       }
+      if (foreignTopBefore !== null && foreignFocus?.getBoundingClientRect && typeof globalThis.scrollBy === "function") {
+        const shift = foreignFocus.getBoundingClientRect().top - foreignTopBefore;
+        if (Math.abs(shift) > 0.5) globalThis.scrollBy(0, shift);
+      }
     }
     async function save(change, message, initiator) {
       const token = beginAsync?.(initiator, status);
+      const cutoff = errorSnapshot?.();
       saving = true;
       render("Saving…", "saving");
       try {
@@ -20730,6 +20739,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         const text = typeof message === "function" ? message(saved) : message;
         const kind = /^Off\./.test(text) ? "idle" : "saved";
         render(text, kind);
+        clearError?.(cutoff);
         finishAsync?.(token, { initiator, statusNode: status, failed: false });
         return true;
       } catch (error) {
@@ -20873,9 +20883,9 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     }, { passive: true });
     window.addEventListener("resize", () => {
       const w = window.innerWidth || 0, h = window.innerHeight || 0;
-      const heightChanged = h !== lastViewport.height;
+      const sizeChanged = w !== lastViewport.width || h !== lastViewport.height;
       lastViewport = { width: w, height: h };
-      if (heightChanged && focusedWasVisible && focusedNode && document.activeElement === focusedNode) {
+      if (sizeChanged && focusedWasVisible && focusedNode && document.activeElement === focusedNode) {
         if (!isNodeVisible(focusedNode)) keepNodeInView(focusedNode);
         focusedWasVisible = isNodeVisible(focusedNode);
       }
@@ -21037,24 +21047,43 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       body: JSON.stringify(alert)
     })
   }) : null;
-  const report = (error) => {
-    alerts?.toast(error);
+  let errorSeq = 0;
+  const activeErrors = /* @__PURE__ */ new Map();
+  const errorSnapshot = () => errorSeq;
+  function syncErrorBanner() {
     const banner = $2("settings-error");
+    if (!banner) return;
+    const latest = [...activeErrors.values()].at(-1) || null;
+    const nextHidden = !latest;
+    const nextText = latest ? latest.message : "";
+    if (banner.hidden === nextHidden && banner.textContent === nextText) return;
     const anchor = document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement ? document.activeElement : null;
-    const anchorTopBefore = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect().top : null;
-    const beforeHeight = banner.hidden ? 0 : banner.getBoundingClientRect?.().height || 0;
-    banner.textContent = error.message || String(error);
-    banner.hidden = false;
-    if (typeof window.scrollBy === "function") {
-      if (anchorTopBefore !== null && anchor?.getBoundingClientRect) {
-        const shift = anchor.getBoundingClientRect().top - anchorTopBefore;
-        if (Math.abs(shift) > 0.5) window.scrollBy(0, shift);
-      } else if ((window.scrollY || 0) > 0 && banner.getBoundingClientRect) {
-        const delta = banner.getBoundingClientRect().height - beforeHeight;
-        if (delta > 0.5) window.scrollBy(0, delta);
-      }
+    const ref = anchor || ((window.scrollY || 0) > 0 ? visibleSections().find((section) => (section.getBoundingClientRect?.().bottom || 0) > headerBottom() + 4) : null);
+    const refTopBefore = ref?.getBoundingClientRect ? ref.getBoundingClientRect().top : null;
+    banner.textContent = nextText;
+    banner.hidden = nextHidden;
+    if (typeof window.scrollBy === "function" && refTopBefore !== null && ref?.getBoundingClientRect) {
+      const shift = ref.getBoundingClientRect().top - refTopBefore;
+      if (Math.abs(shift) > 0.5) window.scrollBy(0, shift);
     }
+  }
+  const reportFor = (source, error) => {
+    alerts?.toast(error);
+    const id = ++errorSeq;
+    const key = source || "unowned:" + id;
+    activeErrors.delete(key);
+    activeErrors.set(key, { id, message: error.message || String(error) });
+    syncErrorBanner();
+    return id;
   };
+  const clearErrorFor = (source, throughSeq = errorSeq) => {
+    if (!source || !activeErrors.has(source)) return;
+    const cutoff = typeof throughSeq === "number" ? throughSeq : errorSeq;
+    if (activeErrors.get(source).id > cutoff) return;
+    activeErrors.delete(source);
+    syncErrorBanner();
+  };
+  const report = (error) => reportFor(null, error);
   const desktop = window.agentCoordDesktop;
   $2("close-settings").onclick = () => {
     if (desktop?.closeSettings) desktop.closeSettings().catch(report);
@@ -21099,15 +21128,19 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       document,
       api: api2,
       config,
-      report,
+      report: (error) => reportFor("new-session-defaults", error),
+      clearError: (cutoff) => clearErrorFor("new-session-defaults", cutoff),
+      errorSnapshot,
       onState: (state2) => setSectionState("new-session-defaults-section", state2)
-    }).catch(report);
+    }).catch((error) => reportFor("new-session-defaults", error));
     if (config.antigravityCompaction)
       AntigravityCompactionSettings.mount({
         document,
         api: api2,
         settings: config.antigravityCompaction,
-        report,
+        report: (error) => reportFor("antigravity-compaction", error),
+        clearError: (cutoff) => clearErrorFor("antigravity-compaction", cutoff),
+        errorSnapshot,
         onState: (state2) => setSectionState("antigravity-compaction-settings", state2),
         beginAsync,
         finishAsync
@@ -21122,6 +21155,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         toggle.checked = metrics.enabled;
         toggle.onchange = async () => {
           const op = beginAsync(toggle);
+          const cutoff = errorSnapshot();
           toggle.disabled = true;
           if (metricsStatus) {
             metricsStatus.classList?.remove?.("settings-field-error", "settings-field-saved");
@@ -21136,6 +21170,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
               metricsStatus.classList?.add?.("settings-field-saved");
             }
             setSectionState("launch-metrics-settings", "saved");
+            clearErrorFor("launch-metrics", cutoff);
             finishAsync(op, { initiator: toggle, statusNode: metricsStatus, failed: false });
           } catch (error) {
             toggle.checked = !toggle.checked;
@@ -21145,7 +21180,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
               metricsStatus.classList?.add?.("settings-field-error");
             }
             setSectionState("launch-metrics-settings", "error");
-            report(error);
+            reportFor("launch-metrics", error);
             finishAsync(op, { initiator: toggle, statusNode: metricsStatus, failed: true });
           } finally {
             toggle.disabled = false;
@@ -21163,6 +21198,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       if (standingRow) standingRow.hidden = false;
       distinguish.onchange = async () => {
         const op = beginAsync(distinguish);
+        const cutoff = errorSnapshot();
         distinguish.disabled = true;
         if (standingStatus) {
           standingStatus.hidden = false;
@@ -21179,6 +21215,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
             standingStatus.classList?.add?.("settings-field-saved");
           }
           setSectionState("notifications-section", "saved");
+          clearErrorFor("standing-notifications", cutoff);
           finishAsync(op, { initiator: distinguish, statusNode: standingStatus, failed: false });
         } catch (error) {
           distinguish.checked = saved;
@@ -21188,7 +21225,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
             standingStatus.classList?.add?.("settings-field-error");
           }
           setSectionState("notifications-section", "error");
-          report(error);
+          reportFor("standing-notifications", error);
           finishAsync(op, { initiator: distinguish, statusNode: standingStatus, failed: true });
         } finally {
           distinguish.checked = saved;
@@ -21210,16 +21247,16 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         openThread: (id) => {
           location.href = "/#" + encodeURIComponent(id);
         },
-        onError: report
+        onError: (error) => reportFor("notifications", error)
       });
       if (config.remote) {
         $2("notification-description").textContent = "Background alerts for this device, including when Ribbon Field is closed.";
-        notifications2.start().catch(report);
+        notifications2.start().catch((error) => reportFor("notifications", error));
       }
     }
     const speechMounted = window.agentCoordSpeech.mountSettings($2("speech-settings"), config);
     attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");
-    speechMounted.then(() => attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device")).catch(report);
+    speechMounted.then(() => attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device")).catch((error) => reportFor("speech", error));
     if (!config.remote) {
       $2("remote-settings").hidden = false;
       const remote = new RemoteAccessPanel({
@@ -21234,13 +21271,15 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     if (desktop?.fileEditor) {
       $2("file-settings").hidden = false;
       const updateEditor = async (action2) => {
+        const cutoff = errorSnapshot();
         try {
           const editor = await desktop.fileEditor(action2);
           $2("file-editor-name").textContent = editor.name;
           $2("file-editor-name").title = editor.path || "";
           $2("reset-file-editor").disabled = !editor.path;
+          clearErrorFor("file-editor", cutoff);
         } catch (error) {
-          report(error);
+          reportFor("file-editor", error);
         }
       };
       $2("choose-file-editor").onclick = () => updateEditor("choose");

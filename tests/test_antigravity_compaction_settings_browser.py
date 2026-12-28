@@ -119,6 +119,7 @@ class AntigravityCompactionSettingsBrowserTests(unittest.TestCase):
 
         # Turning it off disables the field and persists.
         toggle.uncheck()
+        page.locator("#antigravity-compaction-status", has_text="Off.").wait_for()
         page.wait_for_selector("#antigravity-compaction-tokens:disabled")
         self.assertEqual(auto_compact_threshold(self.store), 0)
         self.reload(page)
