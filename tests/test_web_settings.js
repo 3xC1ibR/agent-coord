@@ -474,3 +474,130 @@ test("Settings error banner clears only its own recovered failure and preserves 
   assert.equal(banner.hidden, true);
   assert.equal(banner.textContent, "");
 });
+
+test("Settings section jumps land below the sticky header and manual scroll overrides stale focus", async () => {
+  const nodes = new Map();
+  let scrollY = 0, activeElement = null;
+  const headerRect = {top: 0, bottom: 65, height: 65, width: 356};
+  const sectionLayout = [
+    {id: "new-session-defaults-section", navLabel: "New defaults", top: 80, height: 320},
+    {id: "antigravity-compaction-settings", navLabel: "Compaction", top: 420, height: 220},
+    {id: "appearance-section", navLabel: "Appearance", top: 660, height: 140},
+    {id: "notifications-section", navLabel: "Notifications", top: 820, height: 220},
+    {id: "speech-settings", navLabel: "Speech", top: 1060, height: 340},
+  ];
+  const docHeight = 1600, viewHeight = 760;
+  class Element extends EventTarget {
+    constructor(id = "") {
+      super();
+      this.id = id; this.hidden = false; this.textContent = ""; this.value = "";
+      this.disabled = false; this.children = []; this.dataset = {}; this.attributes = {};
+      this.classes = new Set();
+      this.style = {setProperty() {}};
+    }
+    get classList() {
+      const c = this.classes;
+      return {add: (...n) => n.forEach(x => c.add(x)), remove: (...n) => n.forEach(x => c.delete(x)), contains: x => c.has(x)};
+    }
+    setAttribute(k, v) { this.attributes[k] = v; }
+    removeAttribute(k) { delete this.attributes[k]; }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    append(...items) { this.children.push(...items); }
+    before() {}
+    replaceChildren(...items) { this.children = items; }
+    querySelector(sel) {
+      if (sel === "h2") return this._h2 || null;
+      if (sel === ".settings-nav-label") return this._label || (this._label = new Element());
+      return null;
+    }
+    querySelectorAll(sel) { return sel === ".settings-nav-item" ? this.children : []; }
+    closest(sel) {
+      if (sel === ".settings-section") return this._section || null;
+      return null;
+    }
+    getBoundingClientRect() {
+      if (this._rect) return this._rect();
+      return {top: 0, bottom: 0, height: 0, width: 0};
+    }
+  }
+  const $ = id => { if (!nodes.has(id)) nodes.set(id, new Element(id)); return nodes.get(id); };
+  const sections = sectionLayout.map(info => {
+    const sec = $(info.id);
+    sec.dataset.navLabel = info.navLabel;
+    sec._rect = () => ({top: info.top - scrollY, bottom: info.top + info.height - scrollY, height: info.height, width: 324});
+    const h2 = new Element();
+    h2.textContent = info.navLabel;
+    h2._rect = () => ({top: info.top - scrollY, bottom: info.top + 24 - scrollY, height: 24, width: 200});
+    sec._h2 = h2;
+    return sec;
+  });
+  const model = $("new-session-model");
+  model._section = sections[0];
+  model._rect = () => ({top: 160 - scrollY, bottom: 204 - scrollY, height: 44, width: 300});
+  const header = new Element("settings-header");
+  header._rect = () => headerRect;
+  const docEl = {scrollHeight: docHeight, style: {vars: {}, setProperty(k, v) { this.vars[k] = v; }}};
+  const document = Object.assign(new EventTarget(), {
+    documentElement: docEl, body: new Element("body"),
+    get activeElement() { return activeElement; },
+    getElementById: $, createElement: () => new Element(),
+    querySelector: sel => sel === ".settings-header" ? header : null,
+    querySelectorAll: sel => sel === ".settings-section" ? sections : [],
+  });
+  const env = Object.assign(new EventTarget(), {
+    document, innerWidth: 356, innerHeight: viewHeight,
+    scrollTo({top}) { scrollY = Math.max(0, Math.min(docHeight - viewHeight, top)); },
+    scrollBy(x, y) { scrollY = Math.max(0, Math.min(docHeight - viewHeight, scrollY + y)); },
+    location: {origin: "https://ribbon.test", href: "/settings", pathname: "/settings"},
+    navigator: {clipboard: {}},
+    localStorage: {getItem: () => null, setItem() {}},
+    fetch: async url => {
+      if (url.endsWith("config")) return {ok: true, json: async () => ({remote: true, token: "t", cwd: "/w", antigravityCompaction: {...compactionDefaults}, notificationPreferences: {distinguish_standing: true}})};
+      if (url.includes("/models?client=")) return {ok: true, json: async () => ({data: []})};
+      return {ok: true, json: async () => ({})};
+    },
+    agentCoordSpeech: {mountSettings: async () => {}},
+    agentCoordJev: {mountSettings: () => {}},
+    RemoteAccessPanel: class { open() {} },
+    TurnNotifications: class {},
+    PhoneNotifications: class { async start() {} },
+  });
+  Object.defineProperty(env, "scrollY", {get: () => scrollY});
+  env.window = env; env.parent = env;
+  vm.runInNewContext(settingsSource, env);
+  await settle(); await settle();
+
+  const jump = $("settings-section-jump");
+  const rail = $("settings-nav");
+  assert.equal(docEl.style.vars["--settings-sticky-top"], "65px");
+  assert.deepEqual(jump.children.map(o => o.textContent), ["New defaults", "Compaction", "Appearance", "Notifications", "Speech"]);
+  assert.equal(rail.children[0].getAttribute("aria-current"), "location");
+
+  // Jump to Appearance lands heading exactly 12px below 65px header (scrollY = 660 - 65 - 12 = 583).
+  jump.value = "appearance-section";
+  jump.onchange();
+  assert.equal(scrollY, 583);
+  assert.equal(jump.value, "appearance-section");
+  env.dispatchEvent(new Event("scroll"));
+  assert.equal(jump.value, "appearance-section");
+
+  // Clamped jump to last section (Speech) keeps Speech selected.
+  jump.value = "speech-settings";
+  jump.onchange();
+  assert.equal(scrollY, docHeight - viewHeight);
+  assert.equal(jump.value, "speech-settings");
+
+  // Focus in New defaults selects New defaults, then wheel + manual scroll to Notifications overrides stale focus.
+  scrollY = 0;
+  env.dispatchEvent(new Event("scroll"));
+  activeElement = model;
+  const focusEvent = new Event("focusin");
+  Object.defineProperty(focusEvent, "target", {value: model});
+  document.dispatchEvent(focusEvent);
+  assert.equal(jump.value, "new-session-defaults-section");
+
+  env.dispatchEvent(new Event("wheel"));
+  scrollY = 743; // Notifications top (820) sits at 77px (12px below 65px header)
+  env.dispatchEvent(new Event("scroll"));
+  assert.equal(jump.value, "notifications-section");
+});

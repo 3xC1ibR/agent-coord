@@ -3,15 +3,14 @@
   --settings-rail-width: calc(var(--panel-sm) + var(--space-6));
   --settings-rail-tablet-width: var(--panel-sm);
   --settings-control-col: var(--card-compact-min);
-  --settings-header-offset: var(--monitor-header-height);
-  --settings-mobile-header-offset: calc(var(--mobile-header-height) * 2);
+  --settings-sticky-top: var(--space-16);
   --settings-token-input-width: var(--panel-xs);
   --settings-saved-ink: color-mix(in srgb, var(--responded) 76%, var(--ink));
   --settings-warm-ink: color-mix(in srgb, var(--warm) 76%, var(--ink));
 }
 
 html:has(body.settings-page) {
-  scroll-padding-top: calc(var(--settings-header-offset) + var(--space-4));
+  scroll-padding-top: calc(var(--settings-sticky-top) + var(--space-3));
 }
 
 body.settings-page {
@@ -23,7 +22,7 @@ body.settings-page {
   color: var(--ink);
 }
 
-/* Sticky top header: single row on desktop/tablet; includes section switcher on phones. */
+/* Sticky top header: single row across desktop, tablet, and phones; wraps cleanly when enlarged. */
 .settings-header {
   position: sticky;
   top: 0;
@@ -37,13 +36,15 @@ body.settings-page {
   width: min(100%, var(--dialog-2xl));
   margin: 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-2) var(--space-4);
   padding: var(--space-3) var(--space-6);
 }
 
 .settings-header h1 {
+  flex: 0 0 auto;
   margin: 0;
   font-size: var(--text-xl);
   font-weight: 600;
@@ -51,6 +52,7 @@ body.settings-page {
 }
 
 #close-settings {
+  flex: 0 0 auto;
   min-width: var(--hit-target);
   min-height: var(--control-md);
   padding: var(--space-2) var(--space-4);
@@ -59,22 +61,24 @@ body.settings-page {
 
 .settings-mobile-nav {
   display: none;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0 var(--space-4) var(--space-3);
+  flex: 1 1 max(var(--table-col-md), 11ch);
+  min-width: min(100%, max(var(--table-col-md), 11ch));
+  max-width: 100%;
 }
 
 #settings-section-jump {
   box-sizing: border-box;
   width: 100%;
+  min-width: 0;
   min-height: var(--hit-target);
   padding: var(--space-2) var(--space-3);
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  font-size: var(--text-base);
+  font-size: var(--text-md);
   font-weight: 500;
+  text-overflow: ellipsis;
 }
 
 /* Master-detail shell: sticky section index rail + scrolling settings column. */
@@ -91,8 +95,8 @@ body.settings-page {
 
 .settings-rail {
   position: sticky;
-  top: calc(var(--settings-header-offset) + var(--space-2));
-  max-height: calc(100dvh - var(--settings-header-offset) - var(--space-5));
+  top: calc(var(--settings-sticky-top) + var(--space-3));
+  max-height: calc(100dvh - var(--settings-sticky-top) - var(--space-5));
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -200,7 +204,7 @@ body.settings-page {
 
 /* Section blocks: clear heading + persistent scope tag above quiet grouped surface. */
 .settings-section {
-  scroll-margin-top: calc(var(--settings-header-offset) + var(--space-3));
+  scroll-margin-top: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -610,18 +614,24 @@ body.settings-page {
   }
 }
 
-/* Phone composition: compact header + integrated live section jump bar + full-width panels. */
+/* Phone composition: compact single-row header (~65px) with live section jump + full-width panels. */
 @media (max-width: 640px) {
-  html:has(body.settings-page) {
-    scroll-padding-top: calc(var(--settings-mobile-header-offset) + var(--space-3));
+  .settings-header-bar {
+    gap: var(--space-2);
+    padding: calc(var(--space-2) + var(--space-0-5)) var(--space-3);
   }
 
-  .settings-header-bar {
-    padding: var(--space-3) var(--space-4) var(--space-2);
+  .settings-header h1 {
+    font-size: var(--text-lg);
   }
 
   .settings-mobile-nav {
-    display: block;
+    display: flex;
+  }
+
+  #close-settings {
+    padding: var(--space-2) var(--space-3);
+    margin-left: auto;
   }
 
   .settings-rail {
@@ -636,10 +646,6 @@ body.settings-page {
 
   .settings-content {
     gap: var(--space-5);
-  }
-
-  .settings-section {
-    scroll-margin-top: calc(var(--settings-mobile-header-offset) + var(--space-2));
   }
 
   .settings-row,

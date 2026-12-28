@@ -20790,6 +20790,13 @@ if (typeof module !== "undefined") module.exports = AgentTree;
   const $2 = (id) => document.getElementById(id);
   let token = null;
   const headerBottom = () => document.querySelector?.(".settings-header")?.getBoundingClientRect?.().bottom || 0;
+  function syncHeaderOffset() {
+    const header = document.querySelector?.(".settings-header");
+    const height = header?.getBoundingClientRect?.().height || 0;
+    if (height > 0 && document.documentElement?.style?.setProperty) {
+      document.documentElement.style.setProperty("--settings-sticky-top", Math.ceil(height) + "px");
+    }
+  }
   const isNodeVisible = (node2) => {
     if (!node2?.getBoundingClientRect) return false;
     const rect = node2.getBoundingClientRect();
@@ -20797,6 +20804,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
   };
   let lastViewport = { width: window.innerWidth || 0, height: window.innerHeight || 0 };
   let focusedNode = null, focusedWasVisible = false, asyncSeq = 0;
+  let focusOwnsTracking = false, pinnedJump = null, programmaticScrollUntil = 0, lastScrollY = window.scrollY || 0;
   const pendingOps = /* @__PURE__ */ new Map();
   function markInterrupted(excludeNode) {
     for (const op of pendingOps.values()) {
@@ -20851,10 +20859,15 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       const target = event.target;
       focusedNode = target;
       markInterrupted(target);
+      if (target?.closest?.(".settings-section")) {
+        pinnedJump = null;
+        focusOwnsTracking = true;
+      }
       if (target?.getBoundingClientRect) {
         const rect = target.getBoundingClientRect();
         const topBound = headerBottom() + 4;
         if (rect.height > 0 && rect.top < topBound && !target.closest?.(".settings-header, .settings-rail")) {
+          programmaticScrollUntil = Date.now() + 80;
           window.scrollBy?.(0, rect.top - topBound);
         }
         focusedWasVisible = isNodeVisible(target);
@@ -20871,25 +20884,51 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     }, { capture: true });
     window.addEventListener("wheel", () => {
       markInterrupted(null);
+      focusOwnsTracking = false;
+      pinnedJump = null;
     }, { passive: true });
     window.addEventListener("touchmove", () => {
       markInterrupted(null);
+      focusOwnsTracking = false;
+      pinnedJump = null;
     }, { passive: true });
     window.addEventListener("scroll", () => {
       const w = window.innerWidth || 0, h = window.innerHeight || 0;
+      const y = window.scrollY || 0;
       if (w !== lastViewport.width || h !== lastViewport.height) return;
+      const moved = Math.abs(y - lastScrollY) > 2;
+      lastScrollY = y;
+      if (moved && Date.now() > programmaticScrollUntil) {
+        focusOwnsTracking = false;
+        if (pinnedJump && Math.abs(y - pinnedJump.scrollY) > 6) pinnedJump = null;
+      }
       if (focusedNode && document.activeElement === focusedNode) focusedWasVisible = isNodeVisible(focusedNode);
       syncActiveSection();
     }, { passive: true });
     window.addEventListener("resize", () => {
+      syncHeaderOffset();
       const w = window.innerWidth || 0, h = window.innerHeight || 0;
       const sizeChanged = w !== lastViewport.width || h !== lastViewport.height;
       lastViewport = { width: w, height: h };
       if (sizeChanged && focusedWasVisible && focusedNode && document.activeElement === focusedNode) {
-        if (!isNodeVisible(focusedNode)) keepNodeInView(focusedNode);
+        if (!isNodeVisible(focusedNode)) {
+          programmaticScrollUntil = Date.now() + 80;
+          keepNodeInView(focusedNode);
+        }
         focusedWasVisible = isNodeVisible(focusedNode);
       }
+      if (sizeChanged) {
+        pinnedJump = null;
+        syncActiveSection();
+      }
     });
+    if (typeof ResizeObserver === "function") {
+      const headerEl = document.querySelector?.(".settings-header");
+      if (headerEl) new ResizeObserver(() => syncHeaderOffset()).observe(headerEl);
+      const mainEl = document.querySelector?.(".settings-content");
+      if (mainEl) new ResizeObserver(() => syncActiveSection()).observe(mainEl);
+    }
+    syncHeaderOffset();
   }
   const navIcons = {
     compose: '<path d="M12 5v14M5 12h14"/>',
@@ -20911,9 +20950,22 @@ if (typeof module !== "undefined") module.exports = AgentTree;
   function jumpToSection(sectionId) {
     const target = $2(sectionId);
     if (!target || target.hidden) return;
+    syncHeaderOffset();
+    focusOwnsTracking = false;
     activeSectionId = sectionId;
     applyActiveSection(sectionId);
-    if (typeof target.scrollIntoView === "function") {
+    const viewBottom = window.innerHeight || 0;
+    const maxScroll = Math.max(0, (document.documentElement?.scrollHeight || 0) - viewBottom);
+    const rectTop = target.getBoundingClientRect?.().top;
+    if (typeof window.scrollTo === "function" && typeof rectTop === "number") {
+      const destY = Math.max(0, Math.min(maxScroll, Math.round((window.scrollY || 0) + rectTop - headerBottom() - 12)));
+      pinnedJump = { id: sectionId, scrollY: destY };
+      programmaticScrollUntil = Date.now() + 80;
+      lastScrollY = destY;
+      window.scrollTo({ top: destY, behavior: "auto" });
+    } else if (typeof target.scrollIntoView === "function") {
+      pinnedJump = { id: sectionId, scrollY: window.scrollY || 0 };
+      programmaticScrollUntil = Date.now() + 80;
       target.scrollIntoView({ block: "start", behavior: "auto" });
     }
   }
@@ -20932,40 +20984,53 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     const sections = visibleSections();
     if (!sections.length) return;
     const viewTop = headerBottom(), viewBottom = window.innerHeight || 0;
-    const activeEl = document.activeElement;
-    const focusedSection = activeEl?.closest?.(".settings-section");
-    if (focusedSection && !focusedSection.hidden && focusedSection.id && activeEl.getBoundingClientRect) {
-      const r = activeEl.getBoundingClientRect();
-      if (r.height > 0 && r.bottom > viewTop && r.top < viewBottom) {
-        if (focusedSection.id !== activeSectionId) {
-          activeSectionId = focusedSection.id;
-          applyActiveSection(focusedSection.id);
+    const y = window.scrollY || 0;
+    if (pinnedJump && Math.abs(y - pinnedJump.scrollY) <= 6 && sections.some((s) => s.id === pinnedJump.id)) {
+      if (pinnedJump.id !== activeSectionId) {
+        activeSectionId = pinnedJump.id;
+        applyActiveSection(pinnedJump.id);
+      }
+      return;
+    }
+    if (focusOwnsTracking) {
+      const activeEl = document.activeElement;
+      const focusedSection = activeEl?.closest?.(".settings-section");
+      if (focusedSection && !focusedSection.hidden && focusedSection.id && activeEl.getBoundingClientRect) {
+        const r = activeEl.getBoundingClientRect();
+        if (r.height > 0 && r.bottom > viewTop && r.top < viewBottom) {
+          if (focusedSection.id !== activeSectionId) {
+            activeSectionId = focusedSection.id;
+            applyActiveSection(focusedSection.id);
+          }
+          return;
         }
-        return;
       }
     }
     let current = sections[0].id;
-    const atTop = (window.scrollY || 0) <= 8;
-    const atBottom = viewBottom + (window.scrollY || 0) >= (document.documentElement?.scrollHeight || 0) - 8;
-    if (atBottom && sections.at(-1)) {
+    const maxScroll = Math.max(0, (document.documentElement?.scrollHeight || 0) - viewBottom);
+    const readingHeight = Math.max(1, viewBottom - viewTop);
+    if (y <= 4) {
+      current = sections[0].id;
+    } else if (maxScroll > 4 && y >= maxScroll - 4) {
       current = sections.at(-1).id;
-    } else if (!atTop) {
-      const probeY = viewTop + (viewBottom - viewTop) * 0.45;
-      let hit = null, bestVisible = -1;
-      for (const section of sections) {
-        const rect = section.getBoundingClientRect?.();
+    } else {
+      const readingLine = viewTop + Math.min(72, Math.max(24, readingHeight * 0.14));
+      let topIdx = 0;
+      for (let i = 0; i < sections.length; i++) {
+        const rect = sections[i].getBoundingClientRect?.();
         if (!rect) continue;
-        if (rect.top <= probeY && rect.bottom >= probeY) {
-          hit = section.id;
-          break;
-        }
-        const visible = Math.max(0, Math.min(rect.bottom, viewBottom) - Math.max(rect.top, viewTop));
-        if (visible > bestVisible) {
-          bestVisible = visible;
-          current = section.id;
-        }
+        if (rect.top <= readingLine) topIdx = i;
       }
-      if (hit) current = hit;
+      const topSection = sections[topIdx];
+      const topRect = topSection.getBoundingClientRect?.();
+      const topHeadingRect = topSection.querySelector?.("h2")?.getBoundingClientRect?.();
+      const nextSection = sections[topIdx + 1];
+      const nextRect = nextSection?.getBoundingClientRect?.();
+      if (topHeadingRect && topRect && nextRect && topHeadingRect.bottom < viewTop && topRect.bottom - viewTop < readingHeight * 0.4 && nextRect.top >= viewTop && nextRect.bottom <= viewBottom) {
+        current = nextSection.id;
+      } else {
+        current = topSection.id;
+      }
     }
     if (current !== activeSectionId) {
       activeSectionId = current;
@@ -21001,12 +21066,14 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       railButtons.push(button);
       const opt = document.createElement("option");
       opt.value = section.id;
-      opt.textContent = heading;
+      opt.textContent = shortLabel;
       jumpOptions.push(opt);
     }
     rail.replaceChildren(...railButtons);
     jump.replaceChildren(...jumpOptions);
     jump.onchange = () => jumpToSection(jump.value);
+    activeSectionId = null;
+    syncHeaderOffset();
     syncActiveSection();
   }
   function attachPanelScope(sectionId, label) {
