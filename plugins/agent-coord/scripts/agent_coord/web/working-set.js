@@ -703,23 +703,20 @@ const WorkingSet = (() => {
           const attention = items.filter(t => columnOf(t) === "attention").length;
           const actionCount = blocked + attention;
           const cell = button("", "ws-cell", () => chooseFromMap(i, n));
-          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
-          if (n === 0 && actionCount) {
-            const need = el("span", "ws-cell-need", needPhrase(actionCount));
-            need.setAttribute("aria-hidden", "true");
-            cell.append(need);
-          } else if (n === 2 && unread) {
-            const sub = el("span", "ws-cell-sub ws-unread-text", unread + " unread");
-            sub.setAttribute("aria-hidden", "true");
-            cell.append(sub);
-          }
-          if (blocked || attention) {
-            const marker = el("span", "ws-cell-action", "!"); marker.setAttribute("aria-hidden", "true"); cell.append(marker);
-          }
           if (unread) {
             const dot = el("span", "ws-cell-unread"); dot.setAttribute("aria-hidden", "true"); cell.append(dot);
           }
+          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
+          if (actionCount) {
+            const need = el("span", "ws-cell-need");
+            need.setAttribute("aria-hidden", "true");
+            const marker = el("span", "ws-cell-action", "!");
+            marker.setAttribute("aria-hidden", "true");
+            need.append(marker, el("span", "ws-cell-need-count", String(actionCount)));
+            cell.append(need);
+          }
           cell.dataset.group = g.key; cell.dataset.level = String(n);
+          if (n === 0 && unread > 0 && g.levels[1].length === 0) cell.dataset.attnOnlyUnread = "true";
           cell.classList.toggle("ws-here", i === pageIdx); cell.classList.toggle("ws-selected", i === pageIdx && n === level);
           cell.classList.toggle("ws-cell-empty", !count);
           cell.classList.toggle("ws-has-action", Boolean(actionCount));
@@ -734,6 +731,13 @@ const WorkingSet = (() => {
         row.append(groupLabel, cells);
         matrix.append(row);
       });
+      const legend = el("div", "ws-map-legend");
+      legend.setAttribute("aria-hidden", "true");
+      const needKey = el("span", "ws-legend-item");
+      needKey.append(el("span", "ws-legend-need", "!"), el("span", "", "needs you"));
+      const unreadKey = el("span", "ws-legend-item");
+      unreadKey.append(el("span", "ws-legend-unread"), el("span", "", "unread"));
+      legend.append(needKey, unreadKey);
       const foot = el("div", "ws-map-foot"), label = el("label", "", "Group by "), dimensionSelect = el("select");
       dimensionSelect.setAttribute("aria-label", "Focus grouping");
       for (const value of GROUPINGS) {
@@ -742,7 +746,9 @@ const WorkingSet = (() => {
         dimensionSelect.append(o);
       }
       dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value); label.append(dimensionSelect);
-      foot.append(label);
+      const shortcuts = el("p", "ws-map-shortcuts", "Arrows navigate · g group by · / search");
+      shortcuts.setAttribute("aria-hidden", "true");
+      foot.append(legend, label, shortcuts);
       chooser.append(chooserHead, matrix, foot);
       body.append(labels, toggleBtn, backdrop, chooser);
       minimap.append(body);
@@ -967,6 +973,8 @@ const WorkingSet = (() => {
           const headH = matrix.querySelector?.(".ws-matrix-head")?.getBoundingClientRect?.().height || 0;
           if (cb.bottom > mb.bottom) matrix.scrollTop += Math.ceil(cb.bottom - mb.bottom + 4);
           else if (cb.top < mb.top + headH) matrix.scrollTop -= Math.ceil(mb.top + headH - cb.top + 4);
+        } else if (!restoringFocus && targetEl?.closest?.(".ws-page") && targetEl.matches?.("button, a[href], select, summary") && !isControlReachable(targetEl)) {
+          revealControl(targetEl);
         }
       });
       host.addEventListener("pointerdown", event => {

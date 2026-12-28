@@ -862,7 +862,7 @@ async function respondFromList(thread) {
   const id = thread.open_ask?.id;
   if (thread.status !== "needs input" && id != null && inspector.openItems?.some(ask => ask.id === id && !ask.snoozed)) inspector.open(id);
 }
-function threadMenuItems(thread, {inbox = false, response = null} = {}) {
+function threadMenuItems(thread, {inbox = false, response = null, includeClose = false} = {}) {
   thread = {...thread};
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -893,11 +893,18 @@ function threadMenuItems(thread, {inbox = false, response = null} = {}) {
     if (WorkingSet.dismissible(thread))
       items.unshift({label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread))});
     if (response) items.unshift({label: response, run: () => action(() => respondFromList(thread))});
-    // Phone rows keep one options control; Close lives here instead of beside it.
-    const interruptStatus = thread.native_subagent ? "" :
-      thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
-    items.push({section: "closure", wide: true, interruptStatus, label: interruptStatus ? "Stop and close" : "Close thread",
-      run: () => action(() => toggleThreadClosed(thread))});
+  }
+  if (inbox || includeClose) {
+    if (thread.attention !== "archived") {
+      // Phone rows keep one options control; Close lives here instead of beside it.
+      const interruptStatus = thread.native_subagent ? "" :
+        thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
+      items.push({section: "closure", wide: true, interruptStatus, label: interruptStatus ? "Stop and close" : "Close thread",
+        run: () => action(() => toggleThreadClosed(thread))});
+    } else if (includeClose) {
+      items.push({section: "closure", wide: true, label: "Reopen thread",
+        run: () => action(() => toggleThreadClosed(thread))});
+    }
   }
   return items.map(({run, ...item}) => ({...item, run: () => {
     if (state.selected === selection && state.navigationRevision === revision) return run();
@@ -1164,7 +1171,12 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, 
   if (workingSet && workingHost && !$("welcome").hidden) {
     state.workingSet ||= WorkingSet.create({document, window, storage: state.overviewPreferences,
       isActive: () => state.overviewLayout?.mode === "working-set" && !$("welcome").hidden,
-      renderCard: (thread, needsReply) => threadCard({...thread, attention_target_thread_id: null, can_handle_response: false}, false, needsReply),
+      renderCard: (thread, needsReply) => {
+        const card = threadCard({...thread, attention_target_thread_id: null, can_handle_response: false}, false, needsReply);
+        const more = card.querySelector?.('[data-action="more"]');
+        if (more) more.onclick = event => state.threadActions.showMenu(more, thread.title, threadMenuItems(thread, {includeClose: true}), event);
+        return card;
+      },
       onOpen: id => action(() => select(id)),
       onGroupChange: id => action(() => savedViews.openGroup(id)),
       onDismiss: thread => action(() => markThreadHandled(thread)),

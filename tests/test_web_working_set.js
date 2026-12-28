@@ -711,11 +711,26 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   assert.deepEqual(levelDetailText(1), ["2 need you"]);
   assert.equal(levels()[2].querySelector(".ws-level-count").textContent, "1");
   assert.deepEqual(levelDetailText(2), []);
-  // Named group cells carry clear text action counts without color-only signals
+  // Named group cells carry single-line aligned action (!N) and unread cues across Attention and Replies without color-only signals
   const cellOf = (g, l) => c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === g && n.dataset.level === String(l));
-  assert.equal(cellOf("group:g1", 0).querySelector(".ws-cell-need").textContent, "2 need you");
-  assert.equal(cellOf("group:g2", 0).querySelector(".ws-cell-need").textContent, "1 needs you");
+  const cellNeedText = cell => cell.querySelector(".ws-cell-need")?.children.map(n => n.textContent).join("") || "";
+  assert.equal(cellNeedText(cellOf("group:g1", 0)), "!2");
+  assert.equal(cellOf("group:g1", 0).querySelector(".ws-cell-action").textContent, "!");
+  assert.equal(cellNeedText(cellOf("group:g2", 0)), "!1");
   assert.equal(cellOf("group:g3", 0).querySelector(".ws-cell-need"), null);
+  assert.equal(cellOf("group:g3", 1).querySelector(".ws-cell-unread"), null, "working-only group has no unread cue in Replies");
+  // Replies cells also surface overlap (!N) alongside unread cues
+  assert.equal(cellNeedText(cellOf("overview:all", 1)), "!2");
+  assert.ok(cellOf("overview:all", 1).querySelector(".ws-cell-unread"));
+  assert.equal(cellNeedText(cellOf("group:g2", 1)), "!1");
+  assert.ok(cellOf("group:g2", 1).querySelector(".ws-cell-unread"));
+  assert.ok(c.host.querySelector(".ws-map-legend"), "group table includes non-color legend");
+  assert.ok(c.host.querySelector(".ws-map-shortcuts"), "desktop rail includes quiet shortcut hint");
+  // Running thread with unread=true and zero Replies marks data-attn-only-unread so unread cue stays visible
+  c.render([...list, thread("run-unread", {project_id: "g4", project_name: "Alerts", status: "running", response_state: "working", unread: true})]);
+  assert.equal(cellOf("group:g4", 0).dataset.attnOnlyUnread, "true");
+  assert.ok(cellOf("group:g4", 0).querySelector(".ws-cell-unread"));
+  c.render(list);
   // Switching selected group to Reader services shows 2 total, 1 needs you, 2 unread (1+2 > 2)
   cellOf("group:g2", 0).onclick();
   assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "2");
