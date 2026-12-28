@@ -12464,6 +12464,13 @@ else globalThis.PermissionMenu = PermissionMenu;
     if (recurrence.active_hours) parts.push(`${recurrence.active_hours.start}–${recurrence.active_hours.end}`);
     return parts.filter(Boolean).join(" · ");
   }
+  function previewRepeatLabel(rule, locale) {
+    if (!rule?.active_hours) return repeatLabel(rule);
+    const clock = new Intl.DateTimeFormat(locale, { timeZone: "UTC", timeStyle: "short" });
+    const wallTime = (value) => clock.format(/* @__PURE__ */ new Date(`2000-01-01T${value}Z`));
+    const { start, end } = rule.active_hours;
+    return repeatLabel({ ...rule, active_hours: { start: wallTime(start), end: wallTime(end) } });
+  }
   function upcomingPrompts(items, { threadId, matches = () => true } = {}) {
     return items.filter((item) => ["scheduled", "waiting", "starting"].includes(item.state) && (!threadId || item.target_thread_id === threadId) && matches(item)).sort((a, b) => a.run_at - b.run_at || a.id.localeCompare(b.id));
   }
@@ -12725,22 +12732,17 @@ else globalThis.PermissionMenu = PermissionMenu;
       this.$("schedule-availability").textContent = note.join("\n");
       this.previewTime();
     }
-    previewTime() {
+    previewTime(locale) {
       if (this.targetThread || this.$("schedule-model").value) this.error("schedule-error", null);
       try {
         this.previewError = null;
         const date = new Date(scheduledTime(this.$("schedule-time").value, Date.now(), this.timezone) * 1e3);
         const rule = this.recurrence();
-        const repeat = repeatLabel(rule);
+        const repeat = previewRepeatLabel(rule, locale);
         const hours = rule?.active_hours;
         const overnight = hours && hours.start > hours.end ? " overnight" : "";
         const detail = this.$("schedule-repeat").value === "monthly" ? " · Last day in shorter months" : "";
-        const first = date.toLocaleString(void 0, {
-          timeZone: this.timezone,
-          dateStyle: "medium",
-          timeStyle: "short",
-          hourCycle: hours ? "h23" : void 0
-        });
+        const first = date.toLocaleString(locale, { timeZone: this.timezone, dateStyle: "medium", timeStyle: "short" });
         this.$("schedule-preview").textContent = (repeat ? "First run" : "Once") + " · " + first + " · " + this.timezone + (repeat ? "\n" + repeat + overnight + detail : "");
       } catch (error) {
         this.previewError = error.message;
