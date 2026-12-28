@@ -9,8 +9,11 @@
   --settings-warm-ink: color-mix(in srgb, var(--warm) 76%, var(--ink));
 }
 
-html:has(body.settings-page) {
-  scroll-padding-top: calc(var(--settings-sticky-top) + var(--space-3));
+/* Keep scrollable main-content focus targets clear of the sticky header without
+   putting scroll-padding-top on html (which causes browsers to scroll away when
+   focusing already-visible sticky header or rail controls). */
+.settings-content :is(a, button, input, select, textarea, summary, [tabindex]) {
+  scroll-margin-top: calc(var(--settings-sticky-top) + var(--space-3));
 }
 
 body.settings-page {

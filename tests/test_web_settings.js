@@ -601,3 +601,13 @@ test("Settings section jumps land below the sticky header and manual scroll over
   env.dispatchEvent(new Event("scroll"));
   assert.equal(jump.value, "notifications-section");
 });
+
+test("Settings stylesheet scopes scroll-margin-top to scrollable content controls rather than root scroll-padding-top", () => {
+  const css = fs.readFileSync(require.resolve(root + "settings.css"), "utf8");
+  assert.equal(/scroll-padding-top\s*:/.test(css), false,
+    "root scroll-padding-top causes Chromium to scroll when focusing visible sticky header/rail controls");
+  assert.match(css, /\.settings-content\s+:is\([^)]*button[^)]*select[^)]*\)\s*\{[^}]*scroll-margin-top\s*:\s*calc\(var\(--settings-sticky-top\)/,
+    "scrollable content controls retain scroll-margin-top clear of the sticky header");
+  assert.match(css, /\.settings-section\s*\{[^}]*scroll-margin-top\s*:\s*0\s*;/,
+    "sections keep scroll-margin-top: 0 to avoid double-counting jump offsets");
+});
