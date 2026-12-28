@@ -85,8 +85,14 @@ class ActivityAPITests(unittest.TestCase):
         item = self.sessions.schedules.create({"id": str(uuid.uuid4()), "message": "Scheduled work", "run_at": time.time() + 10,
                                              "timezone": "America/Chicago", "settings": {"cwd": str(self.root), "model": "available-model"}})
         self.store.clock = lambda: item["run_at"]
-        self.sessions.schedules.process_once()
-        self.sessions.persistence.flush()
+        # The server's own schedule worker may claim the prompt first, so wait for either to finish it.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            self.sessions.schedules.process_once()
+            self.sessions.persistence.flush()
+            if self.sessions.schedules.list()[0]["state"] == "completed":
+                break
+            time.sleep(0.01)
         self.store.clock = lambda: item["run_at"] + 1
         self.assertEqual(self.sessions.schedules.list()[0]["state"], "completed")
         events = self.request("activity?start=0&include_turns=true")[1]["events"]
