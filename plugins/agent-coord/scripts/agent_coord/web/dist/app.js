@@ -20498,7 +20498,9 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     const modelNote = $2("new-session-model-note"), effortNote = $2("new-session-effort-note");
     const permissionsDescription = $2("new-session-permissions-description");
     const catalogs = /* @__PURE__ */ new Map(), failures = /* @__PURE__ */ new Map();
-    let preference = read(), revision = 0, reasoningUnavailable = false, loadedOnce = false, savedNotice = false;
+    let preference = read(), revision = 0, reasoningUnavailable = false, loadedOnce = false;
+    let refreshing = false, savedNotice = false, refreshedNotice = false;
+    let missingSavedEffort = false, effortUnsupported = false;
     const option = (label, value) => {
       const item = document2.createElement("option");
       item.textContent = label;
@@ -20507,37 +20509,75 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     };
     const modelValue2 = (client, model2) => JSON.stringify([client, model2 || ""]);
     const failedProviderNames = () => [...failures.keys()].map((client) => providers[client] || client);
+    const formatList = (names) => names.length <= 1 ? names[0] || "" : names.length === 2 ? names[0] + " and " + names[1] : names.slice(0, -1).join(", ") + ", and " + names[names.length - 1];
+    const setDescribedBy = (node2, id) => {
+      if (!node2) return;
+      if (id) node2.setAttribute?.("aria-describedby", id);
+      else node2.removeAttribute?.("aria-describedby");
+    };
+    const keptChoicesPhrase = () => preference.model && preference.effort ? "Keeping saved model and reasoning level." : preference.model ? "Keeping saved model." : preference.effort ? "Keeping saved reasoning level." : "Using configured defaults.";
     function updatePermissionDescription() {
       if (!permissionsDescription) return;
       const full = preference.yolo;
       permissionsDescription.textContent = full ? "Full access active: new drafts run without approval prompts or sandbox restrictions." : "Uses the provider’s normal approval rules. Full access runs without approval prompts or sandbox restrictions.";
       toggleClass(permissionsDescription, "is-danger", full);
     }
+    function syncFieldDescriptions() {
+      const selectedFailed = failures.has(preference.client);
+      const modelNoteVisible = Boolean(modelNote && !modelNote.hidden && modelNote.textContent);
+      const effortNoteVisible = Boolean(effortNote && !effortNote.hidden && effortNote.textContent);
+      setDescribedBy(model, modelNoteVisible ? "new-session-model-note" : selectedFailed ? "new-session-defaults-status" : "");
+      setDescribedBy(effort, effortNoteVisible ? "new-session-effort-note" : selectedFailed || reasoningUnavailable ? "new-session-defaults-status" : "");
+    }
     function syncStatus(overrideText) {
-      const warning = reasoningUnavailable || failures.size > 0;
+      const selectedFailed = failures.has(preference.client);
+      const selectedHasCache = catalogs.has(preference.client);
       const savedModelMissing = Boolean(preference.model && !(catalogs.get(preference.client) || []).some((item) => item.model === preference.model));
+      const missingInLoadedCatalog = !selectedFailed && loadedOnce && savedModelMissing;
       const failedNames = failedProviderNames();
+      const allFailedCached = failures.size > 0 && [...failures.keys()].every((client) => catalogs.has(client));
+      const hasWarning = !overrideText && !refreshing && (reasoningUnavailable || failures.size > 0 || missingInLoadedCatalog || missingSavedEffort);
+      const prefix = savedNotice ? "Saved on this device. " : "";
       if (overrideText) {
         status.textContent = overrideText;
-      } else if (reasoningUnavailable) {
-        status.textContent = (savedNotice ? "Saved. " : "") + "Could not load reasoning levels. Refresh models to try again.";
+      } else if (refreshing) {
+        status.textContent = loadedOnce ? "Refreshing models…" : "Loading models…";
       } else if (failures.size) {
-        const list = failedNames.join(", ");
-        const selectedFailed = failures.has(preference.client);
-        const prefix = savedNotice ? "Saved on this device. " : "";
-        status.textContent = selectedFailed ? prefix + providers[preference.client] + " models could not load. Refresh models to try again." : prefix + list + " models could not load. Refresh models to try again.";
+        const names = formatList(failedNames);
+        let detail = "";
+        if (selectedFailed && !selectedHasCache) {
+          detail = names + " models could not load. " + keptChoicesPhrase();
+        } else if (allFailedCached) {
+          detail = "Could not refresh " + names + " models. Showing previously loaded list.";
+        } else {
+          detail = names + " models could not load.";
+        }
+        if (reasoningUnavailable) {
+          detail += " Could not load reasoning levels for " + providers[preference.client] + ".";
+        } else if (missingInLoadedCatalog) {
+          detail += " Saved model is not in the current " + providers[preference.client] + " catalog.";
+        } else if (missingSavedEffort && !selectedFailed) {
+          detail += effortUnsupported ? " This model does not support custom reasoning levels." : " Saved reasoning level is not listed for this model.";
+        }
+        status.textContent = prefix + detail;
+      } else if (reasoningUnavailable) {
+        status.textContent = prefix + "Could not load reasoning levels for " + providers[preference.client] + ". " + (preference.effort ? "Keeping saved reasoning level." : "Refresh models to try again.");
+      } else if (missingInLoadedCatalog) {
+        status.textContent = prefix + "Saved model is not in the current " + providers[preference.client] + " catalog." + (preference.effort ? " Keeping saved model and reasoning level." : "");
+      } else if (missingSavedEffort) {
+        status.textContent = prefix + (effortUnsupported ? "This model does not support custom reasoning levels. Keeping saved choice." : "Saved reasoning level is not listed for this model.");
       } else if (savedNotice) {
         status.textContent = "Saved for new drafts on this device.";
-      } else if (savedModelMissing && loadedOnce) {
-        status.textContent = "Saved model is not in the current " + providers[preference.client] + " catalog.";
+      } else if (refreshedNotice) {
+        status.textContent = "Models refreshed.";
       } else {
         status.textContent = "All providers loaded.";
       }
-      const hasWarning = warning || savedModelMissing && loadedOnce;
       toggleClass(status, "is-warning", hasWarning);
-      toggleClass(status, "settings-field-saved", !hasWarning && savedNotice);
+      toggleClass(status, "settings-field-saved", !hasWarning && !refreshing && savedNotice);
       toggleClass(statusRow, "is-warning", hasWarning);
-      onState?.(hasWarning || preference.yolo ? "warning" : savedNotice ? "saved" : "");
+      syncFieldDescriptions();
+      onState?.(hasWarning || preference.yolo ? "warning" : !refreshing && savedNotice ? "saved" : "");
     }
     function renderModels() {
       model.replaceChildren();
@@ -20559,18 +20599,22 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       permissions.value = preference.yolo ? "full" : "default";
       permissions.disabled = false;
       if (modelNote) {
-        const showNote = missingSavedModel && (loadedOnce || failures.has(preference.client));
-        modelNote.textContent = failures.has(preference.client) ? "Saved · catalog unavailable" : "Saved · not in current catalog";
+        const showNote = missingSavedModel && loadedOnce && !failures.has(preference.client);
+        modelNote.textContent = showNote ? "Saved · not in current catalog" : "";
         setHidden(modelNote, !showNote);
       }
       updatePermissionDescription();
+      syncFieldDescriptions();
     }
     async function renderEfforts() {
       const current = ++revision, selected = { ...preference };
       reasoningUnavailable = false;
+      missingSavedEffort = false;
+      effortUnsupported = false;
       effort.replaceChildren(option("Loading reasoning levels…", ""));
       effort.disabled = true;
       setHidden(effortNote, true);
+      if (effortNote) effortNote.textContent = "";
       try {
         let item = (catalogs.get(selected.client) || []).find((item2) => item2.model === selected.model);
         if (!selected.model) {
@@ -20581,24 +20625,26 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         const levels = item?.supportedReasoningEfforts || [];
         effort.replaceChildren(option(levels.length || !item ? "Model default" : "Not configurable", ""));
         for (const level of levels) effort.append(option(level.reasoningEffort, level.reasoningEffort));
-        const missingSavedEffort = Boolean(preference.effort && !levels.some((level) => level.reasoningEffort === preference.effort));
-        if (missingSavedEffort) effort.append(option(preference.effort, preference.effort));
+        const missingEffort = Boolean(preference.effort && !levels.some((level) => level.reasoningEffort === preference.effort));
+        if (missingEffort) effort.append(option(preference.effort, preference.effort));
         effort.value = preference.effort || "";
         effort.disabled = !levels.length && !preference.effort;
+        const catalogReady = catalogs.has(selected.client) && !failures.has(selected.client);
+        missingSavedEffort = Boolean(catalogReady && item && missingEffort);
+        effortUnsupported = Boolean(missingSavedEffort && !levels.length);
         if (effortNote) {
-          const showNote = missingSavedEffort && (loadedOnce || failures.has(selected.client));
-          effortNote.textContent = failures.has(selected.client) ? "Saved · catalog unavailable" : "Saved · not listed for this model";
-          setHidden(effortNote, !showNote);
+          effortNote.textContent = missingSavedEffort ? effortUnsupported ? "Saved · not supported by this model" : "Saved · not listed for this model" : "";
+          setHidden(effortNote, !missingSavedEffort);
         }
-        if (failures.has(selected.client)) syncStatus();
+        if (loadedOnce || failures.has(selected.client) || missingSavedEffort) syncStatus();
+        else syncFieldDescriptions();
       } catch (error) {
         if (current !== revision) return;
         reasoningUnavailable = true;
-        effort.replaceChildren(option(preference.effort || "Model default", preference.effort || ""));
-        if (effortNote && preference.effort) {
-          effortNote.textContent = "Saved level kept — reasoning options unavailable";
-          setHidden(effortNote, false);
-        }
+        effort.replaceChildren(option("Model default", ""));
+        if (preference.effort) effort.append(option(preference.effort, preference.effort));
+        effort.value = preference.effort || "";
+        effort.disabled = !preference.effort;
         syncStatus();
       }
     }
@@ -20607,6 +20653,7 @@ if (typeof module !== "undefined") module.exports = AgentTree;
       try {
         preference = write(next);
         savedNotice = true;
+        refreshedNotice = false;
         clearError?.(cutoff);
         updatePermissionDescription();
         syncStatus();
@@ -20627,17 +20674,23 @@ if (typeof module !== "undefined") module.exports = AgentTree;
     };
     effort.onchange = () => {
       save({ ...preference, effort: effort.value || null });
-      if (effortNote && !preference.effort) setHidden(effortNote, true);
+      if (!preference.effort) {
+        missingSavedEffort = false;
+        effortUnsupported = false;
+        if (effortNote) {
+          effortNote.textContent = "";
+          setHidden(effortNote, true);
+        }
+        syncStatus();
+      }
     };
     permissions.onchange = () => {
       save({ ...preference, yolo: permissions.value === "full" });
     };
-    async function refresh() {
+    async function refresh(manual = false) {
+      refreshing = true;
       $2("refresh-new-session-models").disabled = true;
-      toggleClass(status, "is-warning", false);
-      toggleClass(status, "settings-field-saved", false);
-      toggleClass(statusRow, "is-warning", false);
-      status.textContent = "Loading models…";
+      syncStatus();
       await Promise.all(Object.keys(providers).map(async (client) => {
         try {
           catalogs.set(client, (await api2("models?client=" + encodeURIComponent(client))).data || []);
@@ -20649,16 +20702,18 @@ if (typeof module !== "undefined") module.exports = AgentTree;
         if (client === preference.client) await renderEfforts();
       }));
       loadedOnce = true;
+      refreshing = false;
+      refreshedNotice = Boolean(manual && failures.size === 0 && !reasoningUnavailable);
       renderModels();
       syncStatus();
       $2("refresh-new-session-models").disabled = false;
     }
     $2("refresh-new-session-models").onclick = () => {
       savedNotice = false;
-      return refresh();
+      return refresh(true);
     };
     renderModels();
-    return refresh();
+    return refresh(false);
   }
   globalThis.NewSessionDefaults = { read, write, mount };
 })();

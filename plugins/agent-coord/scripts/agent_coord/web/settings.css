@@ -296,15 +296,33 @@ body.settings-page {
 .settings-row-status {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  background: var(--paper);
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: transparent;
+}
+
+.settings-row-status button {
+  min-height: var(--control-sm);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+  background: transparent;
+  color: var(--muted);
 }
 
 .settings-row-status.is-warning {
-  background: var(--warm-tint);
+  padding: var(--space-3) var(--space-4);
+  background: var(--paper);
   border-inline-start: var(--marker-width) solid var(--warm);
 }
 
+.settings-row-status.is-warning button {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
 .settings-row-status.is-error {
+  padding: var(--space-3) var(--space-4);
   background: var(--danger-tint);
   border-inline-start: var(--marker-width) solid var(--danger);
 }
@@ -353,10 +371,12 @@ body.settings-page {
 
 .settings-row-note {
   margin: 0;
+  min-width: 0;
   color: var(--settings-warm-ink);
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: var(--leading-snug);
+  overflow-wrap: break-word;
 }
 
 .settings-row-control {
@@ -382,9 +402,11 @@ body.settings-page {
 
 .settings-inline-status {
   margin: 0;
+  min-width: 0;
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
+  overflow-wrap: break-word;
 }
 
 .settings-inline-status.is-warning {
@@ -681,8 +703,15 @@ body.settings-page {
   }
 
   .settings-section button,
+  .settings-row-status button,
   #close-settings {
     min-width: var(--hit-target);
+    min-height: var(--hit-target);
+  }
+
+  .settings-row-status button {
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-md);
   }
 }
 

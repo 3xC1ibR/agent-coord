@@ -123,7 +123,7 @@ test("configured model resolution failures remain visible after catalogs finish 
   assert.equal(f.$("new-session-effort").disabled, true);
 });
 
-test("saved-but-unavailable choices keep clean option names and distinguish catalog failures from permissions", async () => {
+test("saved-but-unavailable choices keep clean option names, avoid duplicate field warnings, and distinguish catalog failures from permissions", async () => {
   const classes = new WeakMap();
   const makeClassList = node => ({
     add: name => { if (!classes.has(node)) classes.set(node, new Set()); classes.get(node).add(name); },
@@ -143,11 +143,10 @@ test("saved-but-unavailable choices keep clean option names and distinguish cata
   const claudeGroup = f.$("new-session-model").children.find(group => group.label === "Claude Code");
   const savedModelOption = claudeGroup.children.find(item => item.value === JSON.stringify(["claude", "claude-opus-5-5"]));
   assert.equal(savedModelOption.textContent, "claude-opus-5-5");
-  assert.equal(f.$("new-session-model-note").hidden, false);
-  assert.match(f.$("new-session-model-note").textContent, /catalog unavailable/i);
-  assert.equal(f.$("new-session-effort-note").hidden, false);
+  assert.equal(f.$("new-session-model-note").hidden, true, "catalog failure is not duplicated under Model");
+  assert.equal(f.$("new-session-effort-note").hidden, true, "catalog failure is not duplicated under Reasoning level");
   assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), true);
-  assert.match(f.$("new-session-defaults-status").textContent, /Claude Code models could not load/);
+  assert.match(f.$("new-session-defaults-status").textContent, /Claude Code models could not load\. Keeping saved model and reasoning level\./);
   assert.equal(f.$("new-session-permissions-description").classList.has("is-danger"), true);
   assert.match(f.$("new-session-permissions-description").textContent, /Full access active/i);
 
@@ -157,13 +156,45 @@ test("saved-but-unavailable choices keep clean option names and distinguish cata
   assert.equal(f.$("new-session-permissions-description").classList.has("is-danger"), false);
   assert.match(f.$("new-session-defaults-status").textContent, /Saved on this device\..*Claude Code models could not load/);
 
-  // Refreshing recovers the catalog and clears the warning state.
+  // Refreshing recovers the catalog; retired model not in loaded catalog is flagged distinctly on Model only.
   failClaude = false;
   await f.$("refresh-new-session-models").onclick();
   assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), true, "retired model not in catalog stays flagged");
+  assert.equal(f.$("new-session-model-note").hidden, false);
+  assert.match(f.$("new-session-model-note").textContent, /not in current catalog/i);
+  assert.equal(f.$("new-session-effort-note").hidden, true);
   f.$("new-session-model").value = JSON.stringify(["claude", "claude-model"]);
   f.$("new-session-model").onchange(); await settle();
   assert.equal(f.$("new-session-model-note").hidden, true);
   assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), false);
   assert.equal(f.$("new-session-defaults-status").classList.has("settings-field-saved"), true);
+});
+
+test("New conversation defaults distinguish stale cached catalogs after refresh failure, unrelated failures, and missing reasoning levels", async () => {
+  let failClients = new Set();
+  const saved = JSON.stringify({client: "codex", model: "codex-model", effort: "xhigh", yolo: false});
+  const f = fixture({saved, api: (path, body) => {
+    const client = path.startsWith("models?client=") ? path.split("=")[1] : null;
+    if (client && failClients.has(client)) return Promise.reject(Error("offline"));
+    return f.request(path, body);
+  }});
+  await f.mount();
+  // Missing reasoning level on a loaded model is surfaced immediately on initial load.
+  assert.equal(f.$("new-session-model-note").hidden, true);
+  assert.equal(f.$("new-session-effort-note").hidden, false);
+  assert.match(f.$("new-session-effort-note").textContent, /not listed for this model/i);
+  assert.match(f.$("new-session-defaults-status").textContent, /Saved reasoning level is not listed/i);
+
+  // Switch to valid reasoning level -> clean healthy refresh confirmation.
+  f.$("new-session-effort").value = "high";
+  f.$("new-session-effort").onchange();
+  await f.$("refresh-new-session-models").onclick();
+  assert.equal(f.$("new-session-defaults-status").textContent, "Models refreshed.");
+
+  // Failing refresh after a prior successful load explicitly reports stale cached list.
+  failClients = new Set(["codex", "kimi"]);
+  await f.$("refresh-new-session-models").onclick();
+  assert.match(f.$("new-session-defaults-status").textContent, /Could not refresh Codex and Kimi Code models\. Showing previously loaded list\./);
+  assert.equal(f.$("new-session-model-note").hidden, true);
+  assert.equal(f.$("new-session-effort-note").hidden, true);
 });
