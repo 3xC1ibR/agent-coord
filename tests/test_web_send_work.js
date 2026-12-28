@@ -506,3 +506,47 @@ test("submit preserves assistive clicks and ignores composing or repeating activ
   await settle();
   assert.equal(h.calls.length, 1);
 });
+
+test("dialog separates delivery consequences from matching excerpts before selection", () => {
+  const h = setup();
+  h.threads[0].turn_active = true;
+  h.threads[1].attention = "archived";
+  h.palette.toggle();
+  const [running, closed, fresh, dispatcher] = h.palette.list.children;
+  assert.equal(h.palette.locked, null);
+  assert.deepEqual(running.children.map(node => node.textContent),
+    ["Release deployment", "Running · request will queue", "Deploy the app"]);
+  assert.deepEqual(closed.children.map(node => node.textContent),
+    ["Gradient theme", "Closed · will reopen", "App appearance"]);
+  assert.equal(fresh.children[1].textContent, "Start in this project (work)");
+  assert.equal(fresh.children[1].title, "/work");
+  assert.match(dispatcher.children[1].textContent, /choose where to send/);
+  running.onclick();
+  assert.equal(h.$("send-work-submit").title, "Queue request");
+  h.palette.list.children[1].onclick();
+  assert.equal(h.$("send-work-submit").title, "Reopen and send");
+  h.$("send-work-unlock").onclick();
+  assert.equal(h.palette.locked, null);
+  assert.equal(h.calls.length, 0);
+});
+
+test("dialog keeps a remote consequence with its recipient and leaves the pinned format intact", async () => {
+  const h = setup(() => ({candidates: [{id: "release", title: "Release deployment", running: true}]}));
+  h.palette.toggle();
+  h.type("Deploy");
+  await h.advance(450);
+  h.key("Tab");
+  h.type("Deploy today");
+  const [title, status, excerpt] = h.palette.list.children[h.palette.active].children;
+  assert.equal(title.textContent, "Release deployment");
+  assert.equal(status.textContent, "Running · request will queue");
+  assert.equal(excerpt.textContent, "");
+  assert.equal(h.$("send-work-submit").title, "Queue request");
+  h.palette.close();
+  h.threads[0].turn_active = true;
+  h.palette.pin(true);
+  assert.equal(h.palette.docked, true);
+  assert.deepEqual(h.palette.list.children[0].children.map(node => node.textContent),
+    ["Release deployment", "Running · request will queue · Deploy the app"]);
+  assert.equal(h.palette.list.children.at(-2).children[1].textContent, "Start in this project");
+});

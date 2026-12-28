@@ -17428,6 +17428,15 @@ class SendWorkPalette {
         this.resizeInput();
       });
       this.inputObserver.observe(this.input);
+      this.resultsObserver = new view.ResizeObserver(() => {
+        if (!this.dialog.open || this.list.hidden || !this.menu.hidden) return;
+        const option = this.list.children[this.active];
+        if (!option) return;
+        const row = option.getBoundingClientRect(), list = this.list.getBoundingClientRect();
+        if (row.top < list.top || row.height > list.height) this.list.scrollTop += row.top - list.top;
+        else if (row.bottom > list.bottom) this.list.scrollTop += row.bottom - list.bottom;
+      });
+      this.resultsObserver.observe(this.list);
     }
     this.$("pin").onclick = () => this.pin(!this.pinned);
     this.$("profile-toggle").onclick = () => this.openProfile();
@@ -17922,7 +17931,8 @@ class SendWorkPalette {
   render() {
     if (this.submitPress && this.submitPress.key !== this.destinationKey()) this.submitPress = null;
     this.list.replaceChildren();
-    this.rows.forEach((row, index) => {
+    this.rows.forEach((match, index) => {
+      const row = !this.docked && this.locked && index === this.active ? this.locked : match;
       const item = this.document.createElement("li");
       item.id = "send-work-option-" + index;
       item.setAttribute("data-kind", row.kind);
@@ -17931,8 +17941,27 @@ class SendWorkPalette {
       const title = this.document.createElement("strong");
       title.textContent = row.title;
       const detail = this.document.createElement("span");
-      detail.textContent = [row.running ? "Running · request will queue" : row.closed ? "Closed · will reopen" : "", row.summary].filter(Boolean).join(" · ");
-      item.append(title, detail);
+      item.append(title);
+      const consequence = row.running ? "Running · request will queue" : row.closed ? "Closed · will reopen" : "";
+      if (this.docked) {
+        detail.textContent = [consequence, row.summary].filter(Boolean).join(" · ");
+      } else if (row.kind === "new") {
+        const project = this.cwd?.split("/").filter(Boolean).pop() || this.cwd;
+        detail.textContent = project ? "Start in this project (" + project + ")" : "Start in this project";
+        detail.title = this.cwd || "";
+      } else if (row.kind === "dispatcher") {
+        detail.textContent = "Let the dispatcher choose where to send this request.";
+      } else {
+        if (consequence) {
+          const status = this.document.createElement("span");
+          status.className = "send-work-consequence";
+          status.textContent = consequence;
+          item.append(status);
+        }
+        detail.textContent = row.summary || "";
+        detail.title = detail.textContent;
+      }
+      item.append(detail);
       item.onmousedown = (event) => event.preventDefault();
       item.onclick = () => {
         if (this.sending) return;
