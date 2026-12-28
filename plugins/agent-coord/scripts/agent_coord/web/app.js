@@ -1962,6 +1962,9 @@ function renderThread() {
   const signature = JSON.stringify(work);
   if ($("checkpoint").dataset.signature === signature) return;
   const sameThread = $("checkpoint").dataset.thread === work.thread_id;
+  const restore = sameThread ? captureContextFocus() : null;
+  const expandedCheckpoint = sameThread && $("checkpoint-extras")
+    .querySelector('.current-checkpoint[aria-expanded="true"]')?.dataset.checkpointId;
   const opened = new Set([...$("context-info").querySelectorAll("details[open]")].map(el => el.dataset.section));
   $("checkpoint").dataset.signature = signature; $("checkpoint").dataset.thread = work.thread_id;
   const phase = checkpoint?.phase;
@@ -1969,14 +1972,19 @@ function renderThread() {
   contextHeading.append(node("h3", "Context"));
   if (phase) contextHeading.append(node("span", phase[0].toUpperCase() + phase.slice(1), "context-phase"));
   $("checkpoint").replaceChildren(contextHeading);
+  if (work.checkpoint_stale) $("checkpoint").append(node("p", "This checkpoint predates the latest turn. Review the conversation for newer work.", "stale-checkpoint"));
   if (checkpoint?.summary) $("checkpoint").append(node("p", checkpoint.summary, "checkpoint-summary"));
   if (checkpoint?.next_action) {
     const next = node("p", null, "checkpoint-next");
-    const owner = {user: "You", agent: "Agent", external: "External"}[checkpoint.next_actor];
+    const owner = {__proto__: null, user: "You", agent: "Agent", external: "External"}[checkpoint.next_actor];
+    // The shared panel moves into the mobile sheet without a new render.
+    if (work.checkpoint_stale) {
+      const label = owner ? "Previous instruction (" + owner + ") " : "Previous instruction ";
+      next.append(node("span", label, "previous-instruction"));
+    }
     next.append(node("strong", owner ? owner + " next: " : "Next: "), node("span", checkpoint.next_action));
     $("checkpoint").append(next);
   }
-  if (work.checkpoint_stale) $("checkpoint").append(node("p", "This checkpoint predates the latest turn. Review the conversation for newer work.", "stale-checkpoint"));
   const original = node("details", null, "original-request-section");
   original.dataset.section = "original";
   original.open = sameThread && opened.has("original");
@@ -1988,11 +1996,21 @@ function renderThread() {
   const links = node("div", null, "thread-links");
   for (const link of work.links) {
     const row = node("div", null, "thread-link");
+    row.dataset.reference = JSON.stringify([link.id, link.target]);
     let label = node("span", link.label);
     try { const url = new URL(link.target); if (["http:", "https:"].includes(url.protocol)) { label = node("a", link.label + " ↗"); label.href = url.href; label.target = "_blank"; label.rel = "noopener noreferrer"; } } catch (_) { /* Local references are displayed as text. */ }
     label.title = link.target;
     row.append(node("small", link.kind.replaceAll("_", " "), "muted"), label);
-    const target = node("code", link.target); row.append(target);
+    // Prefer directory boundaries, then filename and query separators. A wbr
+    // adds a wrapping opportunity without inserting a character into the path.
+    const target = node("code");
+    const directories = link.target.split(/(?<=[/\\])(?![/\\])/);
+    const tail = directories.pop().split(/(?<=[_?&#])(?![_?&#])/);
+    for (const part of directories.concat(tail)) {
+      if (target.childNodes.length) target.append(node("wbr"));
+      target.append(part);
+    }
+    row.append(target);
     const remove = node("button", "×", "quiet"); remove.setAttribute("aria-label", "Remove " + link.label);
     remove.onclick = () => action(async () => { await api(threadPath(work.thread_id) + "/links", {remove: link.id}); await refreshThread(); await refreshList(); }, remove);
     row.append(remove); links.append(row);
@@ -2001,7 +2019,12 @@ function renderThread() {
   if (work.forked_from || work.forked_sessions?.length) $("checkpoint-extras").append(forkLinks(work));
   if (work.children?.length) {
     const children = node("details"); children.dataset.section = "children"; children.open = sameThread && opened.has("children"); children.append(node("summary", "Delegated sessions · " + work.children.length));
-    for (const child of work.children) { const button = node("button", child.title + " · " + (child.checkpoint?.phase || "No checkpoint yet"), "quiet"); button.onclick = () => action(() => select(child.thread_id)); children.append(button); }
+    for (const child of work.children) {
+      const button = node("button", child.title + " · " + (child.checkpoint?.phase || "No checkpoint yet"), "quiet");
+      button.dataset.child = child.thread_id;
+      button.onclick = () => action(() => select(child.thread_id));
+      children.append(button);
+    }
     $("checkpoint-extras").append(children);
   }
   // A recent open carries the latest checkpoint and the count; the complete
@@ -2011,10 +2034,10 @@ function renderThread() {
   if (checkpointCount > 1) {
     const history = node("details"); history.dataset.section = "history"; history.open = sameThread && opened.has("history"); history.append(node("summary", "Checkpoint history · " + checkpointCount));
     if (work.checkpoints_deferred) {
-      const fill = () => { if (history.open && !history.dataset.filled) { history.dataset.filled = "1"; fillCheckpointHistory(history, work, checkpointCount); } };
+      const fill = () => { if (history.open && !history.dataset.filled) { history.dataset.filled = "1"; fillCheckpointHistory(history, work, checkpointCount, expandedCheckpoint); } };
       history.addEventListener("toggle", fill);
       fill();
-    } else appendCheckpointEntries(history, work.checkpoints);
+    } else appendCheckpointEntries(history, work.checkpoints, work, expandedCheckpoint);
     $("checkpoint-extras").append(history);
   }
   if (checkpoint) {
@@ -2023,40 +2046,144 @@ function renderThread() {
     const valid = Number.isFinite(savedAt.getTime());
     const label = valid ? savedAt.toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
       ...(savedAt.getFullYear() !== new Date().getFullYear() ? {year: "numeric"} : {})}) : "Time unavailable";
-    const provenance = node("small", author + " · " + label, "muted checkpoint-saved");
-    if (valid) { provenance.title = savedAt.toLocaleString(); provenance.tabIndex = 0; }
+    const provenance = node("small", null, "muted checkpoint-saved");
+    const stamp = node("span", author + " · ");
+    stamp.append(node("span", label, "checkpoint-time"));
+    provenance.append(stamp);
+    if (valid) {
+      provenance.title = savedAt.toLocaleString();
+      stamp.dataset.precise = provenance.title;
+      provenance.tabIndex = 0;
+    }
     $("checkpoint-extras").append(provenance);
   }
   $("resume-browser").hidden = !work.can_resume || work.attention === "archived";
+  restore?.();
 }
-function appendCheckpointEntries(history, entries) {
-  for (const entry of entries) { const item = node("article", null, "checkpoint-entry"); item.append(node("small", entry.phase + " · " + new Date(entry.created_at * 1000).toLocaleString(), "muted"), node("p", entry.summary)); if (entry.next_action) item.append(node("p", "Next (" + entry.next_actor + "): " + entry.next_action)); history.append(item); }
+
+function contextActionKey(element) {
+  if (element.id) return element.id;
+  const row = element.closest(".thread-link");
+  if (row) return element.tagName + row.dataset.reference;
+  if (element.matches("summary")) return element.parentElement.dataset.section;
+  if (element.dataset.checkpointId) return "checkpoint:" + element.dataset.checkpointId;
+  if (element.matches(".checkpoint-saved")) return "provenance";
+  return element.dataset.child ? "child:" + element.dataset.child : element.getAttribute("href");
+}
+
+// Preserve the reader's scroll unless a fully visible focus would leave the viewport.
+function captureContextFocus() {
+  const info = $("context-info");
+  const active = globalThis.document?.activeElement;
+  if (!active || !info.contains(active) || !info.closest(".conversation")) return;
+  const panel = getComputedStyle(info).overflowY === "auto" ? info : $("context-panel");
+  const scroll = panel.scrollTop;
+  const bounds = panel.getBoundingClientRect();
+  const before = active.getBoundingClientRect();
+  // Scroll alignment can round to a whole pixel while layout stays fractional.
+  // Allow only that rounding error, so a one-pixel scroll-away still wins.
+  const fits = (box, viewport) => box.top >= viewport.top - 0.5 && box.bottom <= viewport.bottom + 0.5;
+  const visible = before.height && fits(before, bounds);
+  const key = contextActionKey(active);
+  return () => {
+    let target = active;
+    if (!info.contains(active) || active.hidden) {
+      target = key && [...info.querySelectorAll("summary, a, button, .checkpoint-saved")]
+        .find(control => contextActionKey(control) === key && control.getClientRects().length);
+      // Never transfer focus to the next remove button or a different destination.
+      (target || $("thread-context")).focus({preventScroll: true});
+    }
+    panel.scrollTop = scroll;
+    if (!visible || !target) return;
+    const after = target.getBoundingClientRect();
+    const viewport = panel.getBoundingClientRect();
+    if (!fits(after, viewport)) {
+      const desired = Math.max(viewport.top, Math.min(before.top, viewport.bottom - after.height));
+      panel.scrollTop += after.top - desired;
+    }
+  };
+}
+
+function guardContextPress(info) {
+  let press;
+  info.addEventListener("pointerdown", event => {
+    const control = event.target.closest("button, a, summary");
+    press = control && {control, bounds: control.getBoundingClientRect(), signature: $("checkpoint").dataset.signature};
+  }, true);
+  info.addEventListener("pointercancel", () => { press = null; }, true);
+  const verify = event => {
+    const start = press;
+    press = null;
+    if (!start || !event.detail || !info.closest(".conversation")) return;
+    const current = start.control.getBoundingClientRect();
+    if (!start.control.contains(event.target) || start.signature !== $("checkpoint").dataset.signature ||
+        ["top", "left", "width", "height"].some(side => current[side] !== start.bounds[side])) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  info.addEventListener("click", verify, true);
+  info.addEventListener("auxclick", verify, true);
+}
+
+function matchesCurrentCheckpoint(entry, work) {
+  const current = work.checkpoint;
+  return !work.checkpoint_stale && Number.isSafeInteger(current?.id) && current.id > 0 &&
+    entry.id === current.id && entry.phase === current.phase && Boolean(current.summary) &&
+    entry.summary === current.summary && entry.next_actor === current.next_actor &&
+    entry.next_action === current.next_action && Number.isFinite(entry.created_at) &&
+    entry.created_at === current.created_at;
+}
+
+function appendCheckpointEntries(history, entries, work, expandedCheckpoint) {
+  for (const [index, entry] of entries.entries()) {
+    const item = node("article", null, "checkpoint-entry");
+    if (index === 0 && matchesCurrentCheckpoint(entry, work)) {
+      const toggle = node("button", "Current checkpoint", "quiet current-checkpoint");
+      toggle.type = "button";
+      toggle.dataset.checkpointId = String(entry.id);
+      toggle.setAttribute("aria-expanded", String(expandedCheckpoint === toggle.dataset.checkpointId));
+      toggle.onclick = () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+      item.append(toggle);
+    }
+    item.append(node("small", entry.phase + " · " + new Date(entry.created_at * 1000).toLocaleString(), "muted"),
+      node("p", entry.summary));
+    if (entry.next_action) item.append(node("p", "Next (" + entry.next_actor + "): " + entry.next_action));
+    history.append(item);
+  }
 }
 const CHECKPOINT_HISTORY_CACHE_LIMIT = 16;
-async function fillCheckpointHistory(history, work, count) {
+async function fillCheckpointHistory(history, work, count, expandedCheckpoint) {
   const histories = state.checkpointHistories ||= new Map();
   const key = work.thread_id + ":" + count + ":" + (work.checkpoint?.id ?? 0);
   let entries = histories.get(key);
-  const panel = $("context-info");
+  history.querySelector(".checkpoint-history-loading")?.remove();
+  let placeholder;
   if (!entries) {
-    const placeholder = node("p", "Loading checkpoint history…", "muted checkpoint-history-loading");
+    placeholder = node("p", "Loading checkpoint history…", "muted checkpoint-history-loading");
     history.append(placeholder);
+    // A same-thread refresh may replace the disclosure during the transfer.
+    const pending = state.pendingCheckpointHistories ||= new Map();
     try {
-      const response = await api("conversations/" + encodeURIComponent(work.thread_id) + "/checkpoints");
+      if (!pending.has(key)) {
+        pending.set(key, api("conversations/" + encodeURIComponent(work.thread_id) + "/checkpoints"));
+      }
+      const response = await pending.get(key);
       entries = Array.isArray(response?.data) ? response.data : [];
     } catch (error) {
       placeholder.textContent = "Checkpoint history is unavailable. " + (error?.message || "");
       delete history.dataset.filled;
       return;
+    } finally {
+      pending.delete(key);
     }
     histories.delete(key); histories.set(key, entries);
     while (histories.size > CHECKPOINT_HISTORY_CACHE_LIMIT) histories.delete(histories.keys().next().value);
-    placeholder.remove?.();
   }
-  // Filling below the disclosure must not move what the user is reading.
-  const scrollTop = panel?.scrollTop;
-  appendCheckpointEntries(history, entries);
-  if (panel && typeof scrollTop === "number") panel.scrollTop = scrollTop;
+  const restore = history.isConnected ? captureContextFocus() : null;
+  placeholder?.remove?.();
+  appendCheckpointEntries(history, entries, work, expandedCheckpoint);
+  restore?.();
 }
 function renderTitle() {
   const editing = !!state.titleEdit && state.titleEdit.id === state.selected;
@@ -6380,6 +6507,7 @@ $("rename-form").onsubmit = event => { event.preventDefault(); action(saveTitleE
 $("edit-permissions").onclick = openSessionPermissions;
 $("status-group").onclick = () => action(() => organizeThread(state.detail?.work_thread), $("status-group"));
 document.querySelectorAll("[data-close]").forEach(button => { button.onclick = () => $(button.dataset.close).close(); });
+guardContextPress($("context-info"));
 $("edit-checkpoint").onclick = () => {
   const work = state.detail.work_thread, cp = work.checkpoint;
   const domain = $("checkpoint-domain");

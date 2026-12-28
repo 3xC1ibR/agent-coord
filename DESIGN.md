@@ -60,10 +60,20 @@ column is capped at 760px. User messages sit at its trailing edge as restrained
 request blocks; assistant responses use the full measure. Tool disclosures use
 quiet horizontal rules instead of a filled strip. Message metadata uses the
 system font at 12px and code uses the monospace font at 12px. The conversation
-heading uses the system font at 18px. Context is a compact reference column: phase
-beside its heading, checkpoint summary, a next action only when saved, and the
-original request in a closed disclosure. Empty scratchpads start at 80px and grow
-on focus; unsaved context-reuse advice does not reserve a section. Sidebar running
+heading uses the system font at 18px. Context sits beside the conversation or above it
+in a compact window. Keep phase beside the heading. Show a stale warning before
+the summary and identify a saved instruction and its owner as historical when
+newer work exists. Show a current next action only when saved. Keep Original
+request closed initially and saved destinations fully visible and selectable.
+
+Load deferred history on demand. Only compact the first entry when it matches
+the current, fresh checkpoint exactly. Keep the full entry available on demand.
+Preserve visible focus and deliberate scrolling across refreshes. Keep reference
+removal secondary and Read replies aloud visibly actionable. Use at least 32px
+targets for fine pointers and 44px for touch. Empty scratchpads start at 80px
+and grow on focus. Reserve space for context reuse only when advice is saved.
+
+Sidebar running
 work uses a small status mark; the selected thread owns the row emphasis. Mobile
 working/input status is explicit text beneath the title, with Stop a distinct
 44px control. A running turn has one live indicator: the elapsed-time row beneath
