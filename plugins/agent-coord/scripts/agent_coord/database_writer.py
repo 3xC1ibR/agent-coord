@@ -47,22 +47,6 @@ ZERO_SEARCH_IMPACT_OPERATIONS = frozenset({
 })
 
 
-def sqlite_commit_signature(database_path: Path) -> tuple[int, int, int, int]:
-    """Stat-only signature; NEVER open/close SQLite or -shm files (POSIX close drops fcntl locks)."""
-    db_mtime = db_size = wal_mtime = wal_size = 0
-    try:
-        db_st = os.stat(database_path)
-        db_mtime, db_size = db_st.st_mtime_ns, db_st.st_size
-    except OSError:
-        pass
-    try:
-        wal_st = os.stat(f"{database_path}-wal")
-        wal_mtime, wal_size = wal_st.st_mtime_ns, wal_st.st_size
-    except OSError:
-        pass
-    return (db_mtime, db_size, wal_mtime, wal_size)
-
-
 def _after_fork():
     global _registry, _registry_lock
     _registry, _registry_lock = weakref.WeakValueDictionary(), threading.Lock()
@@ -168,23 +152,8 @@ class DatabaseWriter:
         self.admission_timeout_records = deque(maxlen=16)
         self.commit_condition = threading.Condition()
         self.commit_revision = 0
-        self.search_cache_lock = threading.Lock()
-        self.search_build_cond = threading.Condition(self.search_cache_lock)
         self.search_unsafe_epoch = 0
-        self.search_dirty_seq = 0
-        self.search_cache: dict | None = None
-        self.search_dirty_threads: dict[str, int] | None = None
-        self.search_known_sigs: deque[tuple[int, int, int, int]] = deque(maxlen=32)
-        self._search_build_token: object | None = None
-        self._search_build_sig: tuple[int, int, int, int] | None = None
-        self._search_build_epoch: int | None = None
-        self._search_build_dirty: dict[str, int] | None = None
         self._scope_search_safe = False
-        self._scope_search_threads: set[str] = set()
-
-    def record_scope_search_thread(self, thread_id: str) -> None:
-        if self.owner == threading.get_ident() and isinstance(thread_id, str):
-            self._scope_search_threads.add(thread_id)
 
     def _next(self):
         foreground = [entry for entry in self.queue if entry[1] == "foreground"]
@@ -242,18 +211,6 @@ class DatabaseWriter:
                     "submission_receipts.complete",
                     "send.record_accepted_input",
                 }
-                self._scope_search_threads = set()
-                if self.database_path is not None and (self.search_cache is not None or self._search_build_token is not None):
-                    from .desktop_runtime import _OWNED_DATABASES
-                    if str(self.database_path) not in _OWNED_DATABASES:
-                        with self.search_cache_lock:
-                            cur_sig = sqlite_commit_signature(self.database_path)
-                            if self.search_cache is not None and self.search_dirty_threads is not None:
-                                if cur_sig != self.search_cache["sig"]:
-                                    self.search_dirty_threads = None
-                            if self._search_build_token is not None and cur_sig != self._search_build_sig:
-                                self._search_build_token = None
-                                self._search_build_dirty = None
             self.connections.append(connection)
         failed = False
         try:
@@ -262,34 +219,8 @@ class DatabaseWriter:
             failed = True
             raise
         finally:
-            if not nested and self.database_path is not None:
-                from .desktop_runtime import _OWNED_DATABASES
-                owned = str(self.database_path) in _OWNED_DATABASES
-                if failed or not self._scope_search_safe or self.search_cache is not None or self._search_build_token is not None:
-                    with self.search_cache_lock:
-                        if failed or not self._scope_search_safe:
-                            self.search_unsafe_epoch += 1
-                            self.search_dirty_threads = None
-                            self.search_known_sigs.clear()
-                            self._search_build_token = None
-                            self._search_build_dirty = None
-                            self.search_build_cond.notify_all()
-                        else:
-                            self.search_dirty_seq += 1
-                            seq = self.search_dirty_seq
-                            new_sig = None if owned else sqlite_commit_signature(self.database_path)
-                            if self.search_cache is not None and self.search_dirty_threads is not None:
-                                for tid in self._scope_search_threads:
-                                    self.search_dirty_threads[tid] = seq
-                                if new_sig is not None:
-                                    self.search_cache["sig"] = new_sig
-                                    self.search_known_sigs.append(new_sig)
-                            if self._search_build_token is not None and self._search_build_dirty is not None:
-                                for tid in self._scope_search_threads:
-                                    self._search_build_dirty[tid] = seq
-                                if new_sig is not None:
-                                    self._search_build_sig = new_sig
-                                    self.search_known_sigs.append(new_sig)
+            if not nested and self.database_path is not None and (failed or not self._scope_search_safe):
+                self.search_unsafe_epoch += 1
             with self.condition:
                 self.connections.remove(connection)
                 if not nested:

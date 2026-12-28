@@ -1,7 +1,7 @@
 """Bounded discovery of durable conversations backed by isolated search.sqlite3.
 
-Context metadata is read directly from ``state.sqlite3`` in query-only mode
-(zero tables or triggers added to ``state.sqlite3``), while finalized turn prose
+The runtime tracks changed conversation IDs transactionally in state.sqlite3.
+Searches read context in query-only mode. Finalized turn prose
 is queried from ``<db_dir>/search.sqlite3`` via FTS5 trigram + ``bm25()``.
 """
 from __future__ import annotations
@@ -13,13 +13,12 @@ import hashlib
 import heapq
 import json
 import math
-import os
+import threading
 from pathlib import Path
 import sqlite3
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from .database_writer import sqlite_commit_signature
 from .history_persistence import decode_history
 from .history_window import messages, turn_messages
 from .organization import UNSET
@@ -252,7 +251,7 @@ def _readonly_state_connection(store):
                 names, count_mismatch = db.execute(
                     """SELECT
                         (SELECT json_group_array(name) FROM sqlite_master WHERE type='table' AND name IN
-                         ('browser_sessions', 'browser_history', 'browser_inbox_wake', 'thread_turns')),
+                         ('browser_sessions', 'browser_history', 'browser_inbox_wake', 'thread_turns', 'transcript_heads')),
                         (SELECT COUNT(*) FROM work_threads) != (SELECT COUNT(*) FROM thread_organization)"""
                 ).fetchone()
                 organization_missing = bool(count_mismatch) and bool(
@@ -266,7 +265,7 @@ def _readonly_state_connection(store):
                 names, organization_missing = db.execute(
                     """SELECT
                         (SELECT json_group_array(name) FROM sqlite_master WHERE type='table' AND name IN
-                         ('browser_sessions', 'browser_history', 'browser_inbox_wake', 'thread_turns')),
+                         ('browser_sessions', 'browser_history', 'browser_inbox_wake', 'thread_turns', 'transcript_heads')),
                         EXISTS (SELECT 1 FROM work_threads t LEFT JOIN thread_organization o ON o.thread_id=t.thread_id
                                 WHERE o.thread_id IS NULL)"""
                 ).fetchone()
@@ -274,7 +273,7 @@ def _readonly_state_connection(store):
                     store._search_org_verified = True
             tables = set(json.loads(names))
             if not organization_missing or store.read_only:
-                if owned and not organization_missing and len(tables) == 4:
+                if owned and not organization_missing and len(tables) == 5:
                     store._search_owned_tables = tables
                 yield db, tables
                 return
@@ -360,203 +359,92 @@ def _query_context_entries(db, tables: set[str], thread_ids: list[str] | None = 
     return entries
 
 
-def _connection_data_version(db) -> int:
-    prev = getattr(db, "_applying_internal_pragma", False)
-    try:
-        db._applying_internal_pragma = True
-    except AttributeError:
-        pass
-    try:
-        return int(db.execute("PRAGMA data_version").fetchone()[0])
-    finally:
-        try:
-            db._applying_internal_pragma = prev
-        except AttributeError:
-            pass
+class ContextIndex:
+    """One latest change per conversation, including removals, shared by all DB writers.
 
+    Readers use the same SQLite snapshot for the revision, context and results
+    page. Published dictionaries are never mutated. Writers take no Python lock.
+    """
 
-def _load_context_snapshot(
-    store,
-    db,
-    tables: set[str],
-    *,
-    owned: bool,
-    sig_before: tuple[int, int, int, int] | None,
-    rev_before: int,
-    unsafe_before: int,
-    dirty_seq_before: int,
-    pre_build_token: object | None,
-) -> dict[str, tuple]:
-    writer = store._writer
-    if owned:
-        with writer.search_cache_lock:
-            cache = writer.search_cache
-            dirty_map = (
-                dict(writer.search_dirty_threads)
-                if cache is not None
-                and writer.search_dirty_threads is not None
-                and cache.get("unsafe_epoch") == writer.search_unsafe_epoch
-                else None
-            )
-            cached_rows = dict(cache["rows"]) if dirty_map is not None else None
-        if cached_rows is not None and dirty_map is not None:
-            if pre_build_token is not None:
-                with writer.search_cache_lock:
-                    if writer._search_build_token is pre_build_token:
-                        writer._search_build_token = None
-                        writer._search_build_dirty = None
-                        writer.search_build_cond.notify_all()
-            if dirty_map:
-                refreshed = _query_context_entries(db, tables, list(dirty_map))
-                for tid in dirty_map:
-                    if tid in refreshed:
-                        cached_rows[tid] = refreshed[tid]
-                    else:
-                        cached_rows.pop(tid, None)
-                with writer.search_cache_lock:
-                    if (
-                        writer.search_unsafe_epoch == unsafe_before
-                        and writer.search_cache is not None
-                        and writer.search_dirty_threads is not None
-                        and writer.search_cache.get("unsafe_epoch") == unsafe_before
-                    ):
-                        for tid, seq in dirty_map.items():
-                            if seq <= dirty_seq_before and writer.search_dirty_threads.get(tid) == seq:
-                                if tid in refreshed:
-                                    writer.search_cache["rows"][tid] = refreshed[tid]
-                                else:
-                                    writer.search_cache["rows"].pop(tid, None)
-                                hydrated_cache = writer.search_cache.get("hydrated")
-                                if hydrated_cache is not None:
-                                    hydrated_cache.pop(tid, None)
-                                scored_cache = writer.search_cache.get("scored_terms")
-                                if scored_cache is not None:
-                                    for term_map in scored_cache.values():
-                                        term_map.pop(tid, None)
-                                writer.search_dirty_threads.pop(tid, None)
-            return cached_rows
-
-        try:
-            built = _query_context_entries(db, tables)
-        except BaseException:
-            if pre_build_token is not None:
-                with writer.search_cache_lock:
-                    if writer._search_build_token is pre_build_token:
-                        writer._search_build_token = None
-                        writer._search_build_dirty = None
-                        writer.search_build_cond.notify_all()
-            raise
-        if pre_build_token is not None:
-            with writer.search_cache_lock:
-                if (
-                    writer._search_build_token is pre_build_token
-                    and writer.search_unsafe_epoch == unsafe_before
-                    and writer._search_build_dirty is not None
-                ):
-                    writer.search_cache = {
-                        "sig": None,
-                        "unsafe_epoch": unsafe_before,
-                        "rows": dict(built),
-                        "scored_terms": {},
-                        "hydrated": {},
-                    }
-                    writer.search_dirty_threads = dict(writer._search_build_dirty)
-                if writer._search_build_token is pre_build_token:
-                    writer._search_build_token = None
-                    writer._search_build_dirty = None
-                    writer.search_build_cond.notify_all()
-        return built
-
-    cur_dv = _connection_data_version(db)
-    last_dv = getattr(db, "_search_last_dv", None)
-    last_rev = getattr(db, "_search_last_rev", None)
-    external_dv_jump = last_dv is not None and last_rev == writer.commit_revision and cur_dv != last_dv
-    sig_after = sqlite_commit_signature(store.database_path)
-    build_token = None
-    with writer.search_cache_lock:
-        if external_dv_jump:
-            writer.search_dirty_threads = None
-            writer.search_known_sigs.clear()
-        cache = writer.search_cache
-        dirty_map = None if writer.search_dirty_threads is None else dict(writer.search_dirty_threads)
-        pinned_clean = sig_before == sig_after and writer.commit_revision == rev_before and not external_dv_jump
-        sig_trusted = (
-            not external_dv_jump
-            and cache is not None
-            and dirty_map is not None
-            and cache.get("sig") is not None
-            and (cache["sig"] == sig_after or sig_after in writer.search_known_sigs)
-        )
-        cached_rows = dict(cache["rows"]) if sig_trusted else None
-        if cached_rows is None and pinned_clean and writer._search_build_token is None:
-            build_token = object()
-            writer._search_build_token = build_token
-            writer._search_build_sig = sig_after
-            writer._search_build_dirty = {}
-            writer.search_known_sigs.append(sig_after)
-
-    def remember_conn_state() -> None:
-        try:
-            db._search_last_dv = cur_dv
-            db._search_last_rev = writer.commit_revision
-        except AttributeError:
-            pass
-
-    if cached_rows is not None and dirty_map is not None:
-        if dirty_map:
-            refreshed = _query_context_entries(db, tables, list(dirty_map))
-            for tid in dirty_map:
-                if tid in refreshed:
-                    cached_rows[tid] = refreshed[tid]
-                else:
-                    cached_rows.pop(tid, None)
-            if pinned_clean:
-                with writer.search_cache_lock:
-                    if (
-                        writer.commit_revision == rev_before
-                        and writer.search_cache is not None
-                        and writer.search_cache.get("sig") == sig_after
-                        and writer.search_dirty_threads is not None
-                        and sqlite_commit_signature(store.database_path) == sig_after
-                    ):
-                        writer.search_cache["rows"] = dict(cached_rows)
-                        for tid, seq in dirty_map.items():
-                            if writer.search_dirty_threads.get(tid) == seq:
-                                writer.search_dirty_threads.pop(tid, None)
-        remember_conn_state()
-        return cached_rows
-
-    try:
-        built = _query_context_entries(db, tables)
-    except BaseException:
-        if build_token is not None:
-            with writer.search_cache_lock:
-                if writer._search_build_token is build_token:
-                    writer._search_build_token = None
-                    writer._search_build_dirty = None
-                    writer.search_build_cond.notify_all()
-        raise
-
-    if build_token is not None:
-        with writer.search_cache_lock:
-            if (
-                writer._search_build_token is build_token
-                and writer._search_build_sig is not None
-                and writer._search_build_dirty is not None
-                and sqlite_commit_signature(store.database_path) == writer._search_build_sig
+    def __init__(self, db):
+        self.lock = threading.Lock()
+        self.entries = None
+        self.revision = 0
+        db.execute("""CREATE TABLE IF NOT EXISTS search_context_revisions (
+            revision INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL UNIQUE
+        )""")
+        # Only inputs to _query_context_entries belong here. Status, placement
+        # labels and other display fields are hydrated for each results page.
+        for table, columns in (
+            ("work_threads", "thread_id project_id title domain original_request created_at turn_started_at"),
+            ("thread_organization", "thread_id repository_id project_id"),
+            ("thread_links", "thread_id id label target"),
+            ("thread_checkpoints", "thread_id id summary next_action created_at"),
+            ("turn_completions", "thread_id id completed_at"),
+            ("sessions", "session_id"),
+            ("browser_sessions", "thread_id"),
+            ("work_projects", "id root"),
+        ):
+            fields = columns.split()
+            key = fields[0]
+            changed = " OR ".join(f"OLD.{name} IS NOT NEW.{name}" for name in fields)
+            for action, event, sources in (
+                ("insert", "INSERT", ["NEW"]),
+                ("delete", "DELETE", ["OLD"]),
+                ("update", f"UPDATE OF {', '.join(fields)}", ["OLD", "NEW"]),
             ):
-                writer.search_cache = {
-                    "sig": writer._search_build_sig,
-                    "unsafe_epoch": writer.search_unsafe_epoch,
-                    "rows": dict(built),
-                }
-                writer.search_dirty_threads = dict(writer._search_build_dirty)
-            if writer._search_build_token is build_token:
-                writer._search_build_token = None
-                writer._search_build_dirty = None
-                writer.search_build_cond.notify_all()
-    remember_conn_state()
-    return built
+                statements = []
+                for source in sources:
+                    condition = ""
+                    if source == "OLD" and action == "update":
+                        condition = f" AND OLD.{key} IS NOT NEW.{key}"
+                    if table == "work_projects":
+                        rows = f"SELECT thread_id FROM work_threads WHERE project_id = {source}.id"
+                    else:
+                        rows = f"SELECT {source}.{key} WHERE 1"
+                    statements.append(f"""INSERT INTO search_context_revisions(thread_id)
+                        {rows}{condition} ON CONFLICT(thread_id) DO UPDATE SET revision=excluded.revision;""")
+                when = f"WHEN {changed}" if action == "update" else ""
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS search_context_{table}_{action}
+                    AFTER {event} ON {table} {when} BEGIN {' '.join(statements)} END""")
+
+    def snapshot(self, db, tables):
+        with self.lock:
+            revision = db.execute("SELECT COALESCE(MAX(revision), 0) FROM search_context_revisions").fetchone()[0]
+            if revision < self.revision:
+                # An older read transaction must not replace a newer snapshot.
+                return _query_context_entries(db, tables)
+            if self.entries is None:
+                entries = _query_context_entries(db, tables)
+            elif revision == self.revision:
+                return self.entries
+            else:
+                changed = [row[0] for row in db.execute(
+                    "SELECT thread_id FROM search_context_revisions WHERE revision > ?", (self.revision,)
+                )]
+                entries = self.entries.copy()
+                for tid in changed:
+                    entries.pop(tid, None)
+                entries.update(_query_context_entries(db, tables, changed))
+            self.entries, self.revision = entries, revision
+            return entries
+
+
+def _load_context_snapshot(store, db, tables):
+    index = getattr(store, "search_context", None)
+    return index.snapshot(db, tables) if index is not None else _query_context_entries(db, tables)
+
+
+def prepare_search(store, stopped):
+    # Do not hold a WAL snapshot while walking the transcript directory.
+    with _readonly_state_connection(store) as (db, tables):
+        db.execute("BEGIN")
+        try:
+            _load_context_snapshot(store, db, tables)
+        finally:
+            db.rollback()
+        if not stopped():
+            store.transcripts.coverage_sets(db, tables, store.search_store, stopped=stopped)
 
 
 def _sync_unindexed_histories(store, db, tables: set[str], scope_ids: list[str]) -> tuple[set[str], set[str], dict[str, list[tuple]]]:
@@ -688,43 +576,9 @@ def search_threads(
             if "browser_sessions" in tables
             else "0"
         )
-        from .desktop_runtime import _OWNED_DATABASES
-        owned = store._database_identity in _OWNED_DATABASES
-        pre_build_token = None
-        with store._writer.search_cache_lock:
-            if owned and store._writer.search_cache is None and store._writer._search_build_token is not None:
-                store._writer.search_build_cond.wait(timeout=0.15)
-            rev_before = store._writer.commit_revision
-            unsafe_before = store._writer.search_unsafe_epoch
-            dirty_seq_before = store._writer.search_dirty_seq
-            if (
-                owned
-                and (
-                    store._writer.search_cache is None
-                    or store._writer.search_dirty_threads is None
-                    or store._writer.search_cache.get("unsafe_epoch") != unsafe_before
-                )
-                and store._writer._search_build_token is None
-            ):
-                pre_build_token = object()
-                store._writer._search_build_token = pre_build_token
-                store._writer._search_build_epoch = unsafe_before
-                store._writer._search_build_dirty = {}
-        sig_before = None if owned else sqlite_commit_signature(store.database_path)
         db.execute("BEGIN")
         try:
-            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-            all_entries = _load_context_snapshot(
-                store,
-                db,
-                tables,
-                owned=owned,
-                sig_before=sig_before,
-                rev_before=rev_before,
-                unsafe_before=unsafe_before,
-                dirty_seq_before=dirty_seq_before,
-                pre_build_token=pre_build_token,
-            )
+            all_entries = _load_context_snapshot(store, db, tables)
             if not has_scope_filter:
                 in_scope_entries = list(all_entries.values())
                 scope_ids = list(all_entries)
@@ -780,30 +634,10 @@ def search_threads(
 
             terms_key = tuple(terms)
             ascii_terms = all(term.isascii() for term in terms_key)
-            cached_term_scores: dict[str, tuple[bool, int]] | None = None
-            dirty_now: set[str] = set()
-            if owned and use_context:
-                with store._writer.search_cache_lock:
-                    sc = store._writer.search_cache
-                    if sc is not None and sc.get("unsafe_epoch") == unsafe_before and store._writer.search_dirty_threads is not None:
-                        dirty_now = set(store._writer.search_dirty_threads)
-                        scored_terms_map = sc.setdefault("scored_terms", {})
-                        existing_term_map = scored_terms_map.get((terms_key, phrase))
-                        if existing_term_map is not None:
-                            cached_term_scores = dict(existing_term_map)
-
             if not scope_ids:
                 candidate_tids = []
             elif not use_context:
                 candidate_tids = [tid for tid in message_hits if tid in scope_set]
-            elif cached_term_scores is not None:
-                candidate_tids = list(
-                    dict.fromkeys(
-                        tid
-                        for tid in (*cached_term_scores, *message_hits, *dirty_now)
-                        if tid in scope_set and tid in all_entries
-                    )
-                )
             elif ascii_terms:
                 candidate_tids = [
                     entry[0]
@@ -813,26 +647,20 @@ def search_threads(
             else:
                 candidate_tids = scope_ids
 
-            new_term_scores: dict[str, tuple[bool, int]] = {} if (owned and use_context and cached_term_scores is None) else None
             candidates = []
             for tid in candidate_tids:
                 srow = all_entries[tid]
                 context_matched = False
                 context_score = 0
                 if use_context:
-                    if cached_term_scores is not None and tid not in dirty_now and tid in cached_term_scores:
-                        context_matched, context_score = cached_term_scores[tid]
-                    else:
-                        title_val = srow[1] or ""
-                        domain_val = srow[2] or ""
-                        summary_val = ((srow[4] or "") + " " + (srow[5] or "")).strip()
-                        request_val = srow[3] or ""
-                        artifacts_val = srow[6] or ""
-                        context_matched, context_score = _score_context_fields(
-                            title_val, domain_val, summary_val, request_val, artifacts_val, terms_key, phrase
-                        )
-                        if new_term_scores is not None and context_matched and tid not in dirty_now:
-                            new_term_scores[tid] = (context_matched, context_score)
+                    title_val = srow[1] or ""
+                    domain_val = srow[2] or ""
+                    summary_val = ((srow[4] or "") + " " + (srow[5] or "")).strip()
+                    request_val = srow[3] or ""
+                    artifacts_val = srow[6] or ""
+                    context_matched, context_score = _score_context_fields(
+                        title_val, domain_val, summary_val, request_val, artifacts_val, terms_key, phrase
+                    )
 
                 thread_messages = message_hits.get(tid, []) if use_messages else []
                 message_matched = bool(thread_messages)
@@ -863,95 +691,48 @@ def search_threads(
                     continue
                 candidates.append((key, tid, context_matched, ranked_matches))
 
-            if new_term_scores is not None and not has_scope_filter:
-                with store._writer.search_cache_lock:
-                    sc = store._writer.search_cache
-                    if sc is not None and sc.get("unsafe_epoch") == unsafe_before and store._writer.search_dirty_threads is not None:
-                        scored_terms_map = sc.setdefault("scored_terms", {})
-                        if len(scored_terms_map) >= 64:
-                            scored_terms_map.clear()
-                        clean_scores = {
-                            tid: val for tid, val in new_term_scores.items() if tid not in store._writer.search_dirty_threads
-                        }
-                        scored_terms_map[(terms_key, phrase)] = clean_scores
-
             candidates.sort(key=lambda entry: entry[0], reverse=True)
             selected = candidates[: limit + 1]
             page = selected[:limit]
 
             if page:
                 page_tids = [tid for _, tid, _, _ in page]
-                cached_hydrated: dict[str, list] = {}
-                missing_tids = page_tids
-                if owned:
-                    with store._writer.search_cache_lock:
-                        sc = store._writer.search_cache
-                        if sc is not None and sc.get("unsafe_epoch") == unsafe_before and store._writer.search_dirty_threads is not None:
-                            hyd = sc.setdefault("hydrated", {})
-                            cur_dirty = store._writer.search_dirty_threads
-                            cached_hydrated = {
-                                tid: hyd[tid] for tid in page_tids if tid in hyd and tid not in cur_dirty
-                            }
-                            missing_tids = [tid for tid in page_tids if tid not in cached_hydrated]
-                fetched_rows: list[list] = []
-                if missing_tids:
-                    page_ids_json = json.dumps(missing_tids)
-                    packed_rows = db.execute(
-                        f"""WITH _page_ids(tid) AS (SELECT value FROM json_each(?))
-                            SELECT COALESCE(json_group_array(json_array(
-                                   t.thread_id, t.title, t.domain, t.original_request, t.attention,
-                                   s.client, s.cwd, s.turn_active,
-                                   o.repository_id, r.name,
-                                   o.project_id, p.name,
-                                   c.phase, c.summary, c.next_action, c.next_actor,
-                                   c.created_at,
-                                   {app_expr},
-                                   c.id, c.context_lifecycle_json,
-                                   c.context_lifecycle_turn_key IS NOT t.turn_key,
-                                   done.status,
-                                   MAX(t.created_at, COALESCE(t.turn_started_at, 0), COALESCE(done.completed_at, 0), COALESCE(c.created_at, 0)),
-                                   NULL,
-                                   {"bw.thread_id IS NOT NULL, bw.paused, bw.error" if "browser_inbox_wake" in tables else "0, NULL, NULL"}
-                               )), '[]')
-                            FROM work_threads t
-                            JOIN _page_ids pids ON pids.tid = t.thread_id
-                            JOIN sessions s ON s.session_id = t.thread_id
-                            JOIN work_projects w ON w.id = t.project_id
-                            JOIN thread_organization o ON o.thread_id = t.thread_id
-                            LEFT JOIN work_repositories r ON r.id = o.repository_id
-                            LEFT JOIN named_projects p ON p.id = o.project_id
-                            LEFT JOIN thread_checkpoints c ON c.id =
-                                (SELECT MAX(id) FROM thread_checkpoints WHERE thread_id = t.thread_id)
-                            LEFT JOIN turn_completions done ON done.id =
-                                (SELECT MAX(id) FROM turn_completions WHERE thread_id = t.thread_id)
-                            {"LEFT JOIN browser_inbox_wake bw ON bw.thread_id = t.thread_id" if "browser_inbox_wake" in tables else ""}""",
-                        (page_ids_json,),
-                    ).fetchone()[0]
-                    fetched_rows = json.loads(packed_rows)
-                    if owned and fetched_rows:
-                        with store._writer.search_cache_lock:
-                            sc = store._writer.search_cache
-                            if (
-                                sc is not None
-                                and sc.get("unsafe_epoch") == unsafe_before
-                                and store._writer.search_dirty_threads is not None
-                            ):
-                                hyd = sc.setdefault("hydrated", {})
-                                if len(hyd) >= 4096:
-                                    hyd.clear()
-                                for vals in fetched_rows:
-                                    if vals[0] not in store._writer.search_dirty_threads:
-                                        hyd[vals[0]] = vals
-                decoded_rows = list(cached_hydrated.values()) + fetched_rows
+                page_ids_json = json.dumps(page_tids)
+                packed_rows = db.execute(
+                    f"""WITH _page_ids(tid) AS (SELECT value FROM json_each(?))
+                        SELECT COALESCE(json_group_array(json_array(
+                               t.thread_id, t.title, t.domain, t.original_request, t.attention,
+                               s.client, s.cwd, s.turn_active,
+                               o.repository_id, r.name,
+                               o.project_id, p.name,
+                               c.phase, c.summary, c.next_action, c.next_actor,
+                               c.created_at,
+                               {app_expr},
+                               c.id, c.context_lifecycle_json,
+                               c.context_lifecycle_turn_key IS NOT t.turn_key,
+                               done.status,
+                               MAX(t.created_at, COALESCE(t.turn_started_at, 0), COALESCE(done.completed_at, 0), COALESCE(c.created_at, 0)),
+                               NULL,
+                               {"bw.thread_id IS NOT NULL, bw.paused, bw.error" if "browser_inbox_wake" in tables else "0, NULL, NULL"}
+                           )), '[]')
+                        FROM work_threads t
+                        JOIN _page_ids pids ON pids.tid = t.thread_id
+                        JOIN sessions s ON s.session_id = t.thread_id
+                        JOIN work_projects w ON w.id = t.project_id
+                        JOIN thread_organization o ON o.thread_id = t.thread_id
+                        LEFT JOIN work_repositories r ON r.id = o.repository_id
+                        LEFT JOIN named_projects p ON p.id = o.project_id
+                        LEFT JOIN thread_checkpoints c ON c.id =
+                            (SELECT MAX(id) FROM thread_checkpoints WHERE thread_id = t.thread_id)
+                        LEFT JOIN turn_completions done ON done.id =
+                            (SELECT MAX(id) FROM turn_completions WHERE thread_id = t.thread_id)
+                        {"LEFT JOIN browser_inbox_wake bw ON bw.thread_id = t.thread_id" if "browser_inbox_wake" in tables else ""}""",
+                    (page_ids_json,),
+                ).fetchone()[0]
+                decoded_rows = json.loads(packed_rows)
             else:
                 decoded_rows = []
         finally:
-            if pre_build_token is not None and store._writer._search_build_token is pre_build_token:
-                with store._writer.search_cache_lock:
-                    if store._writer._search_build_token is pre_build_token:
-                        store._writer._search_build_token = None
-                        store._writer._search_build_dirty = None
-                        store._writer.search_build_cond.notify_all()
             db.rollback()
 
     _KEYS = (

@@ -511,7 +511,7 @@ class BrowserSessions:
         self.residency_stopped = threading.Event()
         self.residency_worker = None
         self.database_checkpoint = None
-        self.search_index_started = False
+        self.search_index_worker = None
         self.history_rpc = None
         self.rpc_factory = rpc_factory
         self.permission_catalogs = {}
@@ -539,6 +539,8 @@ class BrowserSessions:
                 connection.execute("ALTER TABLE browser_sessions ADD COLUMN service_tier TEXT")
             instruction_bindings.ensure_schema(connection)
             ensure_history_schema(connection)
+            from .thread_search import ContextIndex
+            store.search_context = ContextIndex(connection)
         migrate_if_needed(store)
         self.navigation = NavigationStore(store)
         from .submission_receipts import SubmissionReceipts
@@ -1093,13 +1095,22 @@ class BrowserSessions:
         """Schedule derived indexing after runtime checkpoint maintenance starts."""
         from .desktop_runtime import _OWNED_DATABASES
         with self.lock:
-            if (self.closed or self.store.read_only or self.search_index_started
+            if (self.closed or self.store.read_only or self.search_index_worker is not None
                     or str(self.store.database_path) not in _OWNED_DATABASES):
                 return False
-            self.persistence.submit(lambda: self.store.search_store._ensure_initialized(),
-                                    key=("search_index",), required=False)
-            self.search_index_started = True
+            self.search_index_worker = threading.Thread(target=self._prepare_search, name="search-prepare", daemon=True)
+            self.search_index_worker.start()
             return True
+
+    def _prepare_search(self) -> None:
+        from .thread_search import prepare_search
+        try:
+            with self.store._writer.measure_request("search.prepare"):
+                self.store.search_store._ensure_initialized()
+                if not self.closed:
+                    prepare_search(self.store, lambda: self.closed)
+        except Exception:
+            logging.getLogger(__name__).exception("Background search preparation failed")
 
     def _run_residency(self) -> None:
         while not self.residency_stopped.wait(RESIDENCY_INTERVAL_SECONDS):
@@ -5717,7 +5728,6 @@ class BrowserSessions:
         ):
             return
         with self.store.database_operation("send.record_accepted_input"), self.store._connection() as db:
-            self.store._writer.record_scope_search_thread(thread_id)
             db.execute("BEGIN IMMEDIATE")
             self._apply_accepted_input_db(
                 db,
@@ -5881,6 +5891,8 @@ class BrowserSessions:
                 close_idle()
 
     def _close_components(self) -> None:
+        if self.search_index_worker is not None:
+            self.search_index_worker.join()
         self.external_history_reader.shutdown()
         projection = getattr(self, "projection", None)
         if projection is not None:

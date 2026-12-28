@@ -194,7 +194,6 @@ class SubmissionReceipts:
                 result = {**result, "acceptedMessage": {**result["acceptedMessage"],
                           "threadId": thread_id, "requestId": key}}
             with self.store.database_operation("submission_receipts.complete", priority="foreground"), self.store._connection() as db:
-                self.store._writer.record_scope_search_thread(thread_id)
                 db.execute("BEGIN IMMEDIATE")
                 with self.store.sharing_transaction(db):
                     if effects:

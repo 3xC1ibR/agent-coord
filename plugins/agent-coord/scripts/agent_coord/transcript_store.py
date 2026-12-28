@@ -1185,6 +1185,8 @@ class TranscriptStore:
         self._schema_ready = False
         self._format_admitted = False
         self._coverage_lock = threading.Lock()
+        self._coverage_build_lock = threading.Lock()
+        self._coverage_changes: dict[str, bool | None] | None = None
         self._saved_threads: set[str] | None = None
         self._partial_threads: set[str] | None = None
         # Optional provider callback: thread_id -> {native message id: epoch
@@ -2703,25 +2705,45 @@ class TranscriptStore:
         return meta
 
     def _record_coverage(self, thread_id: str, meta: dict | None) -> None:
+        partial = isinstance(meta, dict) and (
+            ("__raw_history__" in meta and not isinstance(meta["__raw_history__"], dict))
+            or bool(meta.get("historyUnavailable"))
+        )
         with self._coverage_lock:
-            if self._saved_threads is None or self._partial_threads is None:
-                return
-            if isinstance(meta, dict) and "__raw_history__" in meta and not isinstance(meta["__raw_history__"], dict):
-                self._partial_threads.add(thread_id)
-                self._saved_threads.discard(thread_id)
-            elif isinstance(meta, dict) and meta.get("historyUnavailable"):
-                self._partial_threads.add(thread_id)
-                self._saved_threads.discard(thread_id)
-            else:
-                self._saved_threads.add(thread_id)
-                self._partial_threads.discard(thread_id)
+            self._update_coverage(thread_id, partial)
 
-    def coverage_sets(self, db: sqlite3.Connection, tables: set[str], search: Any) -> tuple[set[str], set[str]]:
-        """Return (saved_thread_ids, partial_thread_ids) in O(1) after one-time warm-up."""
-        with self._coverage_lock:
-            if self._saved_threads is not None and self._partial_threads is not None:
-                return set(self._saved_threads), set(self._partial_threads)
+    def _update_coverage(self, thread_id, partial):
+        if self._coverage_changes is not None:
+            self._coverage_changes[thread_id] = partial
+        if self._saved_threads is not None:
+            self._saved_threads.discard(thread_id)
+            self._partial_threads.discard(thread_id)
+            if partial is not None:
+                (self._partial_threads if partial else self._saved_threads).add(thread_id)
 
+    def coverage_sets(self, db: sqlite3.Connection, tables: set[str], search: Any, *,
+                      stopped=lambda: False) -> tuple[set[str], set[str]]:
+        """Share a single initial scan without ever blocking transcript commits."""
+        with self._coverage_build_lock:
+            with self._coverage_lock:
+                if self._saved_threads is not None:
+                    return set(self._saved_threads), set(self._partial_threads)
+                self._coverage_changes = {}
+            try:
+                saved, partial = self._scan_coverage(db, tables, search, stopped)
+                with self._coverage_lock:
+                    if stopped():
+                        return set(), set()
+                    self._saved_threads, self._partial_threads = saved, partial
+                    changes, self._coverage_changes = self._coverage_changes, None
+                    for tid, state in changes.items():
+                        self._update_coverage(tid, state)
+                    return set(saved), set(partial)
+            finally:
+                with self._coverage_lock:
+                    self._coverage_changes = None
+
+    def _scan_coverage(self, db, tables, search, stopped):
         indexed_ids = search.indexed_thread_ids()
         all_saved: set[str] = set()
         all_partial: set[str] = set()
@@ -2733,6 +2755,8 @@ class TranscriptStore:
             rows = db.execute(source).fetchall()
             missing_transcript_threads = []
             for row in rows:
+                if stopped():
+                    return set(), set()
                 tid = row[0]
                 meta = self._read_meta(tid) or {}
                 if meta.get("historyUnavailable"):
@@ -2742,6 +2766,8 @@ class TranscriptStore:
                 if tid not in indexed_ids:
                     missing_transcript_threads.append(tid)
             for tid in missing_transcript_threads:
+                if stopped():
+                    return set(), set()
                 history = self.read_full_history(tid)
                 if isinstance(history, dict):
                     pairs = [
@@ -2755,6 +2781,8 @@ class TranscriptStore:
         if self.root.exists():
             try:
                 for shard in os.scandir(self.root):
+                    if stopped():
+                        return set(), set()
                     if not shard.is_dir():
                         continue
                     for entry in os.scandir(shard.path):
@@ -2778,14 +2806,7 @@ class TranscriptStore:
             except OSError:
                 pass
 
-        with self._coverage_lock:
-            if self._saved_threads is None or self._partial_threads is None:
-                self._saved_threads = set(all_saved)
-                self._partial_threads = set(all_partial)
-            else:
-                self._saved_threads.update(all_saved - self._partial_threads)
-                self._partial_threads.update(all_partial - self._saved_threads)
-            return set(self._saved_threads), set(self._partial_threads)
+        return all_saved, all_partial
 
     def _load_index_cache(self, thread_id: str, revision: int) -> list[tuple]:
         cached = self._index_cache.get(thread_id)
@@ -3812,10 +3833,7 @@ class TranscriptStore:
         self._index_cache.pop(thread_id, None)
         self._meta_cache.pop(thread_id, None)
         with self._coverage_lock:
-            if self._saved_threads is not None:
-                self._saved_threads.discard(thread_id)
-            if self._partial_threads is not None:
-                self._partial_threads.discard(thread_id)
+            self._update_coverage(thread_id, None)
         self.write_generation += 1
 
 

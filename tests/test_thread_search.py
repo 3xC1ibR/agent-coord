@@ -155,6 +155,94 @@ class ThreadSearchTests(unittest.TestCase):
         self.assertTrue(rows[0]["wake_paused"])
         self.assertEqual(rows[0]["wake_pause_reason"], "Stopped by user")
 
+    def test_runtime_reloads_only_committed_context_changes_and_reads_status_fresh(self):
+        from test_codex_app_server import BrowserSessions, FakeCodex
+
+        sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex)
+        self.addCleanup(sessions.close)
+        self.create("first")
+        self.create("second")
+        writer = sqlite3.connect(self.store.database_path)
+        self.addCleanup(writer.close)
+
+        def results():
+            return {row["thread_id"]: row["attention"]
+                    for row in search_threads(self.store, "specialist", source="context")["items"]}
+
+        with patch.object(thread_search, "_query_context_entries", wraps=thread_search._query_context_entries) as load:
+            self.assertEqual(results(), {"first": "now", "second": "now"})
+            with writer:
+                writer.execute("UPDATE work_threads SET attention='archived', title=title WHERE thread_id='first'")
+            self.assertEqual(results()["first"], "archived")
+            writer.execute("UPDATE work_threads SET title='Hidden' WHERE thread_id='first'")
+            self.assertIn("first", results())
+            writer.rollback()
+            self.assertIn("first", results())
+            self.assertEqual(load.call_count, 1)
+            with writer:
+                writer.execute("UPDATE work_threads SET title='Hidden' WHERE thread_id='first'")
+            self.assertEqual(results(), {"second": "now"})
+            self.assertEqual(load.call_args.args[-1], ["first"])
+            self.checkpoint("first", summary="Specialist assignment")
+            self.assertIn("first", results())
+            self.assertIn("first", results())
+            self.assertEqual(load.call_count, 3)
+            self.assertEqual(load.call_args.args[-1], ["first"])
+            with writer:
+                writer.execute("DELETE FROM thread_checkpoints WHERE thread_id='first'")
+            self.assertNotIn("first", results())
+            self.assertEqual(load.call_args.args[-1], ["first"])
+
+    def test_search_preparation_matches_full_read_across_restarts_and_completion(self):
+        from test_codex_app_server import BrowserSessions, FakeCodex
+
+        sessions = BrowserSessions(self.store, str(self.root), rpc_factory=FakeCodex)
+        self.addCleanup(sessions.close)
+        self.create("first")
+        self.create("second")
+        thread_search.prepare_search(self.store, lambda: False)
+        self.assertIsNotNone(self.store.transcripts._saved_threads)
+        with patch.object(thread_search, "_query_context_entries", wraps=thread_search._query_context_entries) as load:
+            self.assertEqual(len(search_threads(self.store, "specialist")["items"]), 2)
+            load.assert_not_called()
+
+        other = CoordinationStore(self.store.database_path, clock=lambda: self.now)
+        self.addCleanup(other.close_idle_connections)
+        self.addCleanup(other.search_store.close)
+        self.addCleanup(other.transcripts.close)
+
+        def check():
+            self.assertEqual(search_threads(self.store, "specialist"), search_threads(other, "specialist"))
+
+        check()
+        self.now += 1
+        other.threads.start_turn("second", prompt="Review", turn_id="turn")
+        check()
+        self.now += 1
+        other.threads.finish_turn("second", turn_id="turn", status="completed")
+        check()
+        self.checkpoint("second", summary="Done", links=[{"kind": "document", "label": "Specialist", "target": "https://example.com"}])
+        check()
+        with self.store._connection() as db:
+            db.execute("UPDATE thread_links SET thread_id='first' WHERE thread_id='second'")
+        check()
+
+    def test_search_preparation_preserves_changes_during_scan_and_retries_after_cancellation(self):
+        transcripts = self.store.transcripts
+        self.addCleanup(transcripts.close)
+
+        def scan(*args):
+            transcripts._record_coverage("arrived", {})
+            transcripts._record_coverage("partial", {"historyUnavailable": True})
+            transcripts.forget("deleted")
+            return {"partial", "deleted"}, set()
+
+        with patch.object(transcripts, "_scan_coverage", side_effect=scan) as scanning:
+            self.assertEqual(transcripts.coverage_sets(None, set(), None, stopped=lambda: True), (set(), set()))
+            self.assertEqual(transcripts.coverage_sets(None, set(), None), ({"arrived"}, {"partial"}))
+            self.assertEqual(transcripts.coverage_sets(None, set(), None), ({"arrived"}, {"partial"}))
+            self.assertEqual(scanning.call_count, 2)
+
     def test_app_context_advice_is_available_for_routing(self):
         from test_codex_app_server import BrowserSessions, FakeCodex
 

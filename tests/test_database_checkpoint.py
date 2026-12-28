@@ -52,19 +52,19 @@ class DatabaseCheckpointTests(unittest.TestCase):
         self.addCleanup(desktop_runtime._OWNED_DATABASES.discard, identity)
         backfill = Mock()
         with patch.object(store.search_store, "_ensure_initialized", backfill), \
-                patch.object(sessions.persistence, "submit") as submit:
+                patch("agent_coord.thread_search.prepare_search") as prepare:
             self.assertFalse(sessions.start_search_index())
             desktop_runtime._OWNED_DATABASES.add(identity)
             with patch.object(store, "read_only", True):
                 self.assertFalse(sessions.start_search_index())
             with patch.object(sessions, "closed", True):
                 self.assertFalse(sessions.start_search_index())
-            submit.assert_not_called()
+            prepare.assert_not_called()
             self.assertTrue(sessions.start_search_index())
             self.assertFalse(sessions.start_search_index())
-            submit.assert_called_once()
-            self.assertEqual(submit.call_args.kwargs, {"key": ("search_index",), "required": False})
-            submit.call_args.args[0]()
+            sessions.search_index_worker.join(2)
+            self.assertFalse(sessions.search_index_worker.is_alive())
+            prepare.assert_called_once()
             backfill.assert_called_once_with()
 
     def wait_for(self, predicate):
