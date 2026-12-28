@@ -112,6 +112,34 @@ def write_fake_provider(path, python):
 
 
 class RuntimePreloadTests(unittest.TestCase):
+    def test_coordinator_freezes_imports_but_collects_later_cycles(self):
+        program = """
+import gc, threading, weakref
+from agent_coord import desktop_runtime
+class Record:
+    pass
+stop = threading.Event()
+worker = threading.Thread(target=stop.wait)
+worker.start()
+initial = gc.get_freeze_count()
+try:
+    desktop_runtime.freeze_runtime_imports()
+    assert gc.get_freeze_count() == initial
+finally:
+    stop.set()
+    worker.join()
+desktop_runtime.freeze_runtime_imports()
+assert gc.get_freeze_count() > initial and gc.isenabled()
+record = Record()
+record.cycle = record
+reference = weakref.ref(record)
+del record
+gc.collect()
+assert reference() is None
+"""
+        subprocess.run([sys.executable, "-B", "-c", program], check=True,
+                       cwd=ROOT / "plugins/agent-coord/scripts", timeout=15)
+
     def test_bundled_push_import_precedes_readiness_and_waits_for_activation(self):
         with tempfile.TemporaryDirectory() as directory:
             resources = Path(directory)

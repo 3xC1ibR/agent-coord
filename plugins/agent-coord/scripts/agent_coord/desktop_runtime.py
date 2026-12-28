@@ -714,6 +714,17 @@ def bootstrap(database, resources, *, start_paused=False, require_confirmation=F
 CSRF_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
+def freeze_runtime_imports():
+    """Exclude startup modules from cyclic scans in the dedicated coordinator."""
+    import gc
+
+    # Only at single-threaded startup, before opening the store or creating
+    # provider and request state. Later cycles still need normal collection.
+    if threading.active_count() == 1 and gc.isenabled():
+        gc.collect()
+        gc.freeze()
+
+
 class Runtime:
     def __init__(self, database, payload, owner_fd, ready_fd=None, *, start_paused=False, commit_fd=None,
                  commit_ack_fd=None, supervisor_req_fd=None, supervisor_ack_fd=None):
@@ -1551,6 +1562,7 @@ class Runtime:
         from .ui import make_ui_server
         from . import launch_metrics, runtime_update
 
+        freeze_runtime_imports()
         normalize_user_environment(os.environ)
 
         # A retained older supervisor can respawn this source without first
