@@ -800,3 +800,242 @@ test("Settings markup and stylesheet place Permissions control directly beneath 
   assert.match(css, /\.settings-disclosure\s+summary\s*\{/,
     "Settings styles the accessible Mac setup disclosure");
 });
+
+test("remote Speech locks all fields and hides Save immediately while settings load, on 503 failure, and on success without altering local Mac editing", async () => {
+  const speechSource = fs.readFileSync(require.resolve(root + "speech.js"), "utf8");
+
+  class MiniNode extends EventTarget {
+    constructor(tag = "DIV") {
+      super();
+      this.tagName = tag.toUpperCase();
+      this.id = "";
+      this.className = "";
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.parentElement = null;
+      this.hidden = false;
+      this.disabled = false;
+      this.value = "";
+      this.type = "";
+      this.name = "";
+      this.textContent = "";
+      this.isConnected = true;
+      this.classList = {
+        contains: cls => this.className.split(/\s+/).includes(cls),
+        add: (...cls) => { const s = new Set(this.className.split(/\s+/).filter(Boolean)); cls.forEach(c => s.add(c)); this.className = [...s].join(" "); },
+        remove: (...cls) => { const s = new Set(this.className.split(/\s+/).filter(Boolean)); cls.forEach(c => s.delete(c)); this.className = [...s].join(" "); },
+      };
+    }
+    setAttribute(k, v) { this.attributes[k] = String(v); }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    append(...items) {
+      for (const item of items) {
+        if (typeof item === "string") { this.textContent += item; continue; }
+        if (item.parentElement) item.parentElement.children = item.parentElement.children.filter(c => c !== item);
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    }
+    replaceChildren(...items) { this.children = []; this.append(...items); }
+    before(node) {
+      const idx = this.parentElement.children.indexOf(this);
+      node.parentElement = this.parentElement;
+      this.parentElement.children.splice(idx, 0, node);
+    }
+    replaceWith(node) {
+      const idx = this.parentElement.children.indexOf(this);
+      node.parentElement = this.parentElement;
+      this.parentElement.children.splice(idx, 1, node);
+    }
+    remove() {
+      if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    }
+    _matches(sel) {
+      sel = sel.trim().replace(/^:scope\s*>\s*/, "");
+      if (sel.includes(">")) {
+        const parts = sel.split(">").map(p => p.trim());
+        let cur = this;
+        for (let i = parts.length - 1; i >= 0; i--) {
+          if (!cur || !cur._matches(parts[i])) return false;
+          cur = cur.parentElement;
+        }
+        return true;
+      }
+      if (sel === "h2" || sel === "form" || sel === "a" || sel === "audio") return this.tagName === sel.toUpperCase();
+      if (sel === "details.settings-disclosure") return this.tagName === "DETAILS" && this.classList.contains("settings-disclosure");
+      if (sel === ".settings-panel-body") return this.classList.contains("settings-panel-body");
+      if (sel === ".settings-scope") return this.classList.contains("settings-scope");
+      if (sel === ".settings-section-head") return this.classList.contains("settings-section-head");
+      if (sel === ".remote-access-heading") return this.classList.contains("remote-access-heading");
+      if (sel === ".speech-settings-status") return this.classList.contains("speech-settings-status");
+      if (sel === ".speech-refresh") return this.classList.contains("speech-refresh");
+      if (sel === ".speech-test") return this.classList.contains("speech-test");
+      if (sel === 'button[type="submit"]' || sel === "button[type=submit]") return this.tagName === "BUTTON" && this.type === "submit";
+      const m = sel.match(/^\[name="([^"]+)"\]$/);
+      if (m) return this.name === m[1];
+      return false;
+    }
+    querySelector(selector) {
+      for (const part of selector.split(",")) {
+        const directOnly = part.trim().startsWith(":scope >");
+        const stack = [...this.children];
+        while (stack.length) {
+          const cur = stack.shift();
+          if (cur._matches(part)) return cur;
+          if (!directOnly) stack.unshift(...cur.children);
+        }
+      }
+      return null;
+    }
+  }
+
+  function mountSpeechScenario({remote, speechSettingsResponse, voicesResponse}) {
+    const nodes = new Map(), requests = [];
+    const $ = id => {
+      if (!nodes.has(id)) {
+        const el = new MiniNode("SECTION");
+        el.id = id;
+        nodes.set(id, el);
+      }
+      return nodes.get(id);
+    };
+    const speechSection = $("speech-settings");
+    // Build the exact speech.js form DOM when speech.js sets innerHTML.
+    Object.defineProperty(speechSection, "innerHTML", {
+      set() {
+        const h2 = new MiniNode("H2"); h2.id = "speech-heading"; h2.textContent = "Speech";
+        const p1 = new MiniNode("P"); p1.textContent = "Read replies aloud with Kokoro running on your Mac.";
+        const p2 = new MiniNode("P");
+        const link = new MiniNode("A"); link.textContent = "Kokoro-FastAPI"; link.attributes.href = "https://github.com/remsky/Kokoro-FastAPI#readme";
+        p2.append("For a fresh setup, install and start ", link, ", then enter its address here.");
+        const form = new MiniNode("FORM");
+        const baseUrl = new MiniNode("INPUT"); baseUrl.name = "base_url"; baseUrl.type = "url";
+        const voice = new MiniNode("SELECT"); voice.name = "voice";
+        const speed = new MiniNode("INPUT"); speed.name = "speed"; speed.type = "number";
+        form.elements = {base_url: baseUrl, voice, speed};
+        const status = new MiniNode("P"); status.className = "speech-settings-status";
+        const footer = new MiniNode("FOOTER");
+        const submit = new MiniNode("BUTTON"); submit.type = "submit"; submit.className = "primary"; submit.textContent = "Save";
+        const refresh = new MiniNode("BUTTON"); refresh.type = "button"; refresh.className = "speech-refresh"; refresh.textContent = "Refresh voices";
+        const testBtn = new MiniNode("BUTTON"); testBtn.type = "button"; testBtn.className = "speech-test"; testBtn.textContent = "Test voice";
+        footer.append(submit, refresh, testBtn);
+        form.append(baseUrl, voice, speed, status, footer);
+        speechSection.replaceChildren(h2, p1, p2, form);
+      },
+    });
+    const document = Object.assign(new EventTarget(), {
+      getElementById: $,
+      createElement: tag => new MiniNode(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    });
+    const env = Object.assign(new EventTarget(), {
+      document,
+      location: {origin: "https://ribbon.test", href: "/settings"},
+      navigator: {clipboard: {}},
+      Audio: class { constructor() { this.preload = ""; } pause() {} load() {} removeAttribute() {} },
+      URL: {createObjectURL: () => "blob:mock", revokeObjectURL: () => {}},
+      fetch: async (url, options = {}) => {
+        requests.push({url, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null});
+        if (url === "/api/browser/config") return {ok: true, json: async () => ({remote, token: "tok"})};
+        if (url === "/api/browser/launch-metrics") return {ok: true, json: async () => ({available: false, enabled: false})};
+        if (url === "/api/browser/speech/settings") return speechSettingsResponse(options);
+        if (url === "/api/browser/speech/voices") return voicesResponse ? voicesResponse() : {ok: true, json: async () => ({voices: [{id: "af_heart", name: "Heart"}]})};
+        return {ok: true, json: async () => ({ok: true})};
+      },
+      agentCoordJev: {mountSettings: () => {}},
+      RemoteAccessPanel: class { open() {} },
+      TurnNotifications: class { render() {} },
+      PhoneNotifications: class { async start() {} render() {} },
+    });
+    env.window = env;
+    env.parent = env;
+    vm.runInNewContext(speechSource, env);
+    vm.runInNewContext(settingsSource, env);
+    return {env, $, speechSection, requests};
+  }
+
+  // 1. Remote pending -> rejected 503: fields immediately locked and Save hidden throughout loading and failure.
+  let rejectSpeech;
+  const failing = mountSpeechScenario({
+    remote: true,
+    speechSettingsResponse: () => new Promise(resolve => {
+      rejectSpeech = () => resolve({ok: false, json: async () => ({error: "Speech settings unavailable."})});
+    }),
+  });
+  await settle(); await settle();
+  const formF = failing.speechSection.querySelector("form");
+  const saveF = formF.querySelector('button[type="submit"]');
+  assert.equal(failing.speechSection.dataset.remoteReadonly, "true");
+  assert.equal(formF.elements.base_url.disabled, true, "remote address disabled while loading");
+  assert.equal(formF.elements.voice.disabled, true, "remote voice disabled while loading");
+  assert.equal(formF.elements.speed.disabled, true, "remote speed disabled while loading");
+  assert.equal(saveF.hidden, true, "remote Save hidden while loading");
+  assert.equal(saveF.disabled, true, "remote Save disabled while loading");
+  assert.ok(failing.speechSection.querySelector("details.settings-disclosure"), "setup disclosure present while loading");
+  assert.equal(failing.speechSection.querySelector(".speech-settings-status").textContent, "Loading speech settings…");
+
+  // Synthetic submit attempt on remote must never fire a POST write.
+  const blockedSubmit = new Event("submit", {cancelable: true});
+  formF.dispatchEvent(blockedSubmit);
+  assert.equal(blockedSubmit.defaultPrevented, true);
+  assert.equal(failing.requests.filter(r => r.url.includes("speech") && r.method === "POST").length, 0);
+
+  // Now fail with 503.
+  rejectSpeech();
+  await settle(); await settle();
+  assert.equal(failing.speechSection.dataset.remoteReadonly, "true");
+  assert.equal(formF.elements.base_url.disabled, true, "remote address stays disabled on 503");
+  assert.equal(formF.elements.voice.disabled, true, "remote voice stays disabled on 503");
+  assert.equal(formF.elements.speed.disabled, true, "remote speed stays disabled on 503");
+  assert.equal(saveF.hidden, true, "remote Save stays hidden on 503");
+  assert.equal(saveF.disabled, true, "remote Save stays disabled on 503");
+  assert.equal(failing.speechSection.querySelector(".speech-settings-status").textContent, "Speech settings unavailable.");
+  assert.equal(failing.requests.filter(r => r.url.includes("speech") && r.method === "POST").length, 0);
+
+  // 2. Remote success: values populate, fields stay read-only, Refresh voices & Test voice remain enabled.
+  const okRemote = mountSpeechScenario({
+    remote: true,
+    speechSettingsResponse: async () => ({ok: true, json: async () => ({base_url: "http://127.0.0.1:8880/v1", voice: "af_heart", speed: 1})}),
+  });
+  await settle(); await settle(); await settle();
+  const formR = okRemote.speechSection.querySelector("form");
+  const saveR = formR.querySelector('button[type="submit"]');
+  assert.equal(okRemote.speechSection.dataset.remoteReadonly, "true");
+  assert.equal(formR.elements.base_url.value, "http://127.0.0.1:8880/v1");
+  assert.equal(formR.elements.base_url.disabled, true);
+  assert.equal(formR.elements.voice.disabled, true);
+  assert.equal(formR.elements.speed.disabled, true);
+  assert.equal(saveR.hidden, true);
+  assert.equal(okRemote.speechSection.querySelector(".speech-refresh").disabled, false);
+  assert.equal(okRemote.speechSection.querySelector(".speech-test").disabled, false);
+  assert.match(okRemote.speechSection.querySelector(".speech-settings-status").textContent, /Configure Kokoro on your Mac/);
+
+  // 3. Local Mac: editable fields, visible Save, and saving posts to speech/settings cleanly.
+  const local = mountSpeechScenario({
+    remote: false,
+    speechSettingsResponse: async options => ({
+      ok: true,
+      json: async () => options.method === "POST"
+        ? JSON.parse(options.body)
+        : {base_url: "http://127.0.0.1:8880/v1", voice: "af_heart", speed: 1},
+    }),
+  });
+  await settle(); await settle(); await settle();
+  const formL = local.speechSection.querySelector("form");
+  const saveL = formL.querySelector('button[type="submit"]');
+  assert.equal(local.speechSection.dataset.remoteReadonly, undefined);
+  assert.equal(formL.elements.base_url.disabled, false);
+  assert.equal(formL.elements.voice.disabled, false);
+  assert.equal(formL.elements.speed.disabled, false);
+  assert.equal(saveL.hidden, false);
+  assert.equal(saveL.disabled, false);
+  assert.equal(local.speechSection.querySelector("details.settings-disclosure"), null);
+  formL.elements.speed.value = "1.2";
+  await formL.onsubmit({preventDefault() {}});
+  const posts = local.requests.filter(r => r.url === "/api/browser/speech/settings" && r.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.speed, 1.2);
+});

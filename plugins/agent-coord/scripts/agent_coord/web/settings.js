@@ -1036,7 +1036,25 @@
     section.dataset.remoteReadonly = "true";
     const body = section.querySelector(".settings-panel-body") || section;
     const form = body.querySelector("form");
-    if (!form || body.querySelector("details.settings-disclosure")) return;
+    if (!form) return;
+    for (const name of ["base_url", "voice", "speed"]) {
+      const control = form.elements?.[name] || form.querySelector?.(`[name="${name}"]`);
+      if (control) control.disabled = true;
+    }
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) {
+      submit.hidden = true;
+      submit.disabled = true;
+    }
+    if (!form.dataset?.remoteSubmitGuarded && typeof form.addEventListener === "function") {
+      if (form.dataset) form.dataset.remoteSubmitGuarded = "true";
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        event.stopImmediatePropagation?.();
+        event.stopPropagation?.();
+      }, {capture: true});
+    }
+    if (body.querySelector("details.settings-disclosure")) return;
     const paragraphs = [...body.children].filter(node => node.tagName === "P");
     if (paragraphs[0]) {
       paragraphs[0].textContent = "Read replies aloud on this device using the speaker button in a chat. Settings below are managed on your Mac and read-only here.";
@@ -1090,7 +1108,10 @@
     speechMounted.then(() => {
       attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");
       if (config.remote) enhanceRemoteSpeechPanel($("speech-settings"));
-    }).catch(error => reportFor("speech", error));
+    }).catch(error => {
+      if (config.remote) enhanceRemoteSpeechPanel($("speech-settings"));
+      reportFor("speech", error);
+    });
     if (!config.remote) {
       $("remote-settings").hidden = false;
       const remote = new RemoteAccessPanel({document, container: $("remote-settings"), clipboard: navigator.clipboard,
