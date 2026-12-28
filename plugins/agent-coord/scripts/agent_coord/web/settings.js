@@ -352,8 +352,10 @@
       if (saving || tokens.disabled) return;
       if (lastCommittedText !== null && tokens.value === lastCommittedText) return;
       const value = parse(tokens.value), {minimum_tokens: low, maximum_tokens: high} = saved;
-      if (value === null || value < low || value > high)
-        return invalid("Enter a number from " + format(low) + " to " + format(high) + ".");
+      if (value === null || value < low || value > high) {
+        const applied = saved.threshold_tokens != null ? " Still using " + format(saved.threshold_tokens) + " tokens." : "";
+        return invalid("Enter a number from " + format(low) + " to " + format(high) + "." + applied);
+      }
       if (value === saved.threshold_tokens) return render();
       save({threshold_tokens: value}, "Saved. Compacts at " + format(value) + " tokens on every device.", tokens);
     }
@@ -1029,9 +1031,66 @@
       }
       syncDesktopNotificationState();
     }
-    const speechMounted = window.agentCoordSpeech.mountSettings($("speech-settings"), config);
+  function enhanceRemoteSpeechPanel(section) {
+    if (!section || typeof section.querySelector !== "function") return;
+    section.dataset.remoteReadonly = "true";
+    const body = section.querySelector(".settings-panel-body") || section;
+    const form = body.querySelector("form");
+    if (!form || body.querySelector("details.settings-disclosure")) return;
+    const paragraphs = [...body.children].filter(node => node.tagName === "P");
+    if (paragraphs[0]) {
+      paragraphs[0].textContent = "Read replies aloud on this device using the speaker button in a chat. Settings below are managed on your Mac and read-only here.";
+    }
+    if (paragraphs[1]) {
+      const link = paragraphs[1].querySelector("a");
+      const details = document.createElement("details");
+      details.className = "settings-disclosure";
+      const summary = document.createElement("summary");
+      summary.textContent = "Mac setup instructions";
+      const setup = document.createElement("p");
+      if (link) {
+        setup.append("Install and start ", link, " on your Mac, then configure its address in Ribbon Field Settings on that Mac. Keep the Mac awake when listening on this device.");
+      } else {
+        setup.textContent = paragraphs[1].textContent;
+      }
+      details.append(summary, setup);
+      paragraphs[1].replaceWith(details);
+    }
+  }
+
+  function syncDefaultsRowOrder() {
+    const statusRow = $("new-session-defaults-status")?.closest?.(".settings-row-status");
+    const permsRow = $("new-session-permissions")?.closest?.(".settings-row-permissions");
+    const group = statusRow?.parentElement;
+    if (!statusRow || !permsRow || !group || permsRow.parentElement !== group) return;
+    const phone = typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 640px)").matches
+      : (window.innerWidth || 0) <= 640;
+    const focused = document.activeElement;
+    const keepFocus = focused && (statusRow.contains?.(focused) || permsRow.contains?.(focused)) ? focused : null;
+    if (phone) {
+      if (statusRow.previousElementSibling !== permsRow) permsRow.after(statusRow);
+    } else if (statusRow.nextElementSibling !== permsRow) {
+      permsRow.before(statusRow);
+    }
+    if (keepFocus && document.activeElement !== keepFocus) {
+      keepFocus.focus?.({preventScroll: true});
+    }
+  }
+
+  if (typeof window.matchMedia === "function") {
+    const phoneQuery = window.matchMedia("(max-width: 640px)");
+    phoneQuery.addEventListener?.("change", syncDefaultsRowOrder);
+  }
+  window.addEventListener?.("resize", syncDefaultsRowOrder);
+
+  const speechMounted = window.agentCoordSpeech.mountSettings($("speech-settings"), config);
     attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");
-    speechMounted.then(() => attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device")).catch(error => reportFor("speech", error));
+    if (config.remote) enhanceRemoteSpeechPanel($("speech-settings"));
+    speechMounted.then(() => {
+      attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");
+      if (config.remote) enhanceRemoteSpeechPanel($("speech-settings"));
+    }).catch(error => reportFor("speech", error));
     if (!config.remote) {
       $("remote-settings").hidden = false;
       const remote = new RemoteAccessPanel({document, container: $("remote-settings"), clipboard: navigator.clipboard,
@@ -1055,6 +1114,7 @@
       $("reset-file-editor").onclick = () => updateEditor("reset");
       updateEditor("get");
     }
+    syncDefaultsRowOrder();
     rebuildNavigation();
   }
   boot().catch(report);

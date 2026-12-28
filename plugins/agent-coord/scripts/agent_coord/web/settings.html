@@ -67,13 +67,11 @@
             </div>
           </div>
           <div class="settings-row settings-row-permissions">
-            <div class="settings-row-info">
-              <label class="settings-row-label" for="new-session-permissions">Permissions</label>
-              <p id="new-session-permissions-description" class="settings-row-hint">Uses the provider’s normal approval rules. Full access runs without approval prompts or sandbox restrictions.</p>
-            </div>
-            <div class="settings-row-control">
+            <label class="settings-row-label settings-permissions-label" for="new-session-permissions">Permissions</label>
+            <div class="settings-row-control settings-permissions-control">
               <select id="new-session-permissions" aria-describedby="new-session-permissions-description" disabled><option value="default">Default permissions</option><option value="full">Full access</option></select>
             </div>
+            <p id="new-session-permissions-description" class="settings-row-hint settings-permissions-description">Uses the provider’s normal approval rules. Full access runs without approval prompts or sandbox restrictions.</p>
           </div>
         </div>
       </section>

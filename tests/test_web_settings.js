@@ -758,3 +758,45 @@ test("Settings stylesheet distinguishes enabled quiet actions from disabled butt
   assert.match(css, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.settings-section\s+button:disabled,\s*#close-settings:disabled\s*\{[^}]*color\s*:\s*GrayText\s*;/,
     "forced colors distinguishes disabled buttons via GrayText");
 });
+
+test("Antigravity compaction invalid-threshold message includes the actual last applied threshold", async () => {
+  const server = compactionServer(compactionDefaults);
+  let fail = false;
+  const f = compactionFixture(compactionDefaults, async (path, body) => {
+    if (fail) throw Error("Could not update Settings.");
+    return server(path, body);
+  });
+  const tokens = f.$("antigravity-compaction-tokens");
+  tokens.value = "500";
+  tokens.dispatchEvent(new Event("change"));
+  assert.equal(f.calls.length, 0);
+  assert.equal(tokens.attributes["aria-invalid"], "true");
+  assert.match(f.$("antigravity-compaction-status").textContent, /100,000 to 1,048,576.*Still using 750,000 tokens\./);
+
+  // Save custom 500,000, fail saving 600,000, then enter invalid 50 -> cites 500,000 (not 750,000 or failed 600,000).
+  tokens.value = "500000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(new Event("change")); await settle();
+  fail = true;
+  tokens.value = "600000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(new Event("change")); await settle();
+  tokens.value = "50";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(new Event("change"));
+  assert.match(f.$("antigravity-compaction-status").textContent, /100,000 to 1,048,576.*Still using 500,000 tokens\./);
+});
+
+test("Settings markup and stylesheet place Permissions control directly beneath its label on narrow screens and mark remote Speech read-only", () => {
+  const html = fs.readFileSync(require.resolve(root + "settings.html"), "utf8");
+  const css = fs.readFileSync(require.resolve(root + "settings.css"), "utf8");
+  const labelPos = html.indexOf('for="new-session-permissions"');
+  const selectPos = html.indexOf('id="new-session-permissions"');
+  const descPos = html.indexOf('id="new-session-permissions-description"');
+  assert.ok(labelPos > 0 && labelPos < selectPos && selectPos < descPos,
+    "Permissions DOM places label -> select -> description for consistent narrow-screen flow");
+  assert.match(css, /#speech-settings\[data-remote-readonly="true"\]\s+:is\(input,\s*select\):disabled\s*\{[^}]*appearance\s*:\s*none\s*;/,
+    "remote read-only Speech removes interactive dropdown chevron on disabled Voice select");
+  assert.match(css, /\.settings-disclosure\s+summary\s*\{/,
+    "Settings styles the accessible Mac setup disclosure");
+});

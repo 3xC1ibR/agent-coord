@@ -329,6 +329,23 @@ body.settings-page {
 
 .settings-row-permissions {
   align-items: start;
+  row-gap: var(--space-1);
+}
+
+.settings-permissions-label {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.settings-permissions-description {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.settings-permissions-control {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: start;
 }
 
 .settings-row-threshold {
@@ -725,6 +742,60 @@ body.settings-page {
   gap: var(--space-2) var(--space-4);
 }
 
+.settings-disclosure {
+  margin: 0;
+}
+
+.settings-disclosure summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-sm);
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.settings-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-disclosure summary::before {
+  content: "\25B8";
+  font-size: var(--text-xs);
+  line-height: var(--leading-none);
+}
+
+.settings-disclosure[open] summary::before {
+  content: "\25BE";
+}
+
+.settings-disclosure p {
+  margin-top: var(--space-2);
+}
+
+#speech-settings[data-remote-readonly="true"] form label {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  gap: var(--space-1);
+}
+
+#speech-settings[data-remote-readonly="true"] :is(input, select):disabled {
+  opacity: 1;
+  background: var(--paper);
+  color: var(--ink);
+  border-color: transparent;
+  border-inline-start: var(--marker-width) solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  cursor: default;
+  appearance: none;
+  -webkit-appearance: none;
+  text-overflow: ellipsis;
+}
+
 /* Tablet composition: sticky left section rail + spacious stacked full-width rows. */
 @media (max-width: 820px) {
   .settings-shell {
@@ -742,6 +813,17 @@ body.settings-page {
   .settings-row-status,
   #speech-settings form label {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-permissions-label,
+  .settings-permissions-control,
+  .settings-permissions-description {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .settings-row-permissions {
+    row-gap: var(--space-2);
   }
 
   .settings-threshold-controls {
@@ -762,6 +844,7 @@ body.settings-page {
   .settings-section input:not([type="checkbox"]),
   .settings-section select,
   .settings-check-row,
+  .settings-disclosure summary,
   #launch-metrics-settings label,
   #standing-notifications-setting:not([hidden]),
   #antigravity-compaction-toggle {
@@ -808,7 +891,7 @@ body.settings-page {
 
   .settings-shell {
     grid-template-columns: minmax(0, 1fr);
-    padding: var(--space-4) var(--space-4) var(--space-10);
+    padding: var(--space-3) var(--space-4) var(--space-10);
     gap: var(--space-4);
   }
 
@@ -819,6 +902,15 @@ body.settings-page {
   .settings-row,
   .settings-panel-body {
     padding: var(--space-3);
+  }
+
+  #new-session-defaults-section .settings-row {
+    padding: var(--space-2) var(--space-3);
+    gap: var(--space-1) var(--space-3);
+  }
+
+  #new-session-defaults-section .settings-row-permissions {
+    row-gap: var(--space-1);
   }
 }
 
@@ -848,5 +940,10 @@ body.settings-page {
     opacity: 1;
     color: GrayText;
     border-color: GrayText;
+  }
+
+  #speech-settings[data-remote-readonly="true"] :is(input, select):disabled {
+    border: 1px dashed GrayText;
+    color: CanvasText;
   }
 }
