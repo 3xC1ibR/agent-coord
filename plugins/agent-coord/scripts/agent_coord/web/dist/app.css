@@ -20913,7 +20913,7 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   border: 1px solid var(--line);
   margin: 0;
 }
-.agent-map .agent-tree-toolbar button:last-of-type {
+.agent-map .agent-tree-attention > button.quiet {
   color: color-mix(in srgb, var(--warm) 85%, var(--ink));
   font-weight: 600;
   max-width: 100%;
@@ -21028,6 +21028,86 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode {
   .agent-map .agent-tree-controls {
     padding-block: var(--space-1);
   }
+}
+.agent-tree-attention {
+  display: contents;
+}
+.agent-map .agent-tree-toolbar {
+  position: relative;
+}
+.agent-map .agent-tree-attention {
+  display: flex;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.agent-map .agent-tree-attention > button:first-child {
+  flex: none;
+}
+.agent-map .agent-tree-attention > button[aria-expanded=true] {
+  background: var(--warm-tint);
+}
+.agent-map .agent-tree-requests {
+  position: absolute;
+  top: 100%;
+  right: var(--space-3);
+  width: min(var(--popover-lg), 100% - 2 * var(--space-3));
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: var(--layer-popover);
+  padding: var(--space-1);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+.agent-map .agent-tree-requests button.quiet {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-color: transparent;
+}
+.agent-map .agent-tree-requests button:is(:hover, :focus-visible) {
+  background: var(--hover-bg);
+}
+.agent-map .agent-tree-requests button:focus-visible {
+  outline: solid var(--space-0-5) var(--accent);
+  outline-offset: 0;
+}
+.agent-tree-requests strong {
+  font-size: var(--text-base);
+  font-weight: 550;
+}
+.agent-tree-requests span {
+  color: color-mix(in srgb, var(--warm) 80%, var(--ink));
+  font-weight: 600;
+}
+.agent-tree-requests [data-status=failed] span {
+  color: color-mix(in srgb, var(--danger) 85%, var(--ink));
+}
+.agent-tree-requests small {
+  grid-column: 1 / -1;
+  font-size: inherit;
+}
+@media (forced-colors: active) {
+  .agent-map .agent-tree-requests button:focus-visible {
+    outline-color: Highlight;
+  }
+}
+.agent-map .agent-tree-attention > button[aria-expanded] {
+  padding-inline: var(--space-1);
+}
+.agent-map .agent-tree-attention > button[aria-expanded]::after {
+  content: " ▾";
+}
+.agent-map .agent-tree-attention > button[aria-expanded=true]::after {
+  content: " ▴";
 }
 .theme-control {
   display: flex;

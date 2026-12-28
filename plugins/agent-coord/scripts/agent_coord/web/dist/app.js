@@ -19109,11 +19109,55 @@ const AgentTree = (() => {
         this.view.scale = 1;
         this.reveal(this.selected);
       });
-      this.toolbar.append(this.summary, this.locate, this.attention);
+      this.attention.classList.add("agent-tree-next");
+      this.attentionToggle = button("", "Agents needing attention", () => {
+        if (this.attentionList.hidden) this.openAttention();
+        else this.closeAttention(true);
+      });
+      this.attentionToggle.setAttribute("aria-expanded", "false");
+      this.attentionList = el("div", "agent-tree-requests");
+      this.attentionList.hidden = true;
+      this.attentionList.id = "agent-tree-requests";
+      this.attentionList.setAttribute("role", "group");
+      this.attentionList.setAttribute("aria-label", "Agents needing attention");
+      this.attentionToggle.setAttribute("aria-controls", this.attentionList.id);
+      const actions = el("div", "agent-tree-attention");
+      actions.append(this.attentionToggle, this.attentionList, this.attention);
+      this.toolbar.append(this.summary, this.locate, actions);
+      this.outsideAttention = (e) => {
+        if (this.attentionList.contains(e.target) || this.attentionToggle.contains(e.target)) return;
+        if (e.type === "pointerdown" && this.viewport.contains(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.cancelPress = true;
+          this.closeAttention(true);
+        } else this.closeAttention(e.type === "pointerdown");
+      };
+      actions.addEventListener("keydown", (e) => {
+        if (this.attentionList.hidden) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closeAttention(true);
+          return;
+        }
+        const rows = Array.from(this.attentionList.children), index = rows.indexOf(e.target);
+        const targets = {
+          Home: 0,
+          End: rows.length - 1,
+          ArrowDown: Math.min(index + 1, rows.length - 1),
+          ArrowUp: Math.max(index - 1, 0)
+        };
+        if (Object.hasOwn(targets, e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          rows[targets[e.key]]?.focus();
+        }
+      });
       const destination = (target) => {
         const control = target.closest("button, [role=treeitem]");
         if (!control) return null;
-        return [control, this.root, control === this.attention ? this.nextAttention : control === this.locate ? this.selected : control.getAttribute("aria-label")];
+        return [control, this.root, control === this.attention ? this.nextAttention : control === this.locate ? this.selected : control.dataset.requestId || control.getAttribute("aria-label")];
       };
       const remember = (e) => {
         this.press = destination(e.target);
@@ -19282,12 +19326,18 @@ const AgentTree = (() => {
       this.closedToggle.title = (this.view.showClosed ? "Hide" : "Show") + " closed agents";
       this.closedToggle.setAttribute("aria-label", this.closedToggle.title);
       this.closedToggle.setAttribute("aria-pressed", String(!!this.view.showClosed));
+      this.attentionIds = needs;
+      this.attentionToggle.hidden = !this.docked || needs.length < 2;
+      const count = needs.length + " need attention";
+      this.attentionToggle.textContent = count;
+      this.attentionToggle.setAttribute("aria-label", count);
+      this.attentionToggle.title = "List agents needing attention";
       this.nextAttention = needs.length ? needs[(needs.indexOf(this.selected) + 1) % needs.length] : null;
       const next = this.tree.nodes.get(this.nextAttention)?.title || "Untitled agent";
       this.attention.hidden = !needs.length;
-      this.attention.textContent = this.docked ? needs.length + " need" + (needs.length === 1 ? "s" : "") + " attention  →  " + next : needs.length + " need attention";
+      this.attention.textContent = !this.docked ? count : (needs.length === 1 ? "1 needs attention  →  " : "→ ") + next;
       this.attention.title = "Find agent needing attention: " + next;
-      this.attention.setAttribute("aria-description", this.attention.textContent);
+      this.attention.setAttribute("aria-description", this.docked && needs.length > 1 ? "Next: " + next : this.attention.textContent);
       this.locate.title = "Locate " + (this.tree.nodes.get(this.selected)?.title || "current conversation");
       this.empty.hidden = !!family.length;
       this.viewport.hidden = !family.length;
@@ -19361,6 +19411,12 @@ const AgentTree = (() => {
           if (card && (id !== focused || wasVisible)) this.ensureVisible(id);
         }
       }
+      if (!this.attentionList.hidden) {
+        if (this.attentionToggle.hidden || this.attentionRoot !== this.root || !this.viewport.clientHeight)
+          this.closeAttention(this.attentionList.contains(active));
+        else this.renderAttention();
+      }
+      if (active === this.attentionToggle && this.attentionToggle.hidden) this.restoreAttentionFocus();
       this.previousBounds = [this.viewport.clientWidth, this.viewport.clientHeight];
     }
     prepareCard(item) {
@@ -19634,9 +19690,64 @@ const AgentTree = (() => {
       this.transform();
       if (focus) this.cardEls.get(id)?.focus({ preventScroll: true });
     }
-    findAttention() {
-      const id = this.nextAttention;
-      if (!id) return;
+    openAttention() {
+      if (this.attentionToggle.hidden) return;
+      this.attentionRoot = this.root;
+      this.attentionList.hidden = false;
+      this.attentionToggle.setAttribute("aria-expanded", "true");
+      this.renderAttention();
+      this.attentionList.scrollTop = 0;
+      this.attentionList.children[0]?.focus({ preventScroll: true });
+      this.document.addEventListener?.("pointerdown", this.outsideAttention, true);
+      this.document.addEventListener?.("focusin", this.outsideAttention, true);
+    }
+    restoreAttentionFocus() {
+      const target = !this.attentionToggle.hidden ? this.attentionToggle : !this.attention.hidden ? this.attention : this.cardEls.get(this.selected) || this.cardEls.get(this.root);
+      target?.focus({ preventScroll: true });
+    }
+    closeAttention(restore = false) {
+      this.document.removeEventListener?.("pointerdown", this.outsideAttention, true);
+      this.document.removeEventListener?.("focusin", this.outsideAttention, true);
+      this.attentionList.hidden = true;
+      this.attentionToggle.setAttribute("aria-expanded", "false");
+      if (restore) this.restoreAttentionFocus();
+    }
+    renderAttention() {
+      const list = this.attentionList, active = this.document.activeElement;
+      list.style.maxHeight = this.viewport.clientHeight + "px";
+      const titles = /* @__PURE__ */ new Map(), contexts = /* @__PURE__ */ new Map();
+      const entries = this.attentionIds.map((id) => {
+        const agent = this.tree.nodes.get(id), title = agent.title || "Untitled agent";
+        const parent = this.tree.nodes.get(this.tree.parents.get(id));
+        const context = parent ? "Under " + (parent.title || "Untitled agent") : "Family root";
+        const key = JSON.stringify([title, context]);
+        titles.set(title, (titles.get(title) || 0) + 1);
+        contexts.set(key, (contexts.get(key) || 0) + 1);
+        return { id, title, context, key, reason: status(agent) };
+      });
+      const signature = JSON.stringify(entries);
+      if (signature === this.attentionSignature) return;
+      this.attentionSignature = signature;
+      const index = Array.from(list.children).indexOf(active);
+      const rows = entries.map(({ id, title, context, key, reason }) => {
+        const detail = titles.get(title) > 1 ? context + (contexts.get(key) > 1 ? " · " + id : "") : "";
+        const row = this.button("", [title, reason.label, detail].filter(Boolean).join(" · "), () => this.findAttention(id));
+        row.dataset.requestId = id;
+        row.dataset.status = reason.key;
+        row.append(this.el("strong", "", title), this.el("span", "", reason.label));
+        if (detail) row.append(this.el("small", "", detail));
+        return row;
+      });
+      list.replaceChildren(...rows);
+      if (index >= 0) {
+        const target = rows.find((row) => row.dataset.requestId === active.dataset.requestId) || rows[Math.min(index, rows.length - 1)];
+        target.focus({ preventScroll: true });
+        target.scrollIntoView?.({ block: "nearest" });
+      }
+    }
+    findAttention(id = this.nextAttention) {
+      if (!id || !this.attentionIds.includes(id)) return;
+      if (!this.attentionList.hidden) this.closeAttention();
       for (let p = this.tree.parents.get(id); p; p = this.tree.parents.get(p)) this.view.collapsed.delete(p);
       this.render();
       if (this.docked) this.view.scale = 1;

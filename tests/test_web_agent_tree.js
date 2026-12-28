@@ -956,3 +956,58 @@ test("refresh protects a visible branch control independently of its clipped car
     }
   }
 });
+
+test("attention disclosure keeps the single shortcut and reveals only the requested path", () => {
+  const {panel, selected, doc} = setup();
+  const failure = {title: "Check <copies>", response_state: "failed"};
+  const records = [thread("root"), thread("left", "root"), thread("right", "root")];
+  panel.update(records, "root", "root");
+  assert.ok(panel.attention.hidden && panel.attentionToggle.hidden);
+  records.push(thread("one", "left", failure));
+  panel.update(records, "root", "root");
+  assert.ok(panel.attentionToggle.hidden);
+  assert.equal(panel.attention.textContent, "1 needs attention  →  Check <copies>");
+  records.push(thread("two", "right", failure));
+  panel.update(records, "root", "root");
+  panel.fold("left"); panel.fold("right");
+  panel.attentionToggle.onclick();
+  assert.equal(panel.attentionToggle.attrs["aria-expanded"], "true");
+  assert.deepEqual(panel.attentionList.children.map(row => row.attrs["aria-label"]),
+    ["Check <copies> · Failed · Under left", "Check <copies> · Failed · Under right"]);
+  panel.closeAttention(true);
+  assert.equal(doc.activeElement, panel.attentionToggle);
+  assert.deepEqual(selected, []);
+  panel.attentionToggle.onclick();
+  panel.attentionList.children[1].onclick();
+  assert.ok(panel.attentionList.hidden && panel.cardEls.has("two") && !panel.cardEls.has("one"));
+  assert.deepEqual(selected, ["two"]);
+  assert.equal(doc.activeElement, panel.cardEls.get("two"));
+});
+
+test("attention rows retain logical focus and reject a held press on an identical replacement", () => {
+  const {panel, doc, selected} = setup();
+  const failure = {title: "Same", response_state: "failed"};
+  const records = [thread("root"), thread("a", "root", failure), thread("b", "root", failure)];
+  panel.update(records, "root", "root");
+  panel.openAttention();
+  const [first, second] = panel.attentionList.children;
+  assert.notEqual(first.attrs["aria-label"], second.attrs["aria-label"]);
+  panel.host.events.pointerdown({target: first});
+  records[1] = thread("replacement", "root", {...failure, created_at: 1});
+  panel.update(records, "root", "root");
+  assert.equal(doc.activeElement.dataset.requestId, "replacement");
+  let stopped = false;
+  panel.host.events.click({target: doc.activeElement, preventDefault() {}, stopPropagation() { stopped = true; }});
+  assert.ok(stopped);
+  first.onclick();
+  assert.deepEqual(selected, []);
+  records[1].created_at = 300;
+  panel.update(records, "root", "root");
+  assert.equal(doc.activeElement, panel.attentionList.children[1]);
+  panel.update(records.slice(0, 2), "root", "root");
+  assert.ok(panel.attentionList.hidden && panel.attentionToggle.hidden);
+  assert.equal(doc.activeElement, panel.attention);
+  panel.update(records.slice(0, 1), "root", "root");
+  assert.equal(doc.activeElement, panel.cardEls.get("root"));
+  assert.deepEqual(selected, []);
+});
