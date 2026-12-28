@@ -152,3 +152,42 @@ test('map controls are outside the drawing surface and zoom transfers keyboard f
   c.host.querySelector('.sectors').remove();
   assert.doesNotThrow(() => node.emit('blur'));
 });
+
+test('short Fit preserves distinct group territories and fits readable phase targets beside detail', () => {
+  const c = setup();
+  const names = ['Branch operations', 'Collections and archives', 'Public programs', 'Reader services'];
+  const source = Array.from({length: 13}, (_, index) => thread(String(index), {
+    project_id: String(index % 4), project_name: names[index % 4],
+    work_phase: ['planning', 'validation', 'implementation', 'finished'][index % 4]
+  }));
+  c.render(source);
+  const canvas = c.host.querySelector('.canvas');
+  canvas.clientWidth = 870; canvas.clientHeight = 274;
+  const grouping = c.host.querySelector('.clustering').querySelector('select');
+  grouping.value = 'group'; grouping.onchange();
+  const svg = c.host.querySelector('svg');
+  const camera = () => svg.getAttribute('viewBox').split(' ').map(Number);
+  const widths = c.host.querySelectorAll('.overview-hit').map(path => {
+    const xs = [...path.getAttribute('d').matchAll(/[ML]([-\d.e+]+)/g)].map(match => Number(match[1]));
+    return (Math.max(...xs) - Math.min(...xs)) * canvas.clientWidth / camera()[2];
+  });
+  assert.equal(widths.length, 4);
+  assert(Math.min(...widths) >= 32, JSON.stringify(widths));
+  for (const caption of c.host.querySelectorAll('.overview-caption')) {
+    for (const line of caption.querySelectorAll('text')) {
+      const y = (Number(line.getAttribute('y')) - camera()[1]) * canvas.clientWidth / camera()[2];
+      assert(y >= 10 && y <= canvas.clientHeight, 'caption baseline ' + y);
+    }
+  }
+  const select = c.host.querySelector('.clustering').querySelector('select');
+  select.value = 'domain'; select.onchange();
+  canvas.clientWidth = 646; canvas.clientHeight = 200;
+  c.host.querySelector('.overview-hull').emit('keydown', {key: 'Enter'});
+  const entries = c.host.querySelectorAll('.phase-entry-hit');
+  assert(entries.length >= 3);
+  for (const entry of entries) {
+    const y = Number(entry.getAttribute('y')), h = Number(entry.getAttribute('height'));
+    assert(y >= camera()[1] && y + h <= camera()[1] + camera()[3], 'phase entry inside short view');
+    assert(Math.abs(h * canvas.clientWidth / camera()[2] - 44) < 0.01);
+  }
+});

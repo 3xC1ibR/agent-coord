@@ -260,19 +260,31 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return {left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale};
   };
   function domainLabels(list, k) {
-    // Keep positions stable while allowing captions to clear nearby territories.
     const occupied = list.map(overviewBounds);
+    const sideFirst = W() > 1.8 * H();
+    const viewport = state.fitted && !state.level && state.fitKey ? JSON.parse(state.fitKey) : null;
     return list.map(c => {
       const rows = 2 + Number(c.needs > 0), w = Math.max(74, c.label.length * 7 + 12) * k;
-      const x = c.x - w / 2, h = rows * 14 * k;
-      let y = overviewBounds(c).top - h - 8 * k;
-      const obstacles = occupied.filter(b => x < b.right && x + w > b.left)
-        .sort((a, b) => b.top - a.top);
-      for (const b of obstacles) {
-        if (y < b.bottom && y + h > b.top) y = b.top - h - 4 * k;
+      const h = rows * 14 * k, gap = 5 * k, hull = overviewBounds(c);
+      const sides = [[hull.right + gap, c.y - h / 2], [hull.left - gap - w, c.y - h / 2]];
+      const ends = [[c.x - w / 2, hull.top - h - gap], [c.x - w / 2, hull.bottom + gap]];
+      const candidates = sideFirst ? [...sides, ...ends] : [...ends, ...sides];
+      // Slide side captions along their own rim before accepting a collision.
+      for (const [x,y] of sides) candidates.push([x, y - h / 2], [x, y + h / 2]);
+      let best = Infinity, position = candidates[0];
+      for (const candidate of candidates) {
+        const [x,y] = candidate;
+        let cost = 0;
+        for (const b of occupied) cost += Math.max(0, Math.min(x+w,b.right)-Math.max(x,b.left))
+          * Math.max(0, Math.min(y+h,b.bottom)-Math.max(y,b.top));
+        if (viewport) cost += 2 * (w*h - Math.max(0, Math.min(x+w, viewport.x+viewport.w)-Math.max(x,viewport.x))
+          * Math.max(0, Math.min(y+h, viewport.y+viewport.h)-Math.max(y,viewport.y)));
+        if (cost < best) { best = cost; position = candidate; }
+        if (cost <= 0) break;
       }
-      occupied.push({left: x, right: x + w, top: y, bottom: y + h});
-      return {key: c.key, x, y, w, h, scale: k, rows};
+      const [x,y] = position;
+      occupied.push({left:x-gap, right:x+w+gap, top:y-gap, bottom:y+h+gap});
+      return {key:c.key, x, y, w, h, scale:k, rows};
     });
   }
   function placeOverviewMembers(c) {
@@ -299,8 +311,17 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       if (band.count) previousY = labelY;
       return {band, tickY, labelY};
     });
+    // A short view can fit the keys beside the entire hull. Distribute any
+    // excess above the top contour into the free space below the center.
+    const territory = territoryBounds(c);
+    const first = rows.find(r => r.band.count), last = rows.findLast(r => r.band.count);
+    if (first && last) {
+      const half = targetSize() * k / 2;
+      const shift = Math.max(0, Math.min(territory.top + half - last.labelY, territory.bottom - half - first.labelY));
+      for (const row of rows) if (row.band.count) row.labelY += shift;
+    }
     const top = Math.min(...rows.map(r => Math.min(r.tickY, r.labelY))) - targetSize() * k / 2;
-    const bottom = c.y + targetSize() * k / 2;
+    const bottom = Math.max(c.y, ...rows.map(r => r.labelY)) + targetSize() * k / 2;
     return {x, y: top, w: 148 * k, h: bottom - top, rows};
   }
   function layout(field) {
@@ -337,18 +358,19 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         x0 = Math.min(x0, x - 12); y0 = Math.min(y0, y - 12); x1 = Math.max(x1, x + 12); y1 = Math.max(y1, y + 12);
       }
     }
-    const top = 12, bottom = 12;
-    const availableHeight = Math.max(80, H() - top - bottom);
-    const base = {x0, y0, x1, y1};
-    let scale;
-    for (let pass = 0; pass < 8; pass++) {
-      scale = Math.min(4, Math.max(80, W() - 32) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
-      ({x0, y0, x1, y1} = base);
-      const rulerBoxes = list.filter(c => state.focus === c.key).map(c => phaseRuler(c, 1 / scale));
-      for (const box of [...domainLabels(list.filter(c => state.focus !== c.key), 1 / scale), ...rulerBoxes]) { x0 = Math.min(x0, box.x); y0 = Math.min(y0, box.y); x1 = Math.max(x1, box.x + box.w); y1 = Math.max(y1, box.y + box.h); }
-    }
-    scale = Math.min(4, Math.max(80, W() - 32) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
-    return {x: (x0 + x1) / 2 - W() / (2 * scale), y: (y0 + y1) / 2 - (top + availableHeight / 2) / scale, w: W() / scale, h: H() / scale};
+    // Fit world geometry once. Captions and ruler entries are screen-sized,
+    // so reserve their space in pixels before converting to world coordinates.
+    const detail = list.length === 1 && list[0].key === state.focus;
+    const sideFirst = W() > 1.8 * H();
+    const gutter = Math.max(74, ...list.map(c => c.label.length * 7 + 12)) + 10;
+    const horizontal = Math.min(gutter, W() * 0.23);
+    const left = detail ? Math.min(64, W() * 0.12) : sideFirst ? horizontal : Math.min(horizontal / 2, 64);
+    const right = detail ? Math.min(160, W() * 0.38) : left;
+    const top = detail || sideFirst ? 12 : 54, bottom = 12;
+    const scale = Math.min(4, Math.max(1, W()-left-right-16) / Math.max(1,x1-x0),
+      Math.max(1,H()-top-bottom) / Math.max(1,y1-y0));
+    return {x:(x0+x1)/2 - (W()+left-right)/(2*scale), y:(y0+y1)/2 - (H()+top-bottom)/(2*scale),
+      w:W()/scale, h:H()/scale};
   }
   const allBounds = () => viewFor([...clusters.values()]);
   function fitAll(animate = true) { state.level = 0; state.focus = null; state.hub = null; state.selected = null; state.hovered = null; fitCurrent(animate); }
@@ -380,7 +402,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     canvas = $("div", "canvas"); stage.append(canvas);
     svg = svgEl("svg", {class: "atlas", "aria-label": "Domain atlas"}, canvas);
     empty = $("p", "canvas-empty"); empty.hidden = true; canvas.append(empty);
-    legend = $("div", "legend");
+    legend = $("div", "legend"); legend.tabIndex = 0; legend.setAttribute("aria-label", "Map key"); legend.setAttribute("role", "region");
     controls = $("div", "controls"); stage.append(controls);
     panel = $("aside", "panel"); panel.setAttribute("aria-label", "Agent family and needs you"); stage.append(panel);
     Mockup.drag(svg, {onStart: () => svg.classList.add("dragging"), onMove: ({mx, my}) => { state.fitted = false; const {dx, dy} = toCanvas(mx, my); cancelAnimationFrame(state.anim); state.view = {...state.view, x: state.view.x - dx, y: state.view.y - dy}; applyView(); }, onEnd: ({dragged, event}) => { svg.classList.remove("dragging"); if (!dragged && event.target === svg) back(); }});
@@ -449,6 +471,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const guide = $("details", "map-guide");
     const summary = $("summary", null, "Map key");
     guide.open = !!state.guideOpen;
+    guide.onkeydown = event => {
+      if (event.key !== "Escape" || !guide.open) return;
+      event.preventDefault(); event.stopPropagation(); guide.open = false; summary.focus();
+    };
     guide.ontoggle = () => { if (guide.isConnected) state.guideOpen = guide.open; };
     legend.append(hint); guide.append(summary, legend);
     const index = $("select", "thread-index");
@@ -608,7 +634,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const group = svgEl("g", {class: "domain-caption overview-caption" + (focused ? " focused" : state.level ? " dim" : ""), "data-domain": c.key}, captions);
       let y = box.y + 11 * scale;
       const line = (text, cls) => {
-        const el = svgEl("text", {class: cls, x: c.x, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 13 : 10) * scale}px;stroke-width:${3 * scale}px`}, group);
+        const el = svgEl("text", {class: cls, x: box.x + box.w / 2, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 13 : 11) * scale}px;stroke-width:${3 * scale}px`}, group);
         el.textContent = text; y += 14 * scale;
       };
       line(c.label, "cluster-label");
@@ -651,7 +677,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         const entry = svgEl("g", {class: "phase-entry", tabindex: 0, role: "button", "data-band": band.name,
           "aria-label": `Highlight ${band.count} ${names[band.name]} threads in ${c.label}`}, key);
         svgEl("rect", {class: "phase-entry-hit", x: ruler.x + 12 * k, y: labelY - targetSize() * k / 2, width: ruler.w - 12 * k, height: targetSize() * k}, entry);
-        const label = svgEl("text", {class: "phase-label", x: ruler.x + 17 * k, y: labelY + 3 * k, style: `font-size:${10 * k}px;stroke-width:${3 * k}px`}, entry);
+        const label = svgEl("text", {class: "phase-label", x: ruler.x + 17 * k, y: labelY + 3 * k, style: `font-size:${11 * k}px;stroke-width:${3 * k}px`}, entry);
         label.textContent = names[band.name] + " · " + band.count;
         const preview = () => { state.phasePreview = {cluster: c.key, band: band.name}; applyPhasePreview(); };
         const clear = () => { state.phasePreview = null; applyPhasePreview(); };
@@ -786,13 +812,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     nodeEls.set(a.id, g);
   }
   function resolveLabels(field) {
-    const boxes = [], k = px(), prominent = new Set();
+    const boxes = [], connections = [], k = px(), prominent = new Set();
     const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
     const focused = clusters.get(state.focus);
     if (focused) {
       boxes.push(phaseRuler(focused, k));
       for (const a of focused.members) {
         if (foldedFinished(field, a)) continue;
+        const parent = field.parent(a.id);
+        if (parent && !foldedFinished(field, parent) && clusterOf(parent.id) === focused) connections.push([a, parent]);
         const r = radiusFor(a, false, k) + 2 * k;
         boxes.push({x: a._x - r, y: a._y - r, w: 2 * r, h: 2 * r});
       }
@@ -804,24 +832,39 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const ordered = [...field.agents].sort((a, b) => Number(b.id === state.selected) - Number(a.id === state.selected) || Number(field.needsUser(b)) - Number(field.needsUser(a)) || (b.userTurns || 0) - (a.userTurns || 0));
     for (const a of ordered) {
       const el = nodeEls.get(a.id); if (!el || foldedFinished(field, a)) continue;
-      const essential = (state.level > 0 && field.needsUser(a)) || a.id === state.selected || a.id === state.highlight;
+      const essential = (focused && clusterOf(a.id) === focused && field.needsUser(a)) || a.id === state.selected || a.id === state.highlight;
       const inFamily = state.hub && a._family === rootOf(state.hub)?.id;
       const eligible = essential || inFamily || (state.focus === clusterOf(a.id)?.key && field.children(a.id).length > 0) || prominent.has(a.id);
       el.classList.toggle("auto-label", eligible); el.classList.toggle("label-hidden", false);
       if (!focused || clusterOf(a.id) !== focused || !(eligible || state.labels === "on")) continue;
       const preferred = labelLeft(a), gap = radiusFor(a, false, k) + 7 * k;
-      const width = Math.min((a.name || a.title).length, 29) * 6.3 * k;
+      const titleWidth = Math.min((a.name || a.title).length, 29) * 6.3;
+      const statusWidth = state.selected === a.id ? Math.min(nodeDoing(a, field).length, 35) * 5.7 : 0;
+      const width = Math.max(titleWidth, statusWidth) * k;
       const height = (state.selected === a.id ? 29 : 15) * k;
-      const candidates = [preferred, !preferred].map(left => ({
-        left, x: a._x + (left ? -gap - width : gap), y: a._y - 10 * k, w: width, h: height
-      }));
-      const clear = candidates.find(box => boxes.every(other => !overlaps(box, other)));
-      const chosen = clear || candidates[0];
+      const candidates = [0, -12, 12].flatMap(offset => [preferred, !preferred].map(left => ({
+        left, offset, x: a._x + (left ? -gap - width : gap), y: a._y + (offset - 10) * k, w: width, h: height
+      })));
+      const clear = candidates.filter(box => boxes.every(other => !overlaps(box, other)));
+      // Clip each lineage segment against the horizontal span of a candidate.
+      // Its vertical interval there tells us whether the line crosses the text.
+      const crosses = (box, [a, b]) => {
+        const dx = b._x - a._x, dy = b._y - a._y;
+        if (!dx) return a._x >= box.x && a._x <= box.x + box.w &&
+          Math.min(a._y,b._y) < box.y+box.h && Math.max(a._y,b._y) > box.y;
+        const t1 = (box.x - a._x) / dx, t2 = (box.x + box.w - a._x) / dx;
+        const start = Math.max(0, Math.min(t1,t2)), end = Math.min(1, Math.max(t1,t2));
+        if (start > end) return false;
+        const y1 = a._y + dy * start, y2 = a._y + dy * end;
+        return Math.min(y1,y2) < box.y+box.h && Math.max(y1,y2) > box.y;
+      };
+      const chosen = clear.find(box => connections.every(line => !crosses(box, line))) || clear[0] || candidates[0];
       for (const label of el.querySelectorAll(".node-label, .node-doing")) {
         label.setAttribute("x", chosen.left ? -gap : gap);
+        label.setAttribute("y", (chosen.offset + (label.classList.contains("node-doing") ? 16 : 3.5)) * k);
         label.setAttribute("text-anchor", chosen.left ? "end" : "start");
       }
-      const hidden = !clear && state.labels === "auto" && a.id !== state.selected && a.id !== state.highlight;
+      const hidden = !clear.length && state.labels === "auto" && a.id !== state.selected && a.id !== state.highlight;
       el.classList.toggle("label-hidden", hidden);
       if (!hidden) boxes.push(chosen);
     }

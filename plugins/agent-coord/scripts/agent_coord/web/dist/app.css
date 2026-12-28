@@ -12188,7 +12188,8 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   background: var(--surface);
 }
 .live-atlas[data-panel=bottom] {
-  grid-template: "navigation" auto "map" minmax(var(--panel-xs), 1fr) "controls" auto "panel" minmax(0, 34%) / minmax(0, 1fr);
+  min-block-size: min-content;
+  grid-template: "navigation" auto "map" minmax(var(--panel-sm), 1fr) "controls" auto "panel" clamp(var(--panel-xs), 24dvh, var(--panel-md)) / minmax(0, 1fr);
 }
 .live-atlas .canvas {
   grid-area: map;
@@ -12239,7 +12240,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   display: grid;
   gap: var(--space-2);
   width: min(var(--panel-lg), 70vw);
-  max-height: 45dvh;
+  max-height: min(35dvh, var(--panel-sm));
   overflow: auto;
   padding: var(--space-3);
   border: 1px solid var(--line);
@@ -12371,6 +12372,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas .toolbar .clustering {
   flex-direction: row;
   margin: 0;
+  white-space: nowrap;
 }
 .live-atlas .controls .btn {
   white-space: nowrap;
@@ -12888,6 +12890,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   height: var(--icon-sm);
 }
 .live-atlas .controls select {
+  width: auto;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);
@@ -13128,7 +13131,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 #overview.atlas-schedules-only > :not(.upcoming-schedules) {
   display: none;
 }
-.live-atlas .thread-index {
+.live-atlas .controls .thread-index {
   width: var(--panel-xs);
   max-width: 100%;
   text-overflow: ellipsis;
