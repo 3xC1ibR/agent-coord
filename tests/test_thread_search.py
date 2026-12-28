@@ -441,6 +441,32 @@ class SearchExecutionTests(unittest.TestCase):
                 release.set()
             writing.result()
 
+    def test_search_preparation_cannot_overwrite_a_concurrent_turn_correction(self):
+        def history(word):
+            return {"id": "revision", "turns": [{"id": "turn", "status": "completed", "items": [
+                {"id": "message", "type": "agentMessage", "text": word}
+            ]}]}
+
+        self.store.register(session_id="revision", client="codex", cwd=str(self.root), name="Revision")
+        search = self.store.search_store
+        transcripts = self.store.transcripts
+        with patch.object(search, "enqueue_turns"):
+            transcripts.save_turns("revision", history("originaltext"))
+        read = transcripts.read_full_history
+
+        def concurrent_save(tid):
+            value = read(tid)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(transcripts.save_turns, tid, history("updatedtext")).result(timeout=5)
+            self.assertTrue(search.flush())
+            return value
+
+        with patch.object(transcripts, "read_full_history", side_effect=concurrent_save) as warm:
+            thread_search.prepare_search(self.store, lambda: False)
+            warm.assert_called_once_with("revision")
+        self.assertFalse(search_threads(self.store, "originaltext", source="messages")["items"])
+        self.assertEqual(len(search_threads(self.store, "updatedtext", source="messages")["items"]), 1)
+
     def test_streaming_turn_is_searchable_via_live_overlay_and_indexed_only_when_finalized(self):
         self.store.register(session_id="stream", client="codex", cwd=str(self.root), name="Stream")
         live_history = {

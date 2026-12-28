@@ -2776,7 +2776,7 @@ class TranscriptStore:
                         if isinstance(turn, dict) and turn.get("status") != "inProgress"
                     ]
                     if pairs:
-                        search.index_turns_sync(tid, pairs)
+                        search.index_turns_sync(tid, pairs, only_missing=True)
 
         if self.root.exists():
             try:

@@ -303,7 +303,7 @@ class SearchStore:
         self._indexed_metadata += 1
 
     def _upsert_turns_on_connection(
-        self, db: sqlite3.Connection, thread_id: str, turn_pairs: list[tuple[int, dict]]
+        self, db: sqlite3.Connection, thread_id: str, turn_pairs: list[tuple[int, dict]], *, only_missing=False
     ) -> None:
         for turn_seq, turn in turn_pairs:
             if not isinstance(turn, dict) or turn.get("status") == "inProgress":
@@ -314,6 +314,8 @@ class SearchStore:
                 "SELECT rowid FROM search_turns WHERE thread_id = ? AND turn_seq = ?",
                 (thread_id, turn_seq),
             ).fetchone()
+            if only_missing and existing is not None:
+                continue
             if not extracted:
                 if existing is not None:
                     base_rowid = existing[0]
@@ -402,11 +404,15 @@ class SearchStore:
         self._ensure_worker()
         self._queue.put(("delete_thread", thread_id))
 
-    def index_turns_sync(self, thread_id: str, turn_pairs: list[tuple[int, dict]]) -> None:
+    def index_turns_sync(self, thread_id: str, turn_pairs: list[tuple[int, dict]], *, only_missing=False) -> None:
         self._ensure_initialized()
         with self._write_lock, closing(self._open_writer_connection()) as db:
             with db:
-                self._upsert_turns_on_connection(db, thread_id, turn_pairs)
+                # A live writer can finish between the discovery scan and this
+                # transaction. Never replace its indexed turn with an older copy.
+                if only_missing:
+                    db.execute("BEGIN IMMEDIATE")
+                self._upsert_turns_on_connection(db, thread_id, turn_pairs, only_missing=only_missing)
 
     def index_metadata_sync(self, thread_id: str, title: str = "", domain: str = "", body: str = "") -> None:
         self._ensure_initialized()
