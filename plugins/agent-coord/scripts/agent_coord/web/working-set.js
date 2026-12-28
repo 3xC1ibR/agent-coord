@@ -9,6 +9,12 @@ const WorkingSet = (() => {
   const GROUPINGS = ["group", "domain", "workspace"], ALL = "overview:all", CAP = 12;
   const GROUPING_LABELS = {group: "Group", domain: "Domain", workspace: "Workspace"};
   const DIMENSION_HEADINGS = {group: "Groups", domain: "Domains", workspace: "Workspaces"};
+  const AGGREGATE_LABELS = {group: "All groups", domain: "All domains", workspace: "All workspaces"};
+  const EMPTY_SCOPE_PHRASES = {
+    group: ["across these groups.", "in this group."],
+    domain: ["across these domains.", "in this domain."],
+    workspace: ["across these workspaces.", "in this workspace."],
+  };
   const parked = t => t.attention === "archived" || t.snoozed || t.attention === "later" && !grouping.awaitsUser(t);
   const running = t => t.attention !== "archived" && grouping.status(t).key === "running";
   const isUnread = t => Boolean(t && t.attention !== "archived" && (t.unread_result || t.unread));
@@ -76,7 +82,7 @@ const WorkingSet = (() => {
   }
   function derive(threads, {dimension = "group", workspace = "all", order = []} = {}) {
     const byId = new Map(threads.map(t => [t.thread_id, t])), map = new Map();
-    const all = {key: ALL, name: "All groups", aggregate: true, levels: LEVELS.map(() => [])};
+    const all = {key: ALL, name: AGGREGATE_LABELS[dimension] || "All groups", aggregate: true, levels: LEVELS.map(() => [])};
     for (const t of threads) {
       const descriptor = groupFor(t, byId, dimension, workspace);
       if (!map.has(descriptor.key)) map.set(descriptor.key, {...descriptor, levels: LEVELS.map(() => [])});
@@ -487,14 +493,27 @@ const WorkingSet = (() => {
       const items = g.levels[n];
       page.append(title, heading);
       if (!items.length) {
-        page.append(el("p", "ws-empty", ["Nothing needs attention", "No replies to read", "No idle threads"][n] + (g.aggregate ? " across these groups." : " in this group.")));
+        const [aggPhrase, singlePhrase] = EMPTY_SCOPE_PHRASES[dimension] || EMPTY_SCOPE_PHRASES.group;
+        page.append(el("p", "ws-empty", ["Nothing needs attention", "No replies to read", "No idle threads"][n] + " " + (g.aggregate ? aggPhrase : singlePhrase)));
         const links = el("div", "ws-empty-links");
+        let primaryUsed = false;
         g.levels.forEach((list, other) => {
-          if (other !== n && list.length) {
-            const link = button(LEVELS[other], "quiet", () => go(i, other));
-            link.dataset.targetLevel = String(other);
-            links.append(link);
+          if (other === n || !list.length) return;
+          let labelText = LEVELS[other];
+          let isPrimary = false;
+          if (other === 0 && stats.action > 0) {
+            labelText = "Review " + stats.action + (stats.action === 1 ? " request" : " requests") + " in Attention";
+            isPrimary = !primaryUsed;
+          } else if (n === 1 && !primaryUsed) {
+            labelText = "Open " + LEVELS[other] + " (" + list.length + ")";
+            isPrimary = true;
+          } else if (n === 1) {
+            labelText = LEVELS[other] + " (" + list.length + ")";
           }
+          if (isPrimary) primaryUsed = true;
+          const link = button(labelText, isPrimary ? "quiet ws-empty-primary" : "quiet", () => go(i, other));
+          link.dataset.targetLevel = String(other);
+          links.append(link);
         });
         page.append(links);
       }
@@ -717,27 +736,59 @@ const WorkingSet = (() => {
       toggleBtn.setAttribute("aria-haspopup", "dialog");
       toggleBtn.setAttribute("aria-controls", "ws-group-chooser");
       toggleBtn.setAttribute("aria-expanded", String(compact && chooserOpen));
-      const toggleName = el("span", "ws-group-toggle-name", currentGroup?.name || "All groups");
+      const aggFallback = AGGREGATE_LABELS[dimension] || "All groups";
+      const toggleName = el("span", "ws-group-toggle-name", currentGroup?.name || aggFallback);
       const toggleSummary = el("span", "ws-group-toggle-summary");
       const summaryParts = [];
-      if (currentStats.action) {
-        toggleSummary.append(el("span", "ws-need-text", needPhrase(currentStats.action)));
-        summaryParts.push(needPhrase(currentStats.action));
-      }
-      if (currentStats.unreadTotal) {
-        toggleSummary.append(el("span", "ws-unread-text", currentStats.unreadTotal + " unread"));
-        summaryParts.push(currentStats.unreadTotal + " unread");
-      }
-      if (!currentStats.action && !currentStats.unreadTotal) {
-        const neutral = countPhrase(currentStats.total);
+      if (level === 0) {
+        if (currentStats.action) {
+          toggleSummary.append(el("span", "ws-need-text", needPhrase(currentStats.action)));
+          summaryParts.push(needPhrase(currentStats.action));
+        }
+        if (currentStats.attnUnread) {
+          toggleSummary.append(el("span", "ws-unread-text", currentStats.attnUnread + " unread"));
+          summaryParts.push(currentStats.attnUnread + " unread");
+        }
+        if (!currentStats.action && !currentStats.attnUnread) {
+          const neutral = countPhrase(currentStats.attn);
+          toggleSummary.append(el("span", "ws-neutral-text", neutral));
+          summaryParts.push(neutral);
+        }
+      } else if (level === 1) {
+        if (!currentStats.replies) {
+          toggleSummary.append(el("span", "ws-neutral-text", "0 replies"));
+          summaryParts.push("0 replies");
+        } else {
+          if (currentStats.repliesAction) {
+            toggleSummary.append(el("span", "ws-need-text", needPhrase(currentStats.repliesAction)));
+            summaryParts.push(needPhrase(currentStats.repliesAction));
+          }
+          if (currentStats.repliesUnread) {
+            toggleSummary.append(el("span", "ws-unread-text", currentStats.repliesUnread + " unread"));
+            summaryParts.push(currentStats.repliesUnread + " unread");
+          } else {
+            const neutral = countPhrase(currentStats.replies);
+            toggleSummary.append(el("span", "ws-neutral-text", neutral));
+            summaryParts.push(neutral);
+          }
+        }
+      } else if (!currentStats.idle) {
+        toggleSummary.append(el("span", "ws-neutral-text", "0 idle"));
+        summaryParts.push("0 idle");
+      } else {
+        const neutral = countPhrase(currentStats.idle);
         toggleSummary.append(el("span", "ws-neutral-text", neutral));
         summaryParts.push(neutral);
+        if (currentStats.idleUnread) {
+          toggleSummary.append(el("span", "ws-unread-text", currentStats.idleUnread + " unread"));
+          summaryParts.push(currentStats.idleUnread + " unread");
+        }
       }
       if (dimension !== "group") summaryParts.push("Grouped by " + (GROUPING_LABELS[dimension] || dimension));
       const chevron = el("span", "ws-group-toggle-chevron", "▾");
       chevron.setAttribute("aria-hidden", "true");
       toggleBtn.append(toggleName, toggleSummary, chevron);
-      toggleBtn.setAttribute("aria-label", [currentGroup?.name || "All groups", ...summaryParts, "Switch group or grouping"].join(" · "));
+      toggleBtn.setAttribute("aria-label", [currentGroup?.name || aggFallback, ...summaryParts, "Switch " + (GROUPING_LABELS[dimension] || "group").toLowerCase() + " or grouping"].join(" · "));
 
       const backdrop = el("div", "ws-chooser-backdrop");
       backdrop.hidden = !(compact && chooserOpen);
@@ -756,6 +807,18 @@ const WorkingSet = (() => {
       const closeBtn = button("Done", "quiet ws-chooser-close", () => closeChooser(true), "Close group chooser");
       chooserHead.append(closeBtn);
 
+      function makeGroupingSelect(usePlural) {
+        const dimensionSelect = el("select", usePlural ? "ws-group-select" : "");
+        dimensionSelect.setAttribute("aria-label", "Focus grouping");
+        for (const value of GROUPINGS) {
+          const o = el("option", "", usePlural ? (DIMENSION_HEADINGS[value] || value) : (GROUPING_LABELS[value] || value));
+          o.value = value; o.selected = value === dimension;
+          dimensionSelect.append(o);
+        }
+        dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value);
+        return dimensionSelect;
+      }
+
       const matrix = el("div", "ws-matrix");
       matrix.dataset.selectedLevel = String(level);
       const matrixHead = el("div", "ws-matrix-head");
@@ -768,12 +831,13 @@ const WorkingSet = (() => {
           el("span", "ws-matrix-col-state", "Idle"),
         );
       } else {
-        const groupHeading = el("span", "ws-matrix-col-group", DIMENSION_HEADINGS[dimension] || "Groups");
-        groupHeading.setAttribute("aria-hidden", "true");
+        const groupHeading = el("div", "ws-matrix-col-group");
+        groupHeading.append(makeGroupingSelect(true));
         matrixHead.append(groupHeading);
         LEVELS.forEach((label, n) => { matrixHead.append(makeLevelButton(label, n, true)); });
       }
       matrix.append(matrixHead);
+      let hasOverlap = false;
       groups.forEach((g, i) => {
         const row = el("div", "ws-group-row");
         row.dataset.group = g.key;
@@ -788,6 +852,7 @@ const WorkingSet = (() => {
           const blocked = items.filter(t => columnOf(t) === "blocked").length;
           const attention = items.filter(t => columnOf(t) === "attention").length;
           const actionCount = blocked + attention;
+          if (n === 1 && actionCount > 0) hasOverlap = true;
           const cell = button("", "ws-cell", () => chooseFromMap(i, n));
           const main = el("span", "ws-cell-main");
           if (unread) {
@@ -795,7 +860,7 @@ const WorkingSet = (() => {
           }
           main.append(el("span", "ws-cell-count", count ? String(count) : ""));
           cell.append(main);
-          if (actionCount) {
+          if (n === 0 && actionCount) {
             const need = el("span", "ws-cell-need", needPhrase(actionCount));
             need.setAttribute("aria-hidden", "true");
             cell.append(need);
@@ -828,19 +893,18 @@ const WorkingSet = (() => {
       const needKey = el("span", "ws-legend-item");
       needKey.append(el("span", "ws-legend-need-text", "Need you"));
       legendKeys.append(unreadKey, needKey);
-      const legendNote = el("p", "ws-legend-note", "Some unread replies also need you.");
-      legend.append(legendKeys, legendNote);
-      const foot = el("div", "ws-map-foot"), label = el("label", "", "Group by "), dimensionSelect = el("select");
-      dimensionSelect.setAttribute("aria-label", "Focus grouping");
-      for (const value of GROUPINGS) {
-        const o = el("option", "", GROUPING_LABELS[value] || value);
-        o.value = value; o.selected = value === dimension;
-        dimensionSelect.append(o);
+      legend.append(legendKeys);
+      if (hasOverlap) legend.append(el("p", "ws-legend-note", "Some unread replies also need you."));
+      const foot = el("div", "ws-map-foot");
+      if (compact) {
+        const label = el("label", "", "Group by ");
+        label.append(makeGroupingSelect(false));
+        foot.append(label);
+      } else {
+        const shortcuts = el("p", "ws-map-shortcuts", "↑↓ states · ←→ groups · g group by · / search");
+        shortcuts.setAttribute("aria-hidden", "true");
+        foot.append(shortcuts);
       }
-      dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value); label.append(dimensionSelect);
-      const shortcuts = el("p", "ws-map-shortcuts", "↑↓ states · ←→ groups · g group by · / search");
-      shortcuts.setAttribute("aria-hidden", "true");
-      foot.append(label, shortcuts);
       chooser.append(chooserHead, matrix, legend, foot);
       if (labels) body.append(labels);
       body.append(toggleBtn, backdrop, chooser);

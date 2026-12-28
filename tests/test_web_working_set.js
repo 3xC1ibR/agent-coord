@@ -229,7 +229,7 @@ test("saved positions preserve all original levels and migrate two-level Idle to
     const key = 'agent-coord.working-set:v' + version + ':["/work","all","active"]';
     const c = setup({data: new Map([[key, JSON.stringify({level: oldLevel, dimension: "domain", pageKey: "overview:all"})]])});
     c.render([thread("a")]); assert.equal(c.page().dataset.level, String(newLevel));
-    assert.equal(c.host.querySelector(".ws-map-foot").querySelector("select").children.find(o => o.selected).value, "domain");
+    assert.equal(c.host.querySelector("select").children.find(o => o.selected).value, "domain");
   }
 });
 test("groups initially sort by user work recency and keep position through completion and metadata changes", () => {
@@ -474,7 +474,7 @@ test("grouping changes reset to the aggregate and restore on reload; large inven
   const c = setup(), list = Array.from({length: 40}, (_, n) => thread("t" + n, {project_id: String(n), project_name: "G" + n, domain: "d" + n}));
   c.render(list); assert.equal(c.host.querySelectorAll(".ws-page").length, 6); assert.equal(c.host.querySelectorAll(".ws-cell").length, 123);
   c.key("g"); const reload = setup({data: c.data}); reload.render(list);
-  assert.equal(reload.host.querySelector(".ws-map-foot").querySelector("select").children.find(o => o.selected).value, "domain");
+  assert.equal(reload.host.querySelector("select").children.find(o => o.selected).value, "domain");
   c.ui.destroy(); assert.equal(c.observers[0].disconnected, true); assert.equal(c.host.children.length, 0); assert.equal(c.doc.events.keydown, undefined);
 });
 test("production integration shares cards and uses seen receipt IDs without marking a request handled", async () => {
@@ -742,11 +742,14 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   assert.equal(cellNeedText(cellOf("group:g2", 0)), "1 needs you");
   assert.equal(cellOf("group:g3", 0).querySelector(".ws-cell-need"), null);
   assert.equal(cellOf("group:g3", 1).querySelector(".ws-cell-unread"), null, "working-only group has no unread cue in Replies");
-  // Replies cells also surface overlap in words alongside unread cues
-  assert.equal(cellNeedText(cellOf("overview:all", 1)), "2 need you");
+  // Replies cells avoid repeating orange need-you phrases (communicated in selected Replies summary, cell aria-label, and concise key)
+  assert.equal(cellNeedText(cellOf("overview:all", 1)), "");
   assert.ok(cellOf("overview:all", 1).querySelector(".ws-cell-unread"));
-  assert.equal(cellNeedText(cellOf("group:g2", 1)), "1 needs you");
+  assert.match(cellOf("overview:all", 1).getAttribute("aria-label"), /1 blocked · 1 needing attention/);
+  assert.equal(cellNeedText(cellOf("group:g2", 1)), "");
   assert.ok(cellOf("group:g2", 1).querySelector(".ws-cell-unread"));
+  assert.match(cellOf("group:g2", 1).getAttribute("aria-label"), /1 blocked/);
+  assert.ok(c.host.querySelector(".ws-matrix-head").querySelector("select"), "desktop combines native Group by selector in sticky header");
   const chooser = c.host.querySelector(".ws-chooser");
   const matrixIdx = chooser.children.findIndex(n => n.classList?.contains("ws-matrix"));
   const legendIdx = chooser.children.findIndex(n => n.classList?.contains("ws-map-legend"));
@@ -2178,4 +2181,44 @@ test("Focus surfaces Open conversation inside the single conversation button onl
   assert.equal(idleWrap.querySelector(".ws-open-cue"), null);
   assert.equal(idleWrap.querySelector(".work-summary").textContent, "Completed: Archive verified.");
   ui.destroy();
+});
+
+test("Focus compact selector reflects selected-state counts, empty Replies routes to Attention with real request count, and aggregate labels match grouping", () => {
+  const c = setup();
+  c.win.innerWidth = 390;
+  c.win.innerHeight = 844;
+  const list = [
+    thread("ask1", {project_id: "g1", project_name: "Ops", domain: "ops", status: "needs input", response_state: "input"}),
+    thread("ask2", {project_id: "g1", project_name: "Ops", domain: "ops", status: "needs input", response_state: "input"}),
+    thread("idle1", {project_id: "g1", project_name: "Ops", domain: "ops"}),
+  ];
+  c.render(list);
+  const toggle = () => c.host.querySelector(".ws-group-toggle");
+  // Attention selected -> shows Attention's 2 need you
+  assert.match(toggle().getAttribute("aria-label"), /All groups · 2 need you · Switch group or grouping/);
+  // Switch to empty Replies to read -> shows 0 replies (never Attention's 2 need you) and first empty action is Review 2 requests in Attention
+  c.selectLevel(1);
+  assert.match(toggle().getAttribute("aria-label"), /All groups · 0 replies · Switch group or grouping/);
+  assert.doesNotMatch(toggle().getAttribute("aria-label"), /need you/);
+  const emptyBtns = c.page().querySelector(".ws-empty-links").querySelectorAll("button");
+  assert.equal(emptyBtns[0].textContent, "Review 2 requests in Attention");
+  assert.equal(emptyBtns[1].textContent, "Idle (1)");
+  // Clicking Review 2 requests opens Attention for the same group without mutating
+  emptyBtns[0].onclick();
+  assert.equal(c.page().dataset.level, "0");
+  // Switch to Idle -> shows Idle's 1 conversation, not Attention's 2 need you
+  c.selectLevel(2);
+  assert.match(toggle().getAttribute("aria-label"), /All groups · 1 conversation · Switch group or grouping/);
+  // Switch grouping to Domain -> All domains; Workspace -> All workspaces
+  c.selectLevel(1);
+  const sel = c.host.querySelector("select");
+  sel.value = "domain"; sel.onchange();
+  assert.equal(c.page().querySelector(".ws-level-scope").textContent, "All domains");
+  assert.match(c.page().querySelector(".ws-empty").textContent, /across these domains\./);
+  assert.match(toggle().getAttribute("aria-label"), /^All domains · 0 replies · Grouped by Domain · Switch domain or grouping$/);
+  const sel2 = c.host.querySelector("select");
+  sel2.value = "workspace"; sel2.onchange();
+  assert.equal(c.page().querySelector(".ws-level-scope").textContent, "All workspaces");
+  assert.match(c.page().querySelector(".ws-empty").textContent, /across these workspaces\./);
+  assert.match(toggle().getAttribute("aria-label"), /^All workspaces · 0 replies · Grouped by Workspace · Switch workspace or grouping$/);
 });

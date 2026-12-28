@@ -13628,9 +13628,18 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .working-set .ws-empty-links button,
 .working-set .ws-more {
   min-width: var(--ws-target-min);
-  min-height: var(--ws-target-min);
+  min-height: var(--hit-target);
   padding: var(--space-1) var(--space-3);
   font-size: var(--text-sm);
+}
+.working-set .ws-empty-links .ws-empty-primary {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}
+.working-set .ws-empty-links .ws-empty-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
 }
 .working-set .ws-more {
   margin-top: var(--space-3);
@@ -13748,7 +13757,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   flex: 0 1 auto;
   display: grid;
   grid-template-columns: minmax(var(--ws-name-min), 1fr) minmax(var(--ws-target-min), auto) minmax(var(--ws-target-min), auto) minmax(var(--ws-target-min), auto);
-  column-gap: var(--space-0-5);
+  column-gap: var(--space-1);
   align-content: start;
   min-width: 0;
   min-height: 0;
@@ -13774,9 +13783,25 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   font-weight: 500;
 }
 .working-set .ws-matrix-col-group {
+  display: flex;
+  align-items: flex-end;
   min-width: 0;
-  align-self: end;
   padding: var(--space-1) var(--space-0-5);
+}
+.working-set .ws-matrix-head .ws-group-select {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--ws-target-min);
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-snug);
 }
 .working-set .ws-matrix-col-state {
   min-width: 0;
@@ -13970,6 +13995,45 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 @media (max-height: 580px), (hover: none), (pointer: coarse), (max-width: 720px) {
   .working-set .ws-map-shortcuts {
     display: none;
+  }
+}
+@media (min-width: 721px) and (min-height: 461px) and (max-height: 580px), (min-width: 721px) and (min-height: 461px) and (hover: none), (min-width: 721px) and (min-height: 461px) and (pointer: coarse), (min-width: 721px) and (min-height: 461px) and (max-width: 820px) {
+  .working-set .ws-map-foot {
+    display: none;
+  }
+}
+@media (min-width: 721px) and (min-height: 461px) and (max-height: 600px) {
+  .working-set .ws-matrix-head {
+    padding-top: var(--space-1);
+  }
+  .working-set .ws-level {
+    padding: var(--space-0-5) var(--space-1);
+  }
+  .working-set .ws-matrix-col-group {
+    padding: var(--space-0-5) var(--space-0-5);
+  }
+  .working-set .ws-group-row {
+    padding: 0;
+    margin-top: var(--space-0-5);
+  }
+  .working-set .ws-cell {
+    min-height: var(--control-md);
+    padding: var(--space-0-5) var(--space-0-5);
+  }
+  .working-set .ws-map-legend {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-1) var(--space-2);
+  }
+}
+@media (min-width: 721px) and (min-height: 461px) and (max-width: 960px) {
+  .working-set {
+    --ws-index-w: calc(var(--panel-lg) + var(--space-5));
+  }
+  .working-set .ws-page {
+    padding: var(--space-3) var(--space-4) var(--space-3);
   }
 }
 .working-set .ws-map-foot > label {
@@ -14236,6 +14300,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   #working-set-overview.working-set .ws-group-toggle,
   #working-set-overview.working-set .ws-chooser-close,
   #working-set-overview.working-set .ws-cell,
+  #working-set-overview.working-set .ws-matrix-head .ws-group-select,
   #working-set-overview.working-set .ws-map-foot select,
   #working-set-overview.working-set .ws-empty-links button,
   #working-set-overview.working-set .ws-more,
@@ -14411,7 +14476,8 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 @media (forced-colors: active) {
   .working-set .ws-card > .thread-card,
   .working-set .ws-chooser,
-  .working-set .ws-cell.ws-selected {
+  .working-set .ws-cell.ws-selected,
+  .working-set .ws-empty-links .ws-empty-primary {
     border-color: Highlight;
   }
   .working-set .ws-group-toggle {
