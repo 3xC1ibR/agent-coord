@@ -19193,6 +19193,7 @@ const AgentTree = (() => {
           this.viewport.setPointerCapture(e.pointerId);
           this.viewport.classList.add("panning");
         }
+        this.clippedControl = null;
         Object.assign(this.view, { x: this.drag.left + e.clientX - this.drag.x, y: this.drag.top + e.clientY - this.drag.y, fitted: false });
         this.transform();
       });
@@ -19206,6 +19207,7 @@ const AgentTree = (() => {
       this.viewport.addEventListener("wheel", (e) => {
         if (!this.view) return;
         e.preventDefault();
+        this.clippedControl = null;
         if (e.ctrlKey || e.metaKey) this.zoom(Math.exp(-e.deltaY * 8e-3));
         else {
           this.view.x -= e.deltaX;
@@ -19216,6 +19218,7 @@ const AgentTree = (() => {
       }, { passive: false });
       this.viewport.addEventListener("keydown", (e) => this.keydown(e));
       this.viewport.addEventListener("focusin", (e) => {
+        if (!this.restoring) this.clippedControl = null;
         const card = e.target.closest("[role=treeitem]");
         if (card && !this.restoring && e.target.matches(":focus-visible")) this.ensureVisible(card.dataset.agentId);
       });
@@ -19248,7 +19251,9 @@ const AgentTree = (() => {
       const active = this.document.activeElement;
       const focused = this.viewport.contains(active) ? active?.closest?.("[role=treeitem]")?.dataset.agentId : null;
       const focusedAction = active?.dataset?.action;
-      const wasVisible = focused && this.inView(focused);
+      const control = focused && focusedAction && this.docked;
+      const before = control && active !== this.clippedControl && this.controlBounds(active);
+      const wasVisible = control ? before?.visible : focused && this.inView(focused);
       const docked = !this.document.body?.classList.contains("mobile-chat");
       if (this.docked !== void 0 && this.docked !== docked) {
         this.view.fitted = true;
@@ -19340,7 +19345,21 @@ const AgentTree = (() => {
           (action2 || card).focus({ preventScroll: true });
           this.restoring = false;
         }
-        if (card && (id !== focused || wasVisible)) this.ensureVisible(id);
+        const current = this.document.activeElement;
+        if (control && id === focused && card?.contains(current) && current.dataset.action === focusedAction) {
+          this.clippedControl = wasVisible ? null : current;
+          if (wasVisible) {
+            const after = this.controlBounds(current);
+            if (!after.visible) {
+              if (!after.horizontal) this.view.x += Math.min(before.left, Math.max(0, after.maxLeft)) - after.left;
+              if (!after.vertical) this.view.y += Math.min(before.top, Math.max(0, after.maxTop)) - after.top;
+              this.transform();
+            }
+          }
+        } else {
+          this.clippedControl = null;
+          if (card && (id !== focused || wasVisible)) this.ensureVisible(id);
+        }
       }
       this.previousBounds = [this.viewport.clientWidth, this.viewport.clientHeight];
     }
@@ -19397,6 +19416,14 @@ const AgentTree = (() => {
         }
       }
       return { nodes, edges, width, height: y };
+    }
+    controlBounds(control) {
+      const view = this.viewport.getBoundingClientRect(), rect = control.getBoundingClientRect();
+      const left = rect.left - view.left, top = rect.top - view.top;
+      const maxLeft = view.width - rect.width, maxTop = view.height - rect.height;
+      const horizontal = left >= -0.5 && left <= maxLeft + 0.5;
+      const vertical = top >= -0.5 && top <= maxTop + 0.5;
+      return { left, top, maxLeft, maxTop, horizontal, vertical, visible: horizontal && vertical };
     }
     inView(id, bounds = this.previousBounds) {
       const item = this.positioned?.nodes.find((n) => n.id === id);

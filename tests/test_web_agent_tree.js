@@ -927,3 +927,32 @@ test("explicit fit includes very deep families and locating the selection restor
   assert.equal(panel.view.scale, 1);
   assert.ok(panel.inView("79"));
 });
+
+test("refresh protects a visible branch control independently of its clipped card and respects a later pan", () => {
+  for (const height of [32, 44]) for (const edge of ["top", "bottom"]) {
+    const {panel, doc} = setup();
+    const {viewport} = panel;
+    viewport.clientHeight = 400;
+    viewport.getBoundingClientRect = () => ({top: 80, left: 20, width: 900, height: 400});
+    panel.update([thread("root"), thread("branch", "root"), thread("child", "branch")], "root", "root");
+    const root = panel.cardEls.get("root"), button = panel.cardEls.get("branch").querySelector(".agent-tree-fold");
+    button.focus();
+    const top = () => panel.positioned.nodes.find(n => n.id === "branch").y + panel.view.y + Tree.CARD_H - height - 9;
+    button.getBoundingClientRect = () => ({top: 80 + top(), left: 820, width: 60, height});
+    const pan = margin => viewport.events.wheel({preventDefault() {}, deltaX: 0,
+      deltaY: top() - (edge === "top" ? margin : 400 - height - margin)});
+    const direction = edge === "top" ? -1 : 1;
+    for (const margin of [6, -5, -60, 6]) {
+      pan(margin);
+      const camera = panel.view.y;
+      assert.equal(panel.inView("branch"), false);
+      for (const step of [1, 0, 1, 0, -1, 0]) {
+        root.offsetHeight = Tree.CARD_H + direction * step * 42;
+        panel.render();
+        assert.equal(doc.activeElement, button);
+        if (margin > 0) assert.ok(top() >= 0 && top() + height <= 400);
+        else assert.equal(panel.view.y, camera);
+      }
+    }
+  }
+});
