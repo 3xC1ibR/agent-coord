@@ -650,7 +650,7 @@ const AgentTree = (() => {
       const actions = this.docked && (kids.length || opened) ? this.el("div", "agent-tree-card-actions") : foot;
       if (kids.length) {
         const folded = this.view.collapsed.has(id);
-        const fold = this.button(this.docked ? (folded ? "▸ " : "▾ ") + kids.length :
+        const fold = this.button(this.docked ? String(kids.length) :
           (folded ? "+" : "") + kids.length + (folded ? " ▸" : " ▾"),
           (folded ? "Expand" : "Collapse") + " children of " + (t.title || "agent"),
           () => this.fold(id));

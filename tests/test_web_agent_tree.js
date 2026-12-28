@@ -1244,3 +1244,50 @@ test("docked rows keep depth insets and put disclosure below the trailing edge o
     }
   } finally { await browser.close(); }
 });
+
+test("short dock keeps a long attention destination on one line and the sixth failure reason visible", {skip: !webkit}, async () => {
+  const browser = await webkit.launch();
+  try {
+    const page = await browser.newPage({viewport: {width: 1360, height: 600}});
+    const web = require("node:path").resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+    await page.setContent('<section class="agent-tree-panel"></section>');
+    await page.addStyleTag({path: web + "/dist/app.css"});
+    for (const script of ["thread-groups.js", "working-set.js", "views.js", "agent-tree.js"])
+      await page.addScriptTag({path: web + "/" + script});
+    const records = [thread("root"), thread("parent", "root"), thread("child", "parent"),
+      thread("peer", "root"), thread("other", "root"), thread("failure", "root", {
+        response_state: "failed", checkpoint: {summary: "The export stopped. Shelf number is missing."},
+      }), thread("last", "root", {response_state: "failed"})].map((row, created_at) => ({...row, created_at}));
+    const result = await page.evaluate(records => {
+      const host = document.querySelector("section");
+      host.style.cssText = "width: 574px; height: 454px; flex: none"; // drift-ok: measured archive dock at 1360 by 600.
+      const panel = new AgentTree.Panel({document, window, host});
+      panel.update(records, "root", "root");
+      const card = panel.cardEls.get("failure");
+      const before = panel.toolbar.offsetHeight;
+      const destination = records.find(t => t.thread_id === panel.nextAttention);
+      destination.title = "Long name ".repeat(20);
+      panel.update(records, "root", "root");
+      const branch = panel.cardEls.get("parent").querySelector("button");
+      const expanded = getComputedStyle(branch, "::before").transform;
+      const next = panel.attention;
+      const stable = before === panel.toolbar.offsetHeight && next.scrollWidth > next.clientWidth &&
+        next.title.endsWith(destination.title) && next.getAttribute("aria-description").includes(destination.title);
+      destination.title = "Check";
+      panel.update(records, "root", "root");
+      if (panel.positioned.nodes[5].id !== "failure") throw new Error("Expected failure in sixth row");
+      const task = card.querySelector(".agent-tree-task");
+      const clearance = panel.viewport.getBoundingClientRect().bottom - task.getBoundingClientRect().bottom;
+      panel.fold("parent");
+      const folded = panel.cardEls.get("parent").querySelector("button");
+      return {stable, clearance, reason: task.textContent, expanded, folded: getComputedStyle(folded, "::before").transform,
+        count: folded.textContent, label: folded.getAttribute("aria-label")};
+    }, records);
+    assert.ok(result.stable, JSON.stringify(result));
+    assert.match(result.reason, /Shelf number/);
+    assert.ok(result.clearance > 0, JSON.stringify(result));
+    assert.notEqual(result.expanded, result.folded);
+    assert.equal(result.count, "1");
+    assert.equal(result.label, "Expand children of parent");
+  } finally { await browser.close(); }
+});

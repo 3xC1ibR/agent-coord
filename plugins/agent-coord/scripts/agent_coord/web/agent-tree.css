@@ -211,6 +211,24 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode { height: 75dvh
   color: color-mix(in srgb, var(--muted) 80%, var(--ink));
 }
 .agent-map .agent-tree-fold { font-variant-numeric: tabular-nums; }
+.agent-map button[data-action="fold"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  font-weight: 600;
+}
+.agent-map button[data-action="fold"]::before {
+  content: "";
+  width: var(--space-2);
+  height: var(--space-2);
+  border-right: var(--space-0-5) solid currentColor;
+  border-bottom: var(--space-0-5) solid currentColor;
+  transform: rotate(-45deg);
+}
+.agent-map button[data-action="fold"][aria-expanded="true"]::before {
+  transform: translateY(calc(-1 * var(--space-0-5))) rotate(45deg);
+}
 .agent-map .agent-tree-zoom { min-width: var(--hit-target); font-size: var(--text-sm); }
 @media (any-pointer: coarse) {
   .agent-map button.quiet { min-height: var(--hit-target); min-width: var(--hit-target); }
@@ -221,12 +239,25 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode { height: 75dvh
   .agent-map :focus-visible { outline: medium solid Highlight; }
 }
 @media (max-height: 600px) {
-  .agent-map .agent-tree-toolbar, .agent-map .agent-tree-controls { padding-block: var(--space-1); }
+  .agent-map .agent-tree-toolbar, .agent-map .agent-tree-controls {
+    min-height: 0;
+    padding-block: var(--space-0-5);
+  }
+  .agent-map .agent-tree-card:not(.compact) { padding-block: var(--space-0-5); }
 }
 
 .agent-tree-attention { display: contents; }
 .agent-map .agent-tree-toolbar { position: relative; }
-.agent-map .agent-tree-attention { display: flex; gap: var(--space-1); max-width: 100%; }
+/* Wrap on available space and type size, independent of the next name. */
+.agent-map .agent-tree-attention {
+  display: flex;
+  gap: var(--space-1);
+  flex: 1 1 var(--panel-md);
+  min-width: 0;
+  max-width: min(100%, var(--panel-xl));
+}
+.agent-map .agent-tree-attention:has(.agent-tree-next[hidden]) { display: none; }
+.agent-map .agent-tree-next { flex: 1; }
 .agent-map .agent-tree-attention > button:first-child { flex: none; }
 .agent-map .agent-tree-attention > button[aria-expanded="true"] { background: var(--warm-tint); }
 .agent-map .agent-tree-requests {
