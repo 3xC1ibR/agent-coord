@@ -102,3 +102,87 @@ body.mobile-chat .mobile-thread-sheet .context-panel.agents-mode { height: 75dvh
 .agent-tree-card.compact svg, .agent-tree-card.compact img { width: var(--icon-md); height: var(--icon-md); opacity: .6; }
 .agent-tree-card.compact:hover svg, .agent-tree-card.compact:hover img, .agent-tree-card.compact:focus-visible svg { opacity: 1; }
 .agent-tree-compact-mark { font-size: var(--text-sm); font-weight: 600; }
+
+/* The dock uses a single reading order. The phone sheet retains its diagram. */
+.agent-map .agent-tree-toolbar, .agent-map .agent-tree-controls {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+.agent-map .agent-tree-toolbar { border-bottom: 1px solid var(--line); justify-content: flex-end; }
+.agent-map .agent-tree-summary { margin-right: auto; }
+.agent-map .agent-tree-controls { flex-wrap: wrap; }
+.agent-map button.quiet {
+  min-height: var(--control-sm);
+  min-width: var(--control-sm);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  margin: 0;
+}
+.agent-map .agent-tree-toolbar button:last-of-type {
+  color: color-mix(in srgb, var(--warm) 85%, var(--ink));
+  font-weight: 600;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.agent-map button.quiet:hover { border-color: var(--muted); }
+.agent-map .agent-tree-viewport { min-height: 0; overflow: clip; }
+.agent-map .agent-tree-card {
+  height: auto;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-1);
+}
+.agent-map .agent-tree-card.compact { height: var(--hit-target); }
+.agent-map .agent-tree-card[data-status="running"] { border-color: var(--line); }
+.agent-map .agent-tree-card[data-status="running"]::after { content: none; }
+.agent-map .agent-tree-card.selected {
+  border-color: var(--accent);
+  box-shadow: inset var(--space-1) 0 var(--accent);
+}
+.agent-map .agent-tree-card:focus-visible { outline-color: var(--ink); outline-offset: var(--space-0-5); }
+.agent-map .agent-tree-identity strong {
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.agent-map .agent-tree-status {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  background: transparent;
+  color: var(--ink);
+}
+.agent-map .agent-tree-card[data-status="waiting"] .agent-tree-status { color: color-mix(in srgb, var(--warm) 85%, var(--ink)); }
+.agent-map .agent-tree-card[data-status="failed"] .agent-tree-status { color: var(--danger); }
+.agent-map .agent-tree-card[data-status="running"] .agent-tree-status { color: var(--accent); background: var(--surface); }
+.agent-map .agent-tree-card[data-status="done"] .agent-tree-status { color: color-mix(in srgb, var(--responded) 75%, var(--ink)); }
+.agent-map .agent-tree-task { font-size: var(--text-md); color: var(--ink); margin: 0; }
+.agent-map .agent-tree-card-footer { flex-wrap: wrap; gap: var(--space-2); font-size: var(--text-sm); }
+.agent-map .agent-tree-model { font-size: inherit; margin: 0; flex: 0 1 auto; max-width: 100%; }
+.agent-map :is(.agent-tree-summary, .agent-tree-card-footer, .agent-tree-model, .agent-tree-zoom) {
+  color: color-mix(in srgb, var(--muted) 80%, var(--ink));
+}
+.agent-map .agent-tree-fold { font-variant-numeric: tabular-nums; }
+.agent-map .agent-tree-zoom { min-width: var(--hit-target); font-size: var(--text-sm); }
+@media (any-pointer: coarse) {
+  .agent-map button.quiet { min-height: var(--hit-target); min-width: var(--hit-target); }
+}
+@media (forced-colors: active) {
+  .agent-map .agent-tree-card.selected { border: medium double Highlight; }
+  .agent-map .agent-tree-connectors path { stroke: CanvasText; }
+  .agent-map :focus-visible { outline: medium solid Highlight; }
+}
+@media (max-height: 600px) {
+  .agent-map .agent-tree-toolbar, .agent-map .agent-tree-controls { padding-block: var(--space-1); }
+}

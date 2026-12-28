@@ -131,7 +131,7 @@ test("large trees start readable and explicit fit still shows the full tree", ()
   panel.viewport.clientWidth = 600; panel.viewport.clientHeight = 400;
   const records = [thread("root"), ...Array.from({length: 12}, (_, i) => thread("agent" + i, "root"))];
   panel.update(records, "root", "root");
-  assert.equal(panel.view.scale, .7);
+  assert.equal(panel.view.scale, 1);
   assert.ok(panel.view.y + panel.positioned.nodes.find(n => n.id === "root").y * panel.view.scale >= 0);
   panel.fit();
   assert.ok(panel.view.scale < .7);
@@ -176,7 +176,10 @@ test("attention control reveals a folded failed descendant before selecting it",
 });
 
 test("live messages travel in both directions and between siblings without changing selection or camera", () => {
-  const {panel, timers} = setup();
+  const {panel, timers, doc} = setup();
+  // The mobile sheet retains the original branching diagram.
+  doc.body = doc.createElement("body");
+  doc.body.classList.add("mobile-chat");
   panel.update([thread("root"), thread("left", "root"), thread("right", "root")], "root", "left");
   panel.zoom(1.25); const camera = {...panel.view};
   panel.message({messageId: 1, threadId: "root", recipientId: "left"});
@@ -857,4 +860,70 @@ test("a provider's own subagent joins its parent's family as a read-only member,
   assert.equal(grouping.familyLabel([]), "0 agents");
   assert.equal(grouping.familyLabel([records[2], records[3]]), "2 subagents");
   assert.equal(grouping.familyLabel([records[1]]), "1 agent");
+});
+
+test("dock follows keyboard order and preserves focus across folding, refresh and removal", () => {
+  const {panel, doc} = setup();
+  const records = [thread("root"), thread("branch", "root"), thread("leaf", "branch"), thread("peer", "root")];
+  panel.update(records, "root", "root");
+  assert.deepEqual(panel.positioned.nodes.map(n => n.id), ["root", "branch", "leaf", "peer"]);
+  const branch = panel.cardEls.get("branch");
+  branch.focus();
+  panel.fold("branch");
+  assert.equal(doc.activeElement, branch);
+  panel.fold("branch");
+  panel.reveal("leaf");
+  assert.equal(panel.view.x, 0);
+  panel.update(records.slice(0, 2), "root", "root");
+  assert.equal(doc.activeElement, panel.cardEls.get("root"));
+  assert.ok(panel.inView("root"));
+});
+
+test("dock protects fully visible focus during reflow and respects deliberate clipping", () => {
+  const {panel} = setup();
+  panel.viewport.clientHeight = 400;
+  const records = [thread("root"), thread("branch", "root"), thread("leaf", "branch"), thread("peer", "root")];
+  panel.update(records, "root", "root");
+  panel.reveal("leaf");
+  const root = panel.cardEls.get("root");
+  root.offsetHeight = 320;
+  panel.render();
+  assert.ok(panel.inView("leaf"));
+  for (const clipped of [16, 200]) {
+    const leaf = panel.positioned.nodes.find(n => n.id === "leaf");
+    const y = panel.view.y = -leaf.y - clipped;
+    root.offsetHeight += 40;
+    panel.render();
+    assert.equal(panel.view.y, y);
+  }
+});
+
+test("attention follows the displayed destination, wraps and rejects a changed target during a press", () => {
+  const {panel, selected} = setup();
+  const failure = {response_state: "failed"};
+  const records = [thread("root"), thread("a", "root", failure), thread("b", "root", failure)];
+  panel.update(records, "root", "root");
+  const event = {target: panel.attention, preventDefault() {}, stopPropagation() { this.stopped = true; }};
+  panel.host.events.pointerdown(event);
+  panel.update(records, "root", "a");
+  panel.host.events.click(event);
+  assert.ok(event.stopped);
+  assert.deepEqual(selected, []);
+  assert.equal(panel.nextAttention, "b");
+  panel.attention.onclick();
+  panel.update(records, "root", "b");
+  panel.attention.onclick();
+  assert.deepEqual(selected, ["b", "a"]);
+});
+
+test("explicit fit includes very deep families and locating the selection restores readable scale", () => {
+  const {panel} = setup();
+  const records = [thread("root"), ...Array.from({length: 80}, (_, i) => thread(String(i), i ? String(i - 1) : "root"))];
+  panel.update(records, "root", "79");
+  panel.fit();
+  assert.ok(panel.view.scale * panel.positioned.height <= panel.viewport.clientHeight);
+  assert.ok(panel.view.scale < .15);
+  panel.locate.onclick();
+  assert.equal(panel.view.scale, 1);
+  assert.ok(panel.inView("79"));
 });
