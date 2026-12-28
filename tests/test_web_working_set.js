@@ -2090,4 +2090,32 @@ test("Focus table renders state-invariant cell format across Attention, Replies 
   const legendText = c.host.querySelector(".ws-map-legend")?.querySelectorAll("span").map(n => n.textContent).join(" ");
   assert.match(legendText, /unread/);
   assert.match(legendText, /need you/);
+  // Detail-line reservation stays invariant across switching from a busy group to an empty/working-only group
+  const reserveFlags = () => c.host.querySelectorAll(".ws-level").map(b => Boolean(b.dataset.reserveDetail));
+  const detailRows = () => c.host.querySelectorAll(".ws-level").map(b => ({
+    detailCount: b.querySelectorAll(".ws-level-detail").length,
+    spacerCount: b.querySelectorAll(".ws-level-detail-spacer").length,
+    spacerAriaHidden: b.querySelector(".ws-level-detail-spacer")?.getAttribute("aria-hidden") ?? null,
+    ariaLabel: b.getAttribute("aria-label"),
+  }));
+  assert.deepEqual(reserveFlags(), [true, true, false]);
+  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[1, 0], [1, 0], [0, 0]]);
+  c.selectGroup("Public programs");
+  assert.deepEqual(reserveFlags(), [true, true, false], "switching to a group without Replies need-you keeps stable reserveDetail flags");
+  const pubDetails = detailRows();
+  assert.deepEqual(pubDetails.map(d => [d.detailCount, d.spacerCount]), [[1, 0], [0, 1], [0, 0]],
+    "Replies renders an aria-hidden spacer line without adding a .ws-level-detail element, while Idle avoids blank rows");
+  assert.equal(pubDetails[1].spacerAriaHidden, "true");
+  assert.doesNotMatch(pubDetails[1].ariaLabel, /need you/);
+  // When any group has an unread Idle thread, Idle also reserves detail height consistently across all groups
+  c.render([...list, thread("idle-unread", {project_id: "g2", project_name: "Public programs", unread: true})]);
+  assert.deepEqual(reserveFlags(), [true, true, true]);
+  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[1, 0], [0, 1], [1, 0]]);
+  c.selectGroup("Branch operations");
+  assert.deepEqual(reserveFlags(), [true, true, true]);
+  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[1, 0], [1, 0], [0, 1]]);
+  // When no group has any detail signals (working/read-idle only), zero blank spacers are rendered
+  c.render([thread("read-idle", {project_id: "g1", project_name: "Branch operations"})]);
+  assert.deepEqual(reserveFlags(), [false, false, false]);
+  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[0, 0], [0, 0], [0, 0]]);
 });

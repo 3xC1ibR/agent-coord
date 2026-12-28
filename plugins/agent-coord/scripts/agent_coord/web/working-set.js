@@ -638,10 +638,17 @@ const WorkingSet = (() => {
       const body = el("div", "ws-map-body"), labels = el("div", "ws-labels");
       const currentGroup = groups[pageIdx];
       const currentStats = groupStats(currentGroup);
+      const allStats = groups.map(groupStats);
+      const reserveDetail = [
+        allStats.some(s => s.action > 0 || s.attnUnread > 0),
+        allStats.some(s => s.repliesAction > 0),
+        allStats.some(s => s.idleUnread > 0),
+      ];
       LEVELS.forEach((label, n) => {
         const count = [currentStats.attn, currentStats.replies, currentStats.idle][n];
         const b = button("", "ws-level", () => go(pageIdx, n));
         b.dataset.level = String(n);
+        if (reserveDetail[n]) b.dataset.reserveDetail = "true";
         b.setAttribute("aria-pressed", String(n === level));
         const head = el("span", "ws-level-head");
         head.append(el("span", "ws-level-name", label));
@@ -671,6 +678,11 @@ const WorkingSet = (() => {
           labelParts.push(currentStats.idleUnread + " unread");
         }
         if (detail.children.length) b.append(detail);
+        else if (reserveDetail[n]) {
+          detail.className = "ws-level-detail-spacer";
+          detail.textContent = "\u00a0";
+          b.append(detail);
+        }
         b.setAttribute("aria-label", labelParts.join(" · "));
         labels.append(b);
       });
