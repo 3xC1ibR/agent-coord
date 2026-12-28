@@ -107,7 +107,7 @@ const WorkingSet = (() => {
     const positions = new Map(), scroll = new Map(), expanded = new Set(), inerted = new Set();
     let wheelTimer, touch, observer, visibilityObserver, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
     let pressedPointer = null, restoringFocus = false, clearKeyTimer = null, chooserOpen = false;
-    let lastCompact = null, lastNavFocus = null;
+    let lastCompact = null, renderedCompact = null, lastNavFocus = null;
     let keyState = {active: false, key: null, sig: null, control: null, blocked: false};
     const active = () => host && !host.hidden && host.isConnected && isActive();
     const isCompact = () => {
@@ -353,6 +353,22 @@ const WorkingSet = (() => {
           else meta.append(originNode);
         }
       }
+      if (levelIndex !== 2 && t.attention !== "archived" && (tierInfo.tier === "urgent" || tierInfo.tier === "review")) {
+        const copyHost = card.querySelector?.(".attention-copy") || card.querySelector?.(".session");
+        if (copyHost && !copyHost.querySelector?.(".ws-open-cue")) {
+          const openCue = el("span", "ws-open-cue", "Open conversation");
+          const arrow = el("span", "ws-open-cue-arrow", " →");
+          arrow.setAttribute("aria-hidden", "true");
+          openCue.append(arrow);
+          const nextCopy = copyHost.querySelector?.(".next-copy");
+          const nextNode = copyHost.querySelector?.(".next-action");
+          const metaNode = copyHost.querySelector?.(".card-meta");
+          if (nextCopy) nextCopy.append(el("span", "ws-open-sep", " "), openCue);
+          else if (nextNode) nextNode.append(el("span", "ws-open-sep", " "), openCue);
+          else if (metaNode && copyHost.insertBefore) copyHost.insertBefore(openCue, metaNode);
+          else copyHost.append(openCue);
+        }
+      }
       return tierInfo;
     }
     function section(page, g, items, title, key, empty = "", levelIndex = 0) {
@@ -451,13 +467,23 @@ const WorkingSet = (() => {
     function makePage(g, i, n) {
       const page = el("section", "ws-page"); page.dataset.key = g.key; page.dataset.level = String(n); page.dataset.index = String(i);
       const title = el("h2", "ws-page-title sr-only", g.name); title.tabIndex = -1; // Group index and header scope show the visible name.
+      const stats = groupStats(g);
       const heading = el("div", "ws-level-title");
       heading.append(el("h3", "", LEVELS[n]));
       const scope = el("span", "ws-level-scope", g.name);
       scope.setAttribute("aria-hidden", "true");
-      const total = el("span", "ws-level-total tabular-nums", String(g.levels[n].length));
-      total.setAttribute("aria-hidden", "true");
-      heading.append(scope, total);
+      const summary = el("div", "ws-level-summary");
+      const total = el("span", "ws-level-total tabular-nums", countPhrase(g.levels[n].length));
+      summary.append(total);
+      if (n === 0) {
+        if (stats.action) summary.append(el("span", "ws-need-text", needPhrase(stats.action)));
+        if (stats.attnUnread) summary.append(el("span", "ws-unread-text", stats.attnUnread + " unread"));
+      } else if (n === 1) {
+        if (stats.repliesAction) summary.append(el("span", "ws-need-text", needPhrase(stats.repliesAction)));
+      } else if (stats.idleUnread) {
+        summary.append(el("span", "ws-unread-text", stats.idleUnread + " unread"));
+      }
+      heading.append(scope, summary);
       const items = g.levels[n];
       page.append(title, heading);
       if (!items.length) {
@@ -571,6 +597,18 @@ const WorkingSet = (() => {
       lastCompact = compact;
       const wasOpen = chooserOpen;
       if (!compact && chooserOpen) chooserOpen = false;
+      if (renderedCompact !== null && renderedCompact !== compact && groups.length) {
+        const activeEl = document.activeElement;
+        const droppedToBody = !activeEl || activeEl === document.body;
+        const savedFocus = captureFocus(host.contains(activeEl) ? activeEl : null) ||
+          (wasOpen && !compact && droppedToBody ? {kind: "toggle"} :
+           droppedToBody && lastNavFocus === "level" ? {kind: "level", level: String(level)} :
+           droppedToBody && (lastNavFocus === "toggle" || lastNavFocus === "chooser-close") ? {kind: "toggle"} :
+           droppedToBody && (lastNavFocus === "cell" || lastNavFocus === "grouping") ? {kind: "cell", group: groups[pageIdx]?.key, level: String(level)} : null);
+        drawMinimap(true);
+        if (savedFocus) restoreFocus(savedFocus);
+        return;
+      }
       const modalOpen = compact && chooserOpen;
       host.classList.toggle("ws-chooser-open", modalOpen);
       const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
@@ -634,63 +672,51 @@ const WorkingSet = (() => {
       const existingMatrix = minimap.querySelector(".ws-matrix");
       const previousScrollLeft = existingMatrix?.scrollLeft || 0;
       const previousScrollTop = existingMatrix?.scrollTop || 0;
+      const compact = isCompact();
+      renderedCompact = compact;
       minimap.replaceChildren();
-      const body = el("div", "ws-map-body"), labels = el("div", "ws-labels");
+      const body = el("div", "ws-map-body");
       const currentGroup = groups[pageIdx];
       const currentStats = groupStats(currentGroup);
-      const allStats = groups.map(groupStats);
-      const reserveDetail = [
-        allStats.some(s => s.action > 0 || s.attnUnread > 0),
-        allStats.some(s => s.repliesAction > 0),
-        allStats.some(s => s.idleUnread > 0),
-      ];
-      LEVELS.forEach((label, n) => {
+      function makeLevelButton(label, n, isHeader = false) {
         const count = [currentStats.attn, currentStats.replies, currentStats.idle][n];
-        const b = button("", "ws-level", () => go(pageIdx, n));
+        const b = button("", isHeader ? "ws-level ws-matrix-col-state" : "ws-level", () => go(pageIdx, n));
         b.dataset.level = String(n);
-        if (reserveDetail[n]) b.dataset.reserveDetail = "true";
         b.setAttribute("aria-pressed", String(n === level));
         const head = el("span", "ws-level-head");
-        head.append(el("span", "ws-level-name", label));
+        const nameEl = el("span", "ws-level-name");
+        if (n === 1) {
+          nameEl.append(el("span", "ws-level-main", "Replies "), el("span", "ws-level-sub", "to read"));
+        } else {
+          nameEl.textContent = label;
+        }
         const badge = el("span", "ws-level-count tabular-nums", String(count));
         badge.setAttribute("aria-hidden", "true");
-        head.append(badge);
+        head.append(nameEl, badge);
         b.append(head);
         const labelParts = [label, countPhrase(count)];
-        const detail = el("span", "ws-level-detail");
-        detail.setAttribute("aria-hidden", "true");
         if (n === 0) {
-          if (currentStats.action) {
-            detail.append(el("span", "ws-need-text", needPhrase(currentStats.action)));
-            labelParts.push(needPhrase(currentStats.action));
-          }
-          if (currentStats.attnUnread) {
-            detail.append(el("span", "ws-unread-text", currentStats.attnUnread + " unread"));
-            labelParts.push(currentStats.attnUnread + " unread");
-          }
+          if (currentStats.action) labelParts.push(needPhrase(currentStats.action));
+          if (currentStats.attnUnread) labelParts.push(currentStats.attnUnread + " unread");
         } else if (n === 1) {
-          if (currentStats.repliesAction) {
-            detail.append(el("span", "ws-need-text", needPhrase(currentStats.repliesAction)));
-            labelParts.push(needPhrase(currentStats.repliesAction));
-          }
+          if (currentStats.repliesAction) labelParts.push(needPhrase(currentStats.repliesAction));
         } else if (currentStats.idleUnread) {
-          detail.append(el("span", "ws-unread-text", currentStats.idleUnread + " unread"));
           labelParts.push(currentStats.idleUnread + " unread");
         }
-        if (detail.children.length) b.append(detail);
-        else if (reserveDetail[n]) {
-          detail.className = "ws-level-detail-spacer";
-          detail.textContent = "\u00a0";
-          b.append(detail);
-        }
         b.setAttribute("aria-label", labelParts.join(" · "));
-        labels.append(b);
-      });
+        return b;
+      }
+
+      let labels = null;
+      if (compact) {
+        labels = el("div", "ws-labels");
+        LEVELS.forEach((label, n) => { labels.append(makeLevelButton(label, n, false)); });
+      }
 
       const toggleBtn = button("", "ws-group-toggle", () => (chooserOpen ? closeChooser(true) : openChooser()));
       toggleBtn.setAttribute("aria-haspopup", "dialog");
       toggleBtn.setAttribute("aria-controls", "ws-group-chooser");
-      toggleBtn.setAttribute("aria-expanded", String(isCompact() && chooserOpen));
+      toggleBtn.setAttribute("aria-expanded", String(compact && chooserOpen));
       const toggleName = el("span", "ws-group-toggle-name", currentGroup?.name || "All groups");
       const toggleSummary = el("span", "ws-group-toggle-summary");
       const summaryParts = [];
@@ -714,7 +740,7 @@ const WorkingSet = (() => {
       toggleBtn.setAttribute("aria-label", [currentGroup?.name || "All groups", ...summaryParts, "Switch group or grouping"].join(" · "));
 
       const backdrop = el("div", "ws-chooser-backdrop");
-      backdrop.hidden = !(isCompact() && chooserOpen);
+      backdrop.hidden = !(compact && chooserOpen);
       backdrop.onclick = () => closeChooser(true);
 
       const chooser = el("div", "ws-chooser");
@@ -733,13 +759,20 @@ const WorkingSet = (() => {
       const matrix = el("div", "ws-matrix");
       matrix.dataset.selectedLevel = String(level);
       const matrixHead = el("div", "ws-matrix-head");
-      matrixHead.setAttribute("aria-hidden", "true");
-      matrixHead.append(
-        el("span", "ws-matrix-col-group", DIMENSION_HEADINGS[dimension] || "Groups"),
-        el("span", "ws-matrix-col-state", "Attention"),
-        el("span", "ws-matrix-col-state", "Replies"),
-        el("span", "ws-matrix-col-state", "Idle"),
-      );
+      if (compact) {
+        matrixHead.setAttribute("aria-hidden", "true");
+        matrixHead.append(
+          el("span", "ws-matrix-col-group", DIMENSION_HEADINGS[dimension] || "Groups"),
+          el("span", "ws-matrix-col-state", "Attention"),
+          el("span", "ws-matrix-col-state", "Replies to read"),
+          el("span", "ws-matrix-col-state", "Idle"),
+        );
+      } else {
+        const groupHeading = el("span", "ws-matrix-col-group", DIMENSION_HEADINGS[dimension] || "Groups");
+        groupHeading.setAttribute("aria-hidden", "true");
+        matrixHead.append(groupHeading);
+        LEVELS.forEach((label, n) => { matrixHead.append(makeLevelButton(label, n, true)); });
+      }
       matrix.append(matrixHead);
       groups.forEach((g, i) => {
         const row = el("div", "ws-group-row");
@@ -788,12 +821,15 @@ const WorkingSet = (() => {
         matrix.append(row);
       });
       const legend = el("div", "ws-map-legend");
-      legend.setAttribute("aria-hidden", "true");
+      const legendKeys = el("div", "ws-legend-keys");
+      legendKeys.setAttribute("aria-hidden", "true");
       const unreadKey = el("span", "ws-legend-item");
-      unreadKey.append(el("span", "ws-legend-unread"), el("span", "", "unread"));
+      unreadKey.append(el("span", "ws-legend-unread"), el("span", "", "Unread"));
       const needKey = el("span", "ws-legend-item");
-      needKey.append(el("span", "ws-legend-need-text", "need you"), el("span", "", "subset of total"));
-      legend.append(unreadKey, needKey);
+      needKey.append(el("span", "ws-legend-need-text", "Need you"));
+      legendKeys.append(unreadKey, needKey);
+      const legendNote = el("p", "ws-legend-note", "Some unread replies also need you.");
+      legend.append(legendKeys, legendNote);
       const foot = el("div", "ws-map-foot"), label = el("label", "", "Group by "), dimensionSelect = el("select");
       dimensionSelect.setAttribute("aria-label", "Focus grouping");
       for (const value of GROUPINGS) {
@@ -802,11 +838,12 @@ const WorkingSet = (() => {
         dimensionSelect.append(o);
       }
       dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value); label.append(dimensionSelect);
-      const shortcuts = el("p", "ws-map-shortcuts", "Arrows navigate · g group by · / search");
+      const shortcuts = el("p", "ws-map-shortcuts", "↑↓ states · ←→ groups · g group by · / search");
       shortcuts.setAttribute("aria-hidden", "true");
       foot.append(label, shortcuts);
       chooser.append(chooserHead, matrix, legend, foot);
-      body.append(labels, toggleBtn, backdrop, chooser);
+      if (labels) body.append(labels);
+      body.append(toggleBtn, backdrop, chooser);
       minimap.append(body);
       matrix.scrollLeft = previousScrollLeft;
       matrix.scrollTop = previousScrollTop;

@@ -718,15 +718,22 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   ];
   c.render(list);
   const levels = () => c.host.querySelectorAll(".ws-level");
-  const levelDetailText = idx => levels()[idx].querySelectorAll(".ws-need-text, .ws-unread-text").map(n => n.textContent);
-  // All groups Attention: 5 total (3 need you, 3 unread -> 3+3=6 > 5 proving independence); Replies to read: 3 total (2 need you, no redundant '3 unread')
+  const paneSummaryText = idx => {
+    const page = c.host.querySelectorAll(".ws-page").find(p => p.dataset.level === String(idx) && p.dataset.index === String(c.page().dataset.index));
+    return page.querySelector(".ws-level-summary").querySelectorAll(".ws-need-text, .ws-unread-text").map(n => n.textContent);
+  };
+  // Unified desktop navigator places the 3 .ws-level controls directly in .ws-matrix-head without a duplicate .ws-labels list
+  assert.equal(c.host.querySelector(".ws-labels"), null, "desktop omits duplicated .ws-labels list");
+  assert.equal(c.host.querySelector(".ws-matrix-head").querySelectorAll(".ws-level").length, 3);
+  // All groups Attention: 5 total (3 need you, 3 unread -> 3+3=6 > 5 proving independence); Replies to read: 3 total (2 need you)
   assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "5");
-  assert.deepEqual(levelDetailText(0), ["3 need you", "3 unread"]);
+  assert.deepEqual(paneSummaryText(0), ["3 need you", "3 unread"]);
   assert.match(levels()[0].getAttribute("aria-label"), /5 conversations · 3 need you · 3 unread/);
   assert.equal(levels()[1].querySelector(".ws-level-count").textContent, "3");
-  assert.deepEqual(levelDetailText(1), ["2 need you"]);
+  assert.deepEqual(paneSummaryText(1), ["2 need you"]);
+  assert.match(levels()[1].getAttribute("aria-label"), /3 conversations · 2 need you/);
   assert.equal(levels()[2].querySelector(".ws-level-count").textContent, "1");
-  assert.deepEqual(levelDetailText(2), []);
+  assert.deepEqual(paneSummaryText(2), []);
   // Named group cells carry explicit short language ("2 need you") and non-color unread/action cues without cryptic "!N" codes
   const cellOf = (g, l) => c.host.querySelectorAll(".ws-cell").find(n => n.dataset.group === g && n.dataset.level === String(l));
   const cellNeedText = cell => cell.querySelector(".ws-cell-need")?.textContent || "";
@@ -745,7 +752,7 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   const legendIdx = chooser.children.findIndex(n => n.classList?.contains("ws-map-legend"));
   assert.equal(legendIdx, matrixIdx + 1, "inline table key sits immediately after the group table");
   assert.equal(c.host.querySelector(".ws-matrix").dataset.selectedLevel, "0");
-  assert.ok(c.host.querySelector(".ws-map-shortcuts"), "desktop rail includes quiet shortcut hint");
+  assert.equal(c.host.querySelector(".ws-map-shortcuts").textContent, "↑↓ states · ←→ groups · g group by · / search");
   // Running thread with unread=true and zero Replies marks data-attn-only-unread so unread cue stays visible
   c.render([...list, thread("run-unread", {project_id: "g4", project_name: "Alerts", status: "running", response_state: "working", unread: true})]);
   assert.equal(cellOf("group:g4", 0).dataset.attnOnlyUnread, "true");
@@ -754,22 +761,22 @@ test("Focus navigator distinguishes independent needs-you and unread counts with
   // Switching selected group to Reader services shows 2 total, 1 needs you, 2 unread (1+2 > 2)
   cellOf("group:g2", 0).onclick();
   assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "2");
-  assert.deepEqual(levelDetailText(0), ["1 needs you", "2 unread"]);
+  assert.deepEqual(paneSummaryText(0), ["1 needs you", "2 unread"]);
   // Switching to working-only Collections shows neutral total with zero sublines
   cellOf("group:g3", 0).onclick();
   assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "1");
-  assert.deepEqual(levelDetailText(0), []);
+  assert.deepEqual(paneSummaryText(0), []);
   // Return to All groups and verify Dismiss vs Mark read live updates
   cellOf("overview:all", 0).onclick();
   const afterDismiss = list.map(t => t.thread_id === "failed" ? {...t, response_state: "idle", unhandled_response: false, unread_result: false, attention_reason: null} : t);
   c.render(afterDismiss);
   assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "4");
-  assert.deepEqual(levelDetailText(0), ["2 need you", "2 unread"]);
+  assert.deepEqual(paneSummaryText(0), ["2 need you", "2 unread"]);
   assert.equal(cellOf("group:g2", 0).querySelector(".ws-cell-need"), null);
   const afterRead = afterDismiss.map(t => t.thread_id === "update" ? {...t, unhandled_response: false, unread_result: false, attention_reason: null} : t);
   c.render(afterRead);
   assert.equal(levels()[0].querySelector(".ws-level-count").textContent, "3");
-  assert.deepEqual(levelDetailText(0), ["2 need you", "1 unread"]);
+  assert.deepEqual(paneSummaryText(0), ["2 need you", "1 unread"]);
 });
 test("Focus compact disclosure and accessible Group Chooser manage modal inertness, dismissal, removed destinations and viewport transitions", () => {
   const c = setup();
@@ -2087,35 +2094,88 @@ test("Focus table renders state-invariant cell format across Attention, Replies 
   assert.deepEqual(onIdle, onAttn, "switching to Idle does not change any cell format or content");
   assert.equal(onAttn.some(x => x.hasDiamond), false, "no orange diamond marks exist in the table");
   assert.equal(onAttn.some(x => x.need.includes("!")), false, "no cryptic !N codes exist in the table");
-  const legendText = c.host.querySelector(".ws-map-legend")?.querySelectorAll("span").map(n => n.textContent).join(" ");
-  assert.match(legendText, /unread/);
-  assert.match(legendText, /need you/);
-  // Detail-line reservation stays invariant across switching from a busy group to an empty/working-only group
-  const reserveFlags = () => c.host.querySelectorAll(".ws-level").map(b => Boolean(b.dataset.reserveDetail));
-  const detailRows = () => c.host.querySelectorAll(".ws-level").map(b => ({
-    detailCount: b.querySelectorAll(".ws-level-detail").length,
-    spacerCount: b.querySelectorAll(".ws-level-detail-spacer").length,
-    spacerAriaHidden: b.querySelector(".ws-level-detail-spacer")?.getAttribute("aria-hidden") ?? null,
-    ariaLabel: b.getAttribute("aria-label"),
-  }));
-  assert.deepEqual(reserveFlags(), [true, true, false]);
-  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[1, 0], [1, 0], [0, 0]]);
+  const legendText = c.host.querySelector(".ws-map-legend")?.querySelectorAll("span, p").map(n => n.textContent).join(" ");
+  assert.match(legendText, /Unread/i);
+  assert.match(legendText, /Some unread replies also need you\./);
+  // Unified desktop header keeps .ws-level buttons directly in .ws-matrix-head with zero .ws-labels duplication
+  assert.equal(c.host.querySelector(".ws-labels"), null);
+  const headLevels = () => c.host.querySelector(".ws-matrix-head").querySelectorAll(".ws-level");
+  assert.equal(headLevels().length, 3);
+  assert.deepEqual(headLevels().map(b => b.getAttribute("aria-pressed")), ["false", "false", "true"]);
+  // Switching to an empty destination via the sticky column heading still works and announces Empty
   c.selectGroup("Public programs");
-  assert.deepEqual(reserveFlags(), [true, true, false], "switching to a group without Replies need-you keeps stable reserveDetail flags");
-  const pubDetails = detailRows();
-  assert.deepEqual(pubDetails.map(d => [d.detailCount, d.spacerCount]), [[1, 0], [0, 1], [0, 0]],
-    "Replies renders an aria-hidden spacer line without adding a .ws-level-detail element, while Idle avoids blank rows");
-  assert.equal(pubDetails[1].spacerAriaHidden, "true");
-  assert.doesNotMatch(pubDetails[1].ariaLabel, /need you/);
-  // When any group has an unread Idle thread, Idle also reserves detail height consistently across all groups
-  c.render([...list, thread("idle-unread", {project_id: "g2", project_name: "Public programs", unread: true})]);
-  assert.deepEqual(reserveFlags(), [true, true, true]);
-  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[1, 0], [0, 1], [1, 0]]);
-  c.selectGroup("Branch operations");
-  assert.deepEqual(reserveFlags(), [true, true, true]);
-  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[1, 0], [1, 0], [0, 1]]);
-  // When no group has any detail signals (working/read-idle only), zero blank spacers are rendered
-  c.render([thread("read-idle", {project_id: "g1", project_name: "Branch operations"})]);
-  assert.deepEqual(reserveFlags(), [false, false, false]);
-  assert.deepEqual(detailRows().map(d => [d.detailCount, d.spacerCount]), [[0, 0], [0, 0], [0, 0]]);
+  c.render([thread("read-idle", {project_id: "g2", project_name: "Public programs"})]);
+  headLevels()[1].onclick();
+  assert.equal(c.page().dataset.level, "1");
+  assert.equal(headLevels()[1].getAttribute("aria-pressed"), "true");
+  assert.match(headLevels()[1].getAttribute("aria-label"), /Replies to read · Empty/);
+});
+
+test("Focus surfaces Open conversation inside the single conversation button only for blocking questions and review requests while preserving authored summaries", () => {
+  const c = setup();
+  const doc = c.doc;
+  const opened = [];
+  const ui = WorkingSet.create({
+    document: doc,
+    window: {innerWidth: 1360, innerHeight: 850, performance: {now: () => 1000}, setTimeout: () => 1, clearTimeout() {}, ResizeObserver: class { observe() {} disconnect() {} }},
+    storage: null,
+    renderCard(t) {
+      const card = doc.createElement("div"); card.className = "thread-card";
+      const btn = doc.createElement("button"); btn.type = "button"; btn.className = "session"; btn.dataset.thread = t.thread_id;
+      btn.onclick = () => opened.push(t.attention_target_thread_id || t.thread_id);
+      const copy = doc.createElement("div"); copy.className = "attention-copy";
+      const title = doc.createElement("div"); title.className = "session-title";
+      const nameSpan = doc.createElement("span"); nameSpan.textContent = t.title;
+      const state = doc.createElement("span"); state.className = "card-state"; state.textContent = "Blocked";
+      title.append(nameSpan, state);
+      const summary = doc.createElement("p"); summary.className = "work-summary"; summary.textContent = t.summaryText;
+      copy.append(title, summary);
+      if (t.nextStep) {
+        const next = doc.createElement("div"); next.className = "next-action"; next.textContent = t.nextStep;
+        copy.append(next);
+      }
+      const meta = doc.createElement("div"); meta.className = "card-meta";
+      copy.append(meta);
+      btn.append(copy);
+      card.append(btn);
+      return card;
+    },
+    onRead() {}, onDismiss() {},
+  });
+  const host = doc.createElement("section"); host.hidden = false; doc.body.append(host);
+  const items = [
+    thread("ask", {project_id: "g1", project_name: "Ops", status: "needs input", response_state: "input", summaryText: "Two branches use the old catalog.", nextStep: "Should both stay online?"}),
+    thread("review", {project_id: "g1", project_name: "Ops", unhandled_response: true, unread_result: true, attention_reason: "review", summaryText: "Rota covers six branches.", nextStep: "Approve Saturday hours."}),
+    thread("failed", {project_id: "g1", project_name: "Ops", response_state: "failed", unhandled_response: true, unread_result: true, summaryText: "Failed: Calendar export stopped."}),
+    thread("update", {project_id: "g1", project_name: "Ops", unhandled_response: true, unread_result: true, attention_reason: "update", summaryText: "Completed: New route reaches all schools."}),
+    thread("working", {project_id: "g1", project_name: "Ops", status: "running", response_state: "working", summaryText: "Indexing records."}),
+    thread("idle-1", {project_id: "g1", project_name: "Ops", summaryText: "Completed: Archive verified."}),
+  ];
+  ui.render(items, host, {workspace: "/work"});
+  const activePage = () => host.querySelectorAll(".ws-page").find(p => p.attrs["aria-hidden"] === "false");
+  for (const id of ["ask", "review"]) {
+    const wrap = activePage().querySelector(`[data-card-thread="${id}"]`);
+    const btn = wrap.querySelector(".session");
+    assert.equal(btn.tagName, "button");
+    const cue = btn.querySelector(".ws-open-cue");
+    assert.ok(cue, `${id} renders Open conversation inside the single conversation button`);
+    assert.match(cue.textContent, /^Open conversation/);
+    assert.equal(btn.querySelectorAll("button").length, 0, `${id} has no nested buttons`);
+    assert.equal(wrap.querySelectorAll(".session").length, 1, `${id} has no duplicate tab stop`);
+    btn.onclick();
+  }
+  assert.deepEqual(opened, ["ask", "review"]);
+  for (const id of ["failed", "update", "working"]) {
+    const wrap = activePage().querySelector(`[data-card-thread="${id}"]`);
+    assert.equal(wrap.querySelector(".ws-open-cue"), null, `${id} does not show Open conversation cue`);
+  }
+  // Preserves authored prefixes verbatim (Failed:, Completed:)
+  assert.equal(activePage().querySelector('[data-card-thread="failed"]').querySelector(".work-summary").textContent, "Failed: Calendar export stopped.");
+  assert.equal(activePage().querySelector('[data-card-thread="update"]').querySelector(".work-summary").textContent, "Completed: New route reaches all schools.");
+  // Idle cards also never render Open conversation and preserve Completed: prefix
+  host.querySelectorAll(".ws-level")[2].onclick();
+  const idleWrap = activePage().querySelector('[data-card-thread="idle-1"]');
+  assert.equal(idleWrap.querySelector(".ws-open-cue"), null);
+  assert.equal(idleWrap.querySelector(".work-summary").textContent, "Completed: Archive verified.");
+  ui.destroy();
 });
