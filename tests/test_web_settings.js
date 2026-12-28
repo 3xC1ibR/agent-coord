@@ -708,3 +708,18 @@ test("Settings phone notifications distinguish missing availability, explicit se
   assert.equal(desk.$("notification-availability").hidden, false);
   assert.match(desk.$("notification-availability").textContent, /browser settings/);
 });
+
+test("Settings notification scope cues allow natural wrapping at enlarged text sizes without clipping", () => {
+  const css = fs.readFileSync(require.resolve(root + "settings.css"), "utf8");
+  const match = css.match(/\.settings-row-scope\s*\{([^}]*)\}/);
+  assert.ok(match, "settings.css defines .settings-row-scope");
+  const block = match[1];
+  assert.doesNotMatch(block, /white-space\s*:\s*nowrap/i,
+    "scope cues must not disable wrapping on narrow enlarged-text viewports");
+  assert.match(block, /white-space\s*:\s*normal\s*;/,
+    "scope cues explicitly allow multi-line wrapping");
+  assert.match(block, /overflow-wrap\s*:\s*(?:break-word|anywhere)\s*;/,
+    "scope cues break safely inside narrow containers");
+  assert.match(block, /min-width\s*:\s*0\s*;/,
+    "scope cues shrink inside flex layouts without overflowing");
+});

@@ -452,7 +452,10 @@ body.settings-page {
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: var(--leading-snug);
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .settings-row-device-alerts {
