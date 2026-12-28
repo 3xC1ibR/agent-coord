@@ -2995,6 +2995,7 @@ const WorkingSet = (() => {
   const DIMENSION_HEADINGS = { group: "Groups", domain: "Domains", workspace: "Workspaces" };
   const parked = (t) => t.attention === "archived" || t.snoozed || t.attention === "later" && !grouping.awaitsUser(t);
   const running = (t) => t.attention !== "archived" && grouping.status(t).key === "running";
+  const isUnread = (t) => Boolean(t && t.attention !== "archived" && (t.unread_result || t.unread));
   function closeOperation(t) {
     if (!t || t.attention === "archived") return null;
     return ["running", "needs input"].includes(t.status) && !t.native_subagent ? "stop-and-close" : "close";
@@ -3120,15 +3121,15 @@ const WorkingSet = (() => {
     function groupStats(g) {
       const attn = g?.levels?.[0] || [], replies = g?.levels?.[1] || [], idle = g?.levels?.[2] || [];
       const action2 = attn.filter((t) => ["blocked", "attention"].includes(columnOf(t))).length;
-      const attnUnread = attn.filter((t) => t.unread_result || t.unread).length;
+      const attnUnread = attn.filter(isUnread).length;
       const repliesAction = replies.filter((t) => ["blocked", "attention"].includes(columnOf(t))).length;
-      const repliesUnread = replies.filter((t) => t.unread_result || t.unread).length;
-      const idleUnread = idle.filter((t) => t.unread_result || t.unread).length;
+      const repliesUnread = replies.filter(isUnread).length;
+      const idleUnread = idle.filter(isUnread).length;
       const unreadIds = /* @__PURE__ */ new Set(), allIds = /* @__PURE__ */ new Set();
       for (const list of [attn, replies, idle]) {
         for (const t of list) {
           allIds.add(t.thread_id);
-          if (t.unread_result || t.unread) unreadIds.add(t.thread_id);
+          if (isUnread(t)) unreadIds.add(t.thread_id);
         }
       }
       return {
@@ -3320,9 +3321,9 @@ const WorkingSet = (() => {
         }
       }
       const tierInfo = focusTier(t, levelIndex);
-      const isUnread = Boolean((t.unread_result || t.unread) && !running(t) && t.attention !== "archived");
+      const unread = isUnread(t);
       const titleRow = card.querySelector?.(".session-title");
-      if (isUnread && titleRow) {
+      if (unread && titleRow) {
         const unreadMark = el("span", "ws-unread-mark");
         unreadMark.setAttribute("role", "img");
         unreadMark.setAttribute("aria-label", "Unread");
@@ -3399,10 +3400,10 @@ const WorkingSet = (() => {
         wrap.dataset.cardThread = t.thread_id;
         if (t.attention === "later") wrap.classList.add("ws-parked");
         const tierInfo = sanitizeCard(card, t, g, title, levelIndex);
-        const isUnread = Boolean((t.unread_result || t.unread) && !running(t) && t.attention !== "archived");
+        const unread = isUnread(t);
         wrap.dataset.wsTier = tierInfo.tier;
         wrap.dataset.wsLevel = String(levelIndex);
-        wrap.dataset.wsUnread = String(isUnread);
+        wrap.dataset.wsUnread = String(unread);
         wrap.append(card);
         if (t.pinned) {
           const existingPin = [...card.querySelectorAll?.(".placement-label") || []].find((n) => n.textContent?.trim() === "Pinned");
@@ -3794,7 +3795,7 @@ const WorkingSet = (() => {
         const cells = el("div", "ws-cells");
         LEVELS.forEach((label2, n) => {
           const items = g.levels[n], count = items.length;
-          const unread = items.filter((t) => t.unread_result || t.unread).length;
+          const unread = items.filter(isUnread).length;
           const blocked = items.filter((t) => columnOf(t) === "blocked").length;
           const attention = items.filter((t) => columnOf(t) === "attention").length;
           const actionCount = blocked + attention;
@@ -4930,6 +4931,7 @@ const WorkingSet = (() => {
     levelOf,
     columnOf,
     closeOperation,
+    isUnread,
     needsReply,
     groupFor,
     createList,

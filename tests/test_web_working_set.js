@@ -2000,3 +2000,62 @@ test("Focus unread indicator appears consistently by every unread title includin
   assert.ok(idleCard.querySelector(".session").querySelector(".card-meta"));
   ui.destroy();
 });
+
+test("Focus unread predicate stays consistent across counts and title marks for running unseen checkpoints, idle checkpoints and archived threads", () => {
+  const c = setup();
+  const doc = c.doc;
+  const ui = WorkingSet.create({
+    document: doc,
+    window: {performance: {now: () => 1000}, setTimeout: () => 1, clearTimeout() {}, ResizeObserver: class { observe() {} disconnect() {} }},
+    storage: null,
+    renderCard(t) {
+      const card = doc.createElement("div"); card.className = "thread-card";
+      const btn = doc.createElement("button"); btn.className = "session"; btn.dataset.thread = t.thread_id;
+      const title = doc.createElement("div"); title.className = "session-title";
+      const nameSpan = doc.createElement("span"); nameSpan.textContent = t.title;
+      const state = doc.createElement("span"); state.className = t.status === "running" ? "sr-only" : "card-state";
+      state.textContent = t.status === "running" ? "Working" : "Done";
+      title.append(nameSpan, state);
+      btn.append(title);
+      card.append(btn);
+      return card;
+    },
+    onRead() {}, onDismiss() {},
+  });
+  const host = doc.createElement("section"); host.hidden = false; doc.body.append(host);
+  const runUnread = thread("run-cp", {project_id: "g1", project_name: "Ops", status: "running", response_state: "working", unread: true, unread_result: false});
+  const idleUnread = thread("idle-cp", {project_id: "g1", project_name: "Ops", unread: true, unread_result: false});
+  const closedUnread = thread("closed-cp", {project_id: "g1", project_name: "Ops", attention: "archived", unread: true, unread_result: true});
+  assert.equal(WorkingSet.isUnread(runUnread), true);
+  assert.equal(WorkingSet.isUnread(idleUnread), true);
+  assert.equal(WorkingSet.isUnread(closedUnread), false);
+
+  ui.render([runUnread, idleUnread], host, {workspace: "/work"});
+  const activePage = () => host.querySelectorAll(".ws-page").find(p => p.attrs["aria-hidden"] === "false");
+  const levels = () => host.querySelectorAll(".ws-level");
+  // Running unseen checkpoint: counted in Attention unread AND marked on card title, stays Working with zero Mark read/Dismiss and zero Replies membership
+  assert.match(levels()[0].getAttribute("aria-label"), /1 unread/);
+  assert.equal(levels()[1].querySelector(".ws-level-count").textContent, "0", "running unseen checkpoint does not enter Replies");
+  const runCard = activePage().querySelector('[data-card-thread="run-cp"]');
+  assert.ok(runCard.querySelector(".ws-unread-mark"), "running unseen checkpoint displays title unread indicator");
+  assert.equal(runCard.querySelector(".card-state").textContent, "Working");
+  assert.equal(runCard.querySelector('[data-action="read"]'), null);
+  assert.equal(runCard.querySelector('[data-action="dismiss"]'), null);
+  // Idle unseen checkpoint: counted in Idle unread AND marked on Idle card title
+  assert.match(levels()[2].getAttribute("aria-label"), /1 unread/);
+  levels()[2].onclick();
+  assert.ok(activePage().querySelector('[data-card-thread="idle-cp"]').querySelector(".ws-unread-mark"));
+
+  // Clearing unread on refresh clears both count and title mark for running and idle threads
+  levels()[0].onclick();
+  ui.render([{...runUnread, unread: false}, {...idleUnread, unread: false}], host, {workspace: "/work"});
+  assert.doesNotMatch(levels()[0].getAttribute("aria-label"), /unread/);
+  assert.equal(activePage().querySelector('[data-card-thread="run-cp"]').querySelector(".ws-unread-mark"), null);
+  assert.doesNotMatch(levels()[2].getAttribute("aria-label"), /unread/);
+
+  // Archived (Closed) threads never count or mark unread
+  ui.render([closedUnread], host, {workspace: "/work", placement: "archived"});
+  assert.doesNotMatch(levels()[2].getAttribute("aria-label"), /unread/);
+  assert.equal(activePage().querySelector('[data-card-thread="closed-cp"]').querySelector(".ws-unread-mark"), null);
+  ui.destroy();
+});

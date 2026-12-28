@@ -30,7 +30,7 @@
     "thread-tabs.css": "dc25922bf095a9a0feba04b361e254639aafde185225abdf66ac27f9039f18ff",
     "tokens.css": "d61a59d0ee144e1915275899315123350ec8e013c989005fc617f861868fc610",
     "views.css": "153d7402aff0e3296482a9c10cf6217eca482a3661998754c5003dbf0ae4f181",
-    "working-set.css": "d47c04ea281b3ead887ebc5c4067eb37c928e787e82ddeb8f041fb6993cb2adb"
+    "working-set.css": "d36a748b0ddf2fdd252c5b027558eb4e0f93b2665979345c032dd16d1468d388"
   },
   "css_order": [
     "tokens.css",
@@ -120,7 +120,7 @@
     "turn-work.js": "baed757a10f2356397b0b4c9f337fb6834fd1f72b9fff886381ad7e54fc6137c",
     "view-drops.js": "8131b024b69ada3e376a4777a68914b94136d95b8da34f378190f2f1924b1866",
     "views.js": "022af1f36837c4ee0d052f71cec5e3b5de5ed874b4f6546281325ca77a167084",
-    "working-set.js": "138aa130d1040284128282803f229827d5ee9974e98f65df303fefb65f79e0dd"
+    "working-set.js": "e7de544aee7147b6235a0bfda97ee666244c217e22a464beb3260ebc0552882d"
   },
   "js_order": [
     "provider-usage.js",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 610031,
-      "sha256": "32c107d2e385c7dd21fd7b0271d5812dd851e6bb395dc0ac09aded3bfad1b082"
+      "bytes": 609870,
+      "sha256": "3e3da80081c792c8185ac84d2690fc3146c5580b67b427a1498b64bda7655fdd"
     },
     "dist/app.js": {
-      "bytes": 1503796,
-      "sha256": "1fd2c5b63e316123e891cbb0c7f3524216598a333c186aa9135d2ae6367d12ed"
+      "bytes": 1503639,
+      "sha256": "8772f3b0224f1ff8f794615ee1be5175b3fd540ff8ba02eefbd699794c0b5882"
     }
   },
   "version": 1
