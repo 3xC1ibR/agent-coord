@@ -593,3 +593,47 @@ test("schedule preview retains the first run zone and identifies an overnight wi
   assert.doesNotMatch($("schedule-preview").textContent, /overnight|invalid/i);
   assert.match($("schedule-preview").textContent, /Once.*America\/New_York/);
 });
+
+let webkit;
+try { ({webkit} = require("../demo/node_modules/playwright")); } catch { /* Optional browser dependency. */ }
+
+test("desktop new thread gives the prompt more room while reserving a full weekday row", {skip: !webkit}, async t => {
+  const {readFileSync} = require("node:fs");
+  const {resolve} = require("node:path");
+  const web = resolve(__dirname, "../plugins/agent-coord/scripts/agent_coord/web");
+  const browser = await webkit.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1120, height: 800}});
+  const markup = readFileSync(resolve(web, "index.html"), "utf8");
+  await page.setContent(markup.slice(markup.indexOf('<dialog id="schedule-dialog"'), markup.indexOf('<dialog id="schedules-dialog"')));
+  await page.addStyleTag({path: resolve(web, "dist/app.css")});
+  const measure = (existing, days) => page.evaluate(({existing, days}) => {
+    const field = id => document.getElementById("schedule-" + id);
+    const width = node => node.getBoundingClientRect().width;
+    for (const id of ["workspace-field", "settings", "permissions"]) field(id).hidden = existing;
+    field("days").hidden = !days;
+    if (!field("dialog").open) field("dialog").showModal();
+    return {
+      prompt: width(field("message")), timing: width(field("time")), dialog: width(field("dialog")),
+      targets: Array.from(field("days").querySelectorAll("label"), label => {
+        const {width, height, top} = label.getBoundingClientRect();
+        return {width, height, top};
+      }),
+    };
+  }, {existing, days});
+  const existing = await measure(true, false);
+  const once = await measure(false, false);
+  assert.ok(once.prompt > existing.prompt && once.prompt > once.timing);
+  assert.equal(once.dialog, existing.dialog);
+  for (const width of [1120, 800]) {
+    await page.setViewportSize({width, height: 800});
+    const initial = await measure(false, false);
+    const recurring = await measure(false, true);
+    assert.equal(recurring.targets.length, 7);
+    assert.ok(recurring.targets.every(day => day.width >= 44 && day.height >= 44 && day.top === recurring.targets[0].top));
+    assert.equal((await measure(false, false)).prompt, initial.prompt);
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  const phone = await measure(false, false);
+  assert.equal(phone.prompt, phone.timing);
+});
