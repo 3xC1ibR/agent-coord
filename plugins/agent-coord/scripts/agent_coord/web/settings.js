@@ -3,6 +3,12 @@
   "use strict";
   const key = "agent-coord.new-session-defaults";
   const providers = {codex: "Codex", claude: "Claude Code", antigravity: "Google Antigravity", kimi: "Kimi Code", muse: "Muse Code"};
+  const toggleClass = (node, name, active) => {
+    if (!node?.classList) return;
+    if (active) node.classList.add(name);
+    else node.classList.remove(name);
+  };
+  const setHidden = (node, value) => { if (node) node.hidden = !!value; };
   function normalize(value) {
     if (!value || !Object.hasOwn(providers, value.client)) return {client: "codex", model: null, effort: null, yolo: false};
     const text = value => typeof value === "string" && value.trim() ? value.trim() : null;
@@ -17,33 +23,85 @@
     storage.setItem(key, JSON.stringify(saved));
     return saved;
   }
-  function mount({document, api, config, report}) {
+  function mount({document, api, config, report, onState}) {
     const $ = id => document.getElementById(id);
     const model = $("new-session-model"), effort = $("new-session-effort"), permissions = $("new-session-permissions");
-    const status = $("new-session-defaults-status"), catalogs = new Map(), failures = new Map();
-    let preference = read(), revision = 0, reasoningUnavailable = false;
+    const status = $("new-session-defaults-status"), statusRow = status?.closest?.(".settings-row-status");
+    const modelNote = $("new-session-model-note"), effortNote = $("new-session-effort-note");
+    const permissionsDescription = $("new-session-permissions-description");
+    const catalogs = new Map(), failures = new Map();
+    let preference = read(), revision = 0, reasoningUnavailable = false, loadedOnce = false, savedNotice = false;
     const option = (label, value) => { const item = document.createElement("option"); item.textContent = label; item.value = value; return item; };
     const modelValue = (client, model) => JSON.stringify([client, model || ""]);
+    const failedProviderNames = () => [...failures.keys()].map(client => providers[client] || client);
+    function updatePermissionDescription() {
+      if (!permissionsDescription) return;
+      const full = preference.yolo;
+      permissionsDescription.textContent = full
+        ? "Full access active: new drafts run without approval prompts or sandbox restrictions."
+        : "Uses the provider’s normal approval rules. Full access runs without approval prompts or sandbox restrictions.";
+      toggleClass(permissionsDescription, "is-danger", full);
+    }
+    function syncStatus(overrideText) {
+      const warning = reasoningUnavailable || failures.size > 0;
+      const savedModelMissing = Boolean(preference.model && !(catalogs.get(preference.client) || []).some(item => item.model === preference.model));
+      const failedNames = failedProviderNames();
+      if (overrideText) {
+        status.textContent = overrideText;
+      } else if (reasoningUnavailable) {
+        status.textContent = (savedNotice ? "Saved. " : "") + "Could not load reasoning levels. Refresh models to try again.";
+      } else if (failures.size) {
+        const list = failedNames.join(", ");
+        const selectedFailed = failures.has(preference.client);
+        const prefix = savedNotice ? "Saved on this device. " : "";
+        status.textContent = selectedFailed
+          ? prefix + providers[preference.client] + " models could not load. Refresh models to try again."
+          : prefix + list + " models could not load. Refresh models to try again.";
+      } else if (savedNotice) {
+        status.textContent = "Saved for new drafts on this device.";
+      } else if (savedModelMissing && loadedOnce) {
+        status.textContent = "Saved model is not in the current " + providers[preference.client] + " catalog.";
+      } else {
+        status.textContent = "All providers loaded.";
+      }
+      const hasWarning = warning || (savedModelMissing && loadedOnce);
+      toggleClass(status, "is-warning", hasWarning);
+      toggleClass(status, "settings-field-saved", !hasWarning && savedNotice);
+      toggleClass(statusRow, "is-warning", hasWarning);
+      onState?.(hasWarning || preference.yolo ? "warning" : savedNotice ? "saved" : "");
+    }
     function renderModels() {
       model.replaceChildren();
+      let missingSavedModel = false;
       for (const [client, label] of Object.entries(providers)) {
         const group = document.createElement("optgroup"); group.label = label;
         group.append(option(label + " configured model", modelValue(client, "")));
         const models = catalogs.get(client) || [];
         for (const item of models) group.append(option(item.displayName || item.model, modelValue(client, item.model)));
-        if (preference.client === client && preference.model && !models.some(item => item.model === preference.model))
-          group.append(option(preference.model + " (saved)", modelValue(client, preference.model)));
+        if (preference.client === client && preference.model && !models.some(item => item.model === preference.model)) {
+          missingSavedModel = true;
+          group.append(option(preference.model, modelValue(client, preference.model)));
+        }
         model.append(group);
       }
       model.value = modelValue(preference.client, preference.model);
       model.disabled = false;
       permissions.value = preference.yolo ? "full" : "default";
       permissions.disabled = false;
+      if (modelNote) {
+        const showNote = missingSavedModel && (loadedOnce || failures.has(preference.client));
+        modelNote.textContent = failures.has(preference.client)
+          ? "Saved · catalog unavailable"
+          : "Saved · not in current catalog";
+        setHidden(modelNote, !showNote);
+      }
+      updatePermissionDescription();
     }
     async function renderEfforts() {
       const current = ++revision, selected = {...preference};
       reasoningUnavailable = false;
       effort.replaceChildren(option("Loading reasoning levels…", "")); effort.disabled = true;
+      setHidden(effortNote, true);
       try {
         let item = (catalogs.get(selected.client) || []).find(item => item.model === selected.model);
         if (!selected.model) {
@@ -54,31 +112,60 @@
         const levels = item?.supportedReasoningEfforts || [];
         effort.replaceChildren(option(levels.length || !item ? "Model default" : "Not configurable", ""));
         for (const level of levels) effort.append(option(level.reasoningEffort, level.reasoningEffort));
-        if (preference.effort && !levels.some(level => level.reasoningEffort === preference.effort))
-          effort.append(option(preference.effort + " (saved)", preference.effort));
+        const missingSavedEffort = Boolean(preference.effort && !levels.some(level => level.reasoningEffort === preference.effort));
+        if (missingSavedEffort) effort.append(option(preference.effort, preference.effort));
         effort.value = preference.effort || "";
         effort.disabled = !levels.length && !preference.effort;
-        if (failures.has(selected.client)) status.textContent = "Could not load models for " + providers[selected.client] + ". Saved choices are retained.";
+        if (effortNote) {
+          const showNote = missingSavedEffort && (loadedOnce || failures.has(selected.client));
+          effortNote.textContent = failures.has(selected.client)
+            ? "Saved · catalog unavailable"
+            : "Saved · not listed for this model";
+          setHidden(effortNote, !showNote);
+        }
+        if (failures.has(selected.client)) syncStatus();
       } catch (error) {
         if (current !== revision) return;
         reasoningUnavailable = true;
-        effort.replaceChildren(option(preference.effort ? preference.effort + " (saved)" : "Model default", preference.effort || ""));
-        status.textContent = "Could not load reasoning levels. Saved choices are retained.";
+        effort.replaceChildren(option(preference.effort || "Model default", preference.effort || ""));
+        if (effortNote && preference.effort) {
+          effortNote.textContent = "Saved level kept — reasoning options unavailable";
+          setHidden(effortNote, false);
+        }
+        syncStatus();
       }
     }
     function save(next) {
-      try { preference = write(next); status.textContent = "Saved. Applies to new drafts on this device."; return true; }
-      catch { report(Error("Could not save New button defaults. Allow local storage and try again.")); renderModels(); renderEfforts(); return false; }
+      try {
+        preference = write(next);
+        savedNotice = true;
+        updatePermissionDescription();
+        syncStatus();
+        return true;
+      } catch {
+        savedNotice = false;
+        report(Error("Could not save New button defaults. Allow local storage and try again."));
+        renderModels();
+        renderEfforts();
+        return false;
+      }
     }
     model.onchange = () => {
       const [client, selected] = JSON.parse(model.value);
       save({...preference, client, model: selected || null, effort: null});
+      renderModels();
       renderEfforts();
     };
-    effort.onchange = () => { save({...preference, effort: effort.value || null}); };
+    effort.onchange = () => {
+      save({...preference, effort: effort.value || null});
+      if (effortNote && !preference.effort) setHidden(effortNote, true);
+    };
     permissions.onchange = () => { save({...preference, yolo: permissions.value === "full"}); };
     async function refresh() {
       $("refresh-new-session-models").disabled = true;
+      toggleClass(status, "is-warning", false);
+      toggleClass(status, "settings-field-saved", false);
+      toggleClass(statusRow, "is-warning", false);
       status.textContent = "Loading models…";
       await Promise.all(Object.keys(providers).map(async client => {
         try { catalogs.set(client, (await api("models?client=" + encodeURIComponent(client))).data || []); failures.delete(client); }
@@ -86,11 +173,12 @@
         renderModels();
         if (client === preference.client) await renderEfforts();
       }));
-      status.textContent = reasoningUnavailable ? "Could not load reasoning levels. Refresh models to try again." :
-        failures.size ? "Some providers could not load. Refresh models to try again." : "Changes apply to new drafts on this device.";
+      loadedOnce = true;
+      renderModels();
+      syncStatus();
       $("refresh-new-session-models").disabled = false;
     }
-    $("refresh-new-session-models").onclick = refresh;
+    $("refresh-new-session-models").onclick = () => { savedNotice = false; return refresh(); };
     renderModels();
     return refresh();
   }
@@ -106,27 +194,41 @@
     const digits = String(text ?? "").trim().replace(/[\s,_]/g, "");
     return /^\d{1,9}$/.test(digits) ? Number(digits) : null;
   }
-  function mount({document, api, settings, report}) {
+  function mount({document, api, settings, report, onState, beginAsync, finishAsync}) {
     const $ = id => document.getElementById(id);
     const section = $("antigravity-compaction-settings"), enabled = $("antigravity-compaction-enabled");
     const tokens = $("antigravity-compaction-tokens"), status = $("antigravity-compaction-status");
-    const reset = $("antigravity-compaction-default");
+    const reset = $("antigravity-compaction-default"), scope = $("antigravity-compaction-scope");
     const OFF = "Off. Conversations compact only when you ask.";
-    let saved = settings, saving = false;
+    let saved = settings, saving = false, lastCommittedText = null;
+    const toggleClass = (node, name, active) => {
+      if (!node?.classList) return;
+      if (active) node.classList.add(name);
+      else node.classList.remove(name);
+    };
     const invalid = message => {
       tokens.setAttribute("aria-invalid", "true");
+      toggleClass(status, "settings-field-saved", false);
       status.classList.add("settings-field-error");
       status.textContent = message;
+      lastCommittedText = tokens.value;
+      onState?.("error");
     };
-    function render(message) {
+    function render(message, kind = "idle") {
       const override = saved.environment_tokens;
       section.hidden = false;
       tokens.removeAttribute("aria-invalid");
       status.classList.remove("settings-field-error");
+      toggleClass(status, "settings-field-saved", kind === "saved");
+      if (scope) {
+        scope.textContent = override != null ? "Mac environment override" : "Every device";
+        toggleClass(scope, "is-override", override != null);
+      }
       // While saving, the controls keep showing the user's pending choice.
       if (!saving) {
         enabled.checked = override == null ? saved.enabled : override > 0;
         tokens.value = format(override || saved.threshold_tokens);
+        lastCommittedText = tokens.value;
       }
       enabled.disabled = saving || override != null;
       tokens.disabled = saving || override != null || !saved.enabled;
@@ -134,37 +236,54 @@
       if (override != null) {
         status.textContent = override ? "This Mac’s AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS variable sets the threshold to " + format(override) + " tokens."
           : "This Mac’s AGENT_COORD_ANTIGRAVITY_AUTO_COMPACT_TOKENS variable turns automatic compaction off.";
-      } else if (message) status.textContent = message;
-      else if (!saved.enabled) status.textContent = OFF;
-      else status.textContent = saved.custom ? "The default is " + format(saved.default_tokens) + " tokens." : "Using the default.";
+        onState?.("warning");
+      } else if (message) {
+        status.textContent = message;
+        if (kind === "error") status.classList.add("settings-field-error");
+        onState?.(kind === "error" ? "error" : kind === "saved" ? "saved" : "");
+      } else if (!saved.enabled) {
+        status.textContent = OFF;
+        onState?.("");
+      } else {
+        status.textContent = saved.custom ? "The default is " + format(saved.default_tokens) + " tokens." : "Using the default.";
+        onState?.("");
+      }
     }
-    async function save(change, message) {
-      saving = true; render("Saving…");
+    async function save(change, message, initiator) {
+      const token = beginAsync?.(initiator, status);
+      saving = true; render("Saving…", "saving");
       try {
         saved = await api("antigravity/compaction", change);
-        saving = false; render(typeof message === "function" ? message(saved) : message);
+        saving = false;
+        const text = typeof message === "function" ? message(saved) : message;
+        const kind = /^Off\./.test(text) ? "idle" : "saved";
+        render(text, kind);
+        finishAsync?.(token, {initiator, statusNode: status, failed: false});
         return true;
       } catch (error) {
-        saving = false; render("Not saved. The previous setting still applies.");
-        status.classList.add("settings-field-error");
+        saving = false;
+        render("Not saved. The previous setting still applies.", "error");
         report(error);
+        finishAsync?.(token, {initiator, statusNode: status, failed: true});
         return false;
       }
     }
     function commit() {
       if (saving || tokens.disabled) return;
+      if (lastCommittedText !== null && tokens.value === lastCommittedText) return;
       const value = parse(tokens.value), {minimum_tokens: low, maximum_tokens: high} = saved;
       if (value === null || value < low || value > high)
         return invalid("Enter a number from " + format(low) + " to " + format(high) + ".");
       if (value === saved.threshold_tokens) return render();
-      save({threshold_tokens: value}, "Saved. Compacts at " + format(value) + " tokens on every device.");
+      save({threshold_tokens: value}, "Saved. Compacts at " + format(value) + " tokens on every device.", tokens);
     }
+    tokens.addEventListener("input", () => { lastCommittedText = null; });
     tokens.addEventListener("change", commit);
     tokens.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); commit(); } });
     enabled.onchange = () => save({enabled: enabled.checked},
-      next => next.enabled ? "On. Compacts at " + format(next.threshold_tokens) + " tokens." : OFF);
+      next => next.enabled ? "On. Compacts at " + format(next.threshold_tokens) + " tokens." : OFF, enabled);
     reset.onclick = () => save({enabled: true, threshold_tokens: null},
-      next => "Saved. Using the default of " + format(next.default_tokens) + " tokens.");
+      next => "Saved. Using the default of " + format(next.default_tokens) + " tokens.", reset);
     render();
     return {render, commit};
   }
@@ -177,6 +296,259 @@
   if (typeof document === "undefined" || !document.getElementById("close-settings")) return;
   const $ = id => document.getElementById(id);
   let token = null;
+
+  /* Focus continuity and scroll preservation across height changes and delayed saves. */
+  const headerBottom = () => document.querySelector?.(".settings-header")?.getBoundingClientRect?.().bottom || 0;
+  const isNodeVisible = node => {
+    if (!node?.getBoundingClientRect) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.top >= headerBottom() - 0.5 && rect.bottom <= (window.innerHeight || 0) + 0.5;
+  };
+  let lastViewport = {width: window.innerWidth || 0, height: window.innerHeight || 0};
+  let focusedNode = null, focusedWasVisible = false, asyncSeq = 0;
+  const pendingOps = new Map();
+
+  function markInterrupted(excludeNode) {
+    for (const op of pendingOps.values()) {
+      if (!excludeNode || op.initiator !== excludeNode) op.interrupted = true;
+    }
+  }
+
+  function keepNodeInView(node, companion) {
+    if (!node?.getBoundingClientRect || typeof window.scrollBy !== "function") return;
+    const topBound = headerBottom() + 8;
+    const bottomBound = (window.innerHeight || 0) - 8;
+    if (bottomBound <= topBound) return;
+    const rect = node.getBoundingClientRect();
+    let top = rect.top, bottom = rect.bottom;
+    if (companion?.getBoundingClientRect && !companion.hidden) {
+      const compRect = companion.getBoundingClientRect();
+      if (compRect.height > 0) {
+        const unionHeight = Math.max(bottom, compRect.bottom) - Math.min(top, compRect.top);
+        if (unionHeight <= bottomBound - topBound) {
+          top = Math.min(top, compRect.top);
+          bottom = Math.max(bottom, compRect.bottom);
+        }
+      }
+    }
+    if (top < topBound) window.scrollBy(0, top - topBound);
+    else if (bottom > bottomBound) window.scrollBy(0, bottom - bottomBound);
+  }
+
+  function beginAsync(initiator) {
+    const id = ++asyncSeq;
+    const active = document.activeElement;
+    const wasFocused = Boolean(initiator && (active === initiator || active?.contains?.(initiator)));
+    const wasVisible = isNodeVisible(initiator);
+    pendingOps.set(id, {initiator, wasFocused, wasVisible, interrupted: false});
+    return id;
+  }
+
+  function finishAsync(id, {initiator, statusNode} = {}) {
+    const op = pendingOps.get(id);
+    pendingOps.delete(id);
+    if (!op || op.interrupted) return;
+    const active = document.activeElement;
+    const userMovedElsewhere = Boolean(active && active !== document.body && active !== document.documentElement && active !== initiator);
+    if (userMovedElsewhere) return;
+    if (op.wasFocused && initiator && !initiator.disabled) {
+      try { initiator.focus({preventScroll: true}); } catch {}
+    }
+    if (op.wasVisible || op.wasFocused) keepNodeInView(initiator, statusNode);
+  }
+
+  if (typeof document.addEventListener === "function" && typeof window.addEventListener === "function") {
+    document.addEventListener("focusin", event => {
+      const target = event.target;
+      focusedNode = target;
+      markInterrupted(target);
+      if (target?.getBoundingClientRect) {
+        const rect = target.getBoundingClientRect();
+        const topBound = headerBottom() + 4;
+        if (rect.height > 0 && rect.top < topBound && !target.closest?.(".settings-header, .settings-rail")) {
+          window.scrollBy?.(0, rect.top - topBound);
+        }
+        focusedWasVisible = isNodeVisible(target);
+      } else {
+        focusedWasVisible = false;
+      }
+      syncActiveSection();
+    });
+    document.addEventListener("pointerdown", event => { markInterrupted(event.target); }, {passive: true});
+    document.addEventListener("keydown", event => {
+      if (event.key === "Tab" || event.key === "Escape") markInterrupted(null);
+    }, {capture: true});
+    window.addEventListener("wheel", () => { markInterrupted(null); }, {passive: true});
+    window.addEventListener("touchmove", () => { markInterrupted(null); }, {passive: true});
+    window.addEventListener("scroll", () => {
+      const w = window.innerWidth || 0, h = window.innerHeight || 0;
+      if (w !== lastViewport.width || h !== lastViewport.height) return;
+      if (focusedNode && document.activeElement === focusedNode) focusedWasVisible = isNodeVisible(focusedNode);
+      syncActiveSection();
+    }, {passive: true});
+    window.addEventListener("resize", () => {
+      const w = window.innerWidth || 0, h = window.innerHeight || 0;
+      const heightChanged = h !== lastViewport.height;
+      lastViewport = {width: w, height: h};
+      if (heightChanged && focusedWasVisible && focusedNode && document.activeElement === focusedNode) {
+        if (!isNodeVisible(focusedNode)) keepNodeInView(focusedNode);
+        focusedWasVisible = isNodeVisible(focusedNode);
+      }
+    });
+  }
+
+  /* Section navigation rail (desktop/tablet) and live section switcher (phone). */
+  const navIcons = {
+    compose: '<path d="M12 5v14M5 12h14"/>',
+    compact: '<path d="M4 12h16M8 8l4 4 4-4M8 16l4-4 4 4"/>',
+    status: '<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/>',
+    appearance: '<circle cx="12" cy="12" r="5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"/>',
+    bell: '<path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 19a2 2 0 0 0 4 0"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>',
+    speech: '<path d="M11 6 6 10H3v4h3l5 4Z"/><path d="M15.5 9.5a4 4 0 0 1 0 5M18.5 7a7.5 7.5 0 0 1 0 10"/>',
+    metrics: '<path d="M5 19V11M12 19V5M19 19v-8"/>',
+    remote: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+  };
+  const sectionStates = new Map();
+  let activeSectionId = null;
+
+  function visibleSections() {
+    if (typeof document.querySelectorAll !== "function") return [];
+    return [...document.querySelectorAll(".settings-section")].filter(section => !section.hidden && section.id);
+  }
+
+  function jumpToSection(sectionId) {
+    const target = $(sectionId);
+    if (!target || target.hidden) return;
+    activeSectionId = sectionId;
+    applyActiveSection(sectionId);
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({block: "start", behavior: "auto"});
+    }
+  }
+
+  function applyActiveSection(sectionId) {
+    const rail = $("settings-nav");
+    if (rail?.querySelectorAll) {
+      for (const item of rail.querySelectorAll(".settings-nav-item")) {
+        if (item.dataset.section === sectionId) item.setAttribute("aria-current", "location");
+        else item.removeAttribute("aria-current");
+      }
+    }
+    const jump = $("settings-section-jump");
+    if (jump && sectionId && jump.value !== sectionId) jump.value = sectionId;
+  }
+
+  function syncActiveSection() {
+    const sections = visibleSections();
+    if (!sections.length) return;
+    const viewTop = headerBottom(), viewBottom = window.innerHeight || 0;
+    const activeEl = document.activeElement;
+    const focusedSection = activeEl?.closest?.(".settings-section");
+    if (focusedSection && !focusedSection.hidden && focusedSection.id && activeEl.getBoundingClientRect) {
+      const r = activeEl.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > viewTop && r.top < viewBottom) {
+        if (focusedSection.id !== activeSectionId) {
+          activeSectionId = focusedSection.id;
+          applyActiveSection(focusedSection.id);
+        }
+        return;
+      }
+    }
+    let current = sections[0].id;
+    const atTop = (window.scrollY || 0) <= 8;
+    const atBottom = viewBottom + (window.scrollY || 0) >= (document.documentElement?.scrollHeight || 0) - 8;
+    if (atBottom && sections.at(-1)) {
+      current = sections.at(-1).id;
+    } else if (!atTop) {
+      const probeY = viewTop + (viewBottom - viewTop) * 0.45;
+      let hit = null, bestVisible = -1;
+      for (const section of sections) {
+        const rect = section.getBoundingClientRect?.();
+        if (!rect) continue;
+        if (rect.top <= probeY && rect.bottom >= probeY) { hit = section.id; break; }
+        const visible = Math.max(0, Math.min(rect.bottom, viewBottom) - Math.max(rect.top, viewTop));
+        if (visible > bestVisible) { bestVisible = visible; current = section.id; }
+      }
+      if (hit) current = hit;
+    }
+    if (current !== activeSectionId) {
+      activeSectionId = current;
+      applyActiveSection(current);
+    }
+  }
+
+  function setSectionState(sectionId, state) {
+    sectionStates.set(sectionId, state || "");
+    const button = $("settings-nav")?.querySelector?.(`.settings-nav-item[data-section="${sectionId}"]`);
+    if (button) {
+      if (state) button.dataset.state = state;
+      else delete button.dataset.state;
+    }
+  }
+
+  function rebuildNavigation() {
+    const rail = $("settings-nav"), jump = $("settings-section-jump");
+    if (!rail || !jump || typeof document.querySelectorAll !== "function") return;
+    const sections = visibleSections();
+    const railButtons = [], jumpOptions = [];
+    for (const section of sections) {
+      const heading = section.querySelector("h2")?.textContent?.trim() || section.dataset.navLabel || section.id;
+      const shortLabel = section.dataset.navLabel || heading;
+      const iconSvg = navIcons[section.dataset.navIcon] || navIcons.compose;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "settings-nav-item";
+      button.dataset.section = section.id;
+      const state = sectionStates.get(section.id);
+      if (state) button.dataset.state = state;
+      button.innerHTML = `<svg class="settings-nav-icon" viewBox="0 0 24 24" aria-hidden="true">${iconSvg}</svg><span class="settings-nav-label"></span><span class="settings-nav-dot" aria-hidden="true"></span>`;
+      button.querySelector(".settings-nav-label").textContent = shortLabel;
+      button.onclick = () => jumpToSection(section.id);
+      railButtons.push(button);
+
+      const opt = document.createElement("option");
+      opt.value = section.id;
+      opt.textContent = heading;
+      jumpOptions.push(opt);
+    }
+    rail.replaceChildren(...railButtons);
+    jump.replaceChildren(...jumpOptions);
+    jump.onchange = () => jumpToSection(jump.value);
+    syncActiveSection();
+  }
+
+  function attachPanelScope(sectionId, label) {
+    const section = $(sectionId);
+    if (!section || !label || typeof section.querySelector !== "function") return;
+    const heading = section.querySelector("h2");
+    if (!heading) return;
+    let badge = section.querySelector(":scope > .settings-section-head > .settings-scope, .remote-access-heading > .settings-scope");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "settings-scope";
+      const head = heading.parentElement?.classList?.contains("remote-access-heading")
+        ? heading.parentElement
+        : document.createElement("div");
+      if (head !== heading.parentElement) {
+        head.className = "settings-section-head";
+        heading.before(head);
+        head.append(heading);
+      }
+      head.append(badge);
+      if (!section.querySelector(":scope > .settings-panel-body")) {
+        const body = document.createElement("div");
+        body.className = "settings-group settings-panel-body";
+        const siblings = [...section.children].filter(child => child !== head);
+        if (siblings.length) {
+          body.append(...siblings);
+          section.append(body);
+        }
+      }
+    }
+    badge.textContent = label;
+  }
+
   // Settings failures reach the runtime's alert ledger as well as the banner;
   // an error response the server already recorded is not reported again.
   const alerts = typeof createErrorAlertReporter === "function" ? createErrorAlertReporter({
@@ -186,7 +558,22 @@
   }) : null;
   const report = error => {
     alerts?.toast(error);
-    $("settings-error").textContent = error.message || String(error); $("settings-error").hidden = false;
+    const banner = $("settings-error");
+    const anchor = document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement
+      ? document.activeElement : null;
+    const anchorTopBefore = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect().top : null;
+    const beforeHeight = banner.hidden ? 0 : (banner.getBoundingClientRect?.().height || 0);
+    banner.textContent = error.message || String(error);
+    banner.hidden = false;
+    if (typeof window.scrollBy === "function") {
+      if (anchorTopBefore !== null && anchor?.getBoundingClientRect) {
+        const shift = anchor.getBoundingClientRect().top - anchorTopBefore;
+        if (Math.abs(shift) > 0.5) window.scrollBy(0, shift);
+      } else if ((window.scrollY || 0) > 0 && banner.getBoundingClientRect) {
+        const delta = banner.getBoundingClientRect().height - beforeHeight;
+        if (delta > 0.5) window.scrollBy(0, delta);
+      }
+    }
   };
   const desktop = window.agentCoordDesktop;
   $("close-settings").onclick = () => {
@@ -202,6 +589,17 @@
         event.target?.closest?.('select, [role="combobox"][aria-expanded="true"]')) return;
     event.preventDefault(); event.stopPropagation(); $("close-settings").click();
   }, {capture: true});
+
+  const themeSelect = $("settings-theme"), appearanceStatus = $("appearance-status");
+  if (themeSelect?.addEventListener && appearanceStatus) {
+    themeSelect.addEventListener("change", () => {
+      appearanceStatus.textContent = "Applied on this device.";
+      appearanceStatus.hidden = false;
+      appearanceStatus.classList?.add?.("settings-field-saved");
+      setSectionState("appearance-section", "saved");
+    });
+  }
+
   async function boot() {
     const response = await fetch("/api/browser/config", {cache: "no-store"});
     if (!response.ok) throw Error("Could not load Settings. Reload to try again.");
@@ -216,37 +614,92 @@
       return data;
     }
     const api = (path, body) => request("/api/browser/", path, body);
-    NewSessionDefaults.mount({document, api, config, report}).catch(report);
+    NewSessionDefaults.mount({document, api, config, report,
+      onState: state => setSectionState("new-session-defaults-section", state)}).catch(report);
     if (config.antigravityCompaction)
-      AntigravityCompactionSettings.mount({document, api, settings: config.antigravityCompaction, report});
+      AntigravityCompactionSettings.mount({document, api, settings: config.antigravityCompaction, report,
+        onState: state => setSectionState("antigravity-compaction-settings", state), beginAsync, finishAsync});
     window.agentCoordJev.mountSettings($("jev-settings"), config);
+    if (!config.remote) attachPanelScope("jev-settings", "This Mac");
     if (!config.remote) {
       const metrics = await api("launch-metrics");
       if (metrics.available) {
         $("launch-metrics-settings").hidden = false;
-        const toggle = $("launch-metrics-enabled");
+        const toggle = $("launch-metrics-enabled"), metricsStatus = $("launch-metrics-status");
         toggle.checked = metrics.enabled;
         toggle.onchange = async () => {
+          const op = beginAsync(toggle);
           toggle.disabled = true;
-          try { toggle.checked = (await api("launch-metrics", {enabled: toggle.checked})).enabled; }
-          catch (error) { toggle.checked = !toggle.checked; report(error); }
-          finally { toggle.disabled = false; }
+          if (metricsStatus) {
+            metricsStatus.classList?.remove?.("settings-field-error", "settings-field-saved");
+            metricsStatus.textContent = "Saving…";
+          }
+          try {
+            const next = await api("launch-metrics", {enabled: toggle.checked});
+            toggle.checked = next.enabled;
+            toggle.disabled = false;
+            if (metricsStatus) {
+              metricsStatus.textContent = next.enabled
+                ? "Saved. Sharing anonymous usage milestones on this Mac."
+                : "Saved. Stopped new events and cleared unsent events on this Mac.";
+              metricsStatus.classList?.add?.("settings-field-saved");
+            }
+            setSectionState("launch-metrics-settings", "saved");
+            finishAsync(op, {initiator: toggle, statusNode: metricsStatus, failed: false});
+          } catch (error) {
+            toggle.checked = !toggle.checked;
+            toggle.disabled = false;
+            if (metricsStatus) {
+              metricsStatus.textContent = "Not saved. The previous setting still applies.";
+              metricsStatus.classList?.add?.("settings-field-error");
+            }
+            setSectionState("launch-metrics-settings", "error");
+            report(error);
+            finishAsync(op, {initiator: toggle, statusNode: metricsStatus, failed: true});
+          } finally {
+            toggle.disabled = false;
+          }
         };
       }
     }
     if (config.notificationPreferences) {
-      const distinguish = $("standing-notifications");
+      const distinguish = $("standing-notifications"), standingStatus = $("standing-notifications-status");
+      const standingRow = $("standing-notifications-row");
       let saved = config.notificationPreferences.distinguish_standing;
       distinguish.checked = saved;
       distinguish.disabled = false;
       $("standing-notifications-setting").hidden = false;
+      if (standingRow) standingRow.hidden = false;
       distinguish.onchange = async () => {
+        const op = beginAsync(distinguish);
         distinguish.disabled = true;
+        if (standingStatus) {
+          standingStatus.hidden = false;
+          standingStatus.classList?.remove?.("settings-field-error", "settings-field-saved");
+          standingStatus.textContent = "Saving…";
+        }
         try {
           const preferences = await api("notifications/preferences", {distinguish_standing: distinguish.checked});
           saved = preferences.distinguish_standing;
-        } catch (error) { report(error); }
-        finally {
+          distinguish.checked = saved;
+          distinguish.disabled = false;
+          if (standingStatus) {
+            standingStatus.textContent = "Saved on every device.";
+            standingStatus.classList?.add?.("settings-field-saved");
+          }
+          setSectionState("notifications-section", "saved");
+          finishAsync(op, {initiator: distinguish, statusNode: standingStatus, failed: false});
+        } catch (error) {
+          distinguish.checked = saved;
+          distinguish.disabled = false;
+          if (standingStatus) {
+            standingStatus.textContent = "Not saved. The previous setting still applies.";
+            standingStatus.classList?.add?.("settings-field-error");
+          }
+          setSectionState("notifications-section", "error");
+          report(error);
+          finishAsync(op, {initiator: distinguish, statusNode: standingStatus, failed: true});
+        } finally {
           distinguish.checked = saved;
           distinguish.disabled = false;
         }
@@ -266,12 +719,15 @@
         notifications.start().catch(report);
       }
     }
-    window.agentCoordSpeech.mountSettings($("speech-settings"), config).catch(report);
+    const speechMounted = window.agentCoordSpeech.mountSettings($("speech-settings"), config);
+    attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device");
+    speechMounted.then(() => attachPanelScope("speech-settings", config.remote ? "Managed on Mac" : "Every device")).catch(report);
     if (!config.remote) {
       $("remote-settings").hidden = false;
       const remote = new RemoteAccessPanel({document, container: $("remote-settings"), clipboard: navigator.clipboard,
         request: (path, body) => request("/api/remote/", path, body)});
       remote.open();
+      attachPanelScope("remote-settings", "This Mac");
     }
     if (desktop?.fileEditor) {
       $("file-settings").hidden = false;
@@ -287,6 +743,7 @@
       $("reset-file-editor").onclick = () => updateEditor("reset");
       updateEditor("get");
     }
+    rebuildNavigation();
   }
   boot().catch(report);
 })();

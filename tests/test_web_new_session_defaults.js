@@ -122,3 +122,48 @@ test("configured model resolution failures remain visible after catalogs finish 
   assert.match(f.$("new-session-defaults-status").textContent, /Could not load reasoning levels/);
   assert.equal(f.$("new-session-effort").disabled, true);
 });
+
+test("saved-but-unavailable choices keep clean option names and distinguish catalog failures from permissions", async () => {
+  const classes = new WeakMap();
+  const makeClassList = node => ({
+    add: name => { if (!classes.has(node)) classes.set(node, new Set()); classes.get(node).add(name); },
+    remove: name => { classes.get(node)?.delete(name); },
+    has: name => Boolean(classes.get(node)?.has(name)),
+  });
+  let failClaude = true;
+  const saved = JSON.stringify({client: "claude", model: "claude-opus-5-5", effort: "high", yolo: true});
+  const f = fixture({saved, api: (path, body) => {
+    if (failClaude && path === "models?client=claude") return Promise.reject(Error("offline"));
+    return f.request(path, body);
+  }});
+  for (const id of ["new-session-defaults-status", "new-session-permissions-description", "new-session-model-note", "new-session-effort-note"]) {
+    f.$(id).classList = makeClassList(f.$(id));
+  }
+  await f.mount();
+  const claudeGroup = f.$("new-session-model").children.find(group => group.label === "Claude Code");
+  const savedModelOption = claudeGroup.children.find(item => item.value === JSON.stringify(["claude", "claude-opus-5-5"]));
+  assert.equal(savedModelOption.textContent, "claude-opus-5-5");
+  assert.equal(f.$("new-session-model-note").hidden, false);
+  assert.match(f.$("new-session-model-note").textContent, /catalog unavailable/i);
+  assert.equal(f.$("new-session-effort-note").hidden, false);
+  assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), true);
+  assert.match(f.$("new-session-defaults-status").textContent, /Claude Code models could not load/);
+  assert.equal(f.$("new-session-permissions-description").classList.has("is-danger"), true);
+  assert.match(f.$("new-session-permissions-description").textContent, /Full access active/i);
+
+  // Changing permissions while a provider failed retains both save feedback and the partial failure warning.
+  f.$("new-session-permissions").value = "default";
+  f.$("new-session-permissions").onchange();
+  assert.equal(f.$("new-session-permissions-description").classList.has("is-danger"), false);
+  assert.match(f.$("new-session-defaults-status").textContent, /Saved on this device\..*Claude Code models could not load/);
+
+  // Refreshing recovers the catalog and clears the warning state.
+  failClaude = false;
+  await f.$("refresh-new-session-models").onclick();
+  assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), true, "retired model not in catalog stays flagged");
+  f.$("new-session-model").value = JSON.stringify(["claude", "claude-model"]);
+  f.$("new-session-model").onchange(); await settle();
+  assert.equal(f.$("new-session-model-note").hidden, true);
+  assert.equal(f.$("new-session-defaults-status").classList.has("is-warning"), false);
+  assert.equal(f.$("new-session-defaults-status").classList.has("settings-field-saved"), true);
+});

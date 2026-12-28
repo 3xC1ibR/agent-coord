@@ -139,6 +139,7 @@ class AntigravityCompactionSettingsBrowserTests(unittest.TestCase):
 
         # Use default returns to 750,000 and turns compaction back on.
         reset.click()
+        page.locator("#antigravity-compaction-status", has_text="Saved.").wait_for()
         page.wait_for_selector("#antigravity-compaction-default:disabled")
         self.assertEqual(saves[-1], {"enabled": True, "threshold_tokens": None})
         self.assertEqual(auto_compact_threshold(self.store), 750_000)

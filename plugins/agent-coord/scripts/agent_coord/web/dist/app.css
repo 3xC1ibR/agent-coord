@@ -1021,7 +1021,7 @@ button:disabled {
   right: 0;
 }
 .settings-dialog {
-  width: min(var(--dialog-xl), calc(100vw - var(--space-8)));
+  width: min(var(--dialog-2xl), calc(100vw - var(--space-8)));
   height: min(var(--dialog-max-h), calc(100dvh - var(--space-8)));
   max-height: calc(100dvh - var(--space-8));
   padding: 0;
@@ -1032,6 +1032,13 @@ button:disabled {
   height: 100%;
   border: 0;
   display: block;
+}
+@media (max-width: 540px) {
+  .settings-dialog {
+    width: calc(100vw - var(--space-4));
+    height: calc(100dvh - var(--space-4));
+    max-height: calc(100dvh - var(--space-4));
+  }
 }
 @media (max-width: 1024px), (pointer: coarse) {
   .sidebar {

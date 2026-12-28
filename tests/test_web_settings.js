@@ -306,3 +306,54 @@ test("Antigravity compaction keeps the user's pending choice on screen while sav
   assert.equal(f.$("antigravity-compaction-enabled").checked, false);
   assert.equal(f.$("antigravity-compaction-enabled").disabled, false);
 });
+
+test("Antigravity compaction avoids duplicate writes or clearing status on blur after Enter", async () => {
+  let fail = false;
+  const server = compactionServer(compactionDefaults);
+  const f = compactionFixture(compactionDefaults, async (path, body) => {
+    if (fail) throw Error("Could not update Settings.");
+    return server(path, body);
+  });
+  const tokens = f.$("antigravity-compaction-tokens");
+  tokens.value = "500000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(Object.assign(new Event("keydown", {cancelable: true}), {key: "Enter"}));
+  await settle();
+  assert.equal(f.calls.length, 1);
+  assert.match(f.$("antigravity-compaction-status").textContent, /Saved\. Compacts at 500,000/);
+  // Subsequent change event on blur does not wipe the Saved confirmation or repeat the POST.
+  tokens.dispatchEvent(new Event("change")); await settle();
+  assert.equal(f.calls.length, 1);
+  assert.match(f.$("antigravity-compaction-status").textContent, /Saved\. Compacts at 500,000/);
+
+  // Failed write restores value and keeps the error visible even if change fires on blur.
+  fail = true;
+  tokens.value = "600000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(Object.assign(new Event("keydown", {cancelable: true}), {key: "Enter"}));
+  await settle();
+  assert.equal(f.calls.length, 2);
+  assert.equal(tokens.value, "500,000");
+  assert.match(f.$("antigravity-compaction-status").textContent, /Not saved/);
+  tokens.dispatchEvent(new Event("change")); await settle();
+  assert.equal(f.calls.length, 2);
+  assert.match(f.$("antigravity-compaction-status").textContent, /Not saved/);
+
+  // Retrying after recovery succeeds once.
+  fail = false;
+  tokens.value = "600000";
+  tokens.dispatchEvent(new Event("input"));
+  tokens.dispatchEvent(new Event("change")); await settle();
+  assert.equal(f.calls.length, 3);
+  assert.equal(tokens.value, "600,000");
+  assert.match(f.$("antigravity-compaction-status").textContent, /Saved\. Compacts at 600,000/);
+});
+
+test("Antigravity compaction updates its scope badge for environment overrides", () => {
+  const normal = compactionFixture(compactionDefaults);
+  assert.equal(normal.$("antigravity-compaction-scope").textContent, "Every device");
+  assert.equal(normal.$("antigravity-compaction-scope").classes.has("is-override"), false);
+  const overridden = compactionFixture({...compactionDefaults, environment_tokens: 600000});
+  assert.equal(overridden.$("antigravity-compaction-scope").textContent, "Mac environment override");
+  assert.equal(overridden.$("antigravity-compaction-scope").classes.has("is-override"), true);
+});
