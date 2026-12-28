@@ -3094,7 +3094,8 @@ const WorkingSet = (() => {
     let selectedGroup;
     const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set();
     let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
-    let pressedPointer = null, pressedKey = null, restoringFocus = false;
+    let pressedPointer = null, restoringFocus = false, clearKeyTimer = null;
+    let keyState = { active: false, key: null, sig: null, control: null, blocked: false };
     const active = () => host && !host.hidden && host.isConnected && isActive();
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text);
@@ -3103,6 +3104,13 @@ const WorkingSet = (() => {
       if (label) b.setAttribute("aria-label", label);
       return b;
     };
+    function resetKeyState() {
+      if (clearKeyTimer) {
+        window2.clearTimeout?.(clearKeyTimer);
+        clearKeyTimer = null;
+      }
+      keyState = { active: false, key: null, sig: null, control: null, blocked: false };
+    }
     function controlSignature(target) {
       const control = target?.closest?.("button, select, a[href], summary");
       if (!control || !host?.contains?.(control)) return null;
@@ -3112,7 +3120,66 @@ const WorkingSet = (() => {
       if (control.classList?.contains("ws-more")) return "more:" + (control.closest?.("[data-section]")?.dataset?.section || "");
       if (control.closest?.(".ws-empty-links")) return "empty:" + control.dataset.targetLevel;
       if (control.tagName === "SELECT" || control.tagName === "select") return "grouping";
-      return null;
+      const card = control.closest?.("[data-card-thread]");
+      if (card) return "card:" + card.dataset.cardThread + ":" + (control.className || control.tagName);
+      return "control:" + (control.className || control.tagName);
+    }
+    function isControlReachable(control) {
+      if (!control || !control.isConnected || !host?.contains?.(control)) return false;
+      if (typeof control.getBoundingClientRect !== "function" || typeof document2.elementFromPoint !== "function") return true;
+      const b = control.getBoundingClientRect();
+      if (!b || b.width <= 0 || b.height <= 0) return false;
+      const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+      if (typeof window2.innerWidth === "number" && (cx < 0 || cx > window2.innerWidth)) return false;
+      if (typeof window2.innerHeight === "number" && (cy < 0 || cy > window2.innerHeight)) return false;
+      const hit = document2.elementFromPoint(cx, cy);
+      return Boolean(hit && control.contains(hit));
+    }
+    function revealControl(control) {
+      if (!control || !control.isConnected) return;
+      const cell = control.closest?.(".ws-cell");
+      const matrix = cell && minimap?.querySelector?.(".ws-matrix");
+      if (cell && matrix && typeof cell.getBoundingClientRect === "function" && typeof matrix.getBoundingClientRect === "function") {
+        const cb = cell.getBoundingClientRect(), mb = matrix.getBoundingClientRect();
+        if (cb.right > mb.right) matrix.scrollLeft += Math.ceil(cb.right - mb.right + 4);
+        else if (cb.left < mb.left) matrix.scrollLeft -= Math.ceil(mb.left - cb.left + 4);
+        const headH = matrix.querySelector?.(".ws-matrix-head")?.getBoundingClientRect?.().height || 0;
+        if (cb.bottom > mb.bottom) matrix.scrollTop += Math.ceil(cb.bottom - mb.bottom + 4);
+        else if (cb.top < mb.top + headH) matrix.scrollTop -= Math.ceil(mb.top + headH - cb.top + 4);
+      }
+      if (typeof control.scrollIntoView === "function") {
+        try {
+          control.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        } catch {
+          control.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+      }
+      if (!isControlReachable(control) && typeof control.getBoundingClientRect === "function") {
+        const outer = host?.closest?.("#welcome, .welcome");
+        const page = control.closest?.(".ws-page");
+        const wb = outer?.getBoundingClientRect?.();
+        const visTop = Math.max(0, wb ? wb.top : 0);
+        const visBottom = Math.min(typeof window2.innerHeight === "number" ? window2.innerHeight : Infinity, wb ? wb.bottom : Infinity);
+        if (visBottom > visTop) {
+          const targetMid = (visTop + visBottom) / 2;
+          const b = control.getBoundingClientRect();
+          const delta = b.top + b.height / 2 - targetMid;
+          if (page && page.scrollHeight > page.clientHeight + 1) page.scrollTop += delta;
+          if (!isControlReachable(control) && outer && outer.scrollHeight > outer.clientHeight + 1) {
+            const b2 = control.getBoundingClientRect();
+            outer.scrollTop += b2.top + b2.height / 2 - targetMid;
+          }
+        }
+      }
+      rememberScroll();
+      if (document2.activeElement !== control) {
+        restoringFocus = true;
+        try {
+          control.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      }
     }
     function captureFocus(focused) {
       if (!focused || !host?.contains?.(focused)) return null;
@@ -3497,6 +3564,7 @@ const WorkingSet = (() => {
     }
     function paint(remember = true, syncMapScroll = false) {
       if (remember) rememberScroll();
+      if (keyState.active) keyState.blocked = true;
       const nothingOpen = !!emptyState && !["later", "archived"].includes(placement) && groups.every((g) => g.levels.every((items) => !items.length));
       host.classList.toggle("ws-nothing-open", nothingOpen);
       if (nothingOpen) {
@@ -3663,34 +3731,88 @@ const WorkingSet = (() => {
         }
       });
       host.addEventListener("pointerdown", (event) => {
+        resetKeyState();
         pressedPointer = controlSignature(event.target);
       });
       host.addEventListener("pointercancel", () => {
         pressedPointer = null;
       });
+      const activationKey = (event) => event.key === "Enter" ? "Enter" : event.key === " " || event.code === "Space" ? " " : null;
       host.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") pressedKey = controlSignature(event.target);
-      });
-      host.addEventListener("keyup", () => {
-        pressedKey = null;
+        const k = activationKey(event);
+        if (!k) {
+          if (keyState.active) keyState.blocked = true;
+          return;
+        }
+        if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+        const control = event.target?.closest?.("button, a[href], summary");
+        if (!control || !host.contains(control)) return;
+        const sig = controlSignature(control);
+        if (event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (keyState.active) keyState.blocked = true;
+          else keyState = { active: true, key: k, sig, control, blocked: true };
+          return;
+        }
+        if (clearKeyTimer) {
+          window2.clearTimeout?.(clearKeyTimer);
+          clearKeyTimer = null;
+        }
+        if (!isControlReachable(control)) {
+          event.preventDefault();
+          event.stopPropagation();
+          revealControl(control);
+          keyState = { active: true, key: k, sig, control, blocked: true };
+          return;
+        }
+        keyState = { active: true, key: k, sig, control, blocked: false };
+      }, true);
+      host.addEventListener("keyup", (event) => {
+        const k = activationKey(event);
+        if (!k || !keyState.active) return;
+        const control = event.target?.closest?.("button, a[href], summary");
+        const sig = controlSignature(control);
+        const sameTarget = Boolean(control && control === keyState.control && sig === keyState.sig);
+        const invalid = keyState.blocked || keyState.key !== k || !sameTarget || !isControlReachable(control);
+        if (invalid) {
+          event.preventDefault();
+          event.stopPropagation();
+          keyState.blocked = true;
+          if (sameTarget && host.contains(control) && !isControlReachable(control)) revealControl(control);
+        }
+        if (clearKeyTimer) window2.clearTimeout?.(clearKeyTimer);
+        clearKeyTimer = window2.setTimeout ? window2.setTimeout(resetKeyState, 0) : null;
+        if (!clearKeyTimer) resetKeyState();
+      }, true);
+      host.addEventListener("focusout", () => {
+        if (keyState.active) keyState.blocked = true;
       });
       host.addEventListener("click", (event) => {
-        const currentSig = controlSignature(event.target);
+        const control = event.target?.closest?.("button, select, a[href], summary");
+        const currentSig = controlSignature(control);
         if (event.detail > 0 && pressedPointer && currentSig && pressedPointer !== currentSig) {
           pressedPointer = null;
           event.preventDefault();
           event.stopPropagation();
           return;
         }
-        if (event.detail === 0 && pressedKey && currentSig && pressedKey !== currentSig) {
-          pressedKey = null;
-          event.preventDefault();
-          event.stopPropagation();
-          return;
+        if (event.detail === 0 && keyState.active) {
+          const invalid = keyState.blocked || !control || control !== keyState.control || !currentSig || currentSig !== keyState.sig || !isControlReachable(control);
+          keyState.blocked = true;
+          if (invalid) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (control && host.contains(control) && !isControlReachable(control)) revealControl(control);
+            return;
+          }
+          if (clearKeyTimer) window2.clearTimeout?.(clearKeyTimer);
+          clearKeyTimer = window2.setTimeout ? window2.setTimeout(resetKeyState, 0) : null;
+          if (!clearKeyTimer) resetKeyState();
         }
         pressedPointer = null;
-        pressedKey = null;
       }, true);
+      window2.addEventListener?.("blur", resetKeyState);
       host.replaceChildren(viewport, minimap);
       document2.addEventListener("keydown", keydown);
       observer = new window2.ResizeObserver(layout);
@@ -3736,7 +3858,9 @@ const WorkingSet = (() => {
       },
       destroy() {
         document2.removeEventListener("keydown", keydown);
+        window2.removeEventListener?.("blur", resetKeyState);
         window2.clearTimeout(wheelTimer);
+        resetKeyState();
         observer?.disconnect();
         host?.replaceChildren();
       }

@@ -583,6 +583,113 @@ test("Focus marks neighbor pages inert, preserves nav focus and scroll on refres
   c.host.querySelector(".ws-viewport").emit("wheel", upAtTop);
   assert.equal(upAtTop.prevented, undefined);
 });
+test("Focus keyboard activation reveals obscured actions before activating, guards repeats and stale releases, and preserves visible single-press and native select", () => {
+  const c = setup();
+  const list = [
+    thread("dismissable", {unhandled_response: true, attention_reason: "blocked"}),
+    thread("readable", {unhandled_response: true, unread_result: true, attention_reason: "update"}),
+  ];
+  c.render(list);
+  let visibleTarget = null;
+  c.doc.elementFromPoint = () => visibleTarget;
+  const makeRect = () => ({left: 10, top: 10, width: 80, height: 36, right: 90, bottom: 46});
+  const wireControl = el => {
+    el.getBoundingClientRect = makeRect;
+    el.scrolledIntoView = 0;
+    el.scrollIntoView = () => { el.scrolledIntoView++; visibleTarget = el; };
+    return el;
+  };
+  const keyEvt = (key, target, extra = {}) => ({
+    key, target, repeat: false, metaKey: false, ctrlKey: false, altKey: false, isComposing: false,
+    prevented: false, stopped: false,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() { this.stopped = true; },
+    ...extra,
+  });
+  const clickEvt = target => ({
+    detail: 0, target, prevented: false, stopped: false,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() { this.stopped = true; },
+  });
+
+  // 1. Obscured Dismiss: first Enter reveals only; repeat Enter stays blocked; fresh Enter activates; same for Space.
+  const dismissBtn = wireControl(c.page().querySelector('[data-card-thread="dismissable"]').querySelector('[data-action="dismiss"]'));
+  dismissBtn.focus();
+  visibleTarget = null;
+  const firstEnter = keyEvt("Enter", dismissBtn);
+  c.host.emit("keydown", firstEnter);
+  assert.equal(firstEnter.prevented, true);
+  assert.equal(dismissBtn.scrolledIntoView, 1);
+  assert.equal(c.doc.activeElement, dismissBtn);
+  const repeatEnter = keyEvt("Enter", dismissBtn, {repeat: true});
+  c.host.emit("keydown", repeatEnter);
+  assert.equal(repeatEnter.prevented, true, "Held Enter repeat must not activate after reveal");
+  const blockedClick = clickEvt(dismissBtn);
+  c.host.emit("click", blockedClick);
+  assert.equal(blockedClick.prevented, true);
+  c.host.emit("keyup", keyEvt("Enter", dismissBtn));
+  // Fresh Enter now sees visibleTarget === dismissBtn -> single-press allowed
+  const secondEnter = keyEvt("Enter", dismissBtn);
+  c.host.emit("keydown", secondEnter);
+  assert.equal(secondEnter.prevented, false);
+  const allowedClick = clickEvt(dismissBtn);
+  c.host.emit("click", allowedClick);
+  assert.equal(allowedClick.prevented, false);
+  c.host.emit("keyup", keyEvt("Enter", dismissBtn));
+
+  // 2. Obscured Mark read and thread open (.session) with Space: first press reveals, keyup blocked, second press activates.
+  for (const target of [
+    wireControl(c.page().querySelector('[data-card-thread="readable"]').querySelector('[data-action="read"]')),
+    wireControl(c.page().querySelector('[data-card-thread="dismissable"]').querySelector(".session")),
+  ]) {
+    target.focus();
+    visibleTarget = null;
+    const d1 = keyEvt(" ", target);
+    c.host.emit("keydown", d1);
+    assert.equal(d1.prevented, true);
+    assert.equal(target.scrolledIntoView, 1);
+    const u1 = keyEvt(" ", target);
+    c.host.emit("keyup", u1);
+    assert.equal(u1.prevented, true);
+    const c1 = clickEvt(target);
+    c.host.emit("click", c1);
+    assert.equal(c1.prevented, true);
+    // Simulate timer flush (new fresh press resets prior state)
+    const d2 = keyEvt(" ", target);
+    c.host.emit("keydown", d2);
+    assert.equal(d2.prevented, false);
+    const u2 = keyEvt(" ", target);
+    c.host.emit("keyup", u2);
+    assert.equal(u2.prevented, false);
+    const c2 = clickEvt(target);
+    c.host.emit("click", c2);
+    assert.equal(c2.prevented, false);
+  }
+
+  // 3. Stale Space release after a live refresh invalidates the held press.
+  const openBtn = wireControl(c.page().querySelector('[data-card-thread="dismissable"]').querySelector(".session"));
+  openBtn.focus();
+  visibleTarget = openBtn;
+  const downBeforeRefresh = keyEvt(" ", openBtn);
+  c.host.emit("keydown", downBeforeRefresh);
+  assert.equal(downBeforeRefresh.prevented, false);
+  c.render(list.map(t => ({...t, updated_at: t.updated_at + 10})));
+  const refreshedBtn = wireControl(c.page().querySelector('[data-card-thread="dismissable"]').querySelector(".session"));
+  visibleTarget = refreshedBtn;
+  const staleUp = keyEvt(" ", refreshedBtn);
+  c.host.emit("keyup", staleUp);
+  assert.equal(staleUp.prevented, true, "Release after refresh must not fire a stale activation");
+  const staleClick = clickEvt(refreshedBtn);
+  c.host.emit("click", staleClick);
+  assert.equal(staleClick.prevented, true);
+
+  // 4. Native grouping <select> is never intercepted by keyboard activation guards.
+  const selectEl = c.host.querySelector(".ws-map-foot").querySelector("select");
+  visibleTarget = null;
+  const selectSpace = keyEvt(" ", selectEl);
+  c.host.emit("keydown", selectSpace);
+  assert.equal(selectSpace.prevented, false);
+});
 
 // List overview: Attention, Working and Idle rows over the same grouping as Focus.
 const NOW = 1_000_000;
