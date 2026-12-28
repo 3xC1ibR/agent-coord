@@ -17445,6 +17445,8 @@ class SendWorkPalette {
     this.$("profile-client").onchange = () => this.profileModels();
     this.$("profile-model").onchange = () => this.profileEfforts();
     this.input.addEventListener("input", () => this.changed());
+    this.input.addEventListener("compositionstart", () => this.updateGuidance());
+    this.input.addEventListener("compositionend", () => this.updateGuidance());
     this.input.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229 || this.slash.composing || this.sending || this.configuring) return;
       if (this.slash.keydown(event)) return;
@@ -17977,7 +17979,7 @@ class SendWorkPalette {
     const confirm = !this.docked && this.locked && this.locked.kind !== "new";
     const container = confirm ? this.$("actions") : this.content;
     if (target.parentElement !== container) {
-      container.insertBefore(target, confirm ? this.$("submit") : this.$("new-settings-label"));
+      container.insertBefore(target, confirm ? this.$("enter") : this.$("new-settings-label"));
     }
     target.hidden = !this.locked;
     this.$("prefix").hidden = !this.docked && this.locked?.kind !== "thread";
@@ -18014,19 +18016,29 @@ class SendWorkPalette {
     const action2 = this.submitLabel();
     this.$("submit").title = action2;
     this.$("submit").setAttribute("aria-label", action2);
-    if (!this.docked) {
-      this.$("action").textContent = action2;
-      const touch = this.view.matchMedia?.("(hover: none) and (pointer: coarse)").matches;
-      this.$("close").textContent = touch ? "Close" : "Esc";
-      let help = "";
-      if (!this.input.value.trimStart().startsWith("/") && !confirm) {
-        if (!this.locked) help = touch ? "Tap a match to keep it" : "↑ ↓ Choose · Tab keeps this match";
-        else if (!touch) help = "Shift + Enter for a new line";
-      }
-      this.$("help").textContent = help;
-    }
+    if (!this.docked) this.$("action").textContent = action2;
+    this.updateGuidance();
     if (!this.list.hidden) this.list.children[this.active]?.scrollIntoView?.({ block: "nearest" });
     this.input.disabled = !!(this.sending || this.configuring);
+  }
+  updateGuidance() {
+    const enter = this.$("enter");
+    if (this.docked) {
+      enter.hidden = true;
+      return;
+    }
+    const touch = this.view.matchMedia?.("(hover: none) and (pointer: coarse)").matches;
+    this.$("close").textContent = touch ? "Close" : "Esc";
+    const command = this.input.value.trimStart().startsWith("/");
+    const editing = !command && !this.slash.composing && !this.sending && !this.configuring;
+    enter.hidden = touch || !editing || this.$("submit").disabled;
+    let help = "";
+    if (!command) {
+      if (!this.locked) help = touch ? "Tap a match to keep it" : "↑ ↓ Switch · Tab accepts the suggestion";
+      else if (!touch && this.locked.kind === "new") help = "Shift + Enter for a new line";
+    }
+    this.$("help").textContent = help;
+    this.$("help").setAttribute("aria-hidden", String(!touch && !editing));
   }
   submitLabel() {
     if (this.sending) return "Sending…";

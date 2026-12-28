@@ -550,3 +550,58 @@ test("dialog keeps a remote consequence with its recipient and leaves the pinned
     ["Release deployment", "Running · request will queue · Deploy the app"]);
   assert.equal(h.palette.list.children.at(-2).children[1].textContent, "Start in this project");
 });
+
+test("Enter cue follows editor eligibility without changing route names or requiring selection", async () => {
+  const h = setup(), {palette} = h;
+  const enter = h.$("send-work-enter"), help = h.$("send-work-help"), submit = h.$("send-work-submit");
+  palette.toggle();
+  assert.equal(enter.hidden, true);
+  assert.match(help.textContent, /↑ ↓ Switch · Tab accepts the suggestion/);
+  h.type("Deploy");
+  assert.equal(enter.hidden, false);
+  assert.equal(submit.getAttribute("aria-label"), "Send");
+  palette.input.dispatchEvent(new Event("compositionstart"));
+  assert.equal(enter.hidden, true);
+  assert.equal(help.getAttribute("aria-hidden"), "true");
+  h.key("Enter", palette.input, {isComposing: true});
+  assert.equal(h.calls.length, 0);
+  palette.input.dispatchEvent(new Event("compositionend"));
+  assert.equal(enter.hidden, false);
+  h.key("Tab");
+  assert.equal(help.textContent, "");
+  assert.equal(enter.hidden, false);
+  h.key("ArrowUp");
+  assert.equal(submit.getAttribute("aria-label"), "Send for routing");
+  assert.equal(enter.hidden, false);
+  h.key("ArrowUp");
+  assert.equal(submit.getAttribute("aria-label"), "Start conversation");
+  assert.equal(help.textContent, "Shift + Enter for a new line");
+  assert.equal(enter.hidden, false);
+  h.$("send-work-unlock").onclick();
+  h.key("Enter");
+  assert.equal(enter.hidden, true);
+  assert.equal(submit.getAttribute("aria-label"), "Sending…");
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].body.destination.id, "release");
+});
+
+test("slash commands, touch and pinned entry do not advertise editor Enter submission", () => {
+  const h = setup(), {palette} = h;
+  const enter = h.$("send-work-enter");
+  palette.toggle();
+  h.type("/new");
+  assert.equal(enter.hidden, true);
+  assert.equal(h.$("send-work-help").textContent, "");
+  palette.view.matchMedia = () => ({matches: true});
+  h.type("Deploy");
+  assert.equal(enter.hidden, true);
+  assert.equal(h.$("send-work-help").textContent, "Tap a match to keep it");
+  palette.view.matchMedia = () => ({matches: false});
+  palette.render();
+  assert.equal(enter.hidden, false);
+  palette.close();
+  palette.pin(true);
+  assert.equal(enter.hidden, true);
+  assert.equal(h.calls.length, 0);
+});

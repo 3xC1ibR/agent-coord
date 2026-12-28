@@ -215,6 +215,20 @@ dialog.send-work-dialog #send-work-settings {
   flex: none;
 }
 .send-work-dialog #send-work-actions #send-work-target { margin: 0; padding: 0; flex: 1; min-width: 0; }
+.send-work-dialog #send-work-enter {
+  flex: none;
+  margin-inline-end: var(--offset-neg-sm);
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--send-secondary);
+  padding-inline: var(--space-2);
+}
+/* Reserve the key's space during focus transfer so the action stays put. */
+.send-work-dialog:has(#send-work-input:not(:focus), #send-work-commands:not([hidden])) #send-work-enter {
+  visibility: hidden;
+}
+.send-work-dialog #send-work-help[aria-hidden=true],
+.send-work-dialog:has(#send-work-commands:not([hidden])) #send-work-help { visibility: hidden; }
 .send-work-dialog #send-work-help:empty { display: none; }
 .send-work-dialog #send-work-help { font: inherit; font-size: var(--text-md); color: var(--send-secondary); }
 .send-work-dialog #send-work-submit {
@@ -241,6 +255,11 @@ dialog.send-work-dialog #send-work-settings {
   .send-work-dialog #send-work-actions { flex-direction: column; gap: var(--space-2); }
   .send-work-dialog #send-work-actions #send-work-target { width: 100%; flex: none; }
   .send-work-dialog #send-work-submit { width: 100%; }
+  .send-work-dialog #send-work-actions:has(#send-work-enter:not([hidden])) {
+    flex-flow: row wrap;
+  }
+  .send-work-dialog #send-work-actions:has(#send-work-enter:not([hidden])) #send-work-help { flex: 0 0 100%; }
+  .send-work-dialog #send-work-enter:not([hidden]) + #send-work-submit { width: auto; flex: 1; }
 }
 @media (forced-colors: active) {
   .send-work-dialog #send-work-results li[aria-selected=true] { outline-color: Highlight; }
