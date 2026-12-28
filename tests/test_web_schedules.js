@@ -558,3 +558,38 @@ test("availability text uses the saved starting deadline and the older backend's
   assert.equal(durationLabel(90), "90 seconds");
   assert.equal(durationLabel(120), "2 minutes");
 });
+
+test("schedule editor resolves only the saved target and displays literal titles or the original ID", async t => {
+  const {ui, $} = setup(t);
+  const title = "Reports <b>Q4</b> & **status**";
+  const lookups = [];
+  ui.getThread = id => {
+    lookups.push(id);
+    return id === "saved" ? {title} : null;
+  };
+  for (const id of ["saved", "missing"]) {
+    await ui.open(scheduled("edit", {target_thread_id: id}));
+    assert.ok($("schedule-destination").textContent.endsWith(id === "saved" ? title : id));
+    assert.equal($("schedule-workspace").disabled, true);
+    $("schedule-dialog").close();
+  }
+  await ui.open();
+  assert.deepEqual(lookups, ["saved", "missing"]);
+  assert.match($("schedule-destination").textContent, /new thread/);
+  assert.equal($("schedule-workspace").disabled, false);
+});
+
+test("schedule preview retains the first run zone and identifies an overnight window", async t => {
+  const {ui, $} = setup(t);
+  await ui.open(scheduled("night", {target_thread_id: "target", timezone: "America/New_York",
+    run_at: Date.parse("2035-01-10T02:30Z") / 1000,
+    recurrence: {frequency: "interval", minutes: 45, active_hours: {start: "19:00", end: "07:00"}}}));
+  assert.match($("schedule-preview").textContent, /21:30.*America\/New_York\s+Every 45 minutes · 19:00–07:00 overnight/);
+  $("schedule-hours-end").value = "";
+  ui.previewTime();
+  assert.match($("schedule-preview").textContent, /both active-hours/);
+  $("schedule-repeat").value = "none";
+  ui.repeatChanged();
+  assert.doesNotMatch($("schedule-preview").textContent, /overnight|invalid/i);
+  assert.match($("schedule-preview").textContent, /Once.*America\/New_York/);
+});
