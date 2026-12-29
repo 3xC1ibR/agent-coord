@@ -12,17 +12,28 @@ function setup() {
       contains:n=>read().has(n), toggle:(n,on)=>{const s=read(); if(on ?? !s.has(n))s.add(n);else s.delete(n);this.className=[...s].join(' ');},
       add:n=>{const s=read();s.add(n);this.className=[...s].join(' ');},remove:n=>{const s=read();s.delete(n);this.className=[...s].join(' ');}}; }
     append(...children) {for(const child of children){this.children.push(child);if(child instanceof Element){child.parent=this;child.isConnected=true;}}}
-    replaceChildren(...children) {for(const c of this.children)if(c instanceof Element)c.isConnected=false;this.children=[];this.append(...children);}
+    replaceChildren(...children) {
+      const removing = doc.activeElement && doc.activeElement !== this && this.contains(doc.activeElement);
+      for(const c of this.children)if(c instanceof Element)c.isConnected=false;
+      this.children=[];
+      // Browser blur can run synchronously with the old subtree detached.
+      if (removing) {const previous=doc.activeElement;doc.activeElement=null;previous.emit("blur");}
+      this.append(...children);
+    }
     setAttribute(k,v) {this.attrs[k]=String(v);if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,s)=>s.toUpperCase())]=String(v);}
     getAttribute(k) {return this.attrs[k] ?? null;}
     removeAttribute(k) {delete this.attrs[k];}
     addEventListener(type,fn) {(this.events[type] ||= []).push(fn);}
     emit(type,event={}) {for(const fn of this.events[type] || [])fn({preventDefault(){},stopPropagation(){},...event});}
-    matches(selector) {if(selector===':hover')return !!this.hovered;return selector.startsWith('.')?selector.slice(1).split('.').every(n=>this.classList.contains(n)):this.tagName===selector;}
+    matches(selector) {if(selector==='[data-atlas-focus]')return !!this.dataset.atlasFocus;if(selector===':hover')return !!this.hovered;return selector.startsWith('.')?selector.slice(1).split('.').every(n=>this.classList.contains(n)):this.tagName===selector;}
     querySelectorAll(selector) {return this.children.filter(c=>c instanceof Element).flatMap(c=>[...(selector.split(',').some(s=>c.matches(s.trim()))?[c]:[]),...c.querySelectorAll(selector)]);}
     querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
     contains(item) {return this===item || this.children.some(c=>c instanceof Element && c.contains(item));}
-    focus() {doc.activeElement=this;}
+    focus() {
+      if(doc.activeElement===this)return;
+      const previous=doc.activeElement;doc.activeElement=this;previous?.emit("blur");this.emit("focus");
+    }
+    getBoundingClientRect() {return {left:0,top:0,width:this.clientWidth,height:this.clientHeight};}
     remove() {this.isConnected=false;if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);}
     getAnimations() {return [];}
     setPointerCapture() {}
@@ -89,4 +100,171 @@ test('selected thread previews use real summaries, and Open conversation uses th
   detail.querySelectorAll('button').find(n=>n.textContent==='Open conversation').onclick();assert.deepEqual(c.opened,['validator']);
   c.render([]);assert.equal(c.host.querySelectorAll('.cluster').length,0);assert.equal(c.host.querySelector('.canvas-empty').hidden,false);
   c.ui.destroy();assert.equal(c.host.children.length,0);assert.equal(c.observers[0].disconnected,true);
+});
+
+function family() {
+  return [
+    thread("supervisor", {title:"Dispatch", response_state:"working"}),
+    thread("reviewer", {creation_mode:"orchestration",created_by_thread_id:"supervisor",title:"Release review",
+      needs_attention:true,attention_reason:"review",checkpoint:{summary:"Reviewed **two sites** and `a_b`.",
+        next_actor:"user",next_action:"Approve [the plan](https://example.test)?"}}),
+    thread("other", {domain:"storage",title:"Release review"}),
+  ];
+}
+const press = element => {element.focus(); element.onclick();};
+const enter = element => {element.focus(); element.emit("keydown",{key:"Enter"});};
+function selectValue(element, value) {element.focus(); element.value=value; element.onchange();}
+const control = (host,name) => host.querySelectorAll("select").find(e=>e.getAttribute("aria-label")===name);
+
+test("index, map and requests preserve exact identities and independent keyboard actions",()=>{
+  const c=setup(), source=family();c.render(source);
+  const index=c.host.querySelectorAll(".index-place");
+  assert.deepEqual(index.map(e=>e.dataset.domain),["storage","web"]);
+  const place=index[1], letter=place.querySelector(".reference").textContent;
+  const hull=c.host.querySelectorAll(".overview-hull").find(e=>e.getAttribute("aria-label").startsWith("Web"));
+  assert.equal(hull.querySelector(".cluster-label").textContent,letter+" · Web");
+  const request=c.host.querySelector(".ask-item");
+  assert.equal(request.querySelector(".q").textContent,"Approve the plan?");
+  assert.ok(request.querySelector(".from").children.some(n=>typeof n==="string"&&n.startsWith(letter+" · Web")));
+  assert.equal(request.onkeydown,undefined,"Enter belongs to the focused button");
+  press(request.querySelector(".open"));
+  assert.deepEqual(c.opened,["reviewer"]);
+  press(request.querySelector(".locate"));
+  assert.deepEqual(c.opened,["reviewer"]);
+  assert.equal(c.doc.activeElement.dataset.agentId,"reviewer");
+  assert.ok(byAgent(c.host,"reviewer").at(-1).classList.contains("highlight"));
+  assert.equal(c.host.querySelector(".atlas-inspector"),null);
+  press(c.host.querySelector(".family-member"));
+  press(c.host.querySelectorAll(".family-member")[1]);
+  const detail=c.host.querySelector(".atlas-inspector");
+  assert.equal(detail.querySelector(".next-action").textContent,"Approve the plan?");
+  assert.equal(detail.querySelector(".summary").textContent,"Reviewed two sites and a_b.");
+  press(detail.querySelector(".open"));
+  assert.deepEqual(c.opened,["reviewer","reviewer"]);
+});
+
+test("zoom, phase, member and pin focus survive synchronous blur and inventory replacement",()=>{
+  const c=setup(), source=family();c.render(source);
+  press(c.host.querySelectorAll(".index-place")[1]);
+  assert.equal(c.doc.activeElement,c.host.querySelector(".all-territories"));
+  c.host.querySelector(".phase-entry").focus();c.render(source);
+  assert.ok(c.doc.activeElement.classList.contains("phase-entry"));
+  assert.ok(c.host.querySelector(".phase-match"));
+  enter(byAgent(c.host,"reviewer").at(-1));
+  c.render(source);
+  assert.equal(c.doc.activeElement,byAgent(c.host,"reviewer").at(-1));
+  press(c.host.querySelector(".pin"));
+  assert.equal(c.doc.activeElement.textContent,"Return to phase layout");
+  c.host.querySelector(".panel").scrollTop=85;
+  c.render(source.map(t=>({...t,title:t.title+" revised"})));
+  assert.equal(c.host.querySelector(".panel").scrollTop,85);
+  assert.equal(c.doc.activeElement,c.host.querySelector(".pin"));
+  assert.ok(byAgent(c.host,"reviewer").at(-1).classList.contains("pinned"));
+  c.render([source[0],source[2]]);
+  assert.equal(c.host.querySelector(".atlas-inspector"),null);
+  assert.equal(c.host.querySelector(".family-panel"),null);
+  assert.equal(c.host.querySelector(".highlight"),null);
+  assert.equal(c.doc.activeElement,c.host.querySelector(".all-territories"));
+  c.doc.events.keydown({key:"Escape",preventDefault(){},stopPropagation(){}});
+  assert.equal(c.doc.activeElement.getAttribute("aria-label").startsWith("Web."),true);
+  assert.deepEqual(c.opened,[]);
+});
+
+test("fitted territory captions and mark hit areas stay within the map and labels obey all modes",()=>{
+  const c=setup(), source=family().concat(sample().slice(0,2));c.render(source);
+  const canvas=c.host.querySelector(".canvas"),svg=c.host.querySelector("svg");
+  canvas.clientWidth=510;canvas.clientHeight=610;c.observers[0].fn();
+  const [x,y,w,h]=svg.getAttribute("viewBox").split(" ").map(Number);
+  const coords=el=>el.getAttribute("transform").split(")")[0].slice(10).split(" ").map(Number);
+  for(const caption of svg.querySelectorAll(".overview-caption")){
+    assert.ok(!caption.classList.contains("unplaced"));
+    const [cx,cy]=coords(caption),rect=caption.querySelector("rect");
+    const width=Number(rect.getAttribute("width"))*w/510, height=Number(rect.getAttribute("height"))*h/610;
+    assert.ok(cx-width/2>=x&&cx+width/2<=x+w&&cy>=y&&cy+height<=y+h);
+  }
+  for(const el of svg.querySelectorAll(".node")){
+    const [cx,cy]=coords(el),r=Number(el.querySelector(".node-hit").getAttribute("r"));
+    assert.ok(r*510/w>=21.99&&cx-r>=x&&cx+r<=x+w&&cy-r>=y&&cy+r<=y+h);
+  }
+  const labels=control(c.host,"Thread labels");
+  selectValue(labels,"off");
+  const visible=()=>svg.querySelectorAll(".node").filter(e=>!e.classList.contains("label-hidden"));
+  assert.equal(visible().length,0);
+  selectValue(labels,"needs");assert.deepEqual(visible().map(n=>n.dataset.agentId),["reviewer"]);
+  selectValue(labels,"on");assert.ok(visible().length>1);
+  selectValue(labels,"auto");assert.deepEqual(visible().map(n=>n.dataset.agentId),["reviewer"]);
+  selectValue(control(c.host,"Panel position"),"bottom");
+  assert.equal(c.host.dataset.panel,"bottom");
+  assert.equal(c.doc.activeElement,control(c.host,"Panel position"));
+});
+
+test("camera, territory drag and free pins are isolated by workspace and grouping",()=>{
+  const c=setup(), source=family();c.render(source);
+  const view=()=>c.host.querySelector("svg").getAttribute("viewBox");
+  const start=view(), territory=c.host.querySelector(".overview-hull");
+  const move=(element,x,y)=>{
+    element.emit("pointerdown",{button:0,clientX:0,clientY:0});
+    element.emit("pointermove",{buttons:1,clientX:x,clientY:y});
+    element.emit("pointerup");
+  };
+  move(territory,60,-30);
+  const shifted=c.host.querySelector(".overview-hull").querySelector("path").getAttribute("d");
+  move(c.host.querySelector("svg"),-30,14);
+  const panned=view();assert.notEqual(start,panned);
+  c.render(source,"/another");assert.equal(view(),start);
+  c.render(source);assert.equal(view(),panned);
+  assert.equal(c.host.querySelector(".overview-hull").querySelector("path").getAttribute("d"),shifted);
+  enter(byAgent(c.host,"reviewer")[0]);
+  move(byAgent(c.host,"reviewer").at(-1),600,10);
+  assert.ok(byAgent(c.host,"reviewer").at(-1).classList.contains("pinned"));
+  const detail=view();
+  selectValue(control(c.host,"Cluster by"),"group");
+  assert.equal(c.host.querySelector(".pinned"),null);
+  selectValue(control(c.host,"Cluster by"),"domain");
+  assert.equal(view(),detail);assert.ok(byAgent(c.host,"reviewer").at(-1).classList.contains("pinned"));
+  press(c.host.querySelector(".reset"));
+  assert.equal(c.host.querySelector(".pinned"),null);assert.equal(view(),start);
+  assert.deepEqual(c.opened,[]);
+});
+
+test("cross-group families move to the child's own territory and retain its literal instructions",()=>{
+  const c=setup(), source=family();
+  Object.assign(source[0],{project_id:"east",project_name:"East"});
+  Object.assign(source[1],{project_id:"west",project_name:"West"});
+  source[1].checkpoint.next_action="## Review\n- Check **approval**\n```text\nstatus_code **literal**\n```";
+  c.render(source);
+  selectValue(control(c.host,"Cluster by"),"group");
+  enter(byAgent(c.host,"supervisor")[0]);
+  press(c.host.querySelectorAll(".family-member")[1]);
+  assert.equal(c.host.querySelector(".cluster.focused").dataset.domain,"group:west");
+  assert.equal(c.host.querySelector(".lineage"),null,"no edge ends on an invisible parent");
+  assert.equal(c.host.querySelector(".next-action").textContent,"Review\n• Check approval\nstatus_code **literal**");
+  assert.equal(c.doc.activeElement,byAgent(c.host,"reviewer").at(-1));
+  press(c.host.querySelector(".atlas-inspector").querySelector(".open"));
+  assert.deepEqual(c.opened,["reviewer"]);
+});
+
+test("the literal Other domain and unrelated non-Latin labels stay addressable",()=>{
+  const c=setup();c.render(["Other","東京","北京"].map((domain,i)=>thread("id"+i,{domain})));
+  assert.equal(c.host.querySelectorAll(".index-place").length,3);
+  for(const [i,row] of c.host.querySelectorAll(".index-place").entries()){
+    const key=row.dataset.domain;
+    press(c.host.querySelectorAll(".index-place")[i]);
+    assert.equal(c.host.querySelector(".cluster.focused").dataset.domain,key);
+    press(c.host.querySelector(".all-territories"));
+  }
+});
+
+test("wheel zoom changes only the camera, Fit restores it, and unrelated focus stays put",()=>{
+  const c=setup(), source=family();c.render(source);
+  const svg=c.host.querySelector("svg"),initial=svg.getAttribute("viewBox");
+  const external=c.doc.createElement("button");external.focus();
+  svg.emit("wheel",{clientX:500,clientY:350,deltaY:-130});
+  assert.notEqual(svg.getAttribute("viewBox"),initial);
+  c.render(source);
+  assert.equal(c.doc.activeElement,external);
+  press(c.host.querySelector(".fit"));
+  assert.equal(svg.getAttribute("viewBox"),initial);
+  assert.equal(c.doc.activeElement,c.host.querySelector(".fit"));
+  assert.deepEqual(c.opened,[]);
 });
