@@ -12736,8 +12736,41 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   fill: var(--atlas-meta);
   font-weight: 400;
 }
-.live-atlas .panel {
+.live-atlas .panel-frame {
   grid-area: panel;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.live-atlas .jump-requests {
+  order: 1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  color: var(--atlas-action);
+  font-size: var(--text-md);
+  font-weight: 500;
+  border: 0;
+  border-top: var(--rule-width) solid var(--line-strong);
+  border-left: var(--rule-width) solid var(--line-strong);
+  border-radius: 0;
+}
+.live-atlas .jump-requests:hover {
+  background: var(--hover-bg);
+}
+.live-atlas .request-region {
+  margin-left: auto;
+  color: var(--atlas-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.live-atlas .panel {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: auto;
@@ -12751,6 +12784,11 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas .requests-list {
   container-type: inline-size;
+}
+.live-atlas[data-panel=right] .requests-list:has(.request-scope .ask-item),
+.live-atlas .jump-requests + .panel > .directory,
+.live-atlas .jump-requests + .panel > .requests-list {
+  min-height: 100%;
 }
 .live-atlas .panel h2 {
   margin: 0;
@@ -12780,10 +12818,17 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   min-height: var(--control-sm);
   padding-block: var(--space-1);
 }
-.live-atlas .panel .total {
+.live-atlas .panel :is(.total, .workspace-total) {
   color: var(--atlas-meta);
   font-size: var(--text-base);
   font-weight: 400;
+}
+.live-atlas .request-summary {
+  border-bottom: var(--rule-width) solid var(--line);
+  flex-wrap: wrap;
+}
+.live-atlas .request-summary .jump-index {
+  flex: none;
 }
 .live-atlas .request-scope .panel-head {
   min-height: var(--control-sm);
@@ -12791,27 +12836,19 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas .request-scope h2 {
   min-width: 0;
-}
-.live-atlas .request-scope .jump-index {
-  flex: none;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  font-size: var(--text-base);
 }
 .live-atlas .request-scope .scope-counts {
   color: var(--atlas-meta);
   font-size: var(--text-md);
   font-weight: 400;
 }
-.live-atlas .request-scope.local .scope-counts {
-  display: block;
-}
 .live-atlas .request-scope.other {
   border-top: var(--rule-width) solid var(--line-strong);
-}
-.live-atlas .request-scope.other h2 {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  column-gap: var(--space-2);
-  font-size: var(--text-base);
 }
 .live-atlas .request-scope .needs-count {
   color: var(--atlas-attention);
@@ -12822,13 +12859,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   color: inherit;
 }
 .live-atlas[data-panel=right] .request-scope .ask-item {
-  padding-bottom: var(--space-0-5);
-}
-.live-atlas[data-panel=right] .request-scope .top {
-  margin-bottom: 0;
-}
-.live-atlas[data-panel=right] .request-scope .q {
-  line-height: var(--leading-snug);
+  padding-block: calc(var(--space-1) + var(--space-0-5));
 }
 .live-atlas .place-index,
 .live-atlas .atlas-inspector,

@@ -447,6 +447,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   function inspectAgent(id, {locate = false, notify = true} = {}) {
     const c = clusterOf(id);
     if (!c) return;
+    returnPosition = null;
     const root = rootOf(id);
     const family = currentField.children(root.id).length && (!locate || root.id !== id);
     const change = state.focus !== c.key;
@@ -459,6 +460,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     anchor?.focus({preventScroll: true});
     panel.scrollTop = 0;
     panel.querySelector(".directory").scrollTop = 0;
+    panel.onscroll?.();
     if (!locate && notify) onInspect?.(id, anchor);
   }
   function back() { if (state.level === 2) focusCluster(state.focus); else if (state.level === 1) fitAll(); }
@@ -487,10 +489,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     toolbar = $("div", "toolbar");
     legend = $("div", "legend");
     controls = $("div", "controls");
+    panelFrame = $("div", "panel-frame");
     panel = $("aside", "panel"); panel.setAttribute("aria-label", "Agent family and needs you");
+    panelFrame.append(panel);
     const footer = $("div", "atlas-footer");
     footer.append(legend, controls);
-    stage.append(toolbar, canvas, panel, footer);
+    stage.append(toolbar, canvas, panelFrame, footer);
     drag(svg, {onStart: () => svg.classList.add("dragging"), onMove: ({mx, my}) => { state.fitted = false; const {dx, dy} = toCanvas(mx, my); cancelAnimationFrame(state.anim); state.destination = null; state.view = {...state.view, x: state.view.x - dx, y: state.view.y - dy}; applyView(); }, onEnd: ({dragged, event}) => { svg.classList.remove("dragging"); if (dragged) resolveLabels(currentField); if (!dragged && event.target === svg) back(); }});
     svg.addEventListener("wheel", e => {
       e.preventDefault(); state.fitted = false;
@@ -723,7 +727,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   // A request may move between the panel's scroll frame and its own frame.
   // Remember the visible conversation and offset, even if incoming work
   // changes its ordinal position or the row wraps differently after docking.
-  let requestPosition = null;
+  let panelFrame, requestPosition = null, returnPosition = null;
   function rememberRequest(active, indexPosition) {
     requestPosition = null;
     // A visible keyboard target takes precedence in the shared side panel.
@@ -764,7 +768,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   function restoreRequest() {
     const list = panel.querySelector(".requests-list");
     const frame = state.panel === "right" ? panel : list;
-    if (!requestPosition || (frame === panel && (state.selected || state.hub) && !requestPosition.action)) return;
+    if (!requestPosition || (frame === panel && (state.selected || state.hub) && !requestPosition.action && !returnPosition)) return;
     const item = requestPosition.action
       ? [...list.querySelectorAll("button")].find(button => button.dataset.atlasFocus === requestPosition.action)
       : [...list.querySelectorAll(".ask-item")].find(row => row.dataset.agentId === requestPosition.id);
@@ -780,7 +784,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return stageRoot.dataset.panel === "right" ? panel : panel.querySelector(".directory");
   }
   function rememberIndex(active) {
-    if (!active.classList.contains("index-place") && !active.classList.contains("index-member")) return null;
+    if (!active.classList.contains("index-place") && !active.classList.contains("index-member") &&
+        !active.classList.contains("family-member")) return null;
     const frame = indexFrame(), box = active.getBoundingClientRect();
     const offset = box.top - frame.getBoundingClientRect().top - frame.clientTop;
     // Scrolling away from keyboard focus is intentional. Leave that view alone.
@@ -799,6 +804,48 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const offset = Math.max(Math.min(0, available), Math.min(Math.max(0, available), position.offset));
     if (Math.abs(current - offset) >= .5) frame.scrollTop += current - offset;
   }
+  // Keep the shortcut outside the scroll frame. It precedes the preview in
+  // tab order so a long family never stands between the map and the queue.
+  function requestShortcut(requests, region, total, local) {
+    const subject = state.selected || state.hub;
+    const jump = button(null, "jump-requests", () => {
+      if (jump.dataset.returning === "true") {
+        panel.scrollTop = returnPosition?.offset || 0;
+        returnPosition = null;
+        jump.focus({preventScroll: true});
+      } else {
+        returnPosition = {subject, offset: panel.scrollTop};
+        const frame = panel.getBoundingClientRect();
+        panel.scrollTop += requests.getBoundingClientRect().top - frame.top;
+        const first = requests.querySelector(".open");
+        if (first) {
+          first.focus({preventScroll: true});
+          const box = first.getBoundingClientRect();
+          panel.scrollTop += Math.max(0, Math.min(box.top - frame.top, box.bottom - frame.bottom));
+        } else jump.focus({preventScroll: true});
+      }
+      panel.onscroll();
+    }, "jump-requests", subject);
+    const name = region.reference + " · " + region.label;
+    const label = returning => {
+      if (jump.dataset.returning === String(returning)) return;
+      jump.dataset.returning = String(returning);
+      if (returning) {
+        jump.replaceChildren(state.selected ? "Back to preview ↑" : "Back to family ↑");
+      } else {
+        jump.replaceChildren($("b", null, "Requests · " + total + " total"),
+          $("span", "request-region", local + " in " + name), "↓");
+      }
+    };
+    label(Boolean(returnPosition));
+    panel.onscroll = () => {
+      const returning = panel.scrollTop > 0 &&
+        requests.getBoundingClientRect().top <= panel.getBoundingClientRect().top + panel.clientHeight / 2;
+      if (!returning) returnPosition = null;
+      label(returning);
+    };
+    return jump;
+  }
   function drawPanel(field) {
     const directory = $("div", "directory"), selected = field.byId(state.selected);
     const requests = $("section", "requests-list");
@@ -808,6 +855,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     if (state.hub) directory.append(drawFamilyPanel(field));
     else if (field.agents.length) directory.append(drawIndex(field));
     const asks = field.asks(), region = clusters.get(state.focus);
+    let shortcut;
+    panel.onscroll = null;
+    if (returnPosition && (returnPosition.subject !== (state.selected || state.hub) || state.panel !== "right")) returnPosition = null;
     const jumpToIndex = () => {
       const first = directory.querySelector(".index-place, .index-member");
       if (!first) return;
@@ -818,7 +868,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       panel.scrollTop += top + excess - panel.getBoundingClientRect().top;
     };
     function addJump(head, destination) {
-      const jump = button(destination + " ↓", "jump-index", jumpToIndex, "jump-index");
+      const jump = button(destination + (region ? " " + region.members.length : "") + " ↓", "jump-index", jumpToIndex, "jump-index");
       jump.setAttribute("aria-label", "Jump to " + destination.toLowerCase());
       head.append(jump);
     }
@@ -827,6 +877,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     if (region) {
       const local = [], other = [];
       for (const a of asks) (clusterOf(a.id) === region ? local : other).push(a);
+      const header = $("h2", "panel-head request-summary");
+      header.setAttribute("aria-label", "Needs you in this workspace, " + asks.length + " total");
+      header.append($("i"), "Needs you", $("span", "workspace-total", asks.length + " total"));
+      if (requestsFirst) addJump(header, "Members");
+      else if (state.panel === "right") shortcut = requestShortcut(requests, region, asks.length, local.length);
+      requests.append(header);
       const scope = (kind, label, rows) => {
         const section = $("section", "request-scope " + kind);
         const head = $("div", "panel-head"), heading = $("h2");
@@ -841,7 +897,6 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         counts.append(needs);
         heading.append(counts);
         head.append(heading);
-        if (kind === "local" && requestsFirst) addJump(head, "Members");
         section.append(head);
         for (const a of rows) section.append(requestItem(field, a));
         requests.append(section);
@@ -858,6 +913,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     if (!asks.length) requests.append($("p", "calm", "Nothing needs you."));
     if (requestsFirst) panel.replaceChildren(requests, directory);
     else panel.replaceChildren(directory, requests);
+    if (shortcut) panelFrame.replaceChildren(shortcut, panel);
+    else panelFrame.querySelector(".jump-requests")?.remove();
   }
   function requestItem(field, a) {
     const item = $("article", "ask-item" + (state.highlight === a.id ? " located" : ""));
@@ -1457,6 +1514,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const indexPosition = key && rememberIndex(active);
     rememberRequest(active, indexPosition);
     const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
+    if (state.panel !== stageRoot.dataset.panel && (state.selected || state.hub)) {
+      if (state.panel === "bottom") scroll[1] = returnPosition?.offset ?? scroll[0];
+      else scroll[0] = scroll[1];
+    }
     stageRoot.dataset.panel = state.panel;
     const previousPhases = phaseKey?.querySelector(".phase-list");
     const phaseScroll = [previousPhases?.scrollLeft, previousPhases?.scrollTop];
@@ -1507,6 +1568,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     } finally { painting = false; }
     restoreFocus(key);
     restoreIndex(indexPosition);
+    panel.onscroll?.();
   }
   function render(field, stage) {
     state.hovered = null;
@@ -1528,7 +1590,13 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     draw(false, false);
   };
   const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(resize) : null;
-  const escape = e => { if (e.key === "Escape" && stageRoot?.contains(document.activeElement) && state.level > 0) { e.preventDefault(); e.stopPropagation(); back(); } };
+  const escape = e => {
+    if (e.key !== "Escape" || !stageRoot?.contains(document.activeElement) || !state.level) return;
+    e.preventDefault(); e.stopPropagation();
+    const shortcut = panelFrame.querySelector(".jump-requests");
+    if (shortcut?.dataset.returning === "true" && panelFrame.contains(document.activeElement)) shortcut.onclick();
+    else back();
+  };
   document.addEventListener("keydown", escape);
   return {
     render(threads, stage, {workspace = "all", now = Date.now()} = {}) {

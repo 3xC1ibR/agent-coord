@@ -2137,6 +2137,7 @@ const LiveAtlas = (() => {
     function inspectAgent(id, { locate = false, notify = true } = {}) {
       const c = clusterOf(id);
       if (!c) return;
+      returnPosition = null;
       const root = rootOf(id);
       const family = currentField.children(root.id).length && (!locate || root.id !== id);
       const change = state2.focus !== c.key;
@@ -2155,6 +2156,7 @@ const LiveAtlas = (() => {
       anchor?.focus({ preventScroll: true });
       panel.scrollTop = 0;
       panel.querySelector(".directory").scrollTop = 0;
+      panel.onscroll?.();
       if (!locate && notify) onInspect?.(id, anchor);
     }
     function back() {
@@ -2205,11 +2207,13 @@ const LiveAtlas = (() => {
       toolbar = $2("div", "toolbar");
       legend = $2("div", "legend");
       controls = $2("div", "controls");
+      panelFrame = $2("div", "panel-frame");
       panel = $2("aside", "panel");
       panel.setAttribute("aria-label", "Agent family and needs you");
+      panelFrame.append(panel);
       const footer = $2("div", "atlas-footer");
       footer.append(legend, controls);
-      stage.append(toolbar, canvas, panel, footer);
+      stage.append(toolbar, canvas, panelFrame, footer);
       drag(svg, { onStart: () => svg.classList.add("dragging"), onMove: ({ mx, my }) => {
         state2.fitted = false;
         const { dx, dy } = toCanvas(mx, my);
@@ -2480,7 +2484,7 @@ const LiveAtlas = (() => {
       detail.append(actions);
       return detail;
     }
-    let requestPosition = null;
+    let panelFrame, requestPosition = null, returnPosition = null;
     function rememberRequest(active, indexPosition) {
       requestPosition = null;
       if (indexPosition && stageRoot.dataset.panel === "right") return;
@@ -2517,7 +2521,7 @@ const LiveAtlas = (() => {
     function restoreRequest() {
       const list = panel.querySelector(".requests-list");
       const frame = state2.panel === "right" ? panel : list;
-      if (!requestPosition || frame === panel && (state2.selected || state2.hub) && !requestPosition.action) return;
+      if (!requestPosition || frame === panel && (state2.selected || state2.hub) && !requestPosition.action && !returnPosition) return;
       const item = requestPosition.action ? [...list.querySelectorAll("button")].find((button2) => button2.dataset.atlasFocus === requestPosition.action) : [...list.querySelectorAll(".ask-item")].find((row) => row.dataset.agentId === requestPosition.id);
       if (!item) {
         requestPosition = null;
@@ -2533,7 +2537,7 @@ const LiveAtlas = (() => {
       return stageRoot.dataset.panel === "right" ? panel : panel.querySelector(".directory");
     }
     function rememberIndex(active) {
-      if (!active.classList.contains("index-place") && !active.classList.contains("index-member")) return null;
+      if (!active.classList.contains("index-place") && !active.classList.contains("index-member") && !active.classList.contains("family-member")) return null;
       const frame = indexFrame(), box = active.getBoundingClientRect();
       const offset = box.top - frame.getBoundingClientRect().top - frame.clientTop;
       if (offset >= frame.clientHeight || offset + box.height <= 0) return null;
@@ -2549,6 +2553,48 @@ const LiveAtlas = (() => {
       const offset = Math.max(Math.min(0, available), Math.min(Math.max(0, available), position.offset));
       if (Math.abs(current - offset) >= 0.5) frame.scrollTop += current - offset;
     }
+    function requestShortcut(requests, region, total, local) {
+      const subject = state2.selected || state2.hub;
+      const jump = button(null, "jump-requests", () => {
+        if (jump.dataset.returning === "true") {
+          panel.scrollTop = returnPosition?.offset || 0;
+          returnPosition = null;
+          jump.focus({ preventScroll: true });
+        } else {
+          returnPosition = { subject, offset: panel.scrollTop };
+          const frame = panel.getBoundingClientRect();
+          panel.scrollTop += requests.getBoundingClientRect().top - frame.top;
+          const first = requests.querySelector(".open");
+          if (first) {
+            first.focus({ preventScroll: true });
+            const box = first.getBoundingClientRect();
+            panel.scrollTop += Math.max(0, Math.min(box.top - frame.top, box.bottom - frame.bottom));
+          } else jump.focus({ preventScroll: true });
+        }
+        panel.onscroll();
+      }, "jump-requests", subject);
+      const name = region.reference + " · " + region.label;
+      const label = (returning) => {
+        if (jump.dataset.returning === String(returning)) return;
+        jump.dataset.returning = String(returning);
+        if (returning) {
+          jump.replaceChildren(state2.selected ? "Back to preview ↑" : "Back to family ↑");
+        } else {
+          jump.replaceChildren(
+            $2("b", null, "Requests · " + total + " total"),
+            $2("span", "request-region", local + " in " + name),
+            "↓"
+          );
+        }
+      };
+      label(Boolean(returnPosition));
+      panel.onscroll = () => {
+        const returning = panel.scrollTop > 0 && requests.getBoundingClientRect().top <= panel.getBoundingClientRect().top + panel.clientHeight / 2;
+        if (!returning) returnPosition = null;
+        label(returning);
+      };
+      return jump;
+    }
     function drawPanel(field) {
       const directory = $2("div", "directory"), selected = field.byId(state2.selected);
       const requests = $2("section", "requests-list");
@@ -2558,6 +2604,9 @@ const LiveAtlas = (() => {
       if (state2.hub) directory.append(drawFamilyPanel(field));
       else if (field.agents.length) directory.append(drawIndex(field));
       const asks = field.asks(), region = clusters.get(state2.focus);
+      let shortcut;
+      panel.onscroll = null;
+      if (returnPosition && (returnPosition.subject !== (state2.selected || state2.hub) || state2.panel !== "right")) returnPosition = null;
       const jumpToIndex = () => {
         const first = directory.querySelector(".index-place, .index-member");
         if (!first) return;
@@ -2568,13 +2617,19 @@ const LiveAtlas = (() => {
         panel.scrollTop += top + excess - panel.getBoundingClientRect().top;
       };
       function addJump(head, destination) {
-        const jump = button(destination + " ↓", "jump-index", jumpToIndex, "jump-index");
+        const jump = button(destination + (region ? " " + region.members.length : "") + " ↓", "jump-index", jumpToIndex, "jump-index");
         jump.setAttribute("aria-label", "Jump to " + destination.toLowerCase());
         head.append(jump);
       }
       if (region) {
         const local = [], other = [];
         for (const a of asks) (clusterOf(a.id) === region ? local : other).push(a);
+        const header = $2("h2", "panel-head request-summary");
+        header.setAttribute("aria-label", "Needs you in this workspace, " + asks.length + " total");
+        header.append($2("i"), "Needs you", $2("span", "workspace-total", asks.length + " total"));
+        if (requestsFirst) addJump(header, "Members");
+        else if (state2.panel === "right") shortcut = requestShortcut(requests, region, asks.length, local.length);
+        requests.append(header);
         const scope = (kind, label, rows) => {
           const section = $2("section", "request-scope " + kind);
           const head = $2("div", "panel-head"), heading = $2("h2");
@@ -2589,7 +2644,6 @@ const LiveAtlas = (() => {
           counts.append(needs);
           heading.append(counts);
           head.append(heading);
-          if (kind === "local" && requestsFirst) addJump(head, "Members");
           section.append(head);
           for (const a of rows) section.append(requestItem(field, a));
           requests.append(section);
@@ -2606,6 +2660,8 @@ const LiveAtlas = (() => {
       if (!asks.length) requests.append($2("p", "calm", "Nothing needs you."));
       if (requestsFirst) panel.replaceChildren(requests, directory);
       else panel.replaceChildren(directory, requests);
+      if (shortcut) panelFrame.replaceChildren(shortcut, panel);
+      else panelFrame.querySelector(".jump-requests")?.remove();
     }
     function requestItem(field, a) {
       const item = $2("article", "ask-item" + (state2.highlight === a.id ? " located" : ""));
@@ -3285,6 +3341,10 @@ const LiveAtlas = (() => {
       const indexPosition = key && rememberIndex(active);
       rememberRequest(active, indexPosition);
       const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
+      if (state2.panel !== stageRoot.dataset.panel && (state2.selected || state2.hub)) {
+        if (state2.panel === "bottom") scroll[1] = returnPosition?.offset ?? scroll[0];
+        else scroll[0] = scroll[1];
+      }
       stageRoot.dataset.panel = state2.panel;
       const previousPhases = phaseKey?.querySelector(".phase-list");
       const phaseScroll = [previousPhases?.scrollLeft, previousPhases?.scrollTop];
@@ -3340,6 +3400,7 @@ const LiveAtlas = (() => {
       }
       restoreFocus(key);
       restoreIndex(indexPosition);
+      panel.onscroll?.();
     }
     function render(field, stage) {
       state2.hovered = null;
@@ -3361,11 +3422,12 @@ const LiveAtlas = (() => {
     };
     const resizeObserver = window2.ResizeObserver ? new window2.ResizeObserver(resize) : null;
     const escape = (e) => {
-      if (e.key === "Escape" && stageRoot?.contains(document2.activeElement) && state2.level > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        back();
-      }
+      if (e.key !== "Escape" || !stageRoot?.contains(document2.activeElement) || !state2.level) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const shortcut = panelFrame.querySelector(".jump-requests");
+      if (shortcut?.dataset.returning === "true" && panelFrame.contains(document2.activeElement)) shortcut.onclick();
+      else back();
     };
     document2.addEventListener("keydown", escape);
     return {

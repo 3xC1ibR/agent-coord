@@ -188,10 +188,13 @@ test("detail partitions the ordered queue by identity and keeps every member rea
     request("c","storage","blocked",1),request("d","web","review",3)];
   const rows=element=>element.querySelectorAll(".ask-item").map(e=>e.dataset.agentId);
   const local=()=>c.host.querySelector(".request-scope.local"),other=()=>c.host.querySelector(".request-scope.other");
+  const total=()=>c.host.querySelector(".workspace-total").textContent;
   const place=key=>c.host.querySelectorAll(".index-place").find(e=>e.dataset.domain===key);
   c.render(source);
   assert.deepEqual(rows(c.host),["c","b","d","a"]);
   press(place("web"));
+  assert.equal(total(),"4 total");
+  assert.equal(c.host.querySelector(".jump-index").textContent,"Members 2 ↓");
   assert.equal(local().querySelector(".scope-name").textContent,"B · Web");
   assert.equal(local().querySelector(".scope-counts").textContent,"2 threads · 2 need you");
   assert.deepEqual(rows(local()),["b","d"]);
@@ -201,26 +204,103 @@ test("detail partitions the ordered queue by identity and keeps every member rea
   const action=()=>c.host.querySelectorAll(".ask-item").find(e=>e.dataset.agentId==="c").querySelector(".open");
   action().focus();
   source[2].domain="web";c.render(source);
+  assert.equal(total(),"4 total");
+  assert.equal(c.host.querySelector(".jump-index").textContent,"Members 3 ↓");
   assert.deepEqual(rows(local()),["c","b","d"]);
   assert.equal(c.doc.activeElement,action());
   assert.equal(other().querySelector(".scope-counts").textContent,"1 needs you");
   selectValue(control(c.host,"Panel position"),"bottom");
   selectValue(control(c.host,"Cluster by"),"group");
   press(place("group:storage"));
+  assert.equal(total(),"4 total");
   assert.deepEqual(rows(local()),["c","a"]);
   assert.deepEqual(rows(other()),["b","d"]);
   assert.equal(other().querySelector(".scope-name").textContent,"Other groups");
   c.render([source[0]]);
+  assert.equal(total(),"1 total");
   assert.equal(local().querySelector(".scope-counts").textContent,"1 thread · 1 needs you");
   assert.equal(other(),null);
   const quiet=thread("e",{project_name:"Shared group",project_id:"storage"});
   c.render([quiet,source[1]]);
+  assert.equal(total(),"1 total");
   assert.deepEqual(rows(local()),[]);
   assert.deepEqual(rows(other()),["b"]);
   assert.equal(local().querySelector(".scope-counts").textContent,"1 thread · 0 need you");
   c.render([quiet]);
+  assert.equal(total(),"0 total");
   assert.equal(other(),null);
   assert.equal(c.host.querySelector(".calm").textContent,"Nothing needs you.");
+  assert.deepEqual(c.opened,[]);
+});
+
+test("queue navigation restores a selected child's reading position through refresh, Escape and docking",()=>{
+  const c=setup(false,(element,host)=>{
+    const panel=host.querySelector(".panel");
+    if(!panel||!panel.querySelector(".atlas-inspector"))return;
+    const list=panel.querySelector(".requests-list");
+    const height=panel.querySelector(".summary").textContent.length>100?1290:1050;
+    const top=host.dataset.panel==="right"?height-panel.scrollTop:-list.scrollTop;
+    const rect=(top,height)=>({top,bottom:top+height,height});
+    if(element===list)return rect(top,700);
+    for(const [i,row] of list.querySelectorAll(".ask-item").entries()){
+      if(element===row)return rect(top+70+i*120,120);
+      if(row.contains(element))return rect(top+140+i*120,32);
+    }
+  });
+  const source=family();
+  Object.assign(source[2],{needs_attention:true,attention_reason:"blocked"});
+  c.render(source);enter(byAgent(c.host,"reviewer").at(-1));
+  const panel=c.host.querySelector(".panel"),jump=()=>c.host.querySelector(".jump-requests");
+  const first=()=>panel.querySelector(".ask-item").querySelector(".open");
+  const camera=c.host.querySelector(".atlas").getAttribute("viewBox");
+  assert.equal(jump().querySelector(".request-region").textContent,"1 in B · Web");
+  assert.equal(jump().querySelector("b").textContent,"Requests · 2 total");
+  panel.scrollTop=155;
+  press(jump());
+  assert.equal(panel.scrollTop,1050);
+  assert.equal(c.doc.activeElement,first());
+  assert.equal(jump().textContent,"Back to preview ↑");
+  source[1].checkpoint.summary+=" Revised.".repeat(20);c.render(source);
+  assert.equal(panel.scrollTop,1290);
+  assert.equal(c.doc.activeElement,first());
+  c.doc.events.keydown({key:"Escape",preventDefault(){},stopPropagation(){}});
+  assert.equal(c.doc.activeElement,jump());
+  assert.equal(panel.scrollTop,155);
+  assert.equal(panel.querySelector(".atlas-inspector").querySelector("h2").textContent,source[1].title);
+  assert.equal(c.host.querySelector(".atlas").getAttribute("viewBox"),camera);
+  source[2].domain="web";c.render(source);
+  assert.equal(c.doc.activeElement,jump());
+  assert.equal(jump().querySelector(".request-region").textContent,"2 in A · Web");
+  press(jump());assert.equal(c.doc.activeElement,first());
+  press(jump());assert.equal(panel.scrollTop,155);
+  press(jump());
+  selectValue(control(c.host,"Panel position"),"bottom");
+  assert.equal(jump(),null);
+  assert.equal(panel.querySelector(".directory").scrollTop,155);
+  selectValue(control(c.host,"Panel position"),"right");
+  assert.equal(panel.scrollTop,155);
+  press(jump());press(panel.querySelector(".locate"));
+  assert.equal(c.doc.activeElement.dataset.agentId,"other");
+  assert.equal(jump(),null);
+  assert.equal(panel.scrollTop,0);
+  assert.deepEqual(c.opened,[]);
+});
+
+test("empty selected queues return to the family and discard the shortcut on removal",()=>{
+  const c=setup(true,(element,host)=>{
+    if(element.classList.contains("requests-list"))return {top:850-host.querySelector(".panel").scrollTop};
+  });
+  const source=family();source[1]=thread("reviewer",{creation_mode:"orchestration",created_by_thread_id:"supervisor"});
+  c.render(source);enter(byAgent(c.host,"reviewer").at(-1));
+  const jump=()=>c.host.querySelector(".jump-requests");
+  assert.equal(jump().querySelector("b").textContent,"Requests · 0 total");
+  press(jump());assert.equal(c.doc.activeElement,jump());
+  assert.equal(jump().textContent,"Back to preview ↑");
+  press(jump());press(c.host.querySelector(".atlas-inspector").querySelector(".close"));
+  press(jump());assert.equal(jump().textContent,"Back to family ↑");
+  c.render([source[2]]);
+  assert.equal(jump(),null);
+  assert.equal(c.doc.activeElement,c.host.querySelector(".all-territories"));
   assert.deepEqual(c.opened,[]);
 });
 
