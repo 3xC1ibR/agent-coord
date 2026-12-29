@@ -29,6 +29,7 @@ ACTIVE = ("pending", "running")
 RECEIPT_COLUMNS = ("source,request_id,state,thread_id,turn_id,result_json,error,"
                    "created_at,updated_at,cancel_requested,owner,resolution_method,delivery_json,pre_work_stop")
 RESULT_LIMIT = 64_000
+QUIET_RESULT = "Finished with nothing to report."
 ROUTE_LIMIT = 2_000
 ROUTING_INTERVAL_SECONDS = 2
 # A routed assignment waits this long for its holder, then starts a new conversation.
@@ -787,7 +788,7 @@ class ExternalWorkRuntime:
         result = None
         if state == "succeeded":
             try:
-                result = json.dumps(terminal_result(text))
+                result = json.dumps(terminal_result(text or self._quiet_result(thread, turn)))
             except CoordinationError as exc:
                 state, error = "failed", str(exc)
         with self._write("finish") as db:
@@ -806,6 +807,13 @@ class ExternalWorkRuntime:
                     WHERE thread_id=? AND turn_id=? AND evidence_state IS NULL""", (state, result, error, thread, turn))
         if state != "uncertain":
             self._release(thread, turn)
+
+    def _quiet_result(self, thread, turn):
+        """An agent that declared nothing to report may end without a message. That is not a failure."""
+        with self.store.reading(), self.store._connection() as db:
+            quiet = db.execute("""SELECT 1 FROM turn_notification_context
+                WHERE thread_id=? AND turn_key=? AND silent_requested=1""", (thread, turn)).fetchone()
+        return QUIET_RESULT if quiet else None
 
     def _release(self, thread, turn):
         """Stop watching one assigned turn without disturbing a later assignment in the same conversation."""

@@ -213,6 +213,28 @@ class ExternalWorkTests(unittest.TestCase):
                 if expected != "succeeded":
                     self.assertIsNone(actual["result"])
 
+    def test_a_declared_quiet_ending_is_finished_work(self):
+        for case, items, status, expected in [
+            ("quiet", [], "completed", "succeeded"),
+            ("quiet-comment", [self.answer("Looking", "commentary")], "completed", "succeeded"),
+            ("quiet-failed", [], "failed", "failed"),
+        ]:
+            with self.subTest(case=case):
+                row = self.submit(case)
+                self.assertTrue(self.sessions.persistence.flush(key=row["thread_id"]))
+                self.store.threads.request_silent_completion(row["thread_id"])
+                self.assertEqual(self.finish(row, items, status)["state"], expected)
+        row = self.submit("quiet-with-answer")
+        self.assertTrue(self.sessions.persistence.flush(key=row["thread_id"]))
+        self.store.threads.request_silent_completion(row["thread_id"])
+        self.assertEqual(self.finish(row, [self.answer("Moved to tomorrow.")])["result"]["text"], "Moved to tomorrow.")
+        # A question the user must answer still needs attention.
+        row = self.submit("quiet-with-question")
+        self.assertTrue(self.sessions.persistence.flush(key=row["thread_id"]))
+        self.store.threads.request_silent_completion(row["thread_id"])
+        self.store.asks.create(row["thread_id"], "Which one?", blocking=True)
+        self.assertEqual(self.finish(row, [])["state"], "failed")
+
     def test_pending_approval_and_delta_only_never_succeed(self):
         row = self.submit()
         params = {"threadId": row["thread_id"], "turnId": row["turn_id"]}
