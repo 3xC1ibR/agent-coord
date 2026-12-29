@@ -621,6 +621,62 @@ test("detail scale separates waiting marks without moving pins or changing saved
   }
 });
 
+test("Pin freely anchors the displayed point across phase changes without disturbing a manual pin",()=>{
+  for(const grouping of ["domain","group"]){
+    const source=catalogFamily(),c=setup(grouping==="group");
+    for(const record of source)Object.assign(record,{project_name:"Library",project_id:"library"});
+    c.render(source);
+    if(grouping==="group")selectValue(control(c.host,"Cluster by"),grouping);
+    press(c.host.querySelector(".index-place"));
+    const [parent,child,working]=source.map(t=>t.thread_id),manual=source.at(-1).thread_id;
+    const node=id=>byAgent(c.host,id).at(-1);
+    const point=id=>node(id).getAttribute("transform").slice(10,-1).split(" ").map(Number);
+    const view=()=>c.host.querySelector(".atlas").getAttribute("viewBox");
+    const saved=()=>JSON.parse(c.data.get('agent-coord.atlas:v1:'+JSON.stringify(["/work",grouping]))).radial;
+    const drag=(id,x,y)=>{
+      const mark=node(id);
+      mark.emit("pointerdown",{button:0,clientX:0,clientY:0});
+      mark.emit("pointermove",{buttons:1,clientX:x,clientY:y});mark.emit("pointerup");
+    };
+    drag(manual,1000,0);
+    const original=saved(),manualPoint=point(manual);
+    assert.equal(original.pins.length,1);
+    assert.ok(!original.pins[0][1].free);
+    const pin=()=>press(c.host.querySelector(".pin"));
+    for(const id of [parent,child,working]){
+      enter(node(id));
+      const before=source.map(t=>point(t.thread_id)),camera=view();
+      pin();c.render(source);
+      assert.equal(view(),camera);
+      assert.deepEqual(source.map(t=>point(t.thread_id)),before);
+      assert.equal(saved().pins.length,2);
+      assert.ok(saved().pins[1][1].free);
+      assert.deepEqual(saved().preferences,original.preferences);
+      assert.match(c.host.querySelector(".legend").getAttribute("aria-label"),/Return to phase layout/);
+      pin();
+      assert.deepEqual(source.map(t=>point(t.thread_id)),before);
+      assert.deepEqual(saved(),original);
+    }
+    enter(node(child));pin();
+    const start=point(child);
+    drag(child,9,5);
+    const moved=point(child),scale=c.host.querySelector(".canvas").clientWidth/Number(view().split(" ")[2]);
+    assert.ok(Math.abs((moved[0]-start[0])*scale-9)<.01&&Math.abs((moved[1]-start[1])*scale-5)<.01);
+    const pins=saved().pins;
+    Object.assign(source[1],{needs_attention:false,attention_reason:null,work_phase:"investigation"});
+    c.render(source);
+    assert.equal(node(child).dataset.band,"investigation");
+    assert.deepEqual(point(child),moved);
+    assert.deepEqual(point(manual),manualPoint);
+    assert.deepEqual(saved().pins,pins);
+    pin();
+    assert.notDeepEqual(point(child),moved);
+    assert.deepEqual(saved().pins,original.pins);
+    assert.deepEqual(saved().preferences,original.preferences);
+    assert.deepEqual(c.opened,[]);
+  }
+});
+
 test("a selected family title keeps its full text clear of branch lines and respects Off",()=>{
   const c=setup(false),source=family().slice(0,2);
   const child=(id,parent,work_phase)=>thread(id,{work_phase,creation_mode:"orchestration",created_by_thread_id:parent});

@@ -2375,14 +2375,14 @@ const LiveAtlas = (() => {
       running.append($2("i", "working"), "Running");
       const scale = $2("span", "scale-key", c ? "◆ Pinned" : "Size by thread count");
       const rim = $2("span", "rim-key", "Finished at rim");
-      const guidance = $2("span", "map-guidance", "Select to inspect · Drag out to pin, in to release");
+      const guidance = $2("span", "map-guidance", c?.positions.get(state2.selected)?.free ? "Release with Return to phase layout" : "Drag out to pin · Drag in to release");
       legend.replaceChildren(needs, running, rim, scale, family, guidance);
       if (!c) {
         const progress = $2("span", "progress-key");
         progress.append($2("i"), "In progress");
         legend.replaceChildren(needs, progress, rim, running, scale, family);
       }
-      const hint = c ? "Select a thread to inspect it. Drag outside the rim to pin, then back inside to release. Escape returns one level." : "Select a territory to zoom in. Drag to move it. Scroll to zoom.";
+      const hint = c ? "Select a thread to inspect it. Drag outside the rim to pin, then back inside to release. To release a thread pinned with Pin freely, choose Return to phase layout. Escape returns one level." : "Select a territory to zoom in. Drag to move it. Scroll to zoom.";
       svg.setAttribute("aria-description", hint);
       legend.setAttribute("role", "group");
       legend.setAttribute("aria-label", "Map key. " + hint);
@@ -2500,7 +2500,10 @@ const LiveAtlas = (() => {
       );
       const pin = button(selected._pinned ? "Return to phase layout" : "Pin freely", "pin", () => {
         if (selected._pinned) radial.unpin(c.key, selected.id);
-        else radial.pin(c.key, selected.id);
+        else {
+          radial.pin(c.key, selected.id);
+          radial.drag(c.key, selected.id, selected._x - c.x, selected._y - c.y);
+        }
         draw();
       }, "pin", selected.id);
       pin.title = selected._pinned ? "Restore this thread to its current phase band" : "Keep this position through phase changes";

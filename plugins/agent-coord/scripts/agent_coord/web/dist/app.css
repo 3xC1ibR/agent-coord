@@ -12438,7 +12438,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas .legend .map-guidance {
   color: var(--ink);
 }
-@container (max-width: 900px) {
+@container (width < 70em) {
   .live-atlas .legend .map-guidance {
     display: none;
   }

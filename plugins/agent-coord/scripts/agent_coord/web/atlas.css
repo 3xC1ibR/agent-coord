@@ -114,7 +114,9 @@
 .live-atlas .symbol-key svg { width: var(--space-7); height: var(--icon-md); fill: var(--atlas-meta); }
 .live-atlas .symbol-key span::before { content: "·"; }
 .live-atlas .legend .map-guidance { color: var(--ink); }
-@container (max-width: 900px) {
+/* The optional drag hint shares a row with the family key. Account for
+   enlarged type as well as the width occupied by the map controls. */
+@container (width < 70em) {
   .live-atlas .legend .map-guidance { display: none; }
 }
 @media (max-height: 700px) {
