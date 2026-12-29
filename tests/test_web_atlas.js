@@ -90,3 +90,80 @@ test('selected thread previews use real summaries, and Open conversation uses th
   c.render([]);assert.equal(c.host.querySelectorAll('.cluster').length,0);assert.equal(c.host.querySelector('.canvas-empty').hidden,false);
   c.ui.destroy();assert.equal(c.host.children.length,0);assert.equal(c.observers[0].disconnected,true);
 });
+
+const request = (id, extra = {}) => thread(id, {
+  needs_attention: true, attention_reason: 'review',
+  checkpoint: {phase: 'validation', next_actor: 'user', next_action: 'Approve **' + id + '**?',
+    summary: 'See [the report](https://example.invalid) and `results`.'}, ...extra,
+});
+const control = (c, key) => c.host.querySelectorAll('button,select,g,section,div').find(e => e.dataset.control === key);
+
+test('request traversal follows queue order, retains focus, and opens only the explicit recipient', () => {
+  const c = setup(), source = [request('one'), request('two'), request('three')];
+  c.render(source);
+  const order = c.host.querySelectorAll('.ask-item').map(e => e.dataset.agentId);
+  for (const row of c.host.querySelectorAll('.ask-item')) {
+    assert.equal(row.onkeydown, undefined);
+    assert.equal(row.querySelectorAll('button').length, 2);
+    assert.equal(row.querySelector('.q').textContent, 'Approve ' + row.dataset.agentId + '?');
+  }
+  for (const id of [...order, order[0]]) {
+    control(c, 'Next request').onclick();
+    assert.equal(c.doc.activeElement, control(c, 'Next request'));
+    assert.equal(c.host.querySelector('.atlas-inspector').querySelector('h2').textContent, 'Thread ' + id);
+    assert(c.host.querySelector('.atlas-inspector').children.some(e => e.textContent === 'See the report and results.'));
+  }
+  control(c, 'Previous request').onclick();
+  assert.deepEqual(c.opened, []);
+  control(c, 'open-' + order.at(-1)).onclick();
+  control(c, 'queue-open-' + order[1]).onclick();
+  assert.deepEqual(c.opened, [order.at(-1), order[1]]);
+});
+
+test('a removed selection cannot open a replacement after a refresh', () => {
+  const c = setup(), source = [request('first'), request('second', {creation_mode:'orchestration', created_by_thread_id:'first'})];
+  c.render(source);
+  control(c, 'locate-second').onclick();
+  assert.equal(c.doc.activeElement, control(c, 'preview'));
+  assert.equal(control(c, 'member-second').getAttribute('aria-current'), 'true');
+  const open = control(c, 'open-second');
+  open.focus(); c.render(source.slice().reverse());
+  assert.equal(c.doc.activeElement, control(c, 'open-second'));
+  const interrupted = c.doc.activeElement;
+  c.render(source.slice(0, 1));
+  interrupted.onclick();
+  assert.deepEqual(c.opened, []);
+  assert.equal(c.host.querySelector('.atlas-inspector'), null);
+  assert.equal(c.doc.activeElement, control(c, 'grouping'));
+});
+
+test('map redraw tolerates a blur during layer removal and returns focus after drill down', () => {
+  const c = setup(); c.render(sample());
+  const svg = c.host.querySelector('svg'), replace = svg.replaceChildren.bind(svg);
+  const hull = c.host.querySelector('.overview-hull'), old = c.host.querySelector('.node');
+  svg.replaceChildren = (...children) => { replace(...children); old.emit('blur'); };
+  hull.focus(); hull.emit('keydown', {key:' '});
+  assert.equal(c.doc.activeElement, control(c, 'overview'));
+  c.doc.events.keydown({key:'Escape', preventDefault(){}, stopPropagation(){}});
+  assert.equal(svg.dataset.detail, 'off');
+  assert(c.host.contains(c.doc.activeElement));
+});
+
+test('the directory and camera preserve exact identities across workspaces and grouping', () => {
+  const c = setup(), source = [request('a', {title:'Duplicate'}), request('b', {title:'Duplicate'})];
+  c.render(source);
+  const directory = control(c, 'directory');
+  directory.value = 'b'; directory.onchange();
+  const svg = c.host.querySelector('svg');
+  svg.emit('keydown', {key:'+'});
+  const detail = svg.getAttribute('viewBox');
+  c.render(source, '/another');
+  assert.equal(c.host.querySelector('.atlas-inspector'), null);
+  c.render(source);
+  for (const value of ['group', 'domain']) {
+    const group = control(c, 'grouping'); group.value = value; group.onchange();
+  }
+  assert.equal(svg.getAttribute('viewBox'), detail);
+  control(c, 'open-b').onclick();
+  assert.deepEqual(c.opened, ['b']);
+});
