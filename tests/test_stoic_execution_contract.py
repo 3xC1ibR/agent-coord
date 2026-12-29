@@ -165,6 +165,80 @@ class StoicExecutionContractTests(unittest.IsolatedAsyncioTestCase):
             "codex": ["full-access", self.sessions._record(thread)["permission_mode"]]}})
         return thread
 
+    async def test_initial_quota_notice_fails_then_retries_one_occurrence(self):
+        from datetime import datetime
+        from agent_coord.antigravity_skills import prepare_skills
+        from agent_coord.provider_limits import ProviderLimits
+        from test_instruction_bindings import AppendACP
+        from src.features.execution import service, dispatch
+        from src.models import EntityBlob
+
+        # Synthetic schedule and model catalogue. Exercise the real ACP
+        # interpreter, assignment store, connector, HTTP API and claim ledger.
+        due = datetime.fromisoformat("2026-12-12T00:00:00+00:00")
+        now = due + timedelta(seconds=5)
+        self.enterContext(patch.object(self.store, "clock", return_value=now.timestamp()))
+        self.enterContext(patch.object(dispatch, "get_utc_now", return_value=now))
+        self.enterContext(patch.object(service, "get_utc_now", return_value=now))
+        self.enterContext(patch.dict(service.HEARTBEAT_HOURS, {"job": 18}))
+        self.enterContext(patch.object(service, "HEARTBEAT_ALTERNATIVES", (
+            ("antigravity", "claude-test", "yolo"), ("codex", "available-model", "full-access"))))
+        self.enterContext(patch("agent_coord.antigravity.prepare_skills",
+                               side_effect=lambda store, cwd: prepare_skills(store, cwd, home=self.root)))
+        self.sessions.antigravity.connection_factory = AppendACP
+        async with self.fixture.sessions() as db:
+            job = await db.get(EntityBlob, "job")
+            job.payload = {**job.payload, "due_instances": [
+                {"id": "once", "status": "pending", "due_at": due.isoformat()}]}
+            job.external_execution = {**job.external_execution,
+                "enabled_at": (due - timedelta(seconds=1)).isoformat(),
+                "settings": dict(client="antigravity", model="gemini-test", permission_mode="yolo", cwd=str(self.root))}
+            await db.commit()
+        self.connector.configure({"allowed_permission_modes": {"antigravity": ["yolo"], "codex": ["full-access"]},
+            "job_instructions": {"job": {"prompt_sha256": hashlib.sha256(self.definition["prompt"].encode()).hexdigest(),
+                                         "text": "Local instructions."}}})
+        self.connector.provider_limits = ProviderLimits(self.sessions, collectors={"antigravity": lambda: {"windows": [
+            {"id": "gemini-weekly", "used_percent": 100}, {"id": "3p-weekly", "used_percent": 40},
+            {"id": "3p-5h", "used_percent": 0}]}})
+        first = await self.launch()
+        thread = first["thread_id"]
+        connection = self.sessions.antigravity.connections[thread]
+        notice = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 21h51m43s."
+        connection.callback({"method": "session/update", "params": {
+            "sessionId": self.sessions.antigravity.native[thread],
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": notice}}}})
+        connection.future.set_result({"stopReason": "end_turn"})
+        self.assertTrue(await asyncio.to_thread(self.sessions.persistence.flush, key=thread))
+        self.lose_result_response = True
+        await asyncio.to_thread(self.connector.process_once)
+        self.assertIn("lost result response", self.connector.last_error)
+        original = (await self.fixture.client.get("/api/execution/runs/" + first["request_id"])).json()
+        self.assertEqual((original["status"], original["error"]), ("failed", notice))
+        self.assertEqual(len(self.work.list()), 1)
+        self.lose_result_response = False
+        self.connector.close()
+        self.connector = self.restart()
+        await self.synchronize()
+        await self.synchronize()
+        self.assertEqual(len(self.work.list()), 2)
+        retry, = [row for row in self.work.list() if row["request_id"] != first["request_id"]]
+        self.assertEqual(retry["state"], "running", retry.get("error"))
+        self.assertEqual(self.sessions._record(retry["thread_id"])["model"], "claude-test")
+        second = (await self.fixture.client.get("/api/execution/runs/" + retry["request_id"])).json()
+        for key in ("scheduled_at", "occurrence_id", "source_id", "prompt"):
+            self.assertEqual(second[key], original[key])
+        connection = self.sessions.antigravity.connections[retry["thread_id"]]
+        connection.callback({"method": "session/update", "params": {
+            "sessionId": self.sessions.antigravity.native[retry["thread_id"]],
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}}})
+        connection.future.set_result({"stopReason": "end_turn"})
+        self.assertTrue(await asyncio.to_thread(self.sessions.persistence.flush, key=retry["thread_id"]))
+        await self.synchronize()
+        self.assertEqual(await self.fixture.pending(), [])
+        async with self.fixture.sessions() as db:
+            job = await db.get(EntityBlob, "job")
+            self.assertEqual([item["event"] for item in job.payload["complete_log"]], ["completed"])
+
     async def test_local_job_instructions_reach_the_native_provider_once(self):
         text = "Local role.\nKeep exact spacing.  \n"
         self.connector.configure({"job_instructions": {"job": {
