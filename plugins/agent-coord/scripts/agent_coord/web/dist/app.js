@@ -1624,7 +1624,12 @@ const LiveAtlas = (() => {
       }
       if (p) a.parentId = null;
     }
-    const children = (id) => agents.filter((a) => a.parentId === id);
+    const branches = /* @__PURE__ */ new Map();
+    for (const a of agents) if (a.parentId) {
+      if (!branches.has(a.parentId)) branches.set(a.parentId, []);
+      branches.get(a.parentId).push(a);
+    }
+    const children = (id) => branches.get(id) || [];
     const descendants = (id) => {
       const out = [];
       for (const a of children(id)) out.push(a, ...descendants(a.id));
@@ -1658,13 +1663,13 @@ const LiveAtlas = (() => {
   function drag(element, { onStart, onMove, onEnd, threshold = 4 } = {}) {
     let start, last, moved;
     element.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || event.isPrimary === false) return;
       start = last = { x: event.clientX, y: event.clientY };
       moved = false;
       element.setPointerCapture?.(event.pointerId);
     });
     element.addEventListener("pointermove", (event) => {
-      if (!start || !event.buttons) return;
+      if (!start || event.isPrimary === false || !event.buttons) return;
       const dx = event.clientX - start.x, dy = event.clientY - start.y;
       if (!moved && Math.hypot(dx, dy) < threshold) return;
       if (!moved) {
@@ -1675,18 +1680,19 @@ const LiveAtlas = (() => {
       last = { x: event.clientX, y: event.clientY };
     });
     const finish = (event) => {
-      if (!start) return;
+      if (!start || event.isPrimary === false) return;
       const dragged = moved;
       start = null;
       onEnd?.({ dragged, event });
     };
     element.addEventListener("pointerup", finish);
     element.addEventListener("pointercancel", (event) => {
-      start = null;
+      if (start && moved) finish(event);
+      else start = null;
     });
   }
   function create({ document: document2, window: window2, storage, onOpen, onInspect, providerLogo, emptyState }) {
-    const AtlasLayout2 = geometry, Mockup = { drag };
+    const AtlasLayout2 = geometry;
     const localStorage2 = storage;
     const requestAnimationFrame2 = (callback) => window2.requestAnimationFrame(callback);
     const cancelAnimationFrame = (id) => window2.cancelAnimationFrame(id);
@@ -1731,18 +1737,46 @@ const LiveAtlas = (() => {
     const clusterKey = (label) => {
       if (!label) return "∅";
       const n = norm(label);
-      return CANON[n] || n;
+      return Object.hasOwn(CANON, n) ? CANON[n] : n || label.toLowerCase();
     };
-    const LABEL_W = 175;
+    const territoryByAgent = /* @__PURE__ */ new Map();
+    const markdown = typeof module !== "undefined" ? require("./markdown.js") : globalThis.messageMarkdown;
+    const preview = (text) => {
+      if (!text || !markdown?.inlineText) return text;
+      let fence = null;
+      const lines = [];
+      for (const line of text.split("\n")) {
+        const delimiter = /^ {0,3}(```+|~~~+)/.exec(line)?.[1];
+        if (delimiter && (!fence || delimiter.startsWith(fence))) {
+          fence = fence ? null : delimiter;
+          continue;
+        }
+        lines.push(fence ? line : markdown.inlineText(line.replace(/^ {0,3}(?:#{1,6}|>)\s+/, "").replace(/^([-*+])\s+/, "• ")));
+      }
+      return lines.join("\n").trim() || text;
+    };
+    const targetSize = () => matchMedia2("(any-pointer: coarse)").matches ? 44 : 32;
+    let phaseKey, painting = false;
+    let automaticArrangement = false, arrangementSize = null;
+    const indexOrder = () => [...clusters.values()].sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
+    function reference(index) {
+      let value = "";
+      do {
+        value = String.fromCharCode(65 + index % 26) + value;
+        index = Math.floor(index / 26) - 1;
+      } while (index >= 0);
+      return value;
+    }
     const state2 = { grouping: savedGrouping(), phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, anim: null, hovered: null, selected: null, highlight: null, panel: "right", labels: "auto", targetScale: null, detailScale: null, fitted: true, fitKey: null };
-    let canvas, svg, panel, toolbar, controls, legend, empty, clusters = /* @__PURE__ */ new Map(), nodeEls = /* @__PURE__ */ new Map(), api2, currentField = null, drawnScale = 1;
+    let canvas, svg, panel, toolbar, controls, legend, empty, clusters = /* @__PURE__ */ new Map(), nodeEls = /* @__PURE__ */ new Map(), currentField = null, drawnScale = 1;
     const W = () => canvas.clientWidth || 1e3, H = () => canvas.clientHeight || 700;
     const viewScale = () => W() / (state2.view?.w || 1600);
     const layoutScale = () => state2.targetScale || viewScale();
     const px = () => 1 / layoutScale();
     const finishedAt = (a) => [...a.history || []].reverse().find((h) => h.phase === "finished")?.at || a.updatedAt;
     const olderFinished = (field, a) => a._band === "finished" && field.now - finishedAt(a) >= AtlasLayout2.finishedDensityAge && !a._pinned;
-    const foldedFinished = (field, a) => olderFinished(field, a) && a.id !== state2.selected && a.id !== state2.highlight && !(state2.hub && rootOf(a.id)?.id === rootOf(state2.hub)?.id) && !(state2.historyExpanded && clusterOf(a.id)?.key === state2.focus) && !field.descendants(a.id).some((child) => !olderFinished(field, child) || child.id === state2.selected || child.id === state2.highlight);
+    const foldableFinished = (field, a) => olderFinished(field, a) && a.id !== state2.selected && a.id !== state2.highlight && !(state2.hub && rootOf(a.id)?.id === rootOf(state2.hub)?.id) && !field.descendants(a.id).some((child) => !olderFinished(field, child) || child.id === state2.selected || child.id === state2.highlight);
+    const foldedFinished = (field, a) => foldableFinished(field, a) && !(state2.historyExpanded && clusterOf(a.id)?.key === state2.focus);
     const opacityFor = (field, a) => a._band === "finished" ? Math.max(field.descendants(a.id).some((child) => !olderFinished(field, child)) ? 0.65 : 0, AtlasLayout2.completedOpacity(field.now - finishedAt(a))) : 1;
     const fillFor = (field, a) => {
       if (field.needsUser(a)) return "var(--warm)";
@@ -1750,9 +1784,8 @@ const LiveAtlas = (() => {
       if (a.status === "working") return "var(--accent)";
       return a.status === "failed" ? "var(--danger)" : "var(--muted)";
     };
-    const sizeFor = (a, far) => far ? Math.min(8, 2.6 + 1.3 * Math.sqrt(a.userTurns || 0)) : Math.min(10, 4 + 1.8 * Math.sqrt(a.userTurns || 0));
     let familySymbols = /* @__PURE__ */ new Map();
-    const symbolPaths = /* @__PURE__ */ new Map(), symbolCenters = /* @__PURE__ */ new Map();
+    const symbolPaths = /* @__PURE__ */ new Map(), symbolRadii = /* @__PURE__ */ new Map();
     function symbolPath(index) {
       if (symbolPaths.has(index)) return symbolPaths.get(index);
       let seed = Math.imul(index + 1, 2654435761) >>> 0;
@@ -1762,8 +1795,8 @@ const LiveAtlas = (() => {
         t ^= t + Math.imul(t ^ t >>> 7, 61 | t);
         return ((t ^ t >>> 14) >>> 0) / 4294967296;
       };
-      const turn = random() * Math.PI * 2, stretch = 0.66 + random() * 0.34;
-      const shear = (random() - 0.5) * 0.42, phase = random() * Math.PI * 2;
+      const turn = random() * Math.PI * 2, stretch = 0.9 + random() * 0.1;
+      const shear = (random() - 0.5) * 0.22, phase = random() * Math.PI * 2;
       const cuts = Array.from({ length: 1 + index % 3 }, (_, i) => ({
         angle: turn + i * 2.1 + (random() - 0.5) * 0.9,
         width: 0.28 + random() * 0.25,
@@ -1776,16 +1809,17 @@ const LiveAtlas = (() => {
           const distance = Math.atan2(Math.sin(angle - cut.angle), Math.cos(angle - cut.angle));
           return sum + cut.depth * Math.exp(-0.5 * (distance / cut.width) ** 2);
         }, 0);
-        const radius = Math.max(0.25, 0.83 + 0.16 * Math.cos(2 * angle + phase) + 0.09 * Math.sin(3 * angle - turn) - scoops);
-        const twist = angle + 0.12 * Math.sin(angle + phase), y = Math.sin(twist) * radius;
-        return { x: Math.cos(twist) * radius * stretch + y * shear, y };
+        const radius = Math.max(0.52, 0.94 + 0.1 * Math.cos(2 * angle + phase) + 0.07 * Math.sin(3 * angle - turn) - scoops);
+        const x = Math.cos(angle), y = Math.sin(angle);
+        const length = radius * Math.hypot(x * stretch + y * shear, y);
+        return { x: x * length, y: y * length };
       });
       const extent = Math.max(...points.map((p) => Math.hypot(p.x, p.y)));
       for (const p of points) {
         p.x /= extent;
         p.y /= extent;
       }
-      symbolCenters.set(index, Math.min(0.2, ...points.map((p) => Math.hypot(p.x, p.y) * 0.55)));
+      symbolRadii.set(index, points.map((p) => Math.hypot(p.x, p.y)));
       const number = (n) => n.toFixed(5), point = (p) => `${number(p.x)} ${number(p.y)}`;
       let path = `M${point(points[0])}`;
       for (let i = 0; i < count; i++) {
@@ -1815,21 +1849,20 @@ const LiveAtlas = (() => {
     function drawSymbol(a, target, radius, panelIcon = false) {
       const owner = symbolOwner(a), index = familySymbols.get(owner), isParent = currentField.children(a.id).length > 0;
       if (index == null) {
-        svgEl("circle", { class: "core", r: radius, style: "fill:" + fillFor(currentField, a) }, target);
+        svgEl("circle", { class: "core", r: radius, fill: fillFor(currentField, a) }, target);
         return;
       }
       const path = symbolPath(index), attrs = { d: path, "fill-rule": "evenodd", "data-symbol-owner": owner, "data-symbol": index };
       const size = panelIcon && isParent ? radius * 1.25 : radius;
-      svgEl("path", { ...attrs, class: "core family-core" + (isParent ? " parent-core" : ""), transform: `scale(${size})`, style: "fill:" + fillFor(currentField, a) }, target);
-      if (isParent) svgEl("circle", { class: "parent-center", r: size * symbolCenters.get(index) }, target);
+      svgEl("path", { ...attrs, class: "core family-core" + (isParent ? " parent-core" : ""), transform: `scale(${size})`, fill: fillFor(currentField, a) }, target);
+      if (isParent) svgEl("circle", { class: "parent-center", r: size * 0.29 }, target);
       const upstream = isParent && currentField.parent(a.id);
-      if (upstream && familySymbols.has(upstream.id)) svgEl("path", { class: "upstream-symbol", d: symbolPath(familySymbols.get(upstream.id)), "fill-rule": "evenodd", transform: `translate(${radius + 3 * (panelIcon ? 1 : px())} ${-radius - 3 * (panelIcon ? 1 : px())}) scale(${radius * 0.45})`, style: "fill:" + fillFor(currentField, a) }, target);
+      if (upstream && familySymbols.has(upstream.id)) svgEl("path", { class: "upstream-symbol", d: symbolPath(familySymbols.get(upstream.id)), "fill-rule": "evenodd", transform: `translate(${radius + 3 * (panelIcon ? 1 : px())} ${-radius - 3 * (panelIcon ? 1 : px())}) scale(${radius * 0.45})`, fill: fillFor(currentField, a) }, target);
     }
     const radiusFor = (a, far, k) => {
       const parent = currentField.children(a.id).length > 0, family = symbolOwner(a) != null;
-      if (currentField.needsUser(a)) return (parent ? far ? 9.5 : 11.5 : far ? 6.5 : 8) * k;
-      const size = far ? parent ? 8.5 : family ? 5 : a._band === "finished" ? 2.3 : 3.5 : parent ? Math.max(11, sizeFor(a, false)) : family ? Math.max(6, sizeFor(a, false)) : sizeFor(a, false);
-      return Math.min(size * k, Math.max(1.5 * k, ((far ? a._overviewSpace : a._space) || Infinity) * 0.4));
+      const size = far ? currentField.needsUser(a) ? parent ? 9.5 : 6.5 : parent ? 8.5 : family ? 5 : a._band === "finished" ? 2.3 : 3.5 : parent ? 12 : family ? 9 : 7.5;
+      return Math.min(size * k, Math.max((currentField.needsUser(a) ? 3 : 1.5) * k, ((far ? a._overviewSpace : a._space) || Infinity) * 0.44));
     };
     function buildClusters(field) {
       for (const a of field.agents) a.atlasPhase = a.phase;
@@ -1873,10 +1906,12 @@ const LiveAtlas = (() => {
         c.derived = !byGroup && c.key !== "∅" && c.members.length > 0 && c.members.every((a) => a.domainSource === "derived");
         if (!byGroup) c.label = c.key === "∅" ? "No domain reported" : c.key === "other" ? "Other" : AgentField.DOMAIN_LABELS[c.key] || (top ? pretty(top) : pretty(c.key));
         c.aliases = [...new Set([...c.raw.keys()].filter((r) => clusterKey(r) === c.key && norm(r) !== norm(c.label) && norm(r) !== c.key))];
-        c.source = c.derived ? "from write scope" : c.key === "other" ? c.merged.length + " labels" : c.aliases.length ? "also " + c.aliases.slice(0, 3).join(", ") : "";
+        c.source = c.derived ? "from write scope" : c.merged ? c.merged.length + " labels" : c.aliases.length ? "also " + c.aliases.slice(0, 3).join(", ") : "";
         c.roots = [...c.members];
         if (!byGroup) c.members = c.roots.flatMap((a) => [a, ...field.descendants(a.id)]);
         c.needs = c.members.filter(field.needsUser).length;
+        c.totalLabel = c.members.length + (c.members.length === 1 ? " thread" : " threads");
+        c.needsLabel = c.needs ? c.needs + (c.needs === 1 ? " needs you" : " need you") : "";
         c.working = c.members.filter((a) => a.status === "working").length;
         c.lastActivity = Math.max(...c.members.map(field.lastActivity));
         const age = Math.max(0, field.now - c.lastActivity);
@@ -1889,6 +1924,36 @@ const LiveAtlas = (() => {
       return map;
     }
     function placeClusters(map, anchor = null) {
+      if (!clusterPos.size && map.size) {
+        automaticArrangement = true;
+        arrangementSize = shallowSize();
+        const ordered = indexOrder();
+        const width = Math.max(...ordered.map((c) => c.overviewRadius)) * 2.6 + 32;
+        const height = width + 52;
+        let columns = 1, best = 0;
+        for (let n = 1; n <= ordered.length; n++) {
+          const score = Math.min(W() / (n * width), H() / (Math.ceil(ordered.length / n) * height));
+          if (score > best) {
+            columns = n;
+            best = score;
+          }
+        }
+        let pitch = width, edges;
+        if (state2.panel === "bottom" && columns === ordered.length && columns > 1) {
+          edges = ordered.map((c) => overviewBounds({ ...c, x: 0, y: 0 }));
+          const extent = Math.max(...edges.map((b) => b.bottom - b.top));
+          const available = shallowMap() ? overviewHeight() : Math.max(40, H() - captionMetrics().height - targetSize() - 10);
+          const clearance = edges.map((b, i) => Math.max(-b.left, b.right) * Math.max(1, ordered[i].r / ordered[i].overviewRadius));
+          pitch = Math.max(width, (W() - targetSize() / 2) / columns * extent / available, 2 * Math.max(...clearance) + 40);
+        }
+        ordered.forEach((c, i) => {
+          const row = Math.floor(i / columns), length = Math.min(columns, ordered.length - row * columns);
+          clusterPos.set(c.key, {
+            x: 800 + (i % columns - (length - 1) / 2) * pitch,
+            y: 500 + row * height + (edges ? edges[0].top - edges[i].top : 0)
+          });
+        });
+      }
       const seeded = AtlasLayout2.seedCenters([...map.values()].map((c) => ({ key: c.key, r: Math.max(c.r, c.overviewRadius) * 1.39 })), clusterPos);
       const repaired = AtlasLayout2.separateCenters([...map.values()].map((c) => {
         const scale = Math.max(1, c.overviewRadius / c.r);
@@ -1902,15 +1967,37 @@ const LiveAtlas = (() => {
         c.y = p.y;
       }
     }
+    function detailRadius(c, radius, inverse = false) {
+      const core = c.geometry.bands[0].outer;
+      if (!c.detailCore) return radius;
+      const from = inverse ? c.detailCore : core, to = inverse ? core : c.detailCore;
+      return radius <= from ? radius * to / from : to + (radius - from) * (c.r - to) / (c.r - from);
+    }
+    function projectPoint(c, point, inverse = false) {
+      if (!c.detailCore) return point;
+      const angle = Math.atan2(point.y, point.x), distance = Math.hypot(point.x, point.y);
+      if (!distance || distance >= AtlasLayout2.radiusAt(c.geometry, angle)) return point;
+      const radius = AtlasLayout2.phaseRadius(c.geometry, angle, distance);
+      const scale = AtlasLayout2.radiusAt(c.geometry, angle, detailRadius(c, radius, inverse)) / distance;
+      return { x: point.x * scale, y: point.y * scale };
+    }
     function placeMembers(c, field) {
       const positions = radial.place(c.key, c.members, (a) => rootOf(a.id).id, field.needsUser);
+      c.positions = positions;
       c.geometry = radial.describe(c.key);
       c.r = c.geometry.rim;
+      projectMembers(c, field);
+    }
+    function projectMembers(c, field) {
+      c.column = c.key === state2.focus && columnKey();
+      const core = c.geometry.bands[0], extent = c.r * (c.column ? 0.48 : 0.31);
+      c.detailCore = core.count > 1 && core.outer < extent ? extent : null;
       for (const a of c.members) {
-        const p = positions.get(a.id);
-        a._x = c.x + p.x;
-        a._y = c.y + p.y;
-        a._home = { x: c.x + p.home.x, y: c.y + p.home.y };
+        const p = c.positions.get(a.id);
+        const home = projectPoint(c, p.home), position = p.pinned ? p : home;
+        a._x = c.x + position.x;
+        a._y = c.y + position.y;
+        a._home = { x: c.x + home.x, y: c.y + home.y };
         a._ang = p.angle;
         a._band = p.band;
         a._family = p.family;
@@ -1931,24 +2018,11 @@ const LiveAtlas = (() => {
       const b = AtlasLayout2.bounds(c.geometry), scale = c.overviewRadius / c.r;
       return { left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale };
     };
-    function domainLabels(list, k) {
-      return list.map((c) => {
-        const rows = 2 + Number(c.needs > 0), width = Math.max(176, c.label.length * 7 + 16) * k;
-        return {
-          key: c.key,
-          x: c.x - width / 2,
-          y: overviewBounds(c).top - (rows * 14 + 8) * k,
-          w: width,
-          h: rows * 14 * k,
-          scale: k,
-          rows
-        };
-      });
-    }
     function placeOverviewMembers(c) {
       const scale = c.overviewRadius / c.r;
       for (const a of c.members) {
-        a._overview = { x: c.x + (a._x - c.x) * scale, y: c.y + (a._y - c.y) * scale };
+        const p = c.positions.get(a.id);
+        a._overview = { x: c.x + p.x * scale, y: c.y + p.y * scale };
       }
       const visible = c.members.filter((a) => !foldedFinished(currentField, a));
       for (const a of visible) a._overviewSpace = Math.min(...visible.filter((b) => b !== a).map((b) => Math.hypot(a._overview.x - b._overview.x, a._overview.y - b._overview.y)));
@@ -1958,28 +2032,28 @@ const LiveAtlas = (() => {
       const work = c.geometry.bands.filter((b) => b.name !== "needs" && b.name !== "finished").at(-1)?.outer;
       return [{ name: "core", radius: core }, { name: "in-progress", radius: work || (core + c.r) / 2 }, { name: "rim", radius: c.r }];
     }
-    function phaseRuler(c, k) {
-      const x = territoryBounds(c).right + 24 * k;
-      let previousY = Infinity;
-      const rows = c.geometry.bands.map((band) => {
-        const tickY = c.y - AtlasLayout2.radiusAt(c.geometry, -Math.PI / 2, band.outer);
-        const labelY = band.count ? Math.min(tickY, previousY - 15 * k) : tickY;
-        if (band.count) previousY = labelY;
-        return { band, tickY, labelY };
-      });
-      const top = Math.min(...rows.map((r) => Math.min(r.tickY, r.labelY))) - 10 * k;
-      const bottom = c.y + 8 * k;
-      return { x, y: top, w: 148 * k, h: bottom - top, rows };
-    }
+    const shallowMap = () => state2.panel === "bottom" && H() < 200 && W() > 3 * H();
+    const shallowSize = () => state2.panel === "bottom" && W() > 3 * H() ? W() + "x" + H() : null;
+    const canArrange = () => automaticArrangement && !state2.level && state2.fitted && clusterPos.size === clusters.size && !radial.snapshot().pins.length;
+    const overviewHeight = () => Math.max(40, Math.min(H() - targetSize() * 1.5 - 18, (H() - targetSize() - 10) * 0.6));
+    const columnKey = () => state2.focus && state2.panel === "right" && H() < 280 && W() >= Math.max(440, H() * 1.9);
+    const phaseWidth = () => columnKey() ? Math.max(150, targetSize() * 4) : state2.focus && shallowMap() ? Math.round(W() * 0.41) : 0;
+    const phaseHeight = () => state2.focus && !phaseWidth() ? targetSize() + 12 : 0;
     function layout(field) {
       clusters = buildClusters(field);
+      territoryByAgent.clear();
+      indexOrder().forEach((c, index) => {
+        c.reference = reference(index);
+        for (const a of c.members) territoryByAgent.set(a.id, c);
+      });
       placeClusters(clusters);
       for (const c of clusters.values()) placeMembers(c, field, clusters);
       persist();
     }
     function applyView() {
       if (!state2.view) return;
-      const v = state2.view, detail = state2.level > 0 && viewScale() >= (state2.detailScale || layoutScale()) * 0.7;
+      const v = state2.view, detail = state2.level > 0;
+      if (phaseKey) phaseKey.setAttribute("transform", "translate(" + v.x + " " + v.y + ") scale(" + 1 / viewScale() + ")");
       svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
       svg.dataset.labels = state2.labels;
       svg.dataset.detail = detail ? "on" : "off";
@@ -1988,31 +2062,37 @@ const LiveAtlas = (() => {
     function setView(box, animate = true) {
       const target = box;
       cancelAnimationFrame(state2.anim);
+      state2.destination = null;
       state2.targetScale = W() / target.w;
       if (!animate || !state2.view || matchMedia2("(prefers-reduced-motion: reduce)").matches) {
         state2.view = target;
         applyView();
         return;
       }
+      state2.destination = target;
       const from = { ...state2.view }, t0 = performance.now(), dur = 520;
       const step = (now) => {
         const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3);
         state2.view = { x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e, w: from.w + (target.w - from.w) * e, h: from.h + (target.h - from.h) * e };
         applyView();
         if (p < 1) state2.anim = requestAnimationFrame2(step);
+        else state2.destination = null;
       };
       state2.anim = requestAnimationFrame2(step);
     }
     function viewFor(list) {
       if (!list.length) return { x: 0, y: 0, w: 1600, h: 1e3 };
+      let aligned = !state2.focus && state2.panel === "bottom" && list.length > 1;
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const c of list) {
         const b = state2.focus === c.key ? territoryBounds(c) : overviewBounds(c);
+        if (y0 !== Infinity && Math.abs(b.top - y0) > 0.01) aligned = false;
         x0 = Math.min(x0, b.left);
         y0 = Math.min(y0, b.top);
         x1 = Math.max(x1, b.right);
         y1 = Math.max(y1, b.bottom);
         for (const a of c.members.filter((a2) => a2._pinned)) {
+          aligned = false;
           const scale2 = state2.focus === c.key ? 1 : c.overviewRadius / c.r;
           const x = c.x + (a._x - c.x) * scale2, y = c.y + (a._y - c.y) * scale2;
           x0 = Math.min(x0, x - 12);
@@ -2021,72 +2101,91 @@ const LiveAtlas = (() => {
           y1 = Math.max(y1, y + 12);
         }
       }
-      const top = Math.max(76, (toolbar?.offsetHeight || 50) + 24), bottom = Math.max(86, (legend?.offsetHeight || 30) + 56);
-      const availableHeight = Math.max(80, H() - top - bottom);
-      const base2 = { x0, y0, x1, y1 };
-      let scale;
-      for (let pass = 0; pass < 8; pass++) {
-        scale = Math.min(2.2, Math.max(80, W() - 120) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
-        ({ x0, y0, x1, y1 } = base2);
-        const rulerBoxes = list.filter((c) => state2.focus === c.key).map((c) => phaseRuler(c, 1 / scale));
-        for (const box of [...domainLabels(list, 1 / scale), ...rulerBoxes]) {
-          x0 = Math.min(x0, box.x);
-          y0 = Math.min(y0, box.y);
-          x1 = Math.max(x1, box.x + box.w);
-          y1 = Math.max(y1, box.y + box.h);
-        }
+      const margin = targetSize() / 2 + 5;
+      const side = phaseWidth(), width = W(), height = H();
+      const heading = state2.focus ? height < 260 && width > height * 1.5 ? 0 : targetSize() : captionMetrics().height;
+      const bottom = shallowMap() && !side ? (height - overviewHeight() - heading) / 2 : margin;
+      const top = side ? margin : phaseHeight() + bottom + heading;
+      let spacingLimit = Infinity;
+      if (aligned) {
+        const first = Math.min(...list.map((c) => c.x)), last = Math.max(...list.map((c) => c.x));
+        const middle = (first + last) / 2, radius = Math.max(middle - x0, x1 - middle);
+        x0 = middle - radius;
+        x1 = middle + radius;
+        spacingLimit = (width - targetSize() / 2) * (list.length - 1) / (list.length * (last - first));
       }
-      scale = Math.min(2.2, Math.max(80, W() - 120) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
-      return { x: (x0 + x1) / 2 - W() / (2 * scale), y: (y0 + y1) / 2 - (top + availableHeight / 2) / scale, w: W() / scale, h: H() / scale };
+      const scale = Math.min(
+        3,
+        spacingLimit,
+        Math.max(40, width - side - margin * 2) / Math.max(1, x1 - x0),
+        Math.max(40, height - top - bottom) / Math.max(1, y1 - y0)
+      );
+      const center = side && !columnKey() ? Math.min((width - side) * 0.62, width - side - margin - (x1 - x0) * scale / 2) : (width - side) / 2;
+      return {
+        x: (x0 + x1) / 2 - center / scale,
+        y: (y0 + y1 - (height + top - bottom) / scale) / 2,
+        w: width / scale,
+        h: height / scale
+      };
     }
     const allBounds = () => viewFor([...clusters.values()]);
-    function fitAll(animate = true) {
-      state2.level = 0;
-      state2.focus = null;
-      state2.hub = null;
-      state2.selected = null;
-      state2.hovered = null;
-      fitCurrent(animate);
+    const clusterOf = (id) => territoryByAgent.get(id);
+    function resetDirectory() {
+      panel.querySelector(".directory").scrollTop = 0;
+      if (state2.panel === "right" && !requestPosition) panel.scrollTop = 0;
     }
     function fitCurrent(animate = true) {
-      drawToolbar(currentField);
-      const box = state2.focus && clusters.has(state2.focus) ? viewFor([clusters.get(state2.focus)]) : allBounds();
-      state2.detailScale = state2.level > 0 ? W() / box.w : null;
-      if (!state2.level) state2.overviewScale = W() / box.w;
       state2.fitted = true;
-      state2.fitKey = JSON.stringify(box);
-      setView(box, animate);
-      draw();
+      state2.fitKey = null;
+      draw(animate);
+    }
+    function fitAll(animate = true) {
+      const previous = state2.focus;
+      Object.assign(state2, { level: 0, focus: null, hub: null, selected: null, highlight: null, hovered: null });
+      fitCurrent(animate);
+      if (previous && clusters.has(previous)) focusControl("territory", previous);
+      resetDirectory();
     }
     function focusCluster(key, animate = true) {
-      const c = clusters.get(key);
-      if (!c) return;
+      if (!clusters.has(key)) return;
       if (state2.focus !== key) state2.historyExpanded = false;
-      state2.level = 1;
-      state2.focus = key;
-      state2.hub = null;
-      state2.selected = null;
-      state2.hovered = null;
+      Object.assign(state2, { level: 1, focus: key, hub: null, selected: null, highlight: null, hovered: null });
       fitCurrent(animate);
+      focusControl("all");
+      resetDirectory();
     }
-    function focusHub(id, animate = true) {
-      const a = rootOf(id), c = clusterOf(id);
-      if (!a || !c) return;
-      if (state2.focus !== c.key) state2.historyExpanded = false;
-      state2.level = 2;
-      state2.focus = c.key;
-      state2.hub = a.id;
-      state2.hovered = null;
-      fitCurrent(animate);
+    function nodeInView(id) {
+      const a = currentField.byId(id), v = state2.view, padding = targetSize() * px() / 2;
+      return a._x >= v.x + padding && a._x <= v.x + v.w - phaseWidth() * px() - padding && a._y >= v.y + phaseHeight() * px() + padding && a._y <= v.y + v.h - padding;
+    }
+    function inspectAgent(id, { locate = false, notify = true } = {}) {
+      const c = clusterOf(id);
+      if (!c) return;
+      returnPosition = null;
+      const root = rootOf(id);
+      const family = currentField.children(root.id).length && (!locate || root.id !== id);
+      const change = state2.focus !== c.key;
+      if (change) state2.historyExpanded = false;
+      Object.assign(state2, {
+        level: family ? 2 : 1,
+        focus: c.key,
+        hub: family ? root.id : null,
+        hovered: null,
+        selected: locate ? null : id,
+        highlight: id
+      });
+      if (change || locate || !state2.fitted && !nodeInView(id)) fitCurrent(change);
+      else draw();
+      const anchor = nodeEls.get(id);
+      anchor?.focus({ preventScroll: true });
+      panel.scrollTop = 0;
+      panel.querySelector(".directory").scrollTop = 0;
+      panel.onscroll?.();
+      if (!locate && notify) onInspect?.(id, anchor);
     }
     function back() {
       if (state2.level === 2) focusCluster(state2.focus);
       else if (state2.level === 1) fitAll();
-    }
-    function clusterOf(id) {
-      for (const c of clusters.values()) if (c.members.some((a) => a.id === id)) return c;
-      const p = currentField.parent(id);
-      return p ? clusterOf(p.id) : null;
     }
     function rootOf(id) {
       let a = currentField.byId(id);
@@ -2094,12 +2193,7 @@ const LiveAtlas = (() => {
       return a;
     }
     function flyTo(id) {
-      const a = currentField.byId(id), c = clusterOf(id);
-      if (!a || !c) return;
-      state2.highlight = id;
-      const root = rootOf(id);
-      if (root.id !== id) focusHub(id);
-      else focusCluster(c.key);
+      inspectAgent(id, { locate: true });
     }
     function toCanvas(dxPx, dyPx) {
       const k = state2.view.w / W();
@@ -2113,6 +2207,7 @@ const LiveAtlas = (() => {
         state2.hub = null;
         state2.selected = null;
         state2.hovered = null;
+        state2.highlight = null;
         return true;
       }
       const nearest = [...clusters.values()].sort((a, b) => Math.hypot(x - a.x, y - a.y) / a.overviewRadius - Math.hypot(x - b.x, y - b.y) / b.overviewRadius)[0];
@@ -2129,28 +2224,30 @@ const LiveAtlas = (() => {
       stage.replaceChildren();
       stage.dataset.panel = state2.panel;
       canvas = $2("div", "canvas");
-      stage.append(canvas);
       svg = svgEl("svg", { class: "atlas", "aria-label": "Domain atlas" }, canvas);
-      empty = $2("p", "canvas-empty");
+      empty = $2("div", "canvas-empty");
       empty.hidden = true;
       canvas.append(empty);
       toolbar = $2("div", "toolbar");
-      canvas.append(toolbar);
       legend = $2("div", "legend");
-      canvas.append(legend);
       controls = $2("div", "controls");
-      canvas.append(controls);
+      panelFrame = $2("div", "panel-frame");
       panel = $2("aside", "panel");
       panel.setAttribute("aria-label", "Agent family and needs you");
-      stage.append(panel);
-      Mockup.drag(svg, { onStart: () => svg.classList.add("dragging"), onMove: ({ mx, my }) => {
+      panelFrame.append(panel);
+      const footer = $2("div", "atlas-footer");
+      footer.append(legend, controls);
+      stage.append(toolbar, canvas, panelFrame, footer);
+      drag(svg, { onStart: () => svg.classList.add("dragging"), onMove: ({ mx, my }) => {
         state2.fitted = false;
         const { dx, dy } = toCanvas(mx, my);
         cancelAnimationFrame(state2.anim);
+        state2.destination = null;
         state2.view = { ...state2.view, x: state2.view.x - dx, y: state2.view.y - dy };
         applyView();
       }, onEnd: ({ dragged, event }) => {
         svg.classList.remove("dragging");
+        if (dragged) resolveLabels(currentField);
         if (!dragged && event.target === svg) back();
       } });
       svg.addEventListener("wheel", (e) => {
@@ -2160,271 +2257,522 @@ const LiveAtlas = (() => {
         const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height, v = state2.view;
         const nw = Math.max(100, Math.min(Math.max(4e3, allBounds().w * 1.2), v.w * k)), nh = v.h * (nw / v.w);
         cancelAnimationFrame(state2.anim);
+        state2.destination = null;
         state2.view = { x: v.x + (v.w - nw) * fx, y: v.y + (v.h - nh) * fy, w: nw, h: nh };
         state2.targetScale = viewScale();
         const changed = zoomDetailAt(v.x + v.w * fx, v.y + v.h * fy);
-        if (changed) {
-          drawToolbar(currentField);
-          drawPanel(currentField);
-        }
-        if (currentField && (changed || Math.abs(state2.targetScale - drawnScale) / drawnScale > 0.18)) {
-          layout(currentField);
-          drawCanvas(currentField);
-        }
-        applyView();
+        if (changed || state2.targetScale < drawnScale || state2.targetScale > drawnScale * 1.08) draw(false, false);
+        else applyView();
       }, { passive: false });
-      resizeObserver?.observe(stage);
+      resizeObserver?.observe(canvas);
+    }
+    const focusKey = (role, id) => JSON.stringify([role, id]);
+    function identify(element, role, id) {
+      element.dataset.atlasFocus = focusKey(role, id);
+      return element;
+    }
+    function restoreFocus(key) {
+      if (!key) return;
+      const elements = [...stageRoot.querySelectorAll("[data-atlas-focus]")].filter((e) => !e.classList.contains("folded-finished") && !(state2.focus && e.classList.contains("overview-hull")));
+      const target = elements.find((e) => e.dataset.atlasFocus === key) || elements.find((e) => e.dataset.atlasFocus === focusKey("all"));
+      target?.focus({ preventScroll: true });
+    }
+    function focusControl(role, id) {
+      restoreFocus(focusKey(role, id));
+    }
+    function button(label, cls, action2, role, id) {
+      const control = identify($2("button", cls, label), role, id);
+      control.type = "button";
+      control.onclick = action2;
+      return control;
+    }
+    function selector(label, items, value, change) {
+      const control = identify($2("select"), label);
+      control.setAttribute("aria-label", label);
+      for (const [v, text] of items) {
+        const option = $2("option", null, text);
+        option.value = v;
+        option.selected = v === value;
+        control.append(option);
+      }
+      control.onchange = () => change(control.value);
+      return control;
     }
     function drawToolbar(field) {
-      svg.setAttribute("aria-label", state2.grouping === "group" ? "Group atlas" : "Domain atlas");
-      toolbar.replaceChildren();
-      const clustering = $2("label", "clustering", "Cluster by");
-      const clusterSel = $2("select");
-      clusterSel.setAttribute("aria-label", "Cluster by");
-      for (const [value, label] of [["domain", "Domain"], ["group", "Group"]]) {
-        const option = $2("option", null, label);
-        option.value = value;
-        option.selected = value === state2.grouping;
-        clusterSel.append(option);
-      }
-      clusterSel.onchange = () => {
+      const byGroup = state2.grouping === "group", c = clusters.get(state2.focus);
+      svg.setAttribute("aria-label", byGroup ? "Group atlas" : "Domain atlas");
+      const clustering = $2("label", "clustering");
+      clustering.append($2("span", null, "Cluster by"), selector("Cluster by", [["domain", "Domain"], ["group", "Group"]], state2.grouping, (value) => {
         persist();
-        state2.grouping = clusterSel.value;
+        state2.grouping = value;
         try {
-          localStorage2?.setItem("agent-coord.atlas-grouping", state2.grouping);
+          localStorage2?.setItem("agent-coord.atlas-grouping", value);
         } catch {
         }
         loadLayout(field);
-        layout(field);
-        if (state2.view) draw();
-        else fitAll(false);
-      };
-      clustering.append(clusterSel);
-      toolbar.append(clustering);
-      const crumb = $2("span", "crumb");
-      if (field.scale === "real") {
-        const projectName = field.workspace && field.workspace !== "all" ? field.workspace.replace(/\/$/, "").split("/").pop() || field.workspace : "All projects";
-        crumb.append($2("b", null, projectName), $2("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")), $2("span", "muted", "›"));
-      }
-      const all = $2("button", null, state2.grouping === "group" ? "All groups" : "All domains");
-      all.type = "button";
-      all.onclick = () => fitAll();
-      crumb.append(all);
-      const c = state2.focus && clusters.get(state2.focus);
+        draw();
+      }));
+      const crumb = $2("nav", "crumb");
+      crumb.setAttribute("aria-label", "Atlas location");
+      const project = field.workspace && field.workspace !== "all" ? field.workspace.replace(/\/$/, "").split("/").pop() || field.workspace : "All projects";
+      const name = $2("b", "project-name", project);
+      name.title = field.workspace;
+      const subject = field.byId(state2.selected || state2.highlight || state2.hub);
+      if (!subject) crumb.append(name, $2("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")));
+      crumb.append(button(byGroup ? "All groups" : "All domains", "all-territories", () => fitAll(), "all"));
+      if (!c) {
+        const guidance2 = $2("span", "overview-guidance");
+        guidance2.append(
+          $2("span", "overview-scale", "Size by thread count"),
+          targetSize() === 44 ? "Tap to zoom · Drag to move" : "Select to enter · Drag to move · Scroll to zoom"
+        );
+        toolbar.classList.add("overview-tools");
+        crumb.append(guidance2);
+      } else toolbar.classList.remove("overview-tools");
+      const step = (element) => crumb.append($2("span", "separator", "›"), element);
       if (c) {
-        crumb.append($2("span", "muted", "›"));
-        if (state2.level === 2) {
-          const b = $2("button", null, c.label);
-          b.type = "button";
-          b.onclick = () => focusCluster(c.key);
-          crumb.append(b);
-        } else crumb.append($2("b", null, c.label));
-        if (c.source && state2.level === 1) crumb.append($2("small", null, c.source));
-      }
-      if (state2.level === 2 && field.byId(state2.hub)) {
-        const h = field.byId(state2.hub);
-        crumb.append($2("span", "muted", "›"), $2("b", null, h.name || h.title));
-      }
-      toolbar.append(crumb);
-      const clusterNoun = state2.grouping === "group" ? "group" : "domain";
-      toolbar.append($2("span", "hint", state2.level === 2 ? "Family highlighted · click to inspect · drag outside to pin · back inside to release · Esc goes back" : state2.level === 1 ? "Click to inspect · drag around a contour · drag outside to pin" : `Click a ${clusterNoun} to zoom in · drag a ${clusterNoun} to move it · scroll to zoom`));
-      legend.replaceChildren();
-      const geometry2 = $2("span", null, "Center → rim: checkpoint phases");
-      const needs = $2("span");
-      needs.append($2("i", "needs-you"), "Needs you");
-      const working = $2("span");
-      working.append($2("i", "working"), "Running");
-      const parent = $2("span"), bloom = svgEl("svg", { class: "parent", viewBox: "-1.1 -1.1 2.2 2.2", "aria-hidden": "true" });
-      svgEl("path", { d: symbolPath(2), fill: "var(--muted)" }, bloom);
-      svgEl("circle", { class: "parent-center", r: symbolCenters.get(2) }, bloom);
-      parent.append(bloom, "Shared form: family · open center: parent");
-      const done = $2("span", null, "Older finished: included in count · ◆ pinned");
-      if (state2.level === 0) legend.append($2("span", null, "Size: thread count"), $2("span", null, "Contours: core · in progress · rim"), needs, working, parent);
-      else legend.append(geometry2, parent, needs, working, done);
-      const selected = field.byId(state2.selected), selectedCluster = selected && clusterOf(selected.id);
-      if (selected && selectedCluster && state2.level > 0) {
-        const actions = $2("span", "node-actions"), name = $2("span", "selected-name", selected.name || selected.title);
-        name.title = selected.title;
-        actions.append(name);
-        const pin = $2("button", "btn small", selected._pinned ? "Return to phase layout" : "Pin freely");
-        pin.type = "button";
-        pin.title = selected._pinned ? "Restore this thread to its current phase band" : "Keep this position through phase changes; drag anywhere, or drag outside and back inside to restore phase placement";
-        pin.onclick = () => {
-          if (selected._pinned) radial.unpin(selectedCluster.key, selected.id);
-          else radial.pin(selectedCluster.key, selected.id);
-          draw();
-        };
-        actions.append(pin);
-        toolbar.append(actions);
-      }
-      if (c) {
-        const older = c.members.filter((a) => olderFinished(field, a));
-        if (older.length) {
-          const history2 = $2("button", "btn small", state2.historyExpanded ? "Fold older finished" : `Show ${older.length} older finished`);
-          history2.type = "button";
-          history2.onclick = () => {
-            state2.historyExpanded = !state2.historyExpanded;
-            draw();
-          };
-          toolbar.append(history2);
+        const label = c.reference + " · " + c.label;
+        const place = subject ? button(label, "place", () => focusCluster(c.key), "place", c.key) : $2("b", "place", label);
+        place.title = label + (c.source ? " · " + c.source : "");
+        if (!subject) place.setAttribute("aria-current", "location");
+        step(place);
+        if (subject) {
+          const parents = [];
+          for (let a = field.parent(subject.id); a; a = field.parent(a.id)) parents.unshift(a);
+          const visit = (id) => inspectAgent(id, { notify: false });
+          const context = (a) => clusterOf(a.id) === c ? a.title : a.title + " · " + clusterOf(a.id).label;
+          if (parents.length > 2) {
+            const choices = parents.map((a) => [a.id, context(a)]);
+            const menu = selector("Family ancestors", [["", "Ancestors"], ...choices], "", (id) => {
+              if (id) visit(id);
+            });
+            menu.className = "ancestors";
+            step(menu);
+          } else for (const a of parents) {
+            const ancestor = button(a.title, "ancestor", () => visit(a.id), "ancestor", a.id);
+            ancestor.dataset.agentId = a.id;
+            ancestor.title = context(a);
+            ancestor.setAttribute("aria-label", "Inspect " + context(a));
+            step(ancestor);
+          }
+          const current = $2("b", "family-name", subject.title);
+          current.title = subject.title;
+          current.dataset.agentId = subject.id;
+          current.setAttribute("aria-current", "location");
+          step(current);
         }
       }
-      controls.replaceChildren();
-      const panelSel = $2("select");
-      for (const [v, l] of [["right", "Panel: right"], ["bottom", "Panel: bottom"]]) {
-        const o = $2("option", null, l);
-        o.value = v;
-        o.selected = v === state2.panel;
-        panelSel.append(o);
-      }
-      panelSel.onchange = () => {
-        state2.panel = panelSel.value;
-        stageRoot.dataset.panel = state2.panel;
-        requestAnimationFrame2(() => {
-          layout(field);
-          if (state2.level > 0) fitCurrent(false);
-          else setView(allBounds(), false);
+      toolbar.replaceChildren(clustering, crumb);
+      const older = c?.members.filter((a) => foldableFinished(field, a)).length;
+      if (older) {
+        const history2 = button(state2.historyExpanded ? "Fold" : "Show " + older, "history", () => {
+          state2.historyExpanded = !state2.historyExpanded;
           draw();
-        });
-      };
-      const labelSel = $2("select");
-      for (const [v, l] of [["auto", "Labels: auto"], ["on", "Labels: on"], ["needs", "Labels: needs you"], ["off", "Labels: off"]]) {
-        const o = $2("option", null, l);
-        o.value = v;
-        o.selected = v === state2.labels;
-        labelSel.append(o);
+        }, "history", c.key);
+        history2.append($2("span", "history-detail", " older finished"));
+        history2.title = history2.textContent;
+        history2.setAttribute("aria-label", history2.textContent);
+        history2.setAttribute("aria-expanded", String(state2.historyExpanded));
+        history2.setAttribute("aria-describedby", "atlas-finished-status");
+        toolbar.append(history2);
       }
-      labelSel.onchange = () => {
-        state2.labels = labelSel.value;
+      const family = $2("span", "symbol-key"), example = svgEl("svg", { viewBox: "-11 -12 32 24", "aria-hidden": "true" });
+      const parent = (c?.members || field.agents).find((a) => field.children(a.id).length);
+      const examplePath = symbolPath(familySymbols.get(parent?.id) ?? 0);
+      svgEl("path", { d: examplePath, transform: "scale(10)" }, example);
+      svgEl("circle", { class: "parent-center", r: 2.9 }, example);
+      svgEl("path", { d: examplePath, transform: "translate(14 0) scale(6)" }, example);
+      family.append(example, "Shape shows family", $2("span", null, "Hollow parent"));
+      family.title = "Matching shapes belong to the same family. The parent has an open center.";
+      const needs = $2("span");
+      needs.append($2("i", "needs-you"), c ? "Needs you" : "Needs you at center");
+      const running = $2("span");
+      running.append($2("i", "working"), "Running");
+      const scale = $2("span", "scale-key", c ? "◆ Pinned" : "Size by thread count");
+      const rim = $2("span", "rim-key", "Finished at rim");
+      const guidance = $2("span", "map-guidance", c?.positions.get(state2.selected)?.free ? "Release with Return to phase layout" : "Drag out to pin · Drag in to release");
+      legend.replaceChildren(needs, running, rim, scale, family, guidance);
+      if (!c) {
+        const progress = $2("span", "progress-key");
+        progress.append("→", $2("i"), "In progress", "→");
+        legend.replaceChildren(needs, progress, rim, running, scale, family);
+      }
+      const hint = c ? "Select a thread to inspect it. Drag outside the rim to pin, then back inside to release. To release a thread pinned with Pin freely, choose Return to phase layout. Escape returns one level." : "Select a territory to zoom in. Drag to move it. Scroll to zoom.";
+      svg.setAttribute("aria-description", hint);
+      legend.setAttribute("role", "group");
+      legend.setAttribute("aria-label", "Map key. " + hint);
+      legend.title = hint;
+      const labels = selector("Thread labels", [["auto", "Labels: auto"], ["on", "Labels: on"], ["needs", "Labels: needs you"], ["off", "Labels: off"]], state2.labels, (value) => {
+        state2.labels = value;
         resolveLabels(field);
         applyView();
-      };
-      const fit = $2("button", "btn small", "Fit");
-      fit.type = "button";
-      fit.onclick = () => fitCurrent();
-      const reset = $2("button", "btn small", "Reset layout");
-      reset.type = "button";
-      reset.onclick = () => {
-        clusterPos.clear();
-        radial = AtlasLayout2.create();
-        lastDraw.clear();
-        persist();
-        layout(field);
-        fitAll();
-      };
-      controls.append(panelSel, labelSel, fit, reset);
+      });
+      const position = selector("Panel position", [["right", "Panel: right"], ["bottom", "Panel: bottom"]], state2.panel, (value) => {
+        state2.panel = value;
+        if (canArrange()) clusterPos.clear();
+        fitCurrent(false);
+      });
+      controls.replaceChildren(
+        labels,
+        position,
+        button("Fit", "fit", () => fitCurrent(), "fit"),
+        button("Reset layout", "reset", () => {
+          clusterPos.clear();
+          radial = AtlasLayout2.create();
+          lastDraw.clear();
+          fitAll();
+        }, "reset")
+      );
     }
-    function drawPanel(field) {
-      panel.replaceChildren();
-      const selected = field.byId(state2.selected);
-      if (selected) {
-        const detail = $2("section", "atlas-inspector");
-        detail.setAttribute("aria-label", "Selected thread");
-        detail.append($2("h2", null, selected.title), $2("p", "muted", nodeDoing(selected, field)));
-        if (selected.summary) detail.append($2("p", null, selected.summary));
-        if (selected.next.action) detail.append($2("p", null, selected.next.action));
-        const open = $2("button", "btn", "Open conversation");
-        open.type = "button";
-        open.onclick = () => onOpen(selected.id);
-        const close = $2("button", "btn", "Close preview");
-        close.type = "button";
-        close.onclick = () => {
-          state2.selected = null;
-          draw();
-        };
-        detail.append(open, close);
-        panel.append(detail);
+    function familySymbol(a) {
+      const dot = svgEl("svg", { class: "family-symbol", viewBox: "-10 -10 20 20", "aria-hidden": "true" });
+      drawSymbol(a, dot, 6, true);
+      return dot;
+    }
+    function crossReference(c) {
+      return $2("span", "reference", c.reference);
+    }
+    function memberButton(field, a, family = false) {
+      const row = button(null, family ? "family-member" : "index-member", () => inspectAgent(a.id), family ? "family" : "member", a.id);
+      row.dataset.agentId = a.id;
+      row.setAttribute("aria-current", String(a.id === (state2.selected || state2.highlight || state2.hub)));
+      const text = $2("span"), parent = field.parent(a.id), children = field.children(a.id);
+      const relationship = parent ? children.length ? "Child · also a parent" : "Child" : children.length ? "Parent" : "";
+      const c = clusterOf(a.id);
+      const information = [c.key !== state2.focus ? c.reference + " · " + c.label : "", relationship, nodeDoing(a, field), a._pinned ? "Pinned" : ""];
+      text.append($2("b", null, a.title), $2("small", null, information.filter(Boolean).join(" · ")));
+      if (!family && foldedFinished(field, a)) text.append($2("small", "folded-status", "Hidden on map"));
+      row.setAttribute("aria-description", "Inspect on map");
+      row.title = a.title + (parent ? " · From " + parent.title : "") + " · " + a.id;
+      row.append(familySymbol(a), text);
+      row.onpointerenter = () => drawLineage(a.id);
+      row.onpointerleave = () => drawLineage(state2.selected || state2.hub);
+      return row;
+    }
+    function drawIndex(field) {
+      const section = $2("section", "place-index"), c = clusters.get(state2.focus);
+      if (c) {
+        const header = $2("h2", "panel-head");
+        header.append(crossReference(c), c.label + " members", $2("span", "total", c.members.length));
+        section.append(header);
+        if (c.source) section.append($2("p", "source", c.source));
+        const sorted = [...c.members].sort((a, b) => AtlasLayout2.order.indexOf(a._band) - AtlasLayout2.order.indexOf(b._band) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+        for (const a of sorted) section.append(memberButton(field, a));
+      } else {
+        const header = $2("div", "index-grid panel-head");
+        header.append(
+          $2("h2", null, state2.grouping === "group" ? "Groups" : "Domains"),
+          $2("small", null, "Threads"),
+          $2("small", null, "Running"),
+          $2("small", null, "Needs you")
+        );
+        section.append(header);
+        for (const place of indexOrder()) {
+          const row = button(null, "index-grid index-place", () => focusCluster(place.key), "index", place.key);
+          const label = $2("span", "place-name");
+          label.append(crossReference(place), place.label);
+          row.append(
+            label,
+            $2("span", null, place.members.length),
+            $2("span", place.working ? "running" : "", place.working || "–"),
+            $2("span", place.needs ? "attention" : "", place.needs || "–")
+          );
+          row.dataset.domain = place.key;
+          row.title = "Show " + place.label + (place.source ? " · " + place.source : "");
+          const highlight = (active) => {
+            for (const element of svg.querySelectorAll(".cluster")) element.classList.toggle("indexed", active && element.dataset.domain === place.key);
+          };
+          row.onpointerenter = row.onfocus = () => highlight(true);
+          row.onpointerleave = row.onblur = () => highlight(false);
+          section.append(row);
+        }
       }
-      if (state2.hub) drawFamilyPanel(field);
-      const asks = field.asks();
-      const head = $2("div", "panel-head");
-      head.append($2("i"), "Needs you" + (asks.length ? " · " + asks.length : ""));
-      panel.append(head);
-      if (!asks.length) {
-        panel.append($2("p", "calm", "Nothing needs you. Threads move inward when they need your attention. Pinned threads keep their chosen positions."));
+      return section;
+    }
+    function drawInspector(field, selected) {
+      const detail = $2("section", "atlas-inspector"), c = clusterOf(selected.id);
+      detail.setAttribute("aria-label", "Selected thread");
+      detail.append($2("h2", null, selected.title));
+      const status = $2("p", "subject-status");
+      status.append(familySymbol(selected), [nodeDoing(selected, field), selected.client, c.reference + " · " + c.label].filter(Boolean).join(" · "));
+      detail.append(status);
+      const action2 = selected.next.action || selected.ask?.question;
+      if (action2) detail.append($2("p", "next-action", preview(action2)));
+      if (selected.summary && selected.summary !== action2) detail.append($2("p", "summary", preview(selected.summary)));
+      const actions = $2("div", "act");
+      actions.append(
+        button("Open conversation", "open", () => onOpen(selected.id), "open-selected", selected.id),
+        button("Close preview", "close", () => {
+          state2.selected = null;
+          state2.highlight = null;
+          if (state2.hub && clusterOf(state2.hub) !== c) {
+            state2.hub = null;
+            state2.level = 1;
+          }
+          draw();
+          focusControl("node", selected.id);
+        }, "close-preview", selected.id)
+      );
+      const pin = button(selected._pinned ? "Return to phase layout" : "Pin freely", "pin", () => {
+        if (selected._pinned) radial.unpin(c.key, selected.id);
+        else {
+          radial.pin(c.key, selected.id);
+          radial.drag(c.key, selected.id, selected._x - c.x, selected._y - c.y);
+        }
+        draw();
+      }, "pin", selected.id);
+      pin.title = selected._pinned ? "Restore this thread to its current phase band" : "Keep this position through phase changes";
+      actions.append(pin);
+      detail.append(actions);
+      return detail;
+    }
+    let panelFrame, requestPosition = null, returnPosition = null;
+    function requestViewport(frame) {
+      const bounds = frame.getBoundingClientRect(), top = bounds.top + frame.clientTop;
+      return { top, bottom: Math.min(bounds.bottom, top + frame.clientHeight) };
+    }
+    function positionRequestAction(frame, action2, offset) {
+      const { top, bottom } = requestViewport(frame), box = action2.getBoundingClientRect();
+      const start = frame.scrollTop + box.top - top;
+      const minimum = Math.ceil(frame.scrollTop + box.bottom - bottom);
+      const preferred = offset == null ? frame.scrollTop : start - offset;
+      frame.scrollTop = Math.min(Math.floor(start), Math.max(minimum, preferred));
+    }
+    function rememberRequest(active, indexPosition) {
+      requestPosition = null;
+      if (indexPosition && stageRoot.dataset.panel === "right") return;
+      const list = panel.querySelector(".requests-list");
+      if (!list) return;
+      const frame = stageRoot.dataset.panel === "right" ? panel : list;
+      const changed = list.dataset.region !== (state2.focus || "");
+      if (changed && frame === panel) return;
+      const { top, bottom } = requestViewport(frame);
+      const visibleAction = (button2) => {
+        const box = button2.getBoundingClientRect();
+        return box.top >= top - 1 && box.bottom <= bottom + 1;
+      };
+      if (active && list.contains(active) && active.dataset.atlasFocus) {
+        if (visibleAction(active)) {
+          requestPosition = { action: active.dataset.atlasFocus, offset: active.getBoundingClientRect().top - top };
+          return;
+        }
+      }
+      if (!frame.scrollTop || list.getBoundingClientRect().top > top + 1) return;
+      const rows = [...list.querySelectorAll(".ask-item")];
+      if (changed) {
+        const actions = rows.map((row) => row.querySelector(".open"));
+        if (frame.scrollTop + frame.clientHeight >= frame.scrollHeight - 1) actions.reverse();
+        const action2 = actions.find(visibleAction);
+        if (action2) {
+          requestPosition = { action: action2.dataset.atlasFocus, offset: action2.getBoundingClientRect().top - top };
+          return;
+        }
+      }
+      const visible = rows.find((item) => item.getBoundingClientRect().bottom > top);
+      if (visible) requestPosition = { id: visible.dataset.agentId, offset: visible.getBoundingClientRect().top - top };
+    }
+    function restoreRequest() {
+      const list = panel.querySelector(".requests-list");
+      const frame = state2.panel === "right" ? panel : list;
+      if (!requestPosition || frame === panel && (state2.selected || state2.hub) && !requestPosition.action && !returnPosition) return;
+      const item = requestPosition.action ? [...list.querySelectorAll("button")].find((button2) => button2.dataset.atlasFocus === requestPosition.action) : [...list.querySelectorAll(".ask-item")].find((row) => row.dataset.agentId === requestPosition.id);
+      if (!item) {
+        requestPosition = null;
         return;
       }
-      for (const a of asks) {
-        const item = $2("div", "ask-item" + (state2.highlight === a.id ? " located" : ""));
-        item.tabIndex = 0;
-        item.onclick = (e) => {
-          if (e.target.closest("button")) return;
-          if (state2.highlight === a.id && state2.level > 0) {
-            const el2 = nodeEls.get(a.id) || nodeEls.get(rootOf(a.id)?.id);
-            api2.peek(a.id, el2 || item);
-          } else flyTo(a.id);
-        };
-        item.onkeydown = (e) => {
-          if (e.key === "Enter") item.click();
-        };
-        const top = $2("div", "top");
-        top.append($2("span", "kind", a.ask ? a.ask.kind === "failure" ? "failed" : a.ask.kind : "needs you"), AgentField.providerLogo(a.client, AgentField.PROVIDER_NAMES[a.client]), $2("b", null, a.name || a.title), $2("small", null, field.relativeTime(a.ask?.askedAt || a.updatedAt)));
-        item.append(top);
-        const parent = a.parentId && field.byId(a.parentId);
-        const c = clusterOf(a.id);
-        item.append($2("div", "from", (parent ? "from " + (parent.name || parent.title) + " · " : "") + (c ? c.label : "") + (field.impact(a.id).length ? " · blocks " + field.impact(a.id).length : "")));
-        item.append($2("div", "q", a.ask ? a.ask.question : a.next.action));
-        const act = $2("div", "act");
-        const open = $2("button", "btn small", "Open conversation");
-        open.type = "button";
-        open.onclick = (e) => {
-          e.stopPropagation();
-          onOpen(a.id);
-        };
-        act.append(open);
-        act.append($2("span", "locate", state2.highlight === a.id ? "located" : "show on map ↗"));
-        item.append(act);
-        panel.append(item);
+      if (requestPosition.action) return positionRequestAction(frame, item, requestPosition.offset);
+      const box = item.getBoundingClientRect();
+      const current = box.top - requestViewport(frame).top;
+      if (Math.abs(current - requestPosition.offset) < 0.5 && current < frame.clientHeight && current + box.height > 0) return;
+      const offset = Math.max(-box.height + targetSize(), Math.min(requestPosition.offset, frame.clientHeight - targetSize()));
+      frame.scrollTop += current - offset;
+    }
+    function indexFrame() {
+      return stageRoot.dataset.panel === "right" ? panel : panel.querySelector(".directory");
+    }
+    function rememberIndex(active) {
+      if (!active.classList.contains("index-place") && !active.classList.contains("index-member") && !active.classList.contains("family-member")) return null;
+      const frame = indexFrame(), box = active.getBoundingClientRect();
+      const offset = box.top - frame.getBoundingClientRect().top - frame.clientTop;
+      if (offset >= frame.clientHeight || offset + box.height <= 0) return null;
+      return { offset, height: box.height, frameHeight: frame.clientHeight, key: active.dataset.atlasFocus };
+    }
+    function restoreIndex(position) {
+      const row = document2.activeElement;
+      if (!position || row?.dataset.atlasFocus !== position.key) return;
+      const frame = indexFrame(), box = row.getBoundingClientRect();
+      const current = box.top - frame.getBoundingClientRect().top - frame.clientTop;
+      if (Math.abs(current - position.offset) < 0.5 && box.height === position.height && frame.clientHeight === position.frameHeight) return;
+      const available = frame.clientHeight - box.height;
+      const offset = Math.max(Math.min(0, available), Math.min(Math.max(0, available), position.offset));
+      if (Math.abs(current - offset) >= 0.5) frame.scrollTop += current - offset;
+    }
+    function requestShortcut(requests, region, total, local) {
+      const subject = state2.selected || state2.hub;
+      const jump = button(null, "jump-requests", () => {
+        if (jump.dataset.returning === "true") {
+          panel.scrollTop = returnPosition?.offset || 0;
+          returnPosition = null;
+          jump.focus({ preventScroll: true });
+        } else {
+          returnPosition = { subject, offset: panel.scrollTop };
+          panel.scrollTop += requests.getBoundingClientRect().top - requestViewport(panel).top;
+          const first = requests.querySelector(".open");
+          if (first) {
+            first.focus({ preventScroll: true });
+            positionRequestAction(panel, first);
+          } else jump.focus({ preventScroll: true });
+        }
+        panel.onscroll();
+      }, "jump-requests", subject);
+      const name = region.reference + " · " + region.label;
+      const label = (returning) => {
+        if (jump.dataset.returning === String(returning)) return;
+        jump.dataset.returning = String(returning);
+        if (returning) {
+          jump.replaceChildren(state2.selected ? "Back to preview ↑" : "Back to family ↑");
+        } else {
+          jump.replaceChildren(
+            $2("b", null, "Requests · " + total + " total"),
+            $2("span", "request-region", local + " in " + name),
+            "↓"
+          );
+        }
+      };
+      label(Boolean(returnPosition));
+      panel.onscroll = () => {
+        const returning = panel.scrollTop > 0 && requests.getBoundingClientRect().top <= panel.getBoundingClientRect().top + panel.clientHeight / 2;
+        if (!returning) returnPosition = null;
+        label(returning);
+      };
+      return jump;
+    }
+    function drawPanel(field) {
+      const directory = $2("div", "directory"), selected = field.byId(state2.selected);
+      const requests = $2("section", "requests-list");
+      requests.dataset.region = state2.focus || "";
+      const requestsFirst = state2.panel === "right" && !selected && !state2.hub;
+      if (selected) directory.append(drawInspector(field, selected));
+      if (state2.hub) directory.append(drawFamilyPanel(field));
+      else if (field.agents.length) directory.append(drawIndex(field));
+      const asks = field.asks(), region = clusters.get(state2.focus);
+      let shortcut;
+      panel.onscroll = null;
+      if (returnPosition && (returnPosition.subject !== (state2.selected || state2.hub) || state2.panel !== "right")) returnPosition = null;
+      const jumpToIndex = () => {
+        const first = directory.querySelector(".index-place, .index-member");
+        if (!first) return;
+        first.focus({ preventScroll: true });
+        const top = directory.getBoundingClientRect().top;
+        const row = first.getBoundingClientRect();
+        const excess = Math.max(0, row.top - top + Math.min(row.height, panel.clientHeight) - panel.clientHeight);
+        panel.scrollTop += top + excess - panel.getBoundingClientRect().top;
+      };
+      function addJump(head, destination) {
+        const jump = button(destination + (region ? " " + region.members.length : "") + " ↓", "jump-index", jumpToIndex, "jump-index");
+        jump.setAttribute("aria-label", "Jump to " + destination.toLowerCase());
+        head.append(jump);
       }
+      if (region) {
+        const local = [], other = [];
+        for (const a of asks) (clusterOf(a.id) === region ? local : other).push(a);
+        const header = $2("h2", "panel-head request-summary");
+        header.setAttribute("aria-label", "Needs you in this workspace, " + asks.length + " total");
+        header.append($2("i"), "Needs you", $2("span", "workspace-total", asks.length + " total"));
+        if (requestsFirst) addJump(header, "Members");
+        else if (state2.panel === "right") shortcut = requestShortcut(requests, region, asks.length, local.length);
+        requests.append(header);
+        const scope = (kind, label, rows) => {
+          const section = $2("section", "request-scope " + kind);
+          const head = $2("div", "panel-head"), heading = $2("h2");
+          heading.append($2("span", "scope-name", label));
+          heading.id = "atlas-requests-" + kind;
+          section.setAttribute("aria-labelledby", heading.id);
+          const counts = $2("span", "scope-counts");
+          if (kind === "local") counts.append(region.totalLabel + " · ");
+          const total = $2("span", "total", rows.length);
+          const needs = $2("span", rows.length ? "needs-count" : null);
+          needs.append(total, rows.length === 1 ? " needs you" : " need you");
+          counts.append(needs);
+          heading.append(counts);
+          head.append(heading);
+          section.append(head);
+          for (const a of rows) section.append(requestItem(field, a));
+          requests.append(section);
+        };
+        scope("local", region.reference + " · " + region.label, local);
+        if (other.length) scope("other", state2.grouping === "group" ? "Other groups" : "Other domains", other);
+      } else {
+        const head = $2("h2", "panel-head");
+        head.append($2("i"), "Needs you", $2("span", "total", asks.length));
+        if (requestsFirst && asks.length) addJump(head, state2.grouping === "group" ? "Groups" : "Domains");
+        requests.append(head);
+        for (const a of asks) requests.append(requestItem(field, a));
+      }
+      if (!asks.length) requests.append($2("p", "calm", "Nothing needs you."));
+      if (requestsFirst) panel.replaceChildren(requests, directory);
+      else panel.replaceChildren(directory, requests);
+      if (shortcut) panelFrame.replaceChildren(shortcut, panel);
+      else panelFrame.querySelector(".jump-requests")?.remove();
+    }
+    function requestItem(field, a) {
+      const item = $2("article", "ask-item" + (state2.highlight === a.id ? " located" : ""));
+      item.dataset.agentId = a.id;
+      const locate = () => state2.highlight === a.id ? inspectAgent(a.id) : flyTo(a.id);
+      item.onclick = (e) => {
+        if (!e.target.closest("button")) locate();
+      };
+      const top = $2("div", "top"), c = clusterOf(a.id), parent = field.parent(a.id);
+      const title = $2("b", null, a.title);
+      title.title = a.id;
+      top.append(familySymbol(a), title, $2("small", null, field.relativeTime(a.ask?.askedAt || a.updatedAt)));
+      const source = $2("span", "from"), reason = $2("span", "kind", a.ask ? grouping.reason(a.source).label : "Needs you");
+      if (a.client) source.append(AgentField.providerLogo(a.client));
+      const context = [];
+      if (c.key !== state2.focus) context.push(c.reference + " · " + c.label);
+      if (parent) context.push("From " + parent.title);
+      if (context.length) source.append(context.join(" · "));
+      else source.classList.add("client-only");
+      const identity = $2("div", "identity");
+      identity.append(top, reason);
+      if (a.client || context.length) identity.append(source);
+      const actions = $2("div", "act");
+      actions.append(
+        button("Open conversation", "open", () => onOpen(a.id), "open-request", a.id),
+        button(state2.highlight === a.id ? "Inspect" : "Show on map", "locate", locate, "locate", a.id)
+      );
+      item.append(identity, $2("p", "q", preview(a.ask?.question || a.next.action)), actions);
+      return item;
     }
     function drawFamilyPanel(field) {
       const root = rootOf(state2.hub);
-      if (!root) return;
-      const section = $2("section", "family-panel"), heading = $2("div", "family-heading");
-      heading.append($2("h2", null, "Agent family"));
-      const close = $2("button", "btn small quiet", "Close");
-      close.type = "button";
+      const section = $2("section", "family-panel"), heading = $2("div", "panel-head");
+      const close = button("Close", "close", () => focusCluster(state2.focus), "close-family", root.id);
       close.setAttribute("aria-label", "Close agent family");
-      close.onclick = () => focusCluster(state2.focus);
-      heading.append(close);
+      heading.append($2("h2", null, "Agent family"), $2("span", "total", field.descendants(root.id).length + 1), close);
       section.append(heading);
       const tree = $2("ul", "family-tree");
       tree.setAttribute("aria-label", "Parent and child agents");
-      const branch = (a, list) => {
-        const children = field.children(a.id), item = $2("li"), button = $2("button", "family-member");
-        button.type = "button";
-        button.dataset.agentId = a.id;
-        button.setAttribute("aria-current", String(a.id === (state2.selected || root.id)));
-        const dot = svgEl("svg", { class: "family-symbol", viewBox: "-9 -9 18 18", "aria-hidden": "true" });
-        drawSymbol(a, dot, 5, true);
-        const text = $2("span");
-        text.append($2("b", null, a.name || a.title));
-        text.append($2("small", null, (a.id === root.id ? "Parent" : "Child" + (children.length ? " · also a parent" : "")) + " · " + nodeDoing(a, field)));
-        button.append(dot, text);
-        item.append(button);
+      const branch = (a, list, depth) => {
+        const item = $2("li"), children = field.children(a.id);
+        item.append(memberButton(field, a, true));
         list.append(item);
-        button.onclick = () => {
-          if (clusterOf(a.id)?.key !== state2.focus) focusHub(a.id, false);
-          state2.selected = a.id;
-          state2.highlight = a.id;
-          draw();
-          nodeEls.get(a.id)?.focus({ preventScroll: true });
-          api2.peek(a.id, nodeEls.get(a.id) || button);
-        };
         if (children.length) {
-          const nested = $2("ul");
+          const nested = $2("ul", depth >= 4 ? "compact" : "");
           item.append(nested);
-          for (const child of children) branch(child, nested);
+          for (const child of children) branch(child, nested, depth + 1);
         }
       };
-      branch(root, tree);
-      section.append(tree, $2("p", null, "Lines connect parents and children. Select an agent to inspect its work."));
-      panel.append(section);
+      branch(root, tree, 0);
+      section.append(tree);
+      return section;
     }
     function drawCanvas(field) {
+      if (state2.focus && clusters.get(state2.focus).column !== columnKey()) projectMembers(clusters.get(state2.focus), field);
       state2.phasePreview = null;
-      svg.replaceChildren();
+      phaseKey = null;
       nodeEls.clear();
+      svg.replaceChildren();
       drawnScale = layoutScale();
       empty.hidden = field.agents.length > 0;
       if (emptyState && !empty.hidden) empty.replaceChildren(emptyState());
@@ -2439,12 +2787,13 @@ const LiveAtlas = (() => {
           class: "overview-hull",
           role: "button",
           tabindex: 0,
-          "aria-label": `${c.label}. ${c.members.length} threads. ${c.needs ? c.needs + " need you. " : ""}Zoom into ${state2.grouping === "group" ? "group" : "domain"}.`
+          "aria-label": `${c.label}. ${c.totalLabel}. ${c.needsLabel ? c.needsLabel + ". " : ""}Zoom into ${state2.grouping === "group" ? "group" : "domain"}.`
         }, g);
+        identify(overview, "territory", c.key);
         svgEl("path", { class: "overview-hit", d: overviewPath(c) }, overview);
-        for (const ring of overviewRings(c)) svgEl("path", { class: "overview-contour hull-surface", "data-band": ring.name, "data-radius": ring.radius, d: overviewPath(c, ring.radius) }, overview);
+        for (const ring of overviewRings(c).reverse()) svgEl("path", { class: "overview-contour hull-surface", "data-band": ring.name, "data-radius": ring.radius, d: overviewPath(c, ring.radius) }, overview);
         const title = svgEl("title", {}, overview);
-        title.textContent = `${c.label} · ${c.members.length} threads · last activity ${field.relativeTime(c.lastActivity)}` + (c.working ? ` · ${c.working} working` : "") + (c.needs ? ` · ${c.needs} need you` : "") + (c.source ? "\n" + c.source : "");
+        title.textContent = `${c.label} · ${c.totalLabel} · last activity ${field.relativeTime(c.lastActivity)}` + (c.working ? ` · ${c.working} working` : "") + (c.needsLabel ? " · " + c.needsLabel : "") + (c.source ? "\n" + c.source : "");
         const activate = () => focusCluster(c.key);
         overview.addEventListener("keydown", (e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -2453,10 +2802,11 @@ const LiveAtlas = (() => {
           }
         });
         overview.addEventListener("pointerdown", (e) => e.stopPropagation());
-        Mockup.drag(overview, { onMove: ({ mx, my }) => {
+        drag(overview, { onMove: ({ mx, my }) => {
           if (state2.level) return;
           state2.fitted = false;
           const { dx, dy } = toCanvas(mx, my);
+          automaticArrangement = false;
           c.x += dx;
           c.y += dy;
           radial.moveHull(c.key, dx, dy);
@@ -2465,11 +2815,8 @@ const LiveAtlas = (() => {
           for (const path2 of overview.querySelectorAll("path")) path2.setAttribute("d", overviewPath(c, Number(path2.dataset.radius) || c.r));
           placeOverviewMembers(c);
           for (const a of c.members) nodeEls.get(a.id)?.setAttribute("transform", `translate(${a._overview.x} ${a._overview.y})`);
-          const caption = [...svg.querySelectorAll(".overview-caption")].find((el2) => el2.getAttribute("data-domain") === c.key);
-          if (caption) for (const el2 of caption.querySelectorAll("text")) {
-            el2.setAttribute("x", +el2.getAttribute("x") + dx);
-            el2.setAttribute("y", +el2.getAttribute("y") + dy);
-          }
+          const caption = overview.querySelector(".overview-caption");
+          if (caption && c.captionOffset) caption.setAttribute("transform", "translate(" + (c.x + c.captionOffset.x) + " " + (c.y + c.captionOffset.y) + ") scale(" + k + ")");
         }, onEnd: ({ dragged }) => {
           if (dragged) {
             placeClusters(clusters, c.key);
@@ -2478,6 +2825,7 @@ const LiveAtlas = (() => {
             draw();
           } else activate();
         } });
+        c.hull = overview;
         placeOverviewMembers(c);
         const overviewNodes = svgEl("g", { class: "overview-threads" + (focused ? " focused" : ""), "data-domain": c.key }, gOverview);
         for (const a of c.members) drawNode(a, field, overviewNodes, { far: true, focused: false, hubView: false, faded: state2.level > 0 && !focused && !field.needsUser(a) });
@@ -2488,43 +2836,22 @@ const LiveAtlas = (() => {
         path.addEventListener("click", () => {
           if (state2.level === 2) focusCluster(c.key);
         });
-        drawBands(c, gGuides, true);
+        drawBands(c, gGuides);
         for (const a of c.members) {
           const sec = c.secondary.get(a.id) && clusters.get(c.secondary.get(a.id));
           if (sec && !foldedFinished(field, a)) {
             const dx = sec.x - a._x, dy = sec.y - a._y, d = Math.hypot(dx, dy) || 1, ex = a._x + dx / d * 54 * k, ey = a._y + dy / d * 54 * k;
             svgEl("line", { class: "tie", x1: a._x, y1: a._y, x2: ex, y2: ey }, gTies);
-            const text = svgEl("text", { class: "tie-label", x: ex + 3 * k, y: ey + 3 * k, style: `font-size:${8.5 * k}px` }, gTies);
+            const text = svgEl("text", { class: "tie-label", transform: "translate(" + ex + " " + ey + ") scale(" + k + ")" }, gTies);
             text.textContent = "also " + sec.label + " →";
           }
           drawNode(a, field, gNodes, { far: false, focused: true, hubView: state2.level === 2 && state2.hub === a.id, faded: state2.level === 2 && rootOf(a.id)?.id !== rootOf(state2.hub)?.id && !field.needsUser(a) });
         }
       }
-      const captions = svgEl("g", { class: "captions" }, svg);
-      for (const box of domainLabels([...clusters.values()], k)) {
-        const c = clusters.get(box.key), focused = state2.focus === c.key, scale = box.scale;
-        const group = svgEl("g", { class: "domain-caption overview-caption" + (focused ? " focused" : state2.level ? " dim" : ""), "data-domain": c.key }, captions);
-        let y = box.y + 11 * scale;
-        const line = (text, cls) => {
-          const el2 = svgEl("text", { class: cls, x: c.x, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 13 : 10) * scale}px;stroke-width:${3 * scale}px` }, group);
-          el2.textContent = text;
-          y += 14 * scale;
-        };
-        line(c.label, "cluster-label");
-        if (box.rows > 1) line(c.members.length + (c.members.length === 1 ? " thread" : " threads"), "cluster-sub");
-        if (box.rows > 2) line(`${c.needs} need${c.needs === 1 ? "s" : ""} you`, "cluster-needs");
-        if (focused) {
-          const detail = svgEl("g", { class: "domain-caption work-detail", "data-domain": c.key }, captions);
-          const label = svgEl("text", {
-            class: "cluster-label",
-            x: c.x,
-            y: c.y - AtlasLayout2.radiusAt(c.geometry, -Math.PI / 2) + 20 * k,
-            "text-anchor": "middle",
-            style: `font-size:${13 * k}px;stroke-width:${3 * k}px`
-          }, detail);
-          label.textContent = c.label;
-        }
-      }
+      if (state2.focus) {
+        drawPhaseKey(clusters.get(state2.focus));
+        partitionTargets(clusters.get(state2.focus), false);
+      } else for (const c of clusters.values()) partitionTargets(c, true);
       resolveLabels(field);
       drawLineage(state2.hovered || state2.selected || state2.hub);
     }
@@ -2539,58 +2866,67 @@ const LiveAtlas = (() => {
       if (a.status === "blocked" || a.status === "failed") return phase + " · " + field.statusLabel(a);
       return phase + " · " + field.relativeTime(field.lastActivity(a));
     }
-    function drawBands(c, layer, focused) {
-      const k = px(), names = AtlasLayout2.labels;
+    function drawBands(c, layer) {
       const group = svgEl("g", { class: "band-guides", "data-domain": c.key, "data-rim": c.r, "data-center-x": c.x, "data-center-y": c.y }, layer);
       for (const band of c.geometry.bands) {
-        svgEl("path", { class: "phase-guide", d: contourPath(c, band.outer), "data-band": band.name, "data-count": band.count }, group);
+        svgEl("path", { class: "phase-guide", d: contourPath(c, detailRadius(c, band.outer)), "data-band": band.name, "data-count": band.count }, group);
       }
-      if (focused) {
-        const ruler = phaseRuler(c, k);
-        const key = svgEl("g", { class: "phase-ruler", "data-x": ruler.x, "data-y": ruler.y, "data-width": ruler.w, "data-height": ruler.h }, group);
-        svgEl("line", { class: "phase-ruler-line", x1: ruler.x, x2: ruler.x, y1: ruler.y + 10 * k, y2: c.y }, key);
-        for (const { band, tickY, labelY } of ruler.rows) {
-          svgEl("line", { class: "phase-ruler-line", "data-boundary": band.name, x1: ruler.x - 4 * k, x2: ruler.x + 5 * k, y1: tickY, y2: tickY }, key);
-          if (!band.count) continue;
-          svgEl("path", { class: "phase-ruler-line", d: `M${ruler.x + 5 * k} ${tickY} L${ruler.x + 10 * k} ${labelY} L${ruler.x + 13 * k} ${labelY}` }, key);
-          const entry = svgEl("g", {
-            class: "phase-entry",
-            tabindex: 0,
-            role: "button",
-            "data-band": band.name,
-            "aria-label": `Highlight ${band.count} ${names[band.name]} threads in ${c.label}`
-          }, key);
-          svgEl("rect", { class: "phase-entry-hit", x: ruler.x + 12 * k, y: labelY - 8 * k, width: (ruler.w / k - 12) * k, height: 15 * k }, entry);
-          const label = svgEl("text", { class: "phase-label", x: ruler.x + 17 * k, y: labelY + 3 * k, style: `font-size:${10 * k}px;stroke-width:${3 * k}px` }, entry);
-          label.textContent = names[band.name] + " · " + band.count;
-          const preview = () => {
-            state2.phasePreview = { cluster: c.key, band: band.name };
-            applyPhasePreview();
-          };
-          const clear = () => {
+    }
+    function drawPhaseKey(c) {
+      const side = phaseWidth();
+      phaseKey = svgEl("foreignObject", {
+        class: columnKey() ? "phase-ruler side column" : side ? "phase-ruler side" : "phase-ruler",
+        x: side ? W() - side : 0,
+        width: side || W(),
+        height: side ? H() : phaseHeight()
+      }, svg);
+      const ruler = $2("div", "phase-list");
+      ruler.setAttribute("role", "group");
+      ruler.setAttribute("aria-label", "Checkpoint phases from center to rim");
+      ruler.append($2("span", null, "Center"));
+      phaseKey.append(ruler);
+      for (const type of ["pointerdown", "wheel"]) ruler.addEventListener(type, (event) => event.stopPropagation());
+      for (const band of c.geometry.bands) {
+        if (!band.count) continue;
+        const name = AtlasLayout2.labels[band.name];
+        const show = () => {
+          state2.phasePreview = { cluster: c.key, band: band.name };
+          applyPhasePreview();
+        };
+        const clear = () => {
+          if (state2.phasePreview?.band === band.name) {
             state2.phasePreview = null;
             applyPhasePreview();
-          };
-          entry.addEventListener("pointerenter", preview);
-          entry.addEventListener("pointerleave", () => {
-            if (document2.activeElement !== entry) clear();
-          });
-          entry.addEventListener("focus", preview);
-          entry.addEventListener("blur", () => {
-            if (!entry.matches(":hover")) clear();
-          });
-          entry.addEventListener("pointerdown", (e) => e.stopPropagation());
-          entry.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              preview();
-            }
-          });
-        }
+          }
+        };
+        const entry = button(null, "phase-entry", show, "phase", band.name);
+        entry.setAttribute("data-band", band.name);
+        entry.setAttribute("aria-label", "Highlight " + band.count + " " + name + (band.count === 1 ? " thread in " : " threads in ") + c.label);
+        entry.append($2("span", "phase-label", name), $2("b", null, band.count));
+        entry.addEventListener("pointerenter", show);
+        entry.addEventListener("pointerleave", () => {
+          if (document2.activeElement !== entry) clear();
+        });
+        entry.addEventListener("focus", show);
+        entry.addEventListener("blur", () => {
+          if (!entry.matches(":hover")) clear();
+        });
+        const count = band.name === "finished" && c.members.filter((a) => foldableFinished(currentField, a)).length;
+        if (count) {
+          const group = $2("div", "finished-phase");
+          const status = $2("span", "phase-disclosure", count + (state2.historyExpanded ? " shown" : " hidden"));
+          status.dataset.count = count;
+          status.id = "atlas-finished-status";
+          entry.setAttribute("aria-describedby", status.id);
+          group.append(entry, status);
+          ruler.append(group);
+        } else ruler.append(entry);
       }
+      ruler.append($2("span", null, "Rim"));
     }
     const phaseMatches = (a) => state2.phasePreview?.cluster === clusterOf(a.id)?.key && state2.phasePreview?.band === a._band;
     function applyPhasePreview() {
+      if (painting) return;
       const c = state2.phasePreview && clusters.get(state2.phasePreview.cluster);
       const members = new Set(c?.members.map((a) => a.id));
       for (const [id, el2] of nodeEls) {
@@ -2601,15 +2937,35 @@ const LiveAtlas = (() => {
         const match = !!c && el2.getAttribute("data-band") === state2.phasePreview.band;
         el2.classList.toggle(el2.classList.contains("phase-entry") ? "active" : "phase-match", match);
       }
+      const previewingHistory = c && state2.phasePreview.band === "finished";
+      const status = svg.querySelector(".phase-disclosure");
+      if (status && !state2.historyExpanded) status.textContent = status.dataset.count + (previewingHistory ? " in preview" : " hidden");
+      for (const note of panel.querySelectorAll(".folded-status")) note.textContent = previewingHistory ? "Previewed on map" : "Hidden on map";
+      if (state2.focus && clusters.has(state2.focus)) partitionTargets(clusters.get(state2.focus), false);
       drawLineage(state2.hovered || state2.selected || state2.hub);
+      resolveLabels(currentField);
+    }
+    function linkInset(a, angle, k, id) {
+      const radius = radiusFor(a, false, k);
+      if (a.id === id || a.id === state2.highlight || phaseMatches(a)) return radius + 7 * k;
+      if (a._pinned || a.status === "working") return radius + 5 * k;
+      const samples = symbolRadii.get(familySymbols.get(symbolOwner(a)));
+      const index = samples && Math.round((1 + angle / (2 * Math.PI)) * samples.length) % samples.length;
+      return radius * (samples?.[index] ?? 1) + 3 * k;
     }
     function drawLineage(id) {
       const layer = svg.querySelector(".sectors");
+      if (!layer || !currentField) return;
       layer.replaceChildren();
       const selectedRoot = rootOf(id)?.id, k = px();
       const activeFamily = selectedRoot && currentField.children(selectedRoot).length ? selectedRoot : null;
+      const path = /* @__PURE__ */ new Set();
+      for (let child = currentField.byId(state2.selected || id); child?.parentId; child = currentField.parent(child.id)) path.add(child.id);
       for (const [nodeId, el2] of nodeEls) {
-        const a = currentField.byId(nodeId), related = a._family === activeFamily;
+        const a = currentField.byId(nodeId);
+        if (!a) continue;
+        const related = a._family === activeFamily;
+        el2.classList.toggle("indexed", nodeId === id);
         el2.classList.toggle("family-active", !!activeFamily && related);
         el2.classList.toggle("family-muted", !!activeFamily && !related);
       }
@@ -2622,13 +2978,14 @@ const LiveAtlas = (() => {
           }
           if (state2.level === 0 || foldedFinished(currentField, a) && !phaseMatches(a)) continue;
           const parent = currentField.parent(a.id);
-          if (!parent || !nodeEls.has(parent.id) || !nodeEls.has(a.id)) continue;
+          if (!parent || clusterOf(parent.id) !== c || !nodeEls.has(parent.id) || !nodeEls.has(a.id)) continue;
           if (foldedFinished(currentField, parent) && !phaseMatches(parent)) continue;
           const active = a._family === activeFamily, dx = a._x - parent._x, dy = a._y - parent._y, distance = Math.hypot(dx, dy);
           if (distance < 0.01) continue;
-          const start = Math.min(distance * 0.35, radiusFor(parent, state2.level === 0, k) + 4 * k), end = Math.min(distance * 0.35, radiusFor(a, state2.level === 0, k) + 4 * k);
+          const start = Math.min(distance * 0.46, linkInset(parent, Math.atan2(dy, dx), k, id));
+          const end = Math.min(distance * 0.46, linkInset(a, Math.atan2(-dy, -dx), k, id));
           svgEl("line", {
-            class: "lineage" + (active ? " active" : activeFamily || state2.focus && state2.focus !== c.key ? " quiet" : ""),
+            class: "lineage" + (path.has(a.id) ? " active" : active ? " related" : activeFamily ? " quiet" : ""),
             "data-parent": parent.id,
             "data-child": a.id,
             x1: parent._x + dx / distance * start,
@@ -2640,23 +2997,39 @@ const LiveAtlas = (() => {
         }
       }
     }
-    const labelLeft = (a) => {
-      const c = clusterOf(a.id), nearRim = c && Math.hypot(a._x - c.x, a._y - c.y) > AtlasLayout2.radiusAt(c.geometry, a._ang) * 0.7;
-      let left = nearRim ? Math.cos(a._ang) >= 0 : Math.cos(a._ang) < -0.15;
-      if (c && state2.focus === c.key) {
-        const k = px(), ruler = phaseRuler(c, k), gap = radiusFor(a, false, k) + 7 * k;
-        if (a._y + 20 * k > ruler.y && a._y - 12 * k < ruler.y + ruler.h) {
-          const textX = a._x + (left ? -gap - 220 * k : gap);
-          if (textX < ruler.x + ruler.w && textX + 220 * k > ruler.x - 8 * k) left = a._x < ruler.x + ruler.w / 2;
+    function partitionTargets(c, far) {
+      const k = px(), size = targetSize() * k;
+      const visible = c.members.filter((a) => !foldedFinished(currentField, a) || phaseMatches(a));
+      const point = (a) => far ? a._overview : { x: a._x, y: a._y };
+      for (const a of visible) {
+        const hit = nodeEls.get(a.id)?.querySelector(".node-hit");
+        if (!hit) continue;
+        hit.style.clipPath = "";
+        const origin = point(a);
+        let vertices = null;
+        for (const b of visible) {
+          if (a === b) continue;
+          const p = point(b), dx = (p.x - origin.x) / size, dy = (p.y - origin.y) / size;
+          const square = dx * dx + dy * dy;
+          if (!square || square >= 1) continue;
+          const corners = vertices || [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+          vertices = [];
+          const side = ([x, y]) => x * dx + y * dy - square / 2;
+          corners.forEach((start, i) => {
+            const end = corners[(i + 1) % corners.length], from = side(start), to = side(end);
+            if (from <= 0) vertices.push(start);
+            if (from <= 0 !== to <= 0) vertices.push(start.map((value, j) => value + (end[j] - value) * from / (from - to)));
+          });
         }
+        if (vertices) hit.style.clipPath = "polygon(" + vertices.map(([x, y]) => 50 + x * 100 + "% " + (50 + y * 100) + "%").join(",") + ") fill-box";
       }
-      return left;
-    };
-    function drawNode(a, field, parent, { far, focused, hubView, faded }) {
+    }
+    function drawNode(a, field, parent, { far, hubView, faded }) {
       const k = px(), kids = field.children(a.id), c = clusterOf(a.id);
       const x = far ? a._overview.x : a._x, y = far ? a._overview.y : a._y;
       const parentAgent = field.parent(a.id), relationship = (kids.length ? ". Parent agent" : "") + (parentAgent ? ". Child of " + (parentAgent.name || parentAgent.title) : "");
       const g = svgEl("g", { "data-agent-id": a.id, "data-band": a._band, "data-family": a._family, style: `--node-opacity:${opacityFor(field, a)}`, tabindex: 0, role: "button", "aria-label": a.title + relationship + ". " + nodeDoing(a, field) + (a._pinned ? ". Pinned freely" : ""), class: "node " + stateClass(a) + (far && !field.needsUser(a) ? " overview-quiet" : "") + (a._pinned ? " pinned" : "") + (state2.highlight === a.id ? " highlight" : "") + (state2.selected === a.id ? " peeked" : "") + (faded ? " faded" : ""), transform: `translate(${x} ${y})` }, parent);
+      if (far ? !state2.focus : c.key === state2.focus) identify(g, "node", a.id);
       g.classList.toggle("folded-finished", foldedFinished(field, a));
       const previous = !far && lastDraw.get(a.id), now = performance.now();
       let motion = previous?.motion;
@@ -2668,57 +3041,39 @@ const LiveAtlas = (() => {
       } else motion = null;
       if (!far) lastDraw.set(a.id, { x: a._x, y: a._y, band: a._band, pinned: a._pinned, motion });
       const r = radiusFor(a, far, k);
+      svgEl("circle", { class: "node-hit", r: targetSize() * k / 2 }, g);
       if (a.status === "working" && a._band !== "finished") svgEl("circle", { class: "halo", r: r + 3 * k }, g);
       svgEl("circle", { class: "mark", r: r + 5 * k }, g);
       svgEl("circle", { class: "ring", r: r + 3 * k }, g);
       svgEl("circle", { class: "state", r: r + 2 * k }, g);
       drawSymbol(a, g, r);
       if (a._pinned) {
-        const pin = svgEl("text", { class: "pin-mark", x: r + 2 * k, y: -r, style: `font-size:${9 * k}px` }, g);
+        const pin = svgEl("text", { class: "pin-mark", transform: "translate(" + (r + 2 * k) + " " + -r + ") scale(" + k + ")" }, g);
         pin.textContent = "◆";
       }
       const doing = nodeDoing(a, field);
       const title = svgEl("title", {}, g);
       title.textContent = a.title + "\n" + doing + "\nlast activity " + field.relativeTime(field.lastActivity(a)) + " · started " + new Date(a.createdAt).toLocaleDateString() + (parentAgent ? "\nFrom " + (parentAgent.name || parentAgent.title) : "") + (kids.length ? "\n" + kids.length + " children" : "") + (a._pinned ? "\nPinned freely: position overrides phase" : "") + (a.domains?.length ? "\nReported domain: " + a.domains.join(", ") : "") + (a.workspace ? "\n" + a.workspace : "");
-      const left = far ? Math.cos(a._ang) < 0 : labelLeft(a), lx = (r + 7 * k) * (left ? -1 : 1), anchor = left ? "end" : "start";
-      const label = svgEl("text", { class: "node-label" + (hubView ? " hub-label" : ""), x: lx, y: 3.5 * k, "text-anchor": anchor, style: `font-size:${11 * k}px` }, g);
-      const name = a.name || a.title;
-      label.textContent = name.slice(0, 28) + (name.length > 28 ? "…" : "");
-      const detail = svgEl("text", { class: "node-doing", x: lx, y: 16 * k, "text-anchor": anchor, style: `font-size:${10 * k}px` }, g);
-      detail.textContent = doing.slice(0, 34) + (doing.length > 34 ? "…" : "");
+      if (!far || !state2.focus) {
+        const label = svgEl("g", { class: "node-caption" }, g);
+        svgEl("rect", { class: "label-paper" }, label);
+        svgEl("text", { class: "node-label" + (hubView ? " hub-label" : "") }, label);
+        svgEl("text", { class: "node-doing" }, label);
+      }
       g.addEventListener("pointerdown", (e) => e.stopPropagation());
-      g.addEventListener("pointerenter", () => {
-        state2.hovered = a.id;
-        drawLineage(a.id);
-      });
-      g.addEventListener("focus", () => drawLineage(a.id));
-      g.addEventListener("blur", () => drawLineage(state2.selected || state2.hub));
-      g.addEventListener("pointerleave", () => {
-        state2.hovered = null;
-        drawLineage(state2.selected || state2.hub);
-      });
-      const activate = () => {
-        state2.selected = a.id;
-        state2.highlight = null;
-        const root = rootOf(a.id);
-        if (field.children(root.id).length && state2.hub !== root.id) focusHub(a.id);
-        else if (far) {
-          focusCluster(c.key);
-          state2.selected = a.id;
-          draw();
-        } else {
-          if (state2.hub && root.id !== state2.hub) {
-            focusCluster(c.key, false);
-            state2.selected = a.id;
-          }
-          api2.peek(a.id, nodeEls.get(a.id) || g);
-          for (const [id, node2] of nodeEls) node2.classList.toggle("peeked", id === a.id);
-          drawToolbar(field);
-          drawPanel(field);
-          resolveLabels(field);
-          drawLineage(a.id);
-        }
+      const emphasize = (id) => {
+        if (painting || field !== currentField || !svg.contains(g)) return;
+        state2.hovered = id;
+        drawLineage(id || state2.selected || state2.hub);
+        resolveLabels(field);
       };
+      g.addEventListener("pointerenter", () => emphasize(a.id));
+      g.addEventListener("focus", () => emphasize(a.id));
+      g.addEventListener("blur", () => emphasize(null));
+      g.addEventListener("pointerleave", () => {
+        if (document2.activeElement !== g) emphasize(null);
+      });
+      const activate = () => inspectAgent(a.id);
       g.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -2731,14 +3086,16 @@ const LiveAtlas = (() => {
         return;
       }
       let pointerPosition;
-      Mockup.drag(g, { onStart: () => {
+      drag(g, { onStart: () => {
         pointerPosition = { x: a._x, y: a._y };
       }, onMove: ({ mx, my }) => {
         state2.fitted = false;
         const { dx, dy } = toCanvas(mx, my);
         pointerPosition.x += dx;
         pointerPosition.y += dy;
-        radial.drag(c.key, a.id, pointerPosition.x - c.x, pointerPosition.y - c.y);
+        const relative = { x: pointerPosition.x - c.x, y: pointerPosition.y - c.y };
+        const drop = c.positions.get(a.id).free ? relative : projectPoint(c, relative, true);
+        radial.drag(c.key, a.id, drop.x, drop.y);
         placeMembers(c, field);
         for (const member of c.members) {
           const el2 = nodeEls.get(member.id);
@@ -2748,52 +3105,313 @@ const LiveAtlas = (() => {
           }
         }
         drawLineage(a.id);
+        resolveLabels(field);
       }, onEnd: ({ dragged }) => {
         if (dragged) {
-          state2.selected = a.id;
           lastDraw.clear();
-          persist();
-          draw();
+          inspectAgent(a.id);
         } else activate();
       } });
       nodeEls.set(a.id, g);
     }
-    function resolveLabels(field) {
-      const boxes = [], k = px(), prominent = /* @__PURE__ */ new Set();
-      if (state2.focus) {
-        const c = clusters.get(state2.focus);
-        for (const a of [...c?.members || []].filter((a2) => !field.needsUser(a2) && a2._band !== "finished").sort((a2, b) => (b.userTurns || 0) - (a2.userTurns || 0) || a2.id.localeCompare(b.id)).slice(0, 3)) prominent.add(a.id);
+    const measureContext = document2.createElement("canvas").getContext?.("2d");
+    function captionMetrics() {
+      const style = window2.getComputedStyle?.(svg);
+      const font = style?.fontFamily || "system-ui";
+      const textSize = parseFloat(style?.getPropertyValue("--text-sm")) || 12;
+      const nameSize = parseFloat(style?.getPropertyValue("--text-base")) || 14;
+      function line(size) {
+        if (measureContext) measureContext.font = "600 " + size + "px " + font;
+        const sample = measureContext?.measureText("Ag");
+        const descent = sample?.fontBoundingBoxDescent ?? Math.ceil(size * 0.22);
+        return { descent, height: (sample?.fontBoundingBoxAscent ?? Math.ceil(size * 0.93)) + descent };
       }
-      const ordered = [...field.agents].sort((a, b) => Number(b.id === state2.selected) - Number(a.id === state2.selected) || Number(field.needsUser(b)) - Number(field.needsUser(a)) || (b.userTurns || 0) - (a.userTurns || 0));
-      for (const a of ordered) {
-        const el2 = nodeEls.get(a.id);
-        if (!el2 || foldedFinished(field, a)) continue;
-        const essential = state2.level > 0 && field.needsUser(a) || a.id === state2.selected || a.id === state2.highlight;
-        const inFamily = state2.hub && a._family === rootOf(state2.hub)?.id;
-        const eligible = essential || inFamily || state2.focus === clusterOf(a.id)?.key && field.children(a.id).length > 0 || prominent.has(a.id);
-        el2.classList.toggle("auto-label", eligible);
-        el2.classList.toggle("label-hidden", false);
-        if (!eligible || state2.labels !== "auto") continue;
-        const left = labelLeft(a), r = radiusFor(a, state2.level === 0, k);
-        const x = a._x + (left ? -r - 7 * k - LABEL_W * k : r + 7 * k), y = a._y - 10 * k;
-        const box = { x, y, w: LABEL_W * k, h: 16 * k };
-        const overlap = boxes.some((b) => x < b.x + b.w && x + box.w > b.x && y < b.y + b.h && y + box.h > b.y);
-        el2.classList.toggle("label-hidden", overlap && !essential);
-        if (!overlap || essential) boxes.push(box);
+      const name = line(nameSize), count = line(textSize);
+      const height = Math.max(targetSize(), name.height + count.height + 4);
+      return { font, textSize, nameSize, height, nameY: height - count.height - name.descent - 2, countY: height - count.descent - 1 };
+    }
+    function resolveLabels(field) {
+      const view = state2.destination || state2.view, k = px(), width = W(), height = H();
+      const x = (n) => (n - view.x) / k, y = (n) => (n - view.y) / k;
+      const metrics = captionMetrics();
+      const { font, textSize, nameSize } = metrics;
+      function measure(value, size = textSize) {
+        if (!measureContext) return value.length * size * 0.6;
+        measureContext.font = "600 " + size + "px " + font;
+        return Math.ceil(measureContext.measureText(value).width);
+      }
+      function shorten(value, max, size) {
+        if (measure(value, size) <= max) return value;
+        const chars = Array.from(value);
+        let lo = 0, hi = chars.length;
+        while (lo + 1 < hi) {
+          const mid = hi + lo >> 1;
+          if (measure(chars.slice(0, mid).join("") + "…", size) <= max) lo = mid;
+          else hi = mid;
+        }
+        return chars.slice(0, lo).join("") + "…";
+      }
+      const occupied = [], top = phaseHeight() + 2, lateral = columnKey();
+      const side = phaseWidth();
+      if (side) occupied.push({ x: width - side, y: 0, w: side, h: height });
+      const clear = (box) => box.x >= 2 && box.y >= top && box.x + box.w <= width - 2 && box.y + box.h <= height - 2 && !occupied.some((other) => other.x < box.x + box.w && box.x < other.x + other.w && other.y < box.y + box.h && box.y < other.y + other.h);
+      const focused = clusters.get(state2.focus), far = !focused;
+      const members = focused ? focused.members : field.agents;
+      const positions = /* @__PURE__ */ new Map();
+      for (const a of members) {
+        const point = far ? a._overview : { x: a._x, y: a._y };
+        const cx = x(point.x), cy = y(point.y);
+        const radius = radiusFor(a, far, k) / k + (a._pinned || field.children(a.id).length && a.parentId ? 10 : 5);
+        const mark = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
+        positions.set(a.id, { cx, cy, radius, mark });
+        if (!lateral || !foldedFinished(field, a) || phaseMatches(a)) occupied.push(mark);
+      }
+      const singleHeight = Math.max(targetSize(), nameSize * 1.6);
+      const regions = far ? new Map([...clusters.values()].map((c) => [c, overviewBounds(c)])) : null;
+      for (const c of focused ? [focused] : indexOrder()) {
+        const bounds = focused ? territoryBounds(c) : regions.get(c);
+        const cx = x(c.x), cy = y(c.y);
+        const parent = focused ? svg : c.hull;
+        let caption = parent.querySelector(".domain-caption");
+        if (!caption) {
+          caption = svgEl("g", { class: "domain-caption " + (focused ? "detail-caption" : "overview-caption"), "data-domain": c.key }, parent);
+          svgEl("rect", { class: "caption-hit" }, caption);
+          svgEl("text", { class: "cluster-label", "text-anchor": "middle" }, caption);
+          if (far) {
+            const counts2 = svgEl("text", { class: "territory-count", "text-anchor": "middle" }, caption);
+            svgEl("tspan", { class: "thread-total" }, counts2).textContent = c.totalLabel;
+            if (c.needsLabel) svgEl("tspan", { class: "needs-count" }, counts2).textContent = " · " + c.needsLabel;
+          }
+        }
+        const label = caption.querySelector(".cluster-label"), counts = caption.querySelector(".territory-count");
+        const prefix = c.reference + " · ";
+        const countWidth = far ? measure(c.totalLabel + (c.needsLabel ? " · " + c.needsLabel : "")) : 0;
+        let placed = null;
+        const limit = Math.min(260, width - 24);
+        for (const max of far ? [null, limit, 148, 98, 0] : [limit, 148, 98, 0]) {
+          const includeCounts = max === null;
+          const text = includeCounts ? prefix + c.label : max ? prefix + shorten(c.label, max - measure(prefix, nameSize), nameSize) : c.reference;
+          const w = Math.max(targetSize(), Math.max(measure(text, nameSize), includeCounts ? countWidth : 0) + 12);
+          const h = includeCounts ? metrics.height : singleHeight;
+          const left = Math.max(3, Math.min(width - w - 3, cx - w / 2));
+          const above = y(bounds.top) - h - (includeCounts ? 1 : 2);
+          if (includeCounts) {
+            if (left + w / 2 < x(bounds.left) || left + w / 2 > x(bounds.right)) continue;
+            const baseline = above + metrics.nameY, clearance = y(bounds.top) - baseline;
+            let crowded = false;
+            for (const [other, b] of regions) {
+              if (other === c) continue;
+              const dx = Math.max(0, x(b.left) - left - w, left - x(b.right));
+              const dy = Math.max(0, y(b.top) - baseline, above - y(b.bottom));
+              if (Math.hypot(dx, dy) < clearance - 0.5) {
+                crowded = true;
+                break;
+              }
+            }
+            if (crowded) continue;
+          }
+          const before = [x(bounds.left) - w - 2, cy - h / 2], after = [x(bounds.right) + 2, cy - h / 2];
+          const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + h]];
+          const candidates = includeCounts ? [[left, above]] : side ? [before, after, ...vertical] : [...vertical, after, before];
+          if (lateral) candidates.unshift([before[0], top + 2], [after[0], top + 2]);
+          placed = candidates.map(([x2, y2]) => ({ x: x2, y: y2, w, h })).find(clear);
+          if (!placed) continue;
+          occupied.push(placed);
+          label.textContent = text;
+          label.setAttribute("y", includeCounts ? metrics.nameY : h / 2 + nameSize * 0.34);
+          counts?.classList.toggle("unplaced", !includeCounts);
+          if (includeCounts) counts.setAttribute("y", metrics.countY);
+          const offset = { x: (placed.x + w / 2 - cx) * k, y: (placed.y - cy) * k };
+          c.captionOffset = offset;
+          caption.setAttribute("transform", "translate(" + (c.x + offset.x) + " " + (c.y + offset.y) + ") scale(" + k + ")");
+          const hit = caption.querySelector("rect");
+          hit.setAttribute("x", -w / 2);
+          hit.setAttribute("width", w);
+          hit.setAttribute("height", h);
+          break;
+        }
+        caption.classList.toggle("unplaced", !placed);
+      }
+      const active = (a) => a.id === state2.hovered || a.id === state2.selected || a.id === state2.highlight;
+      const rank = (a) => a.id === state2.selected ? 0 : active(a) ? 1 : field.needsUser(a) ? 2 : a.id === state2.hub ? 3 : a._family === state2.hub ? 4 : 5;
+      const edges = [], outlines = /* @__PURE__ */ new Map();
+      if (focused) for (const a of members) {
+        const parent = positions.get(a.parentId);
+        if (parent && (!foldedFinished(field, a) || phaseMatches(a))) edges.push([parent, positions.get(a.id)]);
+        if (a._pinned) edges.push([{ cx: x(a._home.x), cy: y(a._home.y) }, positions.get(a.id)]);
+      }
+      function outline(c) {
+        if (!outlines.has(c)) {
+          const scale = far ? c.overviewRadius / c.r : 1;
+          const points = AtlasLayout2.contour(c.geometry).map((p) => ({ cx: x(c.x + p.x * scale), cy: y(c.y + p.y * scale) }));
+          outlines.set(c, points.slice(1).map((point, i) => [points[i], point]));
+        }
+        return outlines.get(c);
+      }
+      function crosses(box, segments, margin) {
+        const left = box.x - margin, right = box.x + box.w + margin;
+        const top2 = box.y - margin, bottom = box.y + box.h + margin;
+        return segments.some(([p, q]) => {
+          if (Math.max(p.cx, q.cx) < left || Math.min(p.cx, q.cx) > right || Math.max(p.cy, q.cy) < top2 || Math.min(p.cy, q.cy) > bottom) return false;
+          if (p.cx === q.cx) return true;
+          const slope = (q.cy - p.cy) / (q.cx - p.cx);
+          const y0 = p.cy + (Math.max(left, Math.min(p.cx, q.cx)) - p.cx) * slope;
+          const y1 = p.cy + (Math.min(right, Math.max(p.cx, q.cx)) - p.cx) * slope;
+          return Math.max(y0, y1) >= top2 && Math.min(y0, y1) <= bottom;
+        });
+      }
+      function balancedLines(name) {
+        let result, shortest = Infinity;
+        for (const space of name.matchAll(/\s+/g)) {
+          const split = space.index + space[0].length;
+          if (!space.index || split === name.length) continue;
+          const lines = [name.slice(0, split), name.slice(split)];
+          const length = Math.max(...lines.map((line) => measure(line)));
+          if (length < shortest) {
+            result = lines;
+            shortest = length;
+          }
+        }
+        return result;
+      }
+      function intersectsLink([p, q]) {
+        const turn = (a, b, v) => (b.cx - a.cx) * (v.cy - a.cy) - (b.cy - a.cy) * (v.cx - a.cx);
+        return edges.some(([a, b]) => turn(p, q, a) * turn(p, q, b) < 0 && turn(a, b, p) * turn(a, b, q) < 0);
+      }
+      for (const a of [...members].sort((a2, b) => rank(a2) - rank(b))) {
+        const el2 = nodeEls.get(a.id), caption = el2?.querySelector(".node-caption");
+        if (!caption) continue;
+        el2.classList.add("label-hidden");
+        const eligible = state2.labels === "on" || state2.labels === "needs" && field.needsUser(a) || state2.labels === "auto" && (field.needsUser(a) || focused && (a._band !== "finished" || a._family === state2.hub));
+        if (state2.labels === "off" || !eligible && !active(a) || foldedFinished(field, a) && !phaseMatches(a)) continue;
+        const { cx, cy, radius, mark } = positions.get(a.id), gap = radius + (focused ? 5 : 2);
+        const lineHeight = Math.ceil(textSize * 1.4);
+        const detailBonus = far ? 3 : lineHeight;
+        const doing = active(a) ? shorten(nodeDoing(a, field), 185, textSize) : "";
+        const limit = Math.min(active(a) ? 320 : 225, width * 0.48);
+        const territory = clusterOf(a.id), automatic = far && state2.labels === "auto" && !active(a);
+        const lengths = automatic ? [limit] : [limit, 120, 78];
+        for (const maximum of lengths) {
+          const name = shorten(a.title, maximum, textSize);
+          if (automatic && name !== a.title) continue;
+          let box, second, titleLines, best = Infinity;
+          const options = [];
+          if (focused && maximum === limit && measure(a.title) <= 2 * limit) {
+            const lines = balancedLines(a.title);
+            if (lines && lines.every((line) => measure(line) <= limit)) options.push({ lines, detail: "" });
+          }
+          options.push({ lines: [name], detail: "" });
+          if (doing && maximum === limit) options.push({ lines: [name], detail: doing });
+          for (const { lines, detail: detail2 } of options) {
+            if (box && name !== a.title && titleLines.length > 1) break;
+            const w = Math.max(...lines.map((line) => measure(line)), measure(detail2)) + 8;
+            const h = (lines.length + Number(!!detail2)) * lineHeight + 4;
+            const consider = (left, top2, exterior = false) => {
+              const candidate = { x: left, y: top2, w, h, exterior };
+              const dx = Math.min(left + w, Math.max(left, cx)) - cx, dy = Math.min(top2 + h, Math.max(top2, cy)) - cy;
+              const distance = Math.hypot(dx, dy);
+              let score = distance + Math.hypot(left + w / 2 - cx, top2 + h / 2 - cy) * 0.08 + (lines.length - 1) * lineHeight * 0.45 - (detail2 ? detailBonus : 0);
+              if (lateral && !exterior) score += width;
+              if (exterior && (distance <= radius + 7 || distance > height / 2)) return;
+              if (score >= best || !clear(candidate) || crosses(candidate, edges, 4)) return;
+              if (focused) {
+                if (crosses(candidate, edges, 7)) score += lineHeight;
+                if (occupied.some((other) => other !== mark && other.x < left + w + 5 && left < other.x + other.w + 5 && other.y < top2 + h + 5 && top2 < other.y + other.h + 5)) score += lineHeight;
+              }
+              const boundary = outline(territory);
+              if (crosses(candidate, boundary, 2)) {
+                if (automatic || exterior) return;
+                score += lineHeight;
+              }
+              if (score >= best) return;
+              if (focused && distance > radius + 7) {
+                const along = (d) => ({ cx: cx + dx * d / distance, cy: cy + dy * d / distance });
+                candidate.leader = [along(radius), along(distance - 3)];
+                if (occupied.some((other) => other !== mark && crosses(other, [candidate.leader], 3))) return;
+                if (lateral && intersectsLink(candidate.leader)) return;
+              }
+              if (automatic) {
+                const u = left + w / 2, v = top2 + h / 2;
+                let inside = false;
+                for (const [p, q] of boundary) {
+                  if (p.cy > v !== q.cy > v && u < p.cx + (v - p.cy) * (q.cx - p.cx) / (q.cy - p.cy)) inside = !inside;
+                }
+                if (!inside) return;
+              }
+              best = score;
+              box = candidate;
+              second = detail2;
+              titleLines = lines;
+            };
+            const shifts = focused || active(a) ? [0, -0.5, 0.5, -1, 1, -1.5, 1.5, -2, 2] : [0, -0.5, 0.5];
+            if (lateral) for (const shift of shifts) {
+              const y0 = cy - h / 2 + shift * lineHeight;
+              let left = Infinity, right = -Infinity;
+              for (const [p, q] of outline(territory)) {
+                if (Math.max(p.cy, q.cy) < y0 - 4 || Math.min(p.cy, q.cy) > y0 + h + 4) continue;
+                left = Math.min(left, p.cx, q.cx);
+                right = Math.max(right, p.cx, q.cx);
+              }
+              if (left > right) continue;
+              consider(left - w - 6, y0, true);
+              consider(right + 6, y0, true);
+            }
+            const distances = active(a) ? [gap, gap + lineHeight / 2, gap + lineHeight, gap + 1.5 * lineHeight, gap + 2 * lineHeight] : focused ? [gap, gap + lineHeight / 2, gap + lineHeight] : [gap];
+            for (const distance of distances) for (const shift of shifts) {
+              const top2 = cy - h / 2 + shift * lineHeight, left = cx - w / 2 + shift * w / 4;
+              consider(cx + distance, top2);
+              consider(cx - distance - w, top2);
+              consider(left, cy - distance - h);
+              consider(left, cy + distance);
+            }
+          }
+          if (!box) continue;
+          const paper = caption.querySelector(".label-paper");
+          paper.setAttribute("x", -4);
+          paper.setAttribute("y", -lineHeight * 0.8);
+          paper.setAttribute("width", box.w);
+          paper.setAttribute("height", box.h);
+          occupied.push(box);
+          caption.setAttribute("transform", "translate(" + (box.x - cx + 4) * k + " " + (box.y - cy + lineHeight * 0.8) * k + ") scale(" + k + ")");
+          const label = caption.querySelector(".node-label");
+          const alignEnd = box.exterior && box.x < cx;
+          label.setAttribute("text-anchor", alignEnd ? "end" : "start");
+          label.setAttribute("transform", "translate(" + (alignEnd ? box.w - 8 : 0) + " 0)");
+          if (titleLines.length === 1) label.textContent = name;
+          else {
+            label.replaceChildren();
+            titleLines.forEach((line, i) => {
+              svgEl("tspan", { x: 0, y: i * lineHeight }, label).textContent = line;
+            });
+          }
+          caption.querySelector(".label-leader")?.remove();
+          if (box.leader) {
+            const [p, q] = box.leader, left = box.x + 4, top2 = box.y + lineHeight * 0.8;
+            svgEl("line", { class: "label-leader", x1: p.cx - left, y1: p.cy - top2, x2: q.cx - left, y2: q.cy - top2 }, caption);
+            edges.push(box.leader);
+          }
+          const detail = caption.querySelector(".node-doing");
+          detail.setAttribute("y", lineHeight);
+          detail.textContent = second;
+          el2.classList.remove("label-hidden");
+          break;
+        }
       }
     }
-    let draw = () => {
-    };
     function loadLayout(field) {
-      if (storeKey && state2.view) cameras.set(storeKey, Object.fromEntries(["level", "focus", "hub", "view", "targetScale", "detailScale", "overviewScale", "fitted", "fitKey", "historyExpanded"].map((key) => [key, state2[key]])));
+      if (storeKey && state2.view) {
+        const saved = Object.fromEntries(["level", "focus", "hub", "targetScale", "detailScale", "overviewScale", "fitted", "fitKey", "historyExpanded"].map((key) => [key, state2[key]]));
+        cameras.set(storeKey, { ...saved, view: state2.destination || state2.view });
+      }
       cancelAnimationFrame(state2.anim);
-      Object.assign(state2, { phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, highlight: null, hovered: null, selected: null, targetScale: null, detailScale: null, fitted: true, fitKey: null });
+      Object.assign(state2, { destination: null, phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, highlight: null, hovered: null, selected: null, targetScale: null, detailScale: null, fitted: true, fitKey: null });
       storeKey = layoutKey(field.workspace);
       let positions = {};
       try {
         positions = JSON.parse(localStorage2.getItem(storeKey) || "{}") || {};
       } catch {
       }
+      automaticArrangement = false;
       clusterPos.clear();
       lastDraw.clear();
       try {
@@ -2802,69 +3420,116 @@ const LiveAtlas = (() => {
         radial = AtlasLayout2.create();
       }
       for (const [key, value] of Object.entries(positions.clusters || {})) clusterPos.set(key, value);
-      if (cameras.has(storeKey)) Object.assign(state2, cameras.get(storeKey));
-    }
-    function render(field, stage, mockupApi) {
-      const changed = !currentField || currentField.workspace !== field.workspace;
-      if (changed) loadLayout(field);
-      api2 = mockupApi;
-      currentField = field;
-      assignFamilySymbols(field);
-      AgentField.DOMAINS = [...new Set(field.agents.flatMap((a) => a.domains).map(clusterKey))];
-      if (state2.selected && !field.byId(state2.selected)) state2.selected = null;
-      if (state2.hub && !field.byId(state2.hub)) state2.hub = null;
-      if (!svg || !svg.isConnected) {
-        build(stage);
-        layout(field);
-        state2.view = null;
-        setView(allBounds(), false);
-      } else layout(field);
-      if (changed && !state2.view) {
-        const box = allBounds();
-        state2.overviewScale = W() / box.w;
-        setView(box, false);
+      if (cameras.has(storeKey)) {
+        Object.assign(state2, cameras.get(storeKey));
+        if (!state2.fitted) {
+          const v = state2.view, w = W() / state2.targetScale, h = H() / state2.targetScale;
+          if (Math.abs(w - v.w) > 0.01 || Math.abs(h - v.h) > 0.01) state2.view = { x: v.x + (v.w - w) / 2, y: v.y + (v.h - h) / 2, w, h };
+        }
       }
-      draw = () => {
-        layout(field);
-        if (state2.focus && !clusters.has(state2.focus)) Object.assign(state2, { level: 0, focus: null, hub: null, fitted: true, fitKey: null });
-        drawToolbar(field);
-        if (state2.fitted) {
-          const box = state2.focus && clusters.has(state2.focus) ? viewFor([clusters.get(state2.focus)]) : allBounds(), key = JSON.stringify(box);
-          if (key !== state2.fitKey) {
-            state2.fitKey = key;
+    }
+    function draw(animate = false, rebuild = true) {
+      const field = currentField;
+      const active = document2.activeElement;
+      const key = active && stageRoot.contains(active) ? active.dataset.atlasFocus : null;
+      const indexPosition = key && rememberIndex(active);
+      rememberRequest(active, indexPosition);
+      const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
+      if (state2.panel !== stageRoot.dataset.panel && (state2.selected || state2.hub)) {
+        if (state2.panel === "bottom") scroll[1] = returnPosition?.offset ?? scroll[0];
+        else scroll[0] = scroll[1];
+      }
+      stageRoot.dataset.panel = state2.panel;
+      const previousPhases = phaseKey?.querySelector(".phase-list");
+      const phaseScroll = [previousPhases?.scrollLeft, previousPhases?.scrollTop];
+      painting = true;
+      try {
+        if (arrangementSize !== shallowSize() && canArrange()) {
+          clusterPos.clear();
+          rebuild = true;
+        }
+        const initialOverview = rebuild && !state2.focus && !clusterPos.size;
+        if (initialOverview) drawToolbar(field);
+        if (rebuild) layout(field);
+        for (const id of ["selected", "highlight", "hovered"]) if (!field.byId(state2[id])) state2[id] = null;
+        const subject = state2.selected || state2.highlight;
+        if (subject && state2.focus && clusterOf(subject)?.key !== state2.focus) {
+          state2.focus = clusterOf(subject)?.key;
+          state2.fitted = true;
+        }
+        if (subject && (state2.hub || state2.selected)) {
+          const root = rootOf(subject);
+          state2.hub = field.children(root.id).length ? root.id : null;
+          state2.level = state2.hub ? 2 : 1;
+        } else if (state2.hub && (!field.children(state2.hub).length || clusterOf(state2.hub)?.key !== state2.focus)) {
+          state2.hub = null;
+          state2.level = 1;
+        }
+        if (state2.focus && !clusters.has(state2.focus)) {
+          Object.assign(state2, { level: 0, focus: null, hub: null, fitted: true, fitKey: null });
+        }
+        if (!initialOverview) drawToolbar(field);
+        if (state2.fitted || !state2.view) {
+          const box = state2.focus ? viewFor([clusters.get(state2.focus)]) : allBounds();
+          const signature = JSON.stringify(box);
+          if (signature !== state2.fitKey || !state2.view) {
+            state2.fitKey = signature;
             state2.detailScale = state2.level > 0 ? W() / box.w : null;
             if (!state2.level) state2.overviewScale = W() / box.w;
-            setView(box, lastDraw.size > 0);
+            setView(box, animate);
           }
         }
         drawCanvas(field);
         drawPanel(field);
         applyView();
-      };
+        panel.scrollTop = scroll[0] || 0;
+        panel.querySelector(".directory").scrollTop = scroll[1] || 0;
+        panel.querySelector(".requests-list").scrollTop = scroll[2] || 0;
+        restoreRequest();
+        if (phaseKey && phaseScroll.some(Boolean)) {
+          const list = phaseKey.querySelector(".phase-list");
+          list.scrollLeft = phaseScroll[0];
+          list.scrollTop = phaseScroll[1];
+        }
+      } finally {
+        painting = false;
+      }
+      restoreFocus(key);
+      restoreIndex(indexPosition);
+      panel.onscroll?.();
+    }
+    function render(field, stage) {
+      state2.hovered = null;
+      const changed = !currentField || currentField.workspace !== field.workspace;
+      if (changed) loadLayout(field);
+      currentField = field;
+      assignFamilySymbols(field);
+      AgentField.DOMAINS = [...new Set(field.agents.flatMap((a) => a.domains).map(clusterKey))];
+      if (!svg || !svg.isConnected) build(stage);
       draw();
     }
     const resize = () => {
-      if (!stageRoot?.isConnected || !stageRoot.clientWidth || stageRoot.hidden || !currentField) return;
-      if (state2.fitted) fitCurrent(false);
-      else applyView();
+      if (!stageRoot?.isConnected || !stageRoot.clientWidth || stageRoot.hidden || !currentField || painting) return;
+      if (!state2.fitted && state2.view) {
+        const v = state2.view, w = W() / state2.targetScale, h = H() / state2.targetScale;
+        setView({ x: v.x + (v.w - w) / 2, y: v.y + (v.h - h) / 2, w, h }, false);
+      }
+      draw(false, false);
     };
     const resizeObserver = window2.ResizeObserver ? new window2.ResizeObserver(resize) : null;
     const escape = (e) => {
-      if (e.key === "Escape" && stageRoot?.contains(document2.activeElement) && state2.level > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        back();
-      }
+      if (e.key !== "Escape" || !stageRoot?.contains(document2.activeElement) || !state2.level) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const shortcut = panelFrame.querySelector(".jump-requests");
+      if (shortcut?.dataset.returning === "true" && panelFrame.contains(document2.activeElement)) shortcut.onclick();
+      else back();
     };
     document2.addEventListener("keydown", escape);
     return {
       render(threads, stage, { workspace = "all", now = Date.now() } = {}) {
         const field = fieldFromThreads(threads, { workspace, now });
-        render(field, stage, { peek: (id, anchor) => {
-          state2.selected = id;
-          drawPanel(field);
-          onInspect?.(id, anchor);
-        } });
+        render(field, stage);
       },
       focusThread: flyTo,
       destroy() {
