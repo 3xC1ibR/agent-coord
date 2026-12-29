@@ -18661,6 +18661,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     ["results", "dispatcher-results", "Results", []]
   ];
   const markdown = typeof module !== "undefined" && module.exports ? require("./markdown.js") : root.messageMarkdown;
+  const paneShortcut = typeof module !== "undefined" && module.exports ? require("./thread-panes.js").paneLayout.shortcut : paneLayout.shortcut;
   function preview(value) {
     const text = String(value || "").trim();
     return /^\s*(?:```|~~~)/m.test(text) ? text : markdown.inlineText(text);
@@ -18793,6 +18794,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           this.returnFromReceipt();
         }
       });
+      document2.addEventListener("keydown", (event) => this.cycleMaximized(event), true);
       document2.addEventListener("keydown", (event) => {
         if (!this.active || event.key !== "Escape" || event.defaultPrevented || !this.$("dispatcher-options-toggle").offsetHeight || document2.querySelector("dialog[open]")) return;
         if (this.optionsOpen && this.$("composer").contains(document2.activeElement)) {
@@ -18809,6 +18811,25 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       document2.addEventListener("focusin", () => {
         if (this.active) view.setTimeout(() => this.sync(), 0);
       });
+    }
+    cycleMaximized(event) {
+      const { panes, document: document2 } = this;
+      if (!this.active || !panes.active || panes.viewId !== "dispatcher:" + this.id || event.defaultPrevented || panes.layout?.maximized == null) return;
+      const command = paneShortcut(event);
+      if (command !== "previous" && command !== "next") return;
+      const { layout } = panes, { tabs } = layout;
+      if (tabs.length < 2 || this.mobile || document2.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      if (document2.hidden || document2.hasFocus?.() === false || this.$("dispatcher-dock").classList.contains("expanded")) return;
+      const direction = command === "next" ? 1 : -1;
+      const destination = (tabs.indexOf(panes.selected) + direction + tabs.length) % tabs.length;
+      layout.maximized = destination;
+      panes.render();
+      const record = panes.records.get(tabs[destination]);
+      record.api.focus();
+      if (!record.element.contains(document2.activeElement)) {
+        record.element.querySelector('[role="log"]').focus({ preventScroll: true });
+      }
     }
     options(value) {
       this.optionsOpen = !!value;

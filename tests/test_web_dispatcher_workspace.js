@@ -2,6 +2,7 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {Model, Workspace, describe} = require("../plugins/agent-coord/scripts/agent_coord/web/dispatcher-workspace.js");
+const {ThreadPanes} = require("../plugins/agent-coord/scripts/agent_coord/web/thread-panes.js");
 require("../plugins/agent-coord/scripts/agent_coord/web/dispatch.js");
 
 const thread = (id, values = {}) => ({thread_id: id, title: "Work " + id, attention: "now",
@@ -18,7 +19,7 @@ function workspaceLifecycle({width = 1080, height = 600} = {}) {
   const callbacks = {}, elements = new Map();
   const document = {
     activeElement: null, querySelector: () => null,
-    addEventListener: (name, callback) => { callbacks[name] = callback; },
+    addEventListener: (name, callback, capture) => { callbacks[capture ? name + "Capture" : name] = callback; },
     getElementById: id => {
       if (!elements.has(id)) elements.set(id, {hidden: true, children: [],
         classList: {toggle() {}, contains: () => false}, setAttribute() {}, focus() { document.activeElement = this; },
@@ -611,6 +612,80 @@ test("opening work with a maximized sibling switches the visible pane", async ()
   await workspace.open("second");
   assert.equal(rendered, 1);
   assert.deepEqual(workspace.threads.map(t => t.thread_id), ["first", "second"]);
+});
+
+test("maximized Dispatcher shortcuts render and focus the destination before activating its read", () => {
+  for (const [key, expected] of [["ArrowRight", "b"], ["ArrowLeft", "c"]]) {
+    const {workspace, callbacks, panes} = workspaceLifecycle();
+    workspace.show("dispatcher", "/work");
+    const tabs = ["a", "b", "c"], layout = panes.layout, reads = [];
+    Object.assign(layout, {tabs, selected: "a", maximized: 0, groups: tabs.map(id => [id])});
+    Object.defineProperty(panes, "selected", {get: () => layout.selected});
+    let visible = "a";
+    const document = workspace.document;
+    Object.assign(panes, {
+      document, chrome: {querySelectorAll: () => []},
+      focus: ThreadPanes.prototype.focus, cycle: ThreadPanes.prototype.cycle,
+      render() { visible = tabs[layout.maximized]; this.position(); },
+      position() { this.records.get(visible).api.setActive(visible === layout.selected); },
+    });
+    for (const id of tabs) {
+      const input = {id, value: id === "a" ? "Review draft" : ""};
+      const focus = () => {
+        if (visible !== id) return;
+        document.activeElement = input;
+        panes.focus(id, false); // Embedded conversations report focusin synchronously.
+      };
+      panes.records.set(id, {thread: thread(id), input,
+        element: {contains: node => node === input, querySelector: () => ({focus})},
+        api: {focus: id === "c" ? () => {} : focus, setActive(active) {
+          if (active && !reads.some(read => read.id === id)) {
+            reads.push({id, visible, selected: panes.selected, focused: document.activeElement?.id});
+          }
+        }}});
+    }
+    document.activeElement = panes.records.get("a").input;
+    const event = {ctrlKey: true, altKey: true, key, preventDefault() { this.defaultPrevented = true; }};
+    callbacks.keydownCapture?.(event);
+    ThreadPanes.prototype.keydown.call(panes, event);
+    assert.deepEqual(reads, [{id: expected, visible: expected, selected: expected, focused: expected}]);
+    assert.equal(layout.maximized, tabs.indexOf(expected));
+    assert.equal(panes.records.get("a").input.value, "Review draft");
+  }
+});
+
+test("Dispatcher leaves ordinary shortcuts, dialogs, mobile and single panes to the shell", () => {
+  const {workspace, callbacks, panes, media} = workspaceLifecycle();
+  workspace.show("dispatcher", "/work");
+  const event = {ctrlKey: true, altKey: true, key: "ArrowLeft", preventDefault() { assert.fail("intercepted"); }};
+  const layout = panes.layout;
+  Object.assign(layout, {tabs: ["a", "b"], selected: "a", maximized: null});
+  callbacks.keydownCapture(event);
+  layout.maximized = 0;
+  for (const fields of [{ctrlKey:false}, {altKey:false}, {shiftKey:true}, {metaKey:true}, {isComposing:true},
+    {key:"Enter"}, {key:"Escape"}, {defaultPrevented:true}]) callbacks.keydownCapture({...event, ...fields});
+  workspace.document.querySelector = () => ({});
+  callbacks.keydownCapture(event);
+  workspace.document.querySelector = () => null;
+  for (const hidden of ["background", "expanded"]) {
+    workspace.document.hasFocus = () => hidden !== "background";
+    workspace.$("dispatcher-dock").classList.contains = name => name === "expanded" && hidden === "expanded";
+    const blocked = {...event, preventDefault() { this.defaultPrevented = true; }};
+    callbacks.keydownCapture(blocked);
+    assert.equal(blocked.defaultPrevented, true, "block a read through the shell for a hidden pane");
+    assert.equal(layout.maximized, 0);
+  }
+  workspace.$("dispatcher-dock").classList.contains = () => false;
+  media.matches = true;
+  callbacks.keydownCapture(event);
+  media.matches = false;
+  layout.tabs = ["a"];
+  callbacks.keydownCapture(event);
+  layout.tabs.push("b");
+  panes.viewId = "other";
+  callbacks.keydownCapture(event);
+  workspace.hide();
+  callbacks.keydownCapture(event);
 });
 
 test("waiting, progress and result commands identify navigation and keep delivery review separate", async () => {

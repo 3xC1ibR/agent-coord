@@ -7,6 +7,8 @@
     ["results", "dispatcher-results", "Results", []],
   ];
   const markdown = typeof module !== "undefined" && module.exports ? require("./markdown.js") : root.messageMarkdown;
+  const paneShortcut = typeof module !== "undefined" && module.exports
+    ? require("./thread-panes.js").paneLayout.shortcut : paneLayout.shortcut;
   function preview(value) {
     const text = String(value || "").trim();
     // Fences may contain literal Markdown, including unmatched delimiters.
@@ -112,6 +114,8 @@
           this.returnFromReceipt();
         }
       });
+      // Handle maximized cycling before the shared pane shell's bubble listener.
+      document.addEventListener("keydown", event => this.cycleMaximized(event), true);
       document.addEventListener("keydown", event => {
         if (!this.active || event.key !== "Escape" || event.defaultPrevented ||
             !this.$("dispatcher-options-toggle").offsetHeight || document.querySelector("dialog[open]")) return;
@@ -125,6 +129,31 @@
       document.addEventListener("focusin", () => {
         if (this.active) view.setTimeout(() => this.sync(), 0);
       });
+    }
+    cycleMaximized(event) {
+      const {panes, document} = this;
+      if (!this.active || !panes.active || panes.viewId !== "dispatcher:" + this.id ||
+          event.defaultPrevented || panes.layout?.maximized == null) return;
+      const command = paneShortcut(event);
+      if (command !== "previous" && command !== "next") return;
+      const {layout} = panes, {tabs} = layout;
+      if (tabs.length < 2 || this.mobile || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      if (document.hidden || document.hasFocus?.() === false ||
+          this.$("dispatcher-dock").classList.contains("expanded")) return;
+
+      // Keep the old selection through render so neither pane is marked read
+      // during the switch. The destination's focusin selects it once mounted.
+      const direction = command === "next" ? 1 : -1;
+      const destination = (tabs.indexOf(panes.selected) + direction + tabs.length) % tabs.length;
+      layout.maximized = destination;
+      panes.render();
+      const record = panes.records.get(tabs[destination]);
+      record.api.focus();
+      if (!record.element.contains(document.activeElement)) {
+        // A read-only conversation can have both its editor and title hidden.
+        record.element.querySelector('[role="log"]').focus({preventScroll: true});
+      }
     }
     options(value) {
       this.optionsOpen = !!value;
