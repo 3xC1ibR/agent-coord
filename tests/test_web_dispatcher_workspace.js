@@ -78,6 +78,8 @@ function renderedWorkspace() {
   document.elementFromPoint = () => document.activeElement;
   function element(tag = "div") {
     return {tag, children: [], dataset: {}, attributes: {}, className: "", disabled: false,
+      get textContent() { return (this.text || "") + this.children.map(child => child.textContent).join(""); },
+      set textContent(value) { this.text = value; this.children = []; },
       ownerDocument: document,
       contains(target) { return this === target; },
       getBoundingClientRect() { return {left: 12, top: this.top ?? 40, width: 120, height: 44}; },
@@ -192,13 +194,23 @@ test("Viewing and Focus use the current pane slot, including changes from the pa
   panes.selected = "b";
   workspace.sync();
   const action = id => workspace.actions.get("open:" + id).children.at(-1).textContent;
+  const numbers = () => ["a","b","c"].map(id => {
+    const button = workspace.actions.get("open:" + id);
+    const slots = button.children.at(-1).children;
+    assert.ok(slots.length <= 1 && slots.every(slot => slot.className === "dispatch-ordinal"));
+    assert.equal(button.attributes["aria-label"], action(id) + " · Work " + id);
+    return slots[0]?.textContent;
+  });
   assert.deepEqual(["a", "b", "c"].map(action), ["Focus 1", "Viewing 2", "Open"]);
+  assert.deepEqual(numbers(), ["1","2",undefined]);
   panes.selected = "a"; callbacks["agent-coord-pane-state"]();
   assert.deepEqual(["a", "b", "c"].map(action), ["Viewing 1", "Focus 2", "Open"]);
   panes.layout.tabs.reverse(); callbacks["agent-coord-pane-state"]();
   assert.deepEqual(["a", "b", "c"].map(action), ["Viewing 2", "Focus 1", "Open"]);
+  assert.deepEqual(numbers(), ["2","1",undefined]);
   media.matches = true; callbacks.resize();
   assert.deepEqual(["a", "b", "c"].map(action), ["Open", "Open", "Open"]);
+  assert.deepEqual(numbers(), [undefined,undefined,undefined]);
 });
 
 // Use the shared shell's real render, position, focus and shortcut paths.
@@ -355,7 +367,11 @@ test("pane and row share attention, failure and unread states without overwritin
   assert.equal(header().querySelector(".dispatch-pane-status"), status);
   assert.equal(status.title, "Phase · implementation");
   update({response_state: "failed", open_ask: {question: "Continue?"}});
-  assertState("Needs your answer", "request");
+  assertState("Needs your answer", "question");
+  update({status:"needs input", response_state:"input"});
+  assertState("Needs your answer", "question");
+  update({response_state:"input", open_ask:{kind:"review", question:"Approve the schedule?"}});
+  assertState("Needs your review", "request");
   update({response_state: "failed"});
   panes.maximize();
   assertState("Failed", "failed");
@@ -372,6 +388,20 @@ test("pane and row share attention, failure and unread states without overwritin
   assert.equal(panes.container.querySelectorAll(".dispatch-pane-status").length, 0);
   assert.equal(tab().hasAttribute("aria-description"), false);
   assert.equal(native.textContent, "Validation");
+});
+
+test("only blocking answers use the question marker, independent of punctuation or unread status", () => {
+  const checkpoint = {summary:"Question?", next_actor:"user", next_action:"Choose a date."};
+  const input = completed("a", {response_state:"input", checkpoint});
+  const pending = describe(input);
+  assert.equal(pending.mark, "question");
+  assert.equal(pending.summary, checkpoint.next_action);
+  assert.equal(pending.unread, true);
+  assert.equal(describe({...input, response_state:"action"}).mark, "request");
+  assert.equal(describe({...input, response_state:"failed"}).mark, "failed");
+  assert.equal(describe({...input, needs_attention:false, unhandled_response:false, can_handle_response:false}).mark, "reply");
+  assert.equal(describe(thread("a", {open_ask:{question:"Choose a date.", snoozed:true}})).mark, "");
+  assert.equal(describe(thread("a", {open_ask:{question:"Choose a date."}})).mark, "question");
 });
 
 test("stalled health overrides the synthetic action but keeps an outstanding decision and its unread state", () => {
@@ -426,7 +456,7 @@ test("health and access refresh in the row and live header without changing rece
   refresh({browser_session: false, unread_result: true, can_handle_response: true, response_state: "update"},
     "Completed · Read only", "reply", true);
   refresh({response_state: "failed"}, "Failed · Read only", "failed", true);
-  refresh({open_ask: {question: "Send the timetable?"}}, "Needs your answer · Read only", "request");
+  refresh({open_ask: {question: "Send the timetable?"}}, "Needs your answer · Read only", "question");
   refresh({status: "running", response_state: "working", open_ask: null,
     can_handle_response: false, unread_result: false, work_phase: "working"}, "Working · Read only", undefined);
   refresh({browser_session: true, work_phase: "implementation"}, "Working", undefined);

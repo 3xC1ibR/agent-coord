@@ -18689,16 +18689,17 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     const stalled = thread.status === "stalled";
     let kind, label, starting = false, mark = "";
     if (question || thread.status === "needs input") {
-      mark = "request";
+      const review = thread.open_ask?.kind === "review";
       kind = "needs";
-      label = thread.open_ask?.kind === "review" ? "Needs your review" : "Needs your answer";
+      mark = review ? "request" : "question";
+      label = review ? "Needs your review" : "Needs your answer";
     } else if (stalled) {
       kind = "needs";
       mark = "request";
       label = "Stalled";
     } else if (!acknowledged && ["input", "action", "failed", "interrupted", "reply"].includes(state2)) {
       kind = "needs";
-      mark = state2 === "failed" ? "failed" : "request";
+      mark = state2 === "failed" ? "failed" : state2 === "input" ? "question" : "request";
       label = { input: "Needs your answer", action: "Needs your review", failed: "Failed", interrupted: "Interrupted", reply: "Response to check" }[state2];
     } else if (state2 === "working" || thread.status === "running") {
       kind = "running";
@@ -19263,13 +19264,19 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.guardAction(button);
         return button;
       };
-      const addRow = (list, button, kind, title, state2, summary, action2) => {
+      const addRow = (list, button, kind, title, state2, summary, action2, number = 0) => {
         button.dataset.kind = kind;
         for (const [text, cls] of [[title, "title"], [state2, "state"], [summary, "summary"], [action2, "action"]]) {
           if (!text) continue;
           const span = this.document.createElement("span");
           span.className = "dispatch-item-" + cls;
           span.textContent = text;
+          if (cls === "action" && number) {
+            const ordinal = this.document.createElement("span");
+            ordinal.className = "dispatch-ordinal";
+            ordinal.textContent = String(number);
+            span.append(ordinal);
+          }
           button.append(span);
         }
         button.title = [title, state2, summary].filter(Boolean).join(" · ");
@@ -19303,9 +19310,9 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           if (item.mark) button.dataset.mark = item.mark;
           const title = thread.title || id;
           const number = slots.indexOf(id) + 1;
-          const action2 = number ? (selected === id ? "Viewing " : "Focus ") + number : "Open";
-          const row = addRow(list, button, kind, title, item.label + (item.unread ? " · Unread" : ""), item.summary, action2);
-          button.setAttribute("aria-label", action2 + " · " + title);
+          const action2 = number ? selected === id ? "Viewing " : "Focus " : "Open";
+          const row = addRow(list, button, kind, title, item.label + (item.unread ? " · Unread" : ""), item.summary, action2, number);
+          button.setAttribute("aria-label", action2 + (number || "") + " · " + title);
           button.setAttribute("aria-description", item.label + (item.unread ? " · Unread" : "") + " · " + item.summary);
           if (canDismiss(thread) && this.dismissThread) {
             const dismiss = buttonFor("dismiss:" + id, "quiet dispatch-dismiss", () => this.dismiss(thread));

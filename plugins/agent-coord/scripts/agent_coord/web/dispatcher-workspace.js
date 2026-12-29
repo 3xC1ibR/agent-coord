@@ -37,14 +37,15 @@
     const stalled = thread.status === "stalled";
     let kind, label, starting = false, mark = "";
     if (question || thread.status === "needs input") {
-      mark = "request";
-      kind = "needs"; label = thread.open_ask?.kind === "review" ? "Needs your review" : "Needs your answer";
+      const review = thread.open_ask?.kind === "review";
+      kind = "needs"; mark = review ? "request" : "question";
+      label = review ? "Needs your review" : "Needs your answer";
     } else if (stalled) {
       // Health sets response_state to action even without a review request.
       kind = "needs"; mark = "request"; label = "Stalled";
     } else if (!acknowledged && ["input", "action", "failed", "interrupted", "reply"].includes(state)) {
       kind = "needs";
-      mark = state === "failed" ? "failed" : "request";
+      mark = state === "failed" ? "failed" : state === "input" ? "question" : "request";
       label = ({input: "Needs your answer", action: "Needs your review", failed: "Failed", interrupted: "Interrupted", reply: "Response to check"})[state];
     } else if (state === "working" || thread.status === "running") { kind = "running"; label = "Working"; }
     else if (handoff && routed.has(handoff.state) &&
@@ -526,12 +527,20 @@
         this.guardAction(button);
         return button;
       };
-      const addRow = (list, button, kind, title, state, summary, action) => {
+      const addRow = (list, button, kind, title, state, summary, action, number = 0) => {
         button.dataset.kind = kind;
         for (const [text, cls] of [[title, "title"], [state, "state"], [summary, "summary"], [action, "action"]]) {
           if (!text) continue;
           const span = this.document.createElement("span");
-          span.className = "dispatch-item-" + cls; span.textContent = text; button.append(span);
+          span.className = "dispatch-item-" + cls;
+          span.textContent = text;
+          if (cls === "action" && number) {
+            const ordinal = this.document.createElement("span");
+            ordinal.className = "dispatch-ordinal";
+            ordinal.textContent = String(number);
+            span.append(ordinal);
+          }
+          button.append(span);
         }
         button.title = [title, state, summary].filter(Boolean).join(" · ");
         const row = this.document.createElement("div"); row.className = "dispatch-work-card";
@@ -564,9 +573,9 @@
           if (item.mark) button.dataset.mark = item.mark;
           const title = thread.title || id;
           const number = slots.indexOf(id) + 1;
-          const action = number ? (selected === id ? "Viewing " : "Focus ") + number : "Open";
-          const row = addRow(list, button, kind, title, item.label + (item.unread ? " · Unread" : ""), item.summary, action);
-          button.setAttribute("aria-label", action + " · " + title);
+          const action = number ? (selected === id ? "Viewing " : "Focus ") : "Open";
+          const row = addRow(list, button, kind, title, item.label + (item.unread ? " · Unread" : ""), item.summary, action, number);
+          button.setAttribute("aria-label", action + (number || "") + " · " + title);
           button.setAttribute("aria-description", item.label + (item.unread ? " · Unread" : "") + " · " + item.summary);
           if (canDismiss(thread) && this.dismissThread) {
             const dismiss = buttonFor("dismiss:" + id, "quiet dispatch-dismiss", () => this.dismiss(thread));
