@@ -12422,17 +12422,31 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas .legend .working {
   background: var(--accent);
+  box-shadow: 0 0 0 var(--marker-width) color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .live-atlas .legend .symbol-key {
   flex-wrap: wrap;
 }
 .live-atlas .symbol-key svg {
-  width: var(--space-6);
+  width: var(--space-7);
   height: var(--icon-md);
   fill: var(--atlas-meta);
 }
 .live-atlas .symbol-key span::before {
   content: "·";
+}
+.live-atlas .legend .map-guidance {
+  color: var(--ink);
+}
+@container (max-width: 900px) {
+  .live-atlas .legend .map-guidance {
+    display: none;
+  }
+}
+@media (max-height: 700px) {
+  .live-atlas .legend .map-guidance {
+    display: none;
+  }
 }
 .live-atlas .canvas {
   grid-area: map;
@@ -12555,17 +12569,23 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas .phase-guide {
   fill: none;
-  stroke: color-mix(in srgb, var(--ink) 23%, transparent);
+  stroke: color-mix(in srgb, var(--ink) 33%, transparent);
+  stroke-dasharray: 6 4;
   pointer-events: none;
 }
 .live-atlas .phase-guide[data-count="0"] {
-  stroke-opacity: .38;
+  stroke-opacity: .15;
+  stroke-dasharray: none;
+}
+.live-atlas .phase-guide[data-band=finished] {
+  stroke-dasharray: 2 3;
 }
 .live-atlas .phase-guide[data-band=needs]:not([data-count="0"]) {
   fill: color-mix(in srgb, var(--warm-tint) 70%, transparent);
   stroke: var(--warm);
+  stroke-dasharray: none;
 }
-.live-atlas .phase-guide.phase-match {
+.live-atlas .band-guides .phase-guide.phase-match[data-band] {
   stroke: var(--accent);
   stroke-width: 2;
 }
@@ -12595,7 +12615,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   flex: none;
 }
 .live-atlas .phase-list > span {
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-1);
 }
 .live-atlas .phase-list > span:first-child::after,
 .live-atlas .phase-list > span:last-child::before {
@@ -12605,9 +12625,21 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  padding-inline: var(--space-1);
   background: transparent;
   border-color: transparent;
   color: var(--ink);
+}
+.live-atlas .phase-entry::before {
+  content: "";
+  width: var(--icon-xs);
+  border-top: var(--marker-width) dashed currentColor;
+}
+.live-atlas .phase-entry[data-band=finished]::before {
+  border-top-style: dotted;
+}
+.live-atlas .phase-entry[data-band=needs]::before {
+  border-top-style: solid;
 }
 .live-atlas .phase-entry[data-band=needs] {
   color: var(--atlas-attention);
@@ -12653,9 +12685,12 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   stroke-width: 1.25;
   pointer-events: none;
 }
+.live-atlas .lineage.related {
+  stroke: color-mix(in srgb, var(--accent) 58%, var(--atlas-meta));
+}
 .live-atlas .lineage.active {
   stroke: var(--accent);
-  stroke-width: 1.75;
+  stroke-width: 2.5;
 }
 .live-atlas .lineage.quiet {
   opacity: .3;
@@ -12706,6 +12741,18 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   stroke: var(--ink);
   stroke-width: 3;
 }
+.live-atlas .nodes .node.peeked .mark {
+  stroke: var(--ink);
+  stroke-width: 3;
+}
+.live-atlas .nodes .node.peeked:focus-visible .ring {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.live-atlas .nodes .pin-mark {
+  fill: var(--ink);
+  font-size: var(--text-sm);
+}
 .live-atlas .node.label-hidden .node-caption {
   display: none;
 }
@@ -12720,6 +12767,15 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas .node-caption .label-paper {
   stroke: none;
   fill: none;
+}
+.live-atlas .nodes .label-paper {
+  fill: var(--paper);
+  stroke: var(--paper);
+  stroke-width: var(--space-1);
+  stroke-linejoin: round;
+}
+.live-atlas .nodes .node-caption text {
+  stroke: none;
 }
 .live-atlas .node-caption .label-leader {
   stroke: var(--atlas-meta);
@@ -13251,6 +13307,13 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   }
 }
 @media (forced-colors: active) {
+  .live-atlas .nodes .label-paper {
+    fill: Canvas;
+    stroke: Canvas;
+  }
+  .live-atlas .phase-guide[data-count="0"] {
+    visibility: hidden;
+  }
   .live-atlas .atlas :is(.overview-contour, .phase-guide, .blob, .lineage, .mark, .pin-tether) {
     stroke: CanvasText;
     fill: none;

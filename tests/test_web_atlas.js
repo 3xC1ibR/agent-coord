@@ -517,8 +517,7 @@ test("territory counts include folded members and track the current inventory an
   assert.match(c.host.querySelector(".overview-hull").getAttribute("aria-label"),/1 thread\. 1 needs you\./);
 });
 
-test("domain and family display complete names for current and revealed members",()=>{
-  const c=setup(false);
+function catalogFamily(){
   const source=[
     thread("demo-chat",{title:"Library migration checklist",needs_attention:true,attention_reason:"blocked"}),
     thread("demo-snake",{title:"Weekend opening hours",needs_attention:true,attention_reason:"review"}),
@@ -530,6 +529,11 @@ test("domain and family display complete names for current and revealed members"
     t.domain="Catalog";
     if(i)Object.assign(t,{creation_mode:"orchestration",created_by_thread_id:i===3?"demo-pong":"demo-chat"});
   }
+  return source;
+}
+
+test("domain and family display complete names for current and revealed members",()=>{
+  const c=setup(false),source=catalogFamily();
   c.render(source);
   const canvas=c.host.querySelector(".canvas"),visible=t=>{
     const mark=byAgent(c.host,t.thread_id).at(-1);
@@ -546,6 +550,75 @@ test("domain and family display complete names for current and revealed members"
   source.forEach(visible);
   assert.equal(c.host.querySelectorAll(".lineage").length,4);
   assert.equal(c.host.querySelectorAll(".node.peeked").at(-1).dataset.agentId,"demo-snake");
+});
+
+test("detail scale separates waiting marks without moving pins or changing saved phase preferences",t=>{
+  const layout=require('../plugins/agent-coord/scripts/agent_coord/web/atlas-layout.js');
+  const source=catalogFamily(),field=fieldFromThreads(source,{now});
+  const [parent,child]=source.map(t=>t.thread_id);
+  const positions=layout.create().place("catalog",field.agents,()=>parent,field.needsUser);
+  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  const move=(node,x,y)=>{
+    node.emit("pointerdown",{button:0,clientX:0,clientY:0});
+    node.emit("pointermove",{buttons:1,clientX:x,clientY:y});node.emit("pointerup");
+  };
+  for(const [width,height,target] of [[603,489,32],[722,589,32],[483,710,44]]){
+    const c=setup(target===44);c.render(source);
+    const canvas=c.host.querySelector(".canvas"),svg=c.host.querySelector(".atlas");
+    canvas.clientWidth=width;canvas.clientHeight=height;c.observers[0].fn();
+    const saved=()=>JSON.parse([...c.data].find(([key])=>key.includes("atlas:v1:"))[1]).radial;
+    const initial=saved();
+    const mark=id=>byAgent(c.host,id).at(-1);
+    const at=id=>{
+      const [x,y]=mark(id).getAttribute("transform").slice(10,-1).split(" ").map(Number);
+      return {x,y};
+    };
+    press(c.host.querySelector(".index-place"));
+    const scale=width/Number(svg.getAttribute("viewBox").split(" ")[2]);
+    const raw=distance(positions.get(parent),positions.get(child))*scale;
+    const separated=distance(at(parent),at(child))*scale;
+    t.diagnostic(width+"×"+height+" request centers in CSS px, world "+raw.toFixed(2)+", detail "+separated.toFixed(2));
+    assert.ok(separated>=target+4);
+    for(const id of [parent,child]){
+      const hit=mark(id).querySelector(".node-hit");
+      assert.ok(Number(hit.getAttribute("r"))*scale*2>=target-.01);
+      assert.equal(hit.style.clipPath,"");
+    }
+    assert.equal(mark(parent).querySelector(".core").getAttribute("d"),mark(child).querySelector(".core").getAttribute("d"));
+    assert.ok(Number(mark(parent).querySelector(".parent-center").getAttribute("r"))*scale>=3);
+    assert.equal(mark(child).querySelector(".parent-center"),null);
+    const original=at(child);
+    enter(mark(child));c.render(source);
+    assert.deepEqual(at(child),original);
+    assert.deepEqual(saved(),initial);
+    const path=svg.querySelectorAll(".lineage.active");
+    assert.deepEqual(path.map(e=>[e.dataset.parent,e.dataset.child]),[[parent,child]]);
+    assert.equal(svg.querySelectorAll(".lineage.related").length,3);
+    assert.match(mark(child).getAttribute("aria-label"),/Needs you · /);
+    const needs=svg.querySelectorAll(".phase-entry").find(e=>e.dataset.band==="needs");
+    needs.focus();
+    assert.deepEqual(svg.querySelectorAll(".phase-guide.phase-match").map(e=>e.dataset.band),["needs"]);
+    assert.equal(svg.querySelector(".nodes").querySelectorAll(".phase-match").length,2);
+    mark(child).focus();assert.equal(svg.querySelector(".phase-guide.phase-match"),null);
+    // Drag inside the enlarged phase. The inverse transform must preserve
+    // both pointer displacement and the engine's independent saved depth.
+    move(mark(child),6,1);
+    const shifted=at(child);
+    assert.ok(Math.abs((shifted.x-original.x)*scale-6)<.01&&Math.abs((shifted.y-original.y)*scale-1)<.01);
+    c.render(source);assert.deepEqual(at(child),shifted);
+    move(mark(child),width,0);
+    const pin=at(child);
+    assert.ok(Math.abs((pin.x-shifted.x)*scale-width)<.01);
+    assert.ok(mark(child).classList.contains("pinned"));
+    const pinned=saved().pins;
+    source[0].needs_attention=false;c.render(source);
+    assert.deepEqual(at(child),pin);assert.deepEqual(saved().pins,pinned);
+    source[0].needs_attention=true;c.render(source);
+    assert.deepEqual(at(child),pin);
+    press(c.host.querySelector(".pin"));
+    assert.deepEqual(at(child),shifted);assert.deepEqual(saved().pins,[]);
+    assert.deepEqual(c.opened,[]);
+  }
 });
 
 test("a selected family title keeps its full text clear of branch lines and respects Off",()=>{

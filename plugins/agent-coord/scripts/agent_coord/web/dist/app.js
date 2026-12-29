@@ -1784,9 +1784,8 @@ const LiveAtlas = (() => {
       if (a.status === "working") return "var(--accent)";
       return a.status === "failed" ? "var(--danger)" : "var(--muted)";
     };
-    const sizeFor = (a, far) => far ? Math.min(8, 2.6 + 1.3 * Math.sqrt(a.userTurns || 0)) : Math.min(10, 4 + 1.8 * Math.sqrt(a.userTurns || 0));
     let familySymbols = /* @__PURE__ */ new Map();
-    const symbolPaths = /* @__PURE__ */ new Map(), symbolCenters = /* @__PURE__ */ new Map();
+    const symbolPaths = /* @__PURE__ */ new Map(), symbolRadii = /* @__PURE__ */ new Map();
     function symbolPath(index) {
       if (symbolPaths.has(index)) return symbolPaths.get(index);
       let seed = Math.imul(index + 1, 2654435761) >>> 0;
@@ -1796,8 +1795,8 @@ const LiveAtlas = (() => {
         t ^= t + Math.imul(t ^ t >>> 7, 61 | t);
         return ((t ^ t >>> 14) >>> 0) / 4294967296;
       };
-      const turn = random() * Math.PI * 2, stretch = 0.66 + random() * 0.34;
-      const shear = (random() - 0.5) * 0.42, phase = random() * Math.PI * 2;
+      const turn = random() * Math.PI * 2, stretch = 0.9 + random() * 0.1;
+      const shear = (random() - 0.5) * 0.22, phase = random() * Math.PI * 2;
       const cuts = Array.from({ length: 1 + index % 3 }, (_, i) => ({
         angle: turn + i * 2.1 + (random() - 0.5) * 0.9,
         width: 0.28 + random() * 0.25,
@@ -1810,16 +1809,17 @@ const LiveAtlas = (() => {
           const distance = Math.atan2(Math.sin(angle - cut.angle), Math.cos(angle - cut.angle));
           return sum + cut.depth * Math.exp(-0.5 * (distance / cut.width) ** 2);
         }, 0);
-        const radius = Math.max(0.25, 0.83 + 0.16 * Math.cos(2 * angle + phase) + 0.09 * Math.sin(3 * angle - turn) - scoops);
-        const twist = angle + 0.12 * Math.sin(angle + phase), y = Math.sin(twist) * radius;
-        return { x: Math.cos(twist) * radius * stretch + y * shear, y };
+        const radius = Math.max(0.52, 0.94 + 0.1 * Math.cos(2 * angle + phase) + 0.07 * Math.sin(3 * angle - turn) - scoops);
+        const x = Math.cos(angle), y = Math.sin(angle);
+        const length = radius * Math.hypot(x * stretch + y * shear, y);
+        return { x: x * length, y: y * length };
       });
       const extent = Math.max(...points.map((p) => Math.hypot(p.x, p.y)));
       for (const p of points) {
         p.x /= extent;
         p.y /= extent;
       }
-      symbolCenters.set(index, Math.min(0.2, ...points.map((p) => Math.hypot(p.x, p.y) * 0.55)));
+      symbolRadii.set(index, points.map((p) => Math.hypot(p.x, p.y)));
       const number = (n) => n.toFixed(5), point = (p) => `${number(p.x)} ${number(p.y)}`;
       let path = `M${point(points[0])}`;
       for (let i = 0; i < count; i++) {
@@ -1855,13 +1855,13 @@ const LiveAtlas = (() => {
       const path = symbolPath(index), attrs = { d: path, "fill-rule": "evenodd", "data-symbol-owner": owner, "data-symbol": index };
       const size = panelIcon && isParent ? radius * 1.25 : radius;
       svgEl("path", { ...attrs, class: "core family-core" + (isParent ? " parent-core" : ""), transform: `scale(${size})`, fill: fillFor(currentField, a) }, target);
-      if (isParent) svgEl("circle", { class: "parent-center", r: size * symbolCenters.get(index) }, target);
+      if (isParent) svgEl("circle", { class: "parent-center", r: size * 0.29 }, target);
       const upstream = isParent && currentField.parent(a.id);
       if (upstream && familySymbols.has(upstream.id)) svgEl("path", { class: "upstream-symbol", d: symbolPath(familySymbols.get(upstream.id)), "fill-rule": "evenodd", transform: `translate(${radius + 3 * (panelIcon ? 1 : px())} ${-radius - 3 * (panelIcon ? 1 : px())}) scale(${radius * 0.45})`, fill: fillFor(currentField, a) }, target);
     }
     const radiusFor = (a, far, k) => {
       const parent = currentField.children(a.id).length > 0, family = symbolOwner(a) != null;
-      const size = currentField.needsUser(a) ? parent ? far ? 9.5 : 11.5 : far ? 6.5 : 8 : far ? parent ? 8.5 : family ? 5 : a._band === "finished" ? 2.3 : 3.5 : parent ? Math.max(11, sizeFor(a, false)) : family ? Math.max(6, sizeFor(a, false)) : sizeFor(a, false);
+      const size = far ? currentField.needsUser(a) ? parent ? 9.5 : 6.5 : parent ? 8.5 : family ? 5 : a._band === "finished" ? 2.3 : 3.5 : parent ? 12 : family ? 9 : 7.5;
       return Math.min(size * k, Math.max((currentField.needsUser(a) ? 3 : 1.5) * k, ((far ? a._overviewSpace : a._space) || Infinity) * 0.44));
     };
     function buildClusters(field) {
@@ -1967,15 +1967,33 @@ const LiveAtlas = (() => {
         c.y = p.y;
       }
     }
+    function detailRadius(c, radius, inverse = false) {
+      const core = c.geometry.bands[0].outer;
+      if (!c.detailCore) return radius;
+      const from = inverse ? c.detailCore : core, to = inverse ? core : c.detailCore;
+      return radius <= from ? radius * to / from : to + (radius - from) * (c.r - to) / (c.r - from);
+    }
+    function projectPoint(c, point, inverse = false) {
+      if (!c.detailCore) return point;
+      const angle = Math.atan2(point.y, point.x), distance = Math.hypot(point.x, point.y);
+      if (!distance || distance >= AtlasLayout2.radiusAt(c.geometry, angle)) return point;
+      const radius = AtlasLayout2.phaseRadius(c.geometry, angle, distance);
+      const scale = AtlasLayout2.radiusAt(c.geometry, angle, detailRadius(c, radius, inverse)) / distance;
+      return { x: point.x * scale, y: point.y * scale };
+    }
     function placeMembers(c, field) {
       const positions = radial.place(c.key, c.members, (a) => rootOf(a.id).id, field.needsUser);
+      c.positions = positions;
       c.geometry = radial.describe(c.key);
       c.r = c.geometry.rim;
+      const core = c.geometry.bands[0];
+      c.detailCore = core.count > 1 && core.outer < c.r * 0.31 ? c.r * 0.31 : null;
       for (const a of c.members) {
         const p = positions.get(a.id);
-        a._x = c.x + p.x;
-        a._y = c.y + p.y;
-        a._home = { x: c.x + p.home.x, y: c.y + p.home.y };
+        const home = projectPoint(c, p.home), position = p.pinned ? p : home;
+        a._x = c.x + position.x;
+        a._y = c.y + position.y;
+        a._home = { x: c.x + home.x, y: c.y + home.y };
         a._ang = p.angle;
         a._band = p.band;
         a._family = p.family;
@@ -1999,7 +2017,8 @@ const LiveAtlas = (() => {
     function placeOverviewMembers(c) {
       const scale = c.overviewRadius / c.r;
       for (const a of c.members) {
-        a._overview = { x: c.x + (a._x - c.x) * scale, y: c.y + (a._y - c.y) * scale };
+        const p = c.positions.get(a.id);
+        a._overview = { x: c.x + p.x * scale, y: c.y + p.y * scale };
       }
       const visible = c.members.filter((a) => !foldedFinished(currentField, a));
       for (const a of visible) a._overviewSpace = Math.min(...visible.filter((b) => b !== a).map((b) => Math.hypot(a._overview.x - b._overview.x, a._overview.y - b._overview.y)));
@@ -2079,7 +2098,7 @@ const LiveAtlas = (() => {
       }
       const margin = targetSize() / 2 + 5;
       const side = phaseWidth(), width = W(), height = H();
-      const heading = state2.focus ? targetSize() : captionMetrics().height;
+      const heading = state2.focus ? height < 260 && width > height * 1.5 ? 0 : targetSize() : captionMetrics().height;
       const bottom = shallowMap() && !side ? (height - overviewHeight() - heading) / 2 : margin;
       const top = side ? margin : phaseHeight() + bottom + heading;
       let spacingLimit = Infinity;
@@ -2237,7 +2256,7 @@ const LiveAtlas = (() => {
         state2.view = { x: v.x + (v.w - nw) * fx, y: v.y + (v.h - nh) * fy, w: nw, h: nh };
         state2.targetScale = viewScale();
         const changed = zoomDetailAt(v.x + v.w * fx, v.y + v.h * fy);
-        if (changed || Math.abs(state2.targetScale - drawnScale) / drawnScale > 0.08) draw(false, false);
+        if (changed || state2.targetScale < drawnScale || state2.targetScale > drawnScale * 1.08) draw(false, false);
         else applyView();
       }, { passive: false });
       resizeObserver?.observe(canvas);
@@ -2344,17 +2363,20 @@ const LiveAtlas = (() => {
         toolbar.append(history2);
       }
       const family = $2("span", "symbol-key"), example = svgEl("svg", { viewBox: "-11 -12 32 24", "aria-hidden": "true" });
-      svgEl("path", { d: symbolPath(2), transform: "scale(10)" }, example);
-      svgEl("circle", { class: "parent-center", r: symbolCenters.get(2) * 10 }, example);
-      svgEl("path", { d: symbolPath(2), transform: "translate(14 0) scale(6)" }, example);
-      family.append(example, "Same shape, same family", $2("span", null, "Open center for parent"));
+      const parent = (c?.members || field.agents).find((a) => field.children(a.id).length);
+      const examplePath = symbolPath(familySymbols.get(parent?.id) ?? 0);
+      svgEl("path", { d: examplePath, transform: "scale(10)" }, example);
+      svgEl("circle", { class: "parent-center", r: 2.9 }, example);
+      svgEl("path", { d: examplePath, transform: "translate(14 0) scale(6)" }, example);
+      family.append(example, "Same family", $2("span", null, "Parent has open center"));
       const needs = $2("span");
       needs.append($2("i", "needs-you"), c ? "Needs you" : "Needs you at center");
       const running = $2("span");
       running.append($2("i", "working"), "Running");
       const scale = $2("span", "scale-key", c ? "◆ Pinned" : "Size by thread count");
       const rim = $2("span", "rim-key", "Finished at rim");
-      legend.replaceChildren(needs, running, rim, scale, family);
+      const guidance = $2("span", "map-guidance", "Select to inspect · Drag out to pin, in to release");
+      legend.replaceChildren(needs, running, rim, scale, family, guidance);
       if (!c) {
         const progress = $2("span", "progress-key");
         progress.append($2("i"), "In progress");
@@ -2362,6 +2384,8 @@ const LiveAtlas = (() => {
       }
       const hint = c ? "Select a thread to inspect it. Drag outside the rim to pin, then back inside to release. Escape returns one level." : "Select a territory to zoom in. Drag to move it. Scroll to zoom.";
       svg.setAttribute("aria-description", hint);
+      legend.setAttribute("role", "group");
+      legend.setAttribute("aria-label", "Map key. " + hint);
       legend.title = hint;
       const labels = selector("Thread labels", [["auto", "Labels: auto"], ["on", "Labels: on"], ["needs", "Labels: needs you"], ["off", "Labels: off"]], state2.labels, (value) => {
         state2.labels = value;
@@ -2826,7 +2850,7 @@ const LiveAtlas = (() => {
     function drawBands(c, layer) {
       const group = svgEl("g", { class: "band-guides", "data-domain": c.key, "data-rim": c.r, "data-center-x": c.x, "data-center-y": c.y }, layer);
       for (const band of c.geometry.bands) {
-        svgEl("path", { class: "phase-guide", d: contourPath(c, band.outer), "data-band": band.name, "data-count": band.count }, group);
+        svgEl("path", { class: "phase-guide", d: contourPath(c, detailRadius(c, band.outer)), "data-band": band.name, "data-count": band.count }, group);
       }
     }
     function drawPhaseKey(c) {
@@ -2902,12 +2926,22 @@ const LiveAtlas = (() => {
       drawLineage(state2.hovered || state2.selected || state2.hub);
       resolveLabels(currentField);
     }
+    function linkInset(a, angle, k, id) {
+      const radius = radiusFor(a, false, k);
+      if (a.id === id || a.id === state2.highlight || phaseMatches(a)) return radius + 7 * k;
+      if (a._pinned || a.status === "working") return radius + 5 * k;
+      const samples = symbolRadii.get(familySymbols.get(symbolOwner(a)));
+      const index = samples && Math.round((1 + angle / (2 * Math.PI)) * samples.length) % samples.length;
+      return radius * (samples?.[index] ?? 1) + 3 * k;
+    }
     function drawLineage(id) {
       const layer = svg.querySelector(".sectors");
       if (!layer || !currentField) return;
       layer.replaceChildren();
       const selectedRoot = rootOf(id)?.id, k = px();
       const activeFamily = selectedRoot && currentField.children(selectedRoot).length ? selectedRoot : null;
+      const path = /* @__PURE__ */ new Set();
+      for (let child = currentField.byId(state2.selected || id); child?.parentId; child = currentField.parent(child.id)) path.add(child.id);
       for (const [nodeId, el2] of nodeEls) {
         const a = currentField.byId(nodeId);
         if (!a) continue;
@@ -2929,9 +2963,10 @@ const LiveAtlas = (() => {
           if (foldedFinished(currentField, parent) && !phaseMatches(parent)) continue;
           const active = a._family === activeFamily, dx = a._x - parent._x, dy = a._y - parent._y, distance = Math.hypot(dx, dy);
           if (distance < 0.01) continue;
-          const start = Math.min(distance * 0.35, radiusFor(parent, state2.level === 0, k) + 4 * k), end = Math.min(distance * 0.35, radiusFor(a, state2.level === 0, k) + 4 * k);
+          const start = Math.min(distance * 0.46, linkInset(parent, Math.atan2(dy, dx), k, id));
+          const end = Math.min(distance * 0.46, linkInset(a, Math.atan2(-dy, -dx), k, id));
           svgEl("line", {
-            class: "lineage" + (active ? " active" : activeFamily || state2.focus && state2.focus !== c.key ? " quiet" : ""),
+            class: "lineage" + (path.has(a.id) ? " active" : active ? " related" : activeFamily ? " quiet" : ""),
             "data-parent": parent.id,
             "data-child": a.id,
             x1: parent._x + dx / distance * start,
@@ -3039,7 +3074,9 @@ const LiveAtlas = (() => {
         const { dx, dy } = toCanvas(mx, my);
         pointerPosition.x += dx;
         pointerPosition.y += dy;
-        radial.drag(c.key, a.id, pointerPosition.x - c.x, pointerPosition.y - c.y);
+        const relative = { x: pointerPosition.x - c.x, y: pointerPosition.y - c.y };
+        const drop = c.positions.get(a.id).free ? relative : projectPoint(c, relative, true);
+        radial.drag(c.key, a.id, drop.x, drop.y);
         placeMembers(c, field);
         for (const member of c.members) {
           const el2 = nodeEls.get(member.id);
@@ -3223,8 +3260,9 @@ const LiveAtlas = (() => {
         el2.classList.add("label-hidden");
         const eligible = state2.labels === "on" || state2.labels === "needs" && field.needsUser(a) || state2.labels === "auto" && (field.needsUser(a) || focused && (a._band !== "finished" || a._family === state2.hub));
         if (state2.labels === "off" || !eligible && !active(a) || foldedFinished(field, a) && !phaseMatches(a)) continue;
-        const { cx, cy, radius, mark } = positions.get(a.id), gap = radius + 2;
+        const { cx, cy, radius, mark } = positions.get(a.id), gap = radius + (focused ? 5 : 2);
         const lineHeight = Math.ceil(textSize * 1.4);
+        const detailBonus = far ? 3 : lineHeight;
         const doing = active(a) ? shorten(nodeDoing(a, field), 185, textSize) : "";
         const limit = Math.min(active(a) ? 320 : 225, width * 0.48);
         const territory = clusterOf(a.id), automatic = far && state2.labels === "auto" && !active(a);
@@ -3248,8 +3286,12 @@ const LiveAtlas = (() => {
               const candidate = { x: left, y: top2, w, h };
               const dx = Math.min(left + w, Math.max(left, cx)) - cx, dy = Math.min(top2 + h, Math.max(top2, cy)) - cy;
               const distance = Math.hypot(dx, dy);
-              let score = distance + Math.hypot(left + w / 2 - cx, top2 + h / 2 - cy) * 0.08 + (lines.length - 1) * lineHeight * 0.45 - (detail2 ? 3 : 0);
+              let score = distance + Math.hypot(left + w / 2 - cx, top2 + h / 2 - cy) * 0.08 + (lines.length - 1) * lineHeight * 0.45 - (detail2 ? detailBonus : 0);
               if (score >= best || !clear(candidate) || crosses(candidate, edges, 4)) return;
+              if (focused) {
+                if (crosses(candidate, edges, 7)) score += lineHeight;
+                if (occupied.some((other) => other !== mark && other.x < left + w + 5 && left < other.x + other.w + 5 && other.y < top2 + h + 5 && top2 < other.y + other.h + 5)) score += lineHeight;
+              }
               const boundary = outline(territory);
               if (crosses(candidate, boundary, 2)) {
                 if (automatic) return;
