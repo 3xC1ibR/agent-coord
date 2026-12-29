@@ -410,11 +410,7 @@ body.dispatcher-workspace #dispatcher-dock.expanded :is(#dispatcher-body, .conve
 body.dispatcher-workspace #dispatcher-dock.expanded .conversation-content { overflow-y: auto; }
 body.dispatcher-workspace #dispatcher-dock.expanded .timeline { padding-inline: var(--dispatch-edge); }
 
-@media (min-width: 801px) and (max-height: 640px) {
-  /* Scale the index with the text before wrapping its labels. */
-  body.dispatcher-workspace.dispatcher-has-activity > main {
-    grid-template-columns: min(var(--popover-md), max(37vw, calc(19 * var(--text-md)))) minmax(0, 1fr);
-  }
+@media (min-width: 520px) and (max-height: 440px), (min-width: 801px) and (max-height: 640px) {
   body.dispatcher-workspace .dispatch-navigation { gap: 0; padding: 0 var(--space-1); }
   body.dispatcher-workspace #dispatcher-workspace .dispatch-navigation button { padding: 0 var(--space-0-5); }
   body.dispatcher-workspace .dispatch-section h2 { padding-block: 0; }
@@ -424,6 +420,13 @@ body.dispatcher-workspace #dispatcher-dock.expanded .timeline { padding-inline: 
   }
   body.dispatcher-workspace .dispatch-item-summary { line-height: var(--leading-snug); }
   body.dispatcher-workspace .dispatch-dismiss { bottom: var(--space-1); }
+}
+
+@media (min-width: 801px) and (max-height: 640px) {
+  /* Scale the index with the text before wrapping its labels. */
+  body.dispatcher-workspace.dispatcher-has-activity > main {
+    grid-template-columns: min(var(--popover-md), max(37vw, calc(19 * var(--text-md)))) minmax(0, 1fr);
+  }
 
   /* Give the project editor a full row in landscape. Expanding replaces
      only the canvas, leaving the activity index in reach. */
@@ -574,6 +577,20 @@ body.dispatcher-workspace #dispatcher-dock.expanded .timeline { padding-inline: 
     display: inline-flex; order: 1; flex-basis: 100%; min-height: var(--hit-target); margin: 0; font-size: var(--text-md);
   }
   body.dispatcher-workspace #dispatcher-dock .dispatcher-options-open #dispatcher-permissions { display: inline-flex; align-items: center; }
+}
+
+/* Leave room for the focused activity in phone landscape. The draft can
+   share the toolbar row until references or dispatch options need space. */
+@media (min-width: 520px) and (max-width: 800px) and (max-height: 440px) {
+  body.dispatcher-workspace #dispatcher-dock #composer {
+    margin-block: var(--space-1) max(var(--space-1), env(safe-area-inset-bottom));
+    padding: var(--space-1);
+  }
+  body.dispatcher-workspace #dispatcher-dock #thread-references:empty { display: none; }
+  body.dispatcher-workspace #dispatcher-dock #composer:not(.dispatcher-options-open):has(#thread-references:empty):not(:has(#dispatch-direct:checked)) .composer-draft {
+    flex: 1 1 var(--panel-xs);
+    min-width: 0;
+  }
 }
 
 @media (forced-colors: active) {

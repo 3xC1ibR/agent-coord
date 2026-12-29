@@ -104,6 +104,7 @@ function renderedWorkspace() {
   }
   workspace.document.createElement = element;
   workspace.document.elementFromPoint = () => workspace.hitTarget;
+  workspace.$("dispatcher-empty").contains = element().contains;
   const lists = {};
   for (const id of ["dispatcher-attention", "dispatcher-running", "dispatcher-results"]) {
     const list = lists[id] = element(), count = element("small"), heading = element("h2");
@@ -667,6 +668,118 @@ test("sorting follows a visible selection while respecting a reader who has scro
     workspace.list.contains = target => target === row;
     workspace.update([completed("a", {title: "Reordered " + top})]);
     assert.equal(followed, expected);
+  }
+});
+
+test("Open next cancels a changed destination until a fresh press", async () => {
+  for (const input of ["pointer", " ", "Enter"]) {
+    const {workspace, panes} = renderedWorkspace();
+    const first = thread("a", {response_state: "input", last_work_at: 2});
+    const second = thread("b", {response_state: "action", last_work_at: 1});
+    for (const id of ["a", "b"]) workspace.model.ids.add(id);
+    workspace.update([first, second]);
+    const opened = [], button = workspace.next;
+    workspace.open = id => opened.push(id);
+    const event = {key: input, pointerId: 1, detail: 1, preventDefault() {}};
+    const down = () => input === "pointer" ? button.onpointerdown(event) : button.onkeydown(event);
+    const up = () => input === "pointer" ? button.onclick(event) : button.onkeyup(event);
+    button.focus();
+    assert.equal(button.title, "Open next · Work a");
+    down();
+    workspace.update([first, {...second, last_work_at: 3}]);
+    assert.equal(button.title, "Open next · Work b");
+    await up();
+    assert.deepEqual(opened, []);
+    assert.equal(workspace.document.activeElement, button);
+    down();
+    workspace.update([{...first, title: "Changed elsewhere"}, {...second, last_work_at: 3}]);
+    await up();
+    await up();
+    assert.deepEqual(opened, ["b"]);
+    down();
+    panes.selected = "b";
+    workspace.reflectSelection();
+    panes.selected = null;
+    workspace.reflectSelection();
+    await up();
+    assert.deepEqual(opened, ["b"], "a temporary switch also cancels the press");
+  }
+});
+
+test("Open next requires a continuous visible press on the displayed response and workspace", () => {
+  const {workspace} = renderedWorkspace();
+  workspace.model.ids.add("a");
+  const item = thread("a", {response_state: "input"});
+  workspace.update([item]);
+  const button = workspace.next, opened = [];
+  workspace.open = id => opened.push(id);
+  let top = 0;
+  button.getBoundingClientRect = () => ({x: 0, y: top, width: 90, height: 44});
+  workspace.document.elementFromPoint = () => button;
+  const pointer = {pointerId: 3, pointerType: "touch", detail: 1};
+  function interrupt(change) {
+    button.focus();
+    button.onpointerdown(pointer);
+    change();
+    button.onclick(pointer);
+    assert.deepEqual(opened, []);
+  }
+  for (const change of [{checkpoint: {id: 3}}, {turn_completion: {id: 2}}, {attention_key: "later"}, {title: "Updated"}]) {
+    interrupt(() => workspace.update([{...item, ...change}]));
+    workspace.update([item]);
+  }
+  interrupt(() => { top++; });
+  interrupt(() => button.onblur());
+  interrupt(() => button.onpointercancel());
+  interrupt(() => { button.hidden = true; });
+  button.hidden = false;
+  interrupt(() => { workspace.hide(); workspace.show("dispatcher", "/work"); });
+  interrupt(() => workspace.update([]));
+  assert.equal(workspace.document.activeElement, workspace.$("message"));
+  workspace.update([item]);
+  button.onpointerdown(pointer);
+  button.onpointerup(pointer);
+  button.onclick(pointer);
+  button.onclick({detail: 0});
+  assert.deepEqual(opened, ["a", "a"], "touch and direct assistive activation");
+});
+
+test("replaced activity and canvas controls cannot open a newer response", () => {
+  const {workspace} = renderedWorkspace();
+  const canvas = workspace.$("dispatcher-empty"), opened = [];
+  workspace.open = id => opened.push(id);
+  workspace.model.ids.add("a");
+  workspace.update([completed("a")]);
+  const row = workspace.threadButton("a"), action = canvas.children.at(-1);
+  workspace.update([completed("a", {checkpoint: {id: 21}})]);
+  row.onclick();
+  action.onclick();
+  assert.deepEqual(opened, []);
+  workspace.threadButton("a").onclick();
+  canvas.children.at(-1).onclick();
+  assert.deepEqual(opened, ["a", "a"]);
+});
+
+test("section jumps show the heading when it fits and prioritize a hittable first row on short screens", () => {
+  const {workspace, panes} = renderedWorkspace();
+  workspace.model.ids.add("a");
+  workspace.update([thread("a", {response_state: "input"})]);
+  const section = workspace.$("dispatcher-attention"), row = workspace.threadButton("a");
+  section.querySelector = () => row;
+  section.getBoundingClientRect = () => ({top: 260});
+  workspace.list.getBoundingClientRect = () => ({top: 100});
+  for (const [height, rowHeight] of [[240, 130], [160, 130], [96, 150], [96, 210]]) {
+    workspace.list.scrollTop = 50;
+    workspace.list.clientHeight = height;
+    row.getBoundingClientRect = () => ({top: 310, height: rowHeight, bottom: 310 + rowHeight});
+    workspace.jumps.get("needs").onclick();
+    assert.equal(workspace.document.activeElement, row);
+    const top = 310 - (workspace.list.scrollTop - 50) - 100;
+    if (height >= 50 + rowHeight) assert.equal(top, 50);
+    else if (rowHeight <= height) assert.ok(top >= 0 && top + rowHeight <= height);
+    else if (rowHeight < 2 * height) assert.equal(top, 0);
+    assert.ok(top + rowHeight / 2 > 0 && top + rowHeight / 2 < height);
+    assert.deepEqual(panes.layout.order, []);
   }
 });
 

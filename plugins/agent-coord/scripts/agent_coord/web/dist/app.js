@@ -19052,13 +19052,18 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         jump.setAttribute("aria-controls", id);
         jump.onclick = () => {
           const row = section.querySelector(".dispatch-work-item");
-          this.reveal(row, true);
-          this.list.scrollTop += section.getBoundingClientRect().top - this.list.getBoundingClientRect().top;
+          if (!row) return;
+          row.focus({ preventScroll: true });
+          const heading = section.getBoundingClientRect().top, bounds = row.getBoundingClientRect();
+          const height = this.list.clientHeight;
+          const start = bounds.bottom - heading <= height ? heading : bounds.height < 2 * height ? bounds.top : bounds.top + (bounds.height - height) / 2;
+          this.list.scrollTop += start - this.list.getBoundingClientRect().top;
         };
         this.navigation.append(jump);
         this.jumps.set(kind, jump);
       }
       this.next = this.element("button", "quiet dispatch-next", "Open next");
+      this.cancelNext = this.guardPress(this.next, () => this.open(this.nextId));
       this.$("dispatcher-attention").querySelector("h2").append(this.next);
     }
     threadButton(id) {
@@ -19082,12 +19087,25 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       if (this.selectedButton) this.selectedButton.dataset.selected = "true";
       if (!this.waiting) return;
       const index = this.waiting.findIndex((item) => item.thread.thread_id === (selected || this.lastOpened));
-      const next = this.waiting[index + 1] || this.waiting[0];
-      this.next.hidden = !next || next.thread.thread_id === selected;
-      if (!this.next.hidden) {
-        this.next.title = "Open next · " + next.thread.title;
+      const next = (this.waiting[index + 1] || this.waiting[0])?.thread;
+      const version = next && next.thread_id !== selected ? JSON.stringify([
+        next.thread_id,
+        next.title,
+        next.response_state,
+        next.checkpoint?.id,
+        next.turn_completion?.id,
+        next.attention_key
+      ]) : null;
+      if (version !== this.nextVersion) this.cancelNext();
+      this.nextVersion = version;
+      this.nextId = version ? next.thread_id : null;
+      const hadFocus = this.document.activeElement === this.next;
+      this.next.hidden = !version;
+      if (version) {
+        this.next.title = "Open next · " + next.title;
         this.next.setAttribute("aria-label", this.next.title);
-        this.next.onclick = () => this.open(next.thread.thread_id);
+      } else if (hadFocus) {
+        this.reveal(this.selectedButton || this.buttons.values().next().value || this.$("message"), true);
       }
     }
     returnFromReceipt() {
@@ -19117,8 +19135,6 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.buttons.set(key, button);
       return button;
     }
-    // Acknowledgement changes persisted state. A key repeat, focus transfer,
-    // list replacement or a shift under a stationary pointer cancels the press.
     dismissal(thread) {
       const id = thread.thread_id;
       const button = this.element("button", "quiet dispatch-dismiss", "Dismiss");
@@ -19130,8 +19146,17 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       button.disabled = this.dismissing.has(id);
       const version = (t) => [t.checkpoint?.id, t.turn_completion?.id, t.attention_key].join(":");
       const displayed = version(thread);
+      this.guardPress(button, () => {
+        const current = this.model.items.find((item) => item.thread.thread_id === id)?.thread;
+        if (current && version(current) === displayed) return this.dismiss(current);
+      });
+      return button;
+    }
+    // Both dismissal and opening a conversation can write a receipt. Accept
+    // one release on the same visible control within this workspace visit.
+    guardPress(button, action2) {
       const position = () => {
-        if (button.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return;
+        if (!this.active || button.hidden || button.disabled || button.isConnected === false || button.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return;
         const { x, y, width, height } = button.getBoundingClientRect();
         if (width && height && button.contains(this.document.elementFromPoint(x + width / 2, y + height / 2))) {
           return [x, y, width, height].join(":");
@@ -19139,27 +19164,23 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       };
       let press;
       const begin = (key) => {
-        press = { key, position: position() };
+        press = { key, activation: this.activation, position: position() };
+      };
+      const cancel = () => {
+        press = null;
       };
       const release = (key) => {
         const start = press;
-        press = null;
-        if (start && start.key === key && start.position && start.position === position()) return commit();
-      };
-      const commit = () => {
-        if (!this.active || button.disabled || button.isConnected === false) return;
-        const current = this.model.items.find((item) => item.thread.thread_id === id)?.thread;
-        if (current && version(current) === displayed) return this.dismiss(current);
+        cancel();
+        if (start && start.key === key && start.activation === this.activation && start.position && start.position === position()) return action2();
       };
       button.onpointerdown = (event) => {
         if (!event.button) begin(event.pointerId);
       };
       button.onpointerup = (event) => {
-        if (!button.contains(this.document.elementFromPoint(event.clientX, event.clientY))) press = null;
+        if (!button.contains(this.document.elementFromPoint(event.clientX, event.clientY))) cancel();
       };
-      button.onpointercancel = button.onblur = () => {
-        press = null;
-      };
+      button.onpointercancel = button.onblur = cancel;
       button.onkeydown = (event) => {
         if (!["Enter", " "].includes(event.key)) return;
         event.preventDefault();
@@ -19169,12 +19190,13 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         if (!["Enter", " "].includes(event.key)) return;
         event.preventDefault();
         if (this.document.activeElement === button) return release(event.key);
+        cancel();
       };
       button.onclick = (event) => {
-        if (!event?.detail && !event?.pointerType) return position() && commit();
+        if (!event?.detail && !event?.pointerType) return !press && position() && action2();
         return release(event.pointerId ?? press?.key);
       };
-      return button;
+      return cancel;
     }
     workCard(item) {
       const { thread, kind } = item, id = thread.thread_id;
@@ -19182,7 +19204,9 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       button.dataset.kind = kind;
       button.dataset.dispatchThread = id;
       button.setAttribute("aria-current", String(this.model.visible.includes(id)));
-      button.onclick = () => this.open(id);
+      button.onclick = () => {
+        if (this.active && this.threadButton(id) === button) return this.open(id);
+      };
       button.append(this.element("span", "dispatch-item-title", thread.title || "Untitled conversation"));
       if (item.summary) button.append(this.element("span", "dispatch-item-summary", item.summary));
       const actions = this.element("span", "dispatch-item-actions");
@@ -19202,7 +19226,10 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       if (canvas.hidden) return;
       const heading = this.element("h1", "", first ? first.thread.title : "What would you like to work on?");
       const action2 = this.element("button", "primary", first ? openLabel(first) : "Write a request");
-      action2.onclick = () => first ? this.open(first.thread.thread_id) : this.$("message").focus();
+      action2.onclick = () => {
+        if (!this.active || canvas.hidden || !canvas.contains(action2)) return;
+        return first ? this.open(first.thread.thread_id) : this.$("message").focus();
+      };
       canvas.replaceChildren(heading);
       if (first?.summary) canvas.append(this.element("p", "", first.summary));
       canvas.append(action2);
@@ -19286,6 +19313,8 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         const target = action2 || row || this.$("message");
         target.focus({ preventScroll: true });
         if (visibleFocus) this.reveal(target);
+      } else if (focused === this.next) {
+        if (visibleFocus) this.reveal(this.document.activeElement);
       } else if (follow) this.reveal(this.threadButton(selected));
     }
   }

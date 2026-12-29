@@ -9,7 +9,7 @@
     "context-lifecycle.css": "c6b92bb26fd4f7758b14bf31865923f162f4a4e10e9c59c0ead3290ad02ff8cc",
     "conversation-search.css": "4d0462142bec151d5160ba419b17ce54956b31dbdb2dc8c1fccd9b9f957eca96",
     "dispatch.css": "34d845bcfd8ecd887271c6ac9ef6155daafe7e61f982eb17002fbbb54ba6ab25",
-    "dispatcher-workspace.css": "d89a37bb0ef6c1eec2dcf1f368798ea55eddd52089a2342ab0fe23ce3997d75e",
+    "dispatcher-workspace.css": "5a08958ac94def0730c053c6f1d14217dc45feb34137cf4bd97b5b7477066031",
     "filter-menu.css": "5cb1b3bab0730e367a8c2c82cd03fb9ba2c5e2b8d2e2e34b2cc67d1651881c71",
     "folders.css": "64c142ccd25f2cf89fb337763b71d8647a5edecd49cbc7d7678bd1e48fa1f4f1",
     "html-preview.css": "a760fb713aadb288cc204937f332c0e2c7e3de72c0ba5f788ae623a424f17fa3",
@@ -78,7 +78,7 @@
     "conversation-scroll.js": "2ffa2b1d4d559cae0359821b6efaead48e54d9f2ba12c47358164aff25527092",
     "conversation-search.js": "8ac59828f920a10fc4a1dc7807f3bec16dffe91941c6fa6d362dda2b3faca3bd",
     "dispatch.js": "72d84a74b6cbf5d4615dd765bc00c48486f01851f56153d6332953357492eda2",
-    "dispatcher-workspace.js": "c1aa4a497195ea89bf89860845d0000863d0bbea1ddff0c29b5951f9a2e5f588",
+    "dispatcher-workspace.js": "e318c629d40ac1f8f6b5d3ee3c424b6494cd624e1cd1519adc7933959d0429c8",
     "error-alerts.js": "cec98131aa27b62238ec6bb295199ca0293d1d8402569c4c8a1cadeb04a7dabe",
     "filter-menu.js": "641eeb3cf991b20071ea20c57716c97bbb9f8d95457b13fef2da973c0ba170f9",
     "folders.js": "31809cad31621997704893edd29f902cf472ba995decefadffd166bc2012c2a6",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 590880,
-      "sha256": "be2d5af79e22417258de0b8574ecf31fc4004fd6546e07bf57198c0ca403327c"
+      "bytes": 591545,
+      "sha256": "4258ec826ee00c2c1cb4ffa677a550ed536ceaf083e1bacebca5c792d79cadf0"
     },
     "dist/app.js": {
-      "bytes": 1468732,
-      "sha256": "04c3bc631cdc79adb6553ea6f8d7d00753aacde6f4ef5ab0e4b27c1f8a5d98fc"
+      "bytes": 1470103,
+      "sha256": "419ea954df75eb1063335a16f43a233d583897eb0b5231a289bb6a04e6012e3f"
     }
   },
   "version": 1
