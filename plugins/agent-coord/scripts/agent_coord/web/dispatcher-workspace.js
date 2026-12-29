@@ -10,6 +10,19 @@
     return thread.can_handle_response && thread.status !== "needs input" &&
       (!thread.open_ask || thread.open_ask.snoozed);
   }
+  function bounds(button) {
+    const {left, top, width, height} = button.getBoundingClientRect();
+    return {left, top, width, height};
+  }
+  function stationary(button, start) {
+    const current = bounds(button);
+    return Object.keys(start).every(key => start[key] === current[key]);
+  }
+  function reachable(button) {
+    const {left, top, width, height} = bounds(button);
+    return width > 0 && height > 0 && button.contains(
+      button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2));
+  }
   function describe(thread, handoff) {
     const state = thread.response_state, checkpoint = !thread.checkpoint_stale && thread.checkpoint;
     const completion = thread.turn_completion;
@@ -116,25 +129,22 @@
       // Touch browsers can synthesize a click on a replacement node after
       // a press. An action must still be the one under the initial contact.
       document.addEventListener("pointerdown", event => {
-        this.pressed = this.active && event.target.closest?.("#dispatcher-workspace button");
+        const button = this.active && event.target.closest?.("#dispatcher-workspace button");
+        this.pressed = button && {button, start: bounds(button)};
       }, true);
       document.addEventListener("click", event => {
         const pressed = this.pressed;
         this.pressed = null;
-        if (this.active && pressed && event.detail && !pressed.contains(event.target)) {
+        if (this.active && pressed && event.detail && (!pressed.button.contains(event.target) ||
+            !stationary(pressed.button, pressed.start) ||
+            !pressed.button.contains(document.elementFromPoint(event.clientX, event.clientY)))) {
           event.preventDefault(); event.stopImmediatePropagation();
         }
-      }, true);
-      document.addEventListener("keyup", event => {
-        if (event.key !== " ") return;
-        if (this.active && this.spaceTarget && this.spaceTarget !== event.target) event.preventDefault();
-        this.spaceTarget = null;
       }, true);
       this.$("dispatcher-options-toggle").onclick = () => this.options(!this.optionsOpen);
       this.$("dispatcher-projects-toggle").onclick = () => this.projects(!this.projectsOpen);
       this.$("dispatcher-mobile-conversation").onclick = () => this.$("dispatcher-expand").click();
       document.addEventListener("keydown", event => {
-        if (!event.repeat && event.key === " ") this.spaceTarget = this.active && event.target.closest?.("#dispatcher-workspace button");
         if (!this.active || event.key !== "Escape" || event.defaultPrevented ||
             !this.$("dispatcher-options-toggle").offsetHeight || document.querySelector("dialog[open]")) return;
         if (this.optionsOpen && this.$("composer").contains(document.activeElement)) {
@@ -319,6 +329,27 @@
       target.focus({preventScroll: true});
       target.scrollIntoView?.({block: "nearest", inline: "nearest", behavior: "instant"});
     }
+    guardAction(button) {
+      // Enter activates on keydown. Space activates on keyup, possibly
+      // after scrolling, focus changes, or a replacement inventory.
+      let start = null;
+      button.onblur = () => { start = null; };
+      button.onkeydown = event => {
+        if (!["Enter", " "].includes(event.key) || event.defaultPrevented) return;
+        if (event.repeat) { event.preventDefault(); return; }
+        start = null;
+        if (!reachable(button)) {
+          event.preventDefault();
+          button.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"});
+        } else if (event.key === " ") start = bounds(button);
+      };
+      button.onkeyup = event => {
+        if (event.key !== " ") return;
+        if (!start || event.repeat || this.document.activeElement !== button ||
+            !stationary(button, start) || !reachable(button)) event.preventDefault();
+        start = null;
+      };
+    }
     async dismiss(thread) {
       const id = thread.thread_id;
       if (!canDismiss(thread) || !this.dismissThread || this.dismissing.has(id)) return;
@@ -353,6 +384,9 @@
       this.signature = signature;
       const focused = this.document.activeElement?.dataset?.dispatchKey;
       const focusId = this.document.activeElement?.dataset?.dispatchThread;
+      const listView = this.$("dispatcher-workspace");
+      const hiddenFocus = focused && !reachable(this.document.activeElement);
+      const scrollTop = listView.scrollTop;
       const previous = [...(this.actions?.keys() || [])];
       const actions = this.actions = new Map();
       const buttonFor = (key, className, invoke) => {
@@ -363,9 +397,7 @@
         button.onclick = () => {
           if (this.active && this.actions.get(key) === button && !button.disabled) return invoke();
         };
-        button.onkeydown = event => {
-          if (event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
-        };
+        this.guardAction(button);
         return button;
       };
       const addRow = (list, button, kind, title, state, summary, action) => {
@@ -443,7 +475,10 @@
           const index = previous.slice(0, previous.indexOf(focused)).filter(key => !key.startsWith("dismiss:")).length;
           target = actions.get(keys[Math.min(index, keys.length - 1)]);
         }
-        this.reveal(target || this.$("message"));
+        if (hiddenFocus && target) {
+          target.focus({preventScroll: true});
+          listView.scrollTop = scrollTop;
+        } else this.reveal(target || this.$("message"));
       }
     }
   }

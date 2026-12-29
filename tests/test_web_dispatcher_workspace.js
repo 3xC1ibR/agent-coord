@@ -73,9 +73,17 @@ test("mobile keeps routed work in the list until opened and shows only one conve
 
 function renderedWorkspace() {
   const fixture = workspaceLifecycle({width: 390, height: 844}), {workspace} = fixture;
+  const {document} = workspace;
+  document.elementFromPoint = () => document.activeElement;
   function element(tag = "div") {
     return {tag, children: [], dataset: {}, attributes: {}, className: "", disabled: false,
-      focus() { workspace.document.activeElement = this; },
+      ownerDocument: document,
+      contains(target) { return this === target; },
+      getBoundingClientRect() { return {left: 12, top: this.top ?? 40, width: 120, height: 44}; },
+      focus() {
+        if (document.activeElement !== this) document.activeElement?.onblur?.();
+        document.activeElement = this;
+      },
       scrollIntoView(options) { this.scrolled = options; },
       append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
@@ -205,6 +213,88 @@ test("a stale press cannot dismiss a replacement version and removal restores vi
   workspace.update([second]);
   assert.equal(workspace.document.activeElement, workspace.actions.get("open:b"));
   assert.equal(workspace.document.activeElement.scrolled.block, "nearest");
+});
+
+function focusedDismissal() {
+  const {workspace, callbacks} = renderedWorkspace(), calls = [];
+  const result = completed("a", {can_handle_response: true, checkpoint: {id: 12}});
+  workspace.dismissThread = item => calls.push([item.thread_id, item.checkpoint.id]);
+  workspace.model.ids.add("a");
+  workspace.update([result]);
+  const button = workspace.actions.get("dismiss:a");
+  button.focus();
+  const key = (type, key, repeat = false) => {
+    const event = {key, repeat, preventDefault() { this.defaultPrevented = true; }};
+    workspace.document.activeElement[type](event);
+    return !event.defaultPrevented;
+  };
+  return {workspace, callbacks, result, button, calls, key};
+}
+
+test("Space release requires the same visible, stationary activity action and uninterrupted focus", () => {
+  const {workspace, button, key} = focusedDismissal();
+  assert.ok(key("onkeydown", " "));
+  button.top = 32;
+  assert.ok(!key("onkeyup", " "));
+  assert.ok(key("onkeydown", " "));
+  workspace.actions.get("open:a").focus();
+  button.focus();
+  assert.ok(!key("onkeyup", " "));
+  assert.ok(key("onkeydown", " "));
+  workspace.document.elementFromPoint = () => null;
+  assert.ok(!key("onkeyup", " "));
+});
+
+for (const activation of ["Enter", " "]) {
+  test("a hidden action stays out of view through refresh and needs a fresh " +
+       (activation === " " ? "Space" : activation) + " press", async () => {
+    const {workspace, result, key, calls} = focusedDismissal();
+    const list = workspace.$("dispatcher-workspace");
+    assert.ok(key("onkeydown", " "));
+    list.scrollTop = 500;
+    workspace.document.elementFromPoint = () => null;
+    workspace.update([{...result, checkpoint: {id: 13}}]);
+    const next = workspace.actions.get("dismiss:a");
+    assert.equal(workspace.document.activeElement, next);
+    assert.equal(list.scrollTop, 500);
+    assert.equal(next.scrolled, undefined);
+    assert.ok(!key("onkeyup", " "), "release cannot transfer to a replacement");
+    assert.ok(!key("onkeydown", activation));
+    assert.equal(next.scrolled.block, "center");
+    workspace.document.elementFromPoint = () => next;
+    assert.ok(!key("onkeydown", activation, true));
+    if (activation === " ") assert.ok(!key("onkeyup", activation));
+    assert.deepEqual(calls, []);
+    assert.ok(key("onkeydown", activation));
+    assert.ok(!key("onkeydown", activation, true));
+    if (activation === " ") assert.ok(key("onkeyup", activation));
+    await next.onclick();
+    assert.deepEqual(calls, [["a", 13]]);
+  });
+}
+
+test("activity pointer clicks reject movement, occlusion and replacement without intercepting text entry", () => {
+  const {workspace, button, callbacks} = focusedDismissal();
+  const press = target => callbacks.pointerdown({target: {closest: () => target}});
+  const click = target => {
+    const event = {target, detail: 1, clientX: 40, clientY: 52,
+      preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { this.stopped = true; }};
+    callbacks.click(event);
+    assert.equal(event.defaultPrevented, event.stopped);
+    return !event.defaultPrevented;
+  };
+  press(button);
+  button.top = 42;
+  assert.ok(!click(button));
+  press(button);
+  assert.ok(!click(workspace.actions.get("open:a")));
+  press(button);
+  assert.ok(click(button));
+  press(button);
+  workspace.document.elementFromPoint = () => null;
+  assert.ok(!click(button));
+  press(null);
+  assert.ok(click(workspace.$("message")));
 });
 
 test("after a read moves the last unread result beyond the page, Back still finds its row", async () => {
