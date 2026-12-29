@@ -179,6 +179,124 @@ test("requests precede the side index and keep their focused action through reor
   assert.deepEqual(c.opened,["third"]);
 });
 
+test("detail partitions the ordered queue by identity and keeps every member reachable",()=>{
+  const c=setup(false);
+  const request=(id,domain,reason,age)=>thread(id,{domain,title:"Shared title",client:"codex",
+    needs_attention:true,attention_reason:reason,updated_at:now/1000-age,
+    project_name:"Shared group",project_id:domain,checkpoint:{next_action:"Confirm "+id+"?",next_actor:"user"}});
+  const source=[request("a","storage","review",4),request("b","web","blocked",2),
+    request("c","storage","blocked",1),request("d","web","review",3)];
+  const rows=element=>element.querySelectorAll(".ask-item").map(e=>e.dataset.agentId);
+  const local=()=>c.host.querySelector(".request-scope.local"),other=()=>c.host.querySelector(".request-scope.other");
+  const place=key=>c.host.querySelectorAll(".index-place").find(e=>e.dataset.domain===key);
+  c.render(source);
+  assert.deepEqual(rows(c.host),["c","b","d","a"]);
+  press(place("web"));
+  assert.equal(local().querySelector(".scope-name").textContent,"B · Web");
+  assert.equal(local().querySelector(".scope-counts").textContent,"2 threads · 2 need you");
+  assert.deepEqual(rows(local()),["b","d"]);
+  assert.deepEqual(rows(other()),["c","a"]);
+  assert.equal(other().querySelector(".scope-name").textContent,"Other domains");
+  assert.equal(other().querySelector(".scope-counts").textContent,"2 need you");
+  const action=()=>c.host.querySelectorAll(".ask-item").find(e=>e.dataset.agentId==="c").querySelector(".open");
+  action().focus();
+  source[2].domain="web";c.render(source);
+  assert.deepEqual(rows(local()),["c","b","d"]);
+  assert.equal(c.doc.activeElement,action());
+  assert.equal(other().querySelector(".scope-counts").textContent,"1 needs you");
+  selectValue(control(c.host,"Panel position"),"bottom");
+  selectValue(control(c.host,"Cluster by"),"group");
+  press(place("group:storage"));
+  assert.deepEqual(rows(local()),["c","a"]);
+  assert.deepEqual(rows(other()),["b","d"]);
+  assert.equal(other().querySelector(".scope-name").textContent,"Other groups");
+  c.render([source[0]]);
+  assert.equal(local().querySelector(".scope-counts").textContent,"1 thread · 1 needs you");
+  assert.equal(other(),null);
+  const quiet=thread("e",{project_name:"Shared group",project_id:"storage"});
+  c.render([quiet,source[1]]);
+  assert.deepEqual(rows(local()),[]);
+  assert.deepEqual(rows(other()),["b"]);
+  assert.equal(local().querySelector(".scope-counts").textContent,"1 thread · 0 need you");
+  c.render([quiet]);
+  assert.equal(other(),null);
+  assert.equal(c.host.querySelector(".calm").textContent,"Nothing needs you.");
+  assert.deepEqual(c.opened,[]);
+});
+
+test("breadcrumb follows real ancestry across groups, selection changes and removal without opening",()=>{
+  const c=setup(false),source=["root","parent","child","leaf"].map((id,i,ids)=>thread(id,{
+    title:i===3?"Long title ".repeat(60):"Shared title",project_name:i?"East":"West",project_id:i?"e":"w",
+    creation_mode:"orchestration",created_by_thread_id:ids[i-1]}));
+  const current=()=>c.host.querySelector(".family-name");
+  const ancestors=()=>c.host.querySelectorAll(".ancestor");
+  c.render(source);selectValue(control(c.host,"Cluster by"),"group");
+  c.ui.focusThread("leaf");
+  assert.equal(current().textContent,source[3].title);
+  assert.equal(current().getAttribute("aria-current"),"location");
+  selectValue(control(c.host,"Family ancestors"),"child");
+  assert.deepEqual(ancestors().map(e=>e.dataset.agentId),["root","parent"]);
+  assert.equal(current().dataset.agentId,"child");
+  press(ancestors()[0]);
+  assert.equal(c.host.querySelector(".cluster.focused").dataset.domain,"group:w");
+  assert.equal(current().dataset.agentId,"root");
+  assert.deepEqual(ancestors(),[]);
+  press(c.host.querySelectorAll(".family-member")[2]);
+  assert.equal(c.host.querySelector(".cluster.focused").dataset.domain,"group:e");
+  source[2].created_by_thread_id="root";source[2].title="Reassigned";
+  c.render(source);
+  assert.deepEqual(ancestors().map(e=>e.dataset.agentId),["root"]);
+  assert.equal(current().textContent,"Reassigned");
+  press(c.host.querySelector(".place"));
+  assert.equal(current(),null);
+  assert.equal(c.doc.activeElement,c.host.querySelector(".all-territories"));
+  c.ui.focusThread("child");
+  c.render(source.slice(1));
+  assert.deepEqual(ancestors(),[]);
+  assert.equal(current().textContent,"Reassigned");
+  c.render(source.slice(1,2));
+  assert.equal(current(),null);
+  assert.deepEqual(c.opened,[]);
+});
+
+test("finished disclosure tracks hidden marks, previews, selected families, pins and descendants",()=>{
+  const c=setup(false);
+  const old=(id,parent)=>thread(id,{work_phase:"finished",updated_at:now/1000-14*86400,
+    creation_mode:"orchestration",created_by_thread_id:parent});
+  const source=[thread("root"),old("child","root"),old("archive"),old("ancestor"),
+    thread("active",{creation_mode:"orchestration",created_by_thread_id:"ancestor"})];
+  const status=()=>c.host.querySelector(".phase-disclosure")?.textContent;
+  const history=()=>c.host.querySelector(".history");
+  const phase=()=>c.host.querySelectorAll(".phase-entry").find(e=>e.dataset.band==="finished");
+  c.render(source);press(c.host.querySelector(".index-place"));
+  assert.equal(phase().querySelector("b").textContent,"3");
+  assert.equal(c.host.querySelectorAll(".index-member").length,5);
+  assert.equal(c.host.querySelectorAll(".folded-status").length,2);
+  assert.equal(status(),"2 hidden");
+  assert.equal(history().textContent,"Show 2 older finished");
+  phase().focus();
+  assert.equal(status(),"2 in preview");
+  assert.equal(c.host.querySelector(".folded-status").textContent,"Previewed on map");
+  c.render(source);
+  assert.equal(c.doc.activeElement,phase());
+  assert.equal(status(),"2 in preview");
+  press(history());
+  assert.equal(history().getAttribute("aria-expanded"),"true");
+  assert.equal(status(),"2 shown");
+  assert.equal(c.doc.activeElement,history());
+  press(history());assert.equal(status(),"2 hidden");
+  press(c.host.querySelectorAll(".index-member").find(e=>e.dataset.agentId==="child"));
+  assert.equal(status(),"1 hidden");
+  assert.equal(history().textContent,"Show 1 older finished");
+  press(c.host.querySelector(".pin"));
+  press(c.host.querySelector(".place"));
+  assert.equal(status(),"1 hidden");
+  press(c.host.querySelectorAll(".index-member").find(e=>e.dataset.agentId==="archive"));
+  assert.equal(status(),undefined);
+  assert.equal(history(),null);
+  assert.deepEqual(c.opened,[]);
+});
+
 test("a visible place or member anchors the panel across request growth, sorting and removal",()=>{
   // Derive row positions from the current DOM so the same geometry applies
   // before replacement, after replacement and after each scroll adjustment.

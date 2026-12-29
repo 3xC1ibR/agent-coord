@@ -132,10 +132,11 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   const olderFinished = (field, a) => a._band === "finished" && field.now - finishedAt(a) >= AtlasLayout.finishedDensityAge && !a._pinned;
   // Keep an ancestor on the map while any descendant is still visible. Focusing
   // a family reveals its finished members too, so edges never end at empty space.
-  const foldedFinished = (field, a) => olderFinished(field, a) && a.id !== state.selected && a.id !== state.highlight
+  const foldableFinished = (field, a) => olderFinished(field, a) && a.id !== state.selected && a.id !== state.highlight
     && !(state.hub && rootOf(a.id)?.id === rootOf(state.hub)?.id)
-    && !(state.historyExpanded && clusterOf(a.id)?.key === state.focus)
     && !field.descendants(a.id).some(child => !olderFinished(field, child) || child.id === state.selected || child.id === state.highlight);
+  const foldedFinished = (field, a) => foldableFinished(field, a)
+    && !(state.historyExpanded && clusterOf(a.id)?.key === state.focus);
   const opacityFor = (field, a) => a._band === "finished"
     ? Math.max(field.descendants(a.id).some(child => !olderFinished(field, child)) ? .65 : 0, AtlasLayout.completedOpacity(field.now - finishedAt(a))) : 1;
   const fillFor = (field, a) => {
@@ -443,7 +444,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return a._x >= v.x + padding && a._x <= v.x + v.w - phaseWidth() * px() - padding &&
       a._y >= v.y + phaseHeight() * px() + padding && a._y <= v.y + v.h - padding;
   }
-  function inspectAgent(id, locate = false) {
+  function inspectAgent(id, {locate = false, notify = true} = {}) {
     const c = clusterOf(id);
     if (!c) return;
     const root = rootOf(id);
@@ -458,11 +459,11 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     anchor?.focus({preventScroll: true});
     panel.scrollTop = 0;
     panel.querySelector(".directory").scrollTop = 0;
-    if (!locate) onInspect?.(id, anchor);
+    if (!locate && notify) onInspect?.(id, anchor);
   }
   function back() { if (state.level === 2) focusCluster(state.focus); else if (state.level === 1) fitAll(); }
   function rootOf(id) { let a = currentField.byId(id); while (a && a.parentId && currentField.byId(a.parentId)) a = currentField.byId(a.parentId); return a; }
-  function flyTo(id) { inspectAgent(id, true); }
+  function flyTo(id) { inspectAgent(id, {locate: true}); }
   function toCanvas(dxPx, dyPx) { const k = state.view.w / W(); return {dx: dxPx * k, dy: dyPx * k}; }
   function zoomDetailAt(x, y) {
     if (state.focus) {
@@ -553,26 +554,48 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const project = field.workspace && field.workspace !== "all" ? field.workspace.replace(/\/$/, "").split("/").pop() || field.workspace : "All projects";
     const name = $("b", "project-name", project);
     name.title = field.workspace;
-    crumb.append(name, $("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")),
-      button(byGroup ? "All groups" : "All domains", "all-territories", () => fitAll(), "all"));
+    const subject = field.byId(state.selected || state.highlight || state.hub);
+    if (!subject) crumb.append(name, $("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")));
+    crumb.append(button(byGroup ? "All groups" : "All domains", "all-territories", () => fitAll(), "all"));
+    const step = element => crumb.append($("span", "separator", "›"), element);
     if (c) {
       const label = c.reference + " · " + c.label;
-      const place = state.hub ? button(label, "place", () => focusCluster(c.key), "place", c.key) : $("b", "place", label);
+      const place = subject ? button(label, "place", () => focusCluster(c.key), "place", c.key) : $("b", "place", label);
       place.title = label + (c.source ? " · " + c.source : "");
-      crumb.append($("span", "separator", "›"), place);
-      const hub = field.byId(state.hub);
-      if (hub) {
-        const family = $("b", "family-name", hub.title); family.title = hub.title;
-        crumb.append($("span", "separator", "›"), family);
+      if (!subject) place.setAttribute("aria-current", "location");
+      step(place);
+      if (subject) {
+        const parents = [];
+        for (let a = field.parent(subject.id); a; a = field.parent(a.id)) parents.unshift(a);
+        const visit = id => inspectAgent(id, {notify: false});
+        const context = a => clusterOf(a.id) === c ? a.title : a.title + " · " + clusterOf(a.id).label;
+        if (parents.length > 2) {
+          const choices = parents.map(a => [a.id, context(a)]);
+          const menu = selector("Family ancestors", [["", "Ancestors"], ...choices], "", id => { if (id) visit(id); });
+          menu.className = "ancestors";
+          step(menu);
+        } else for (const a of parents) {
+          const ancestor = button(a.title, "ancestor", () => visit(a.id), "ancestor", a.id);
+          ancestor.dataset.agentId = a.id;
+          ancestor.title = context(a);
+          ancestor.setAttribute("aria-label", "Inspect " + context(a));
+          step(ancestor);
+        }
+        const current = $("b", "family-name", subject.title);
+        current.title = subject.title;
+        current.dataset.agentId = subject.id;
+        current.setAttribute("aria-current", "location");
+        step(current);
       }
     }
     toolbar.replaceChildren(clustering, crumb);
-    const older = c?.members.filter(a => olderFinished(field, a)).length;
+    const older = c?.members.filter(a => foldableFinished(field, a)).length;
     if (older) {
       const history = button(state.historyExpanded ? "Fold older finished" : "Show " + older + " older finished", "history", () => {
         state.historyExpanded = !state.historyExpanded; draw();
       }, "history", c.key);
       history.setAttribute("aria-expanded", String(state.historyExpanded));
+      history.setAttribute("aria-describedby", "atlas-finished-status");
       toolbar.append(history);
     }
 
@@ -626,6 +649,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const c = clusterOf(a.id);
     const information = [c.key !== state.focus ? c.reference + " · " + c.label : "", relationship, nodeDoing(a, field), a._pinned ? "Pinned" : ""];
     text.append($("b", null, a.title), $("small", null, information.filter(Boolean).join(" · ")));
+    if (!family && foldedFinished(field, a)) text.append($("small", "folded-status", "Hidden on map"));
+    row.setAttribute("aria-description", "Inspect on map");
     row.title = a.title + (parent ? " · From " + parent.title : "") + " · " + a.id;
     row.append(familySymbol(a), text);
     row.onpointerenter = () => drawLineage(a.id);
@@ -636,14 +661,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const section = $("section", "place-index"), c = clusters.get(state.focus);
     if (c) {
       const header = $("h2", "panel-head");
-      header.append(crossReference(c), c.label, $("span", "total", c.members.length));
+      header.append(crossReference(c), c.label + " members", $("span", "total", c.members.length));
       section.append(header);
       if (c.source) section.append($("p", "source", c.source));
       const sorted = [...c.members].sort((a, b) => AtlasLayout.order.indexOf(a._band) - AtlasLayout.order.indexOf(b._band)
         || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
-      for (const a of sorted) if (!foldedFinished(field, a)) section.append(memberButton(field, a));
-      const folded = sorted.filter(a => foldedFinished(field, a)).length;
-      if (folded) section.append($("p", "source", folded + " older finished included in total"));
+      for (const a of sorted) section.append(memberButton(field, a));
     } else {
       const header = $("div", "index-grid panel-head");
       header.append($("h2", null, state.grouping === "group" ? "Groups" : "Domains"),
@@ -680,7 +703,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const actions = $("div", "act");
     actions.append(button("Open conversation", "open", () => onOpen(selected.id), "open-selected", selected.id),
       button("Close preview", "close", () => {
-        state.selected = null; state.highlight = null; draw(); focusControl("node", selected.id);
+        state.selected = null; state.highlight = null;
+        if (state.hub && clusterOf(state.hub) !== c) { state.hub = null; state.level = 1; }
+        draw(); focusControl("node", selected.id);
       }, "close-preview", selected.id));
     const pin = button(selected._pinned ? "Return to phase layout" : "Pin freely", "pin", () => {
       if (selected._pinned) radial.unpin(c.key, selected.id);
@@ -704,6 +729,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const list = panel.querySelector(".requests-list");
     if (!list) return;
     const frame = stageRoot.dataset.panel === "right" ? panel : list;
+    const changed = list.dataset.region !== (state.focus || "");
+    if (changed && frame === panel) return;
     const {top, bottom} = frame.getBoundingClientRect();
     if (active && list.contains(active) && active.dataset.atlasFocus) {
       const box = active.getBoundingClientRect();
@@ -714,13 +741,27 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     }
     if (!frame.scrollTop || list.getBoundingClientRect().top > top + 1) return;
     const rows = [...list.querySelectorAll(".ask-item")];
+    // Entering a region can move the row being read ahead of a long
+    // higher-priority request. Preserve its visible action when possible.
+    if (changed) {
+      const actions = rows.map(row => row.querySelector(".open"));
+      if (frame.scrollTop + frame.clientHeight >= frame.scrollHeight - 1) actions.reverse();
+      const action = actions.find(button => {
+        const box = button.getBoundingClientRect();
+        return box.top >= top && box.bottom <= bottom;
+      });
+      if (action) {
+        requestPosition = {action: action.dataset.atlasFocus, offset: action.getBoundingClientRect().top - top};
+        return;
+      }
+    }
     const visible = rows.find(item => item.getBoundingClientRect().bottom > top);
     if (visible) requestPosition = {id: visible.dataset.agentId, offset: visible.getBoundingClientRect().top - top};
   }
   function restoreRequest() {
     const list = panel.querySelector(".requests-list");
     const frame = state.panel === "right" ? panel : list;
-    if (!requestPosition || (frame === panel && (state.selected || state.hub))) return;
+    if (!requestPosition || (frame === panel && (state.selected || state.hub) && !requestPosition.action)) return;
     const item = requestPosition.action
       ? [...list.querySelectorAll("button")].find(button => button.dataset.atlasFocus === requestPosition.action)
       : [...list.querySelectorAll(".ask-item")].find(row => row.dataset.agentId === requestPosition.id);
@@ -758,45 +799,86 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   function drawPanel(field) {
     const directory = $("div", "directory"), selected = field.byId(state.selected);
     const requests = $("section", "requests-list");
+    requests.dataset.region = state.focus || "";
     const requestsFirst = state.panel === "right" && !selected && !state.hub;
     if (selected) directory.append(drawInspector(field, selected));
     if (state.hub) directory.append(drawFamilyPanel(field));
     else if (field.agents.length) directory.append(drawIndex(field));
-    const asks = field.asks(), head = $("h2", "panel-head");
-    head.append($("i"), "Needs you", $("span", "total", asks.length));
-    if (requestsFirst && asks.length) {
-      const destination = state.focus ? "Members" : state.grouping === "group" ? "Groups" : "Domains";
-      const jump = button(destination + " ↓", "jump-index", () => {
-        const first = directory.querySelector(".index-place, .index-member");
-        first?.focus({preventScroll: true});
-        panel.scrollTop += directory.getBoundingClientRect().top - panel.getBoundingClientRect().top;
-      }, "jump-index");
+    const asks = field.asks(), region = clusters.get(state.focus);
+    const jumpToIndex = () => {
+      const first = directory.querySelector(".index-place, .index-member");
+      if (!first) return;
+      first.focus({preventScroll: true});
+      const top = directory.getBoundingClientRect().top;
+      const row = first.getBoundingClientRect();
+      const excess = Math.max(0, row.top - top + Math.min(row.height, panel.clientHeight) - panel.clientHeight);
+      panel.scrollTop += top + excess - panel.getBoundingClientRect().top;
+    };
+    function addJump(head, destination) {
+      const jump = button(destination + " ↓", "jump-index", jumpToIndex, "jump-index");
       jump.setAttribute("aria-label", "Jump to " + destination.toLowerCase());
       head.append(jump);
     }
-    requests.append(head);
-    if (!asks.length) requests.append($("p", "calm", "Nothing needs you."));
-    for (const a of asks) {
-      const item = $("article", "ask-item" + (state.highlight === a.id ? " located" : ""));
-      item.dataset.agentId = a.id;
-      const locate = () => state.highlight === a.id ? inspectAgent(a.id) : flyTo(a.id);
-      item.onclick = e => { if (!e.target.closest("button")) locate(); };
-      const top = $("div", "top"), c = clusterOf(a.id), parent = field.parent(a.id);
-      const title = $("b", null, a.title);
-      title.title = a.id;
-      top.append(familySymbol(a), title, $("small", null, field.relativeTime(a.ask?.askedAt || a.updatedAt)));
-      const source = $("span", "from"), reason = $("span", "kind", a.ask ? grouping.reason(a.source).label : "Needs you");
-      if (a.client) source.append(AgentField.providerLogo(a.client));
-      source.append(c.reference + " · " + c.label + (parent ? " · From " + parent.title : ""));
-      const identity = $("div", "identity"); identity.append(top, reason, source);
-      const actions = $("div", "act");
-      actions.append(button("Open conversation", "open", () => onOpen(a.id), "open-request", a.id),
-        button(state.highlight === a.id ? "Inspect" : "Show on map", "locate", locate, "locate", a.id));
-      item.append(identity, $("p", "q", preview(a.ask?.question || a.next.action)), actions);
-      requests.append(item);
+    // Partition the already ordered queue without sorting by title or status
+    // again. A child may be assigned to a different group from its parent.
+    if (region) {
+      const local = [], other = [];
+      for (const a of asks) (clusterOf(a.id) === region ? local : other).push(a);
+      const scope = (kind, label, rows) => {
+        const section = $("section", "request-scope " + kind);
+        const head = $("div", "panel-head"), heading = $("h2");
+        heading.append($("span", "scope-name", label));
+        heading.id = "atlas-requests-" + kind;
+        section.setAttribute("aria-labelledby", heading.id);
+        const counts = $("span", "scope-counts");
+        if (kind === "local") counts.append(region.totalLabel + " · ");
+        const total = $("span", "total", rows.length);
+        const needs = $("span", rows.length ? "needs-count" : null);
+        needs.append(total, rows.length === 1 ? " needs you" : " need you");
+        counts.append(needs);
+        heading.append(counts);
+        head.append(heading);
+        if (kind === "local" && requestsFirst) addJump(head, "Members");
+        section.append(head);
+        for (const a of rows) section.append(requestItem(field, a));
+        requests.append(section);
+      };
+      scope("local", region.reference + " · " + region.label, local);
+      if (other.length) scope("other", state.grouping === "group" ? "Other groups" : "Other domains", other);
+    } else {
+      const head = $("h2", "panel-head");
+      head.append($("i"), "Needs you", $("span", "total", asks.length));
+      if (requestsFirst && asks.length) addJump(head, state.grouping === "group" ? "Groups" : "Domains");
+      requests.append(head);
+      for (const a of asks) requests.append(requestItem(field, a));
     }
+    if (!asks.length) requests.append($("p", "calm", "Nothing needs you."));
     if (requestsFirst) panel.replaceChildren(requests, directory);
     else panel.replaceChildren(directory, requests);
+  }
+  function requestItem(field, a) {
+    const item = $("article", "ask-item" + (state.highlight === a.id ? " located" : ""));
+    item.dataset.agentId = a.id;
+    const locate = () => state.highlight === a.id ? inspectAgent(a.id) : flyTo(a.id);
+    item.onclick = e => { if (!e.target.closest("button")) locate(); };
+    const top = $("div", "top"), c = clusterOf(a.id), parent = field.parent(a.id);
+    const title = $("b", null, a.title);
+    title.title = a.id;
+    top.append(familySymbol(a), title, $("small", null, field.relativeTime(a.ask?.askedAt || a.updatedAt)));
+    const source = $("span", "from"), reason = $("span", "kind", a.ask ? grouping.reason(a.source).label : "Needs you");
+    if (a.client) source.append(AgentField.providerLogo(a.client));
+    const context = [];
+    if (c.key !== state.focus) context.push(c.reference + " · " + c.label);
+    if (parent) context.push("From " + parent.title);
+    if (context.length) source.append(context.join(" · "));
+    else source.classList.add("client-only");
+    const identity = $("div", "identity"); identity.append(top, reason);
+    if (a.client || context.length) identity.append(source);
+    const actions = $("div", "act");
+    actions.append(button("Open conversation", "open", () => onOpen(a.id), "open-request", a.id),
+      button(state.highlight === a.id ? "Inspect" : "Show on map", "locate", locate, "locate", a.id));
+    item.append(identity, $("p", "q", preview(a.ask?.question || a.next.action)), actions);
+    return item;
   }
   function drawFamilyPanel(field) {
     const root = rootOf(state.hub);
@@ -919,13 +1001,22 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       };
       const entry = button(null, "phase-entry", show, "phase", band.name);
       entry.setAttribute("data-band", band.name);
-      entry.setAttribute("aria-label", "Highlight " + band.count + " " + name + " threads in " + c.label);
+      entry.setAttribute("aria-label", "Highlight " + band.count + " " + name + (band.count === 1 ? " thread in " : " threads in ") + c.label);
       entry.append($("span", "phase-label", name), $("b", null, band.count));
       entry.addEventListener("pointerenter", show);
       entry.addEventListener("pointerleave", () => { if (document.activeElement !== entry) clear(); });
       entry.addEventListener("focus", show);
       entry.addEventListener("blur", () => { if (!entry.matches(":hover")) clear(); });
-      ruler.append(entry);
+      const count = band.name === "finished" && c.members.filter(a => foldableFinished(currentField, a)).length;
+      if (count) {
+        const group = $("div", "finished-phase");
+        const status = $("span", "phase-disclosure", count + (state.historyExpanded ? " shown" : " hidden"));
+        status.dataset.count = count;
+        status.id = "atlas-finished-status";
+        entry.setAttribute("aria-describedby", status.id);
+        group.append(entry, status);
+        ruler.append(group);
+      } else ruler.append(entry);
     }
     ruler.append($("span", null, "Rim"));
   }
@@ -943,6 +1034,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const match = !!c && el.getAttribute("data-band") === state.phasePreview.band;
       el.classList.toggle(el.classList.contains("phase-entry") ? "active" : "phase-match", match);
     }
+    const previewingHistory = c && state.phasePreview.band === "finished";
+    const status = svg.querySelector(".phase-disclosure");
+    if (status && !state.historyExpanded) status.textContent = status.dataset.count + (previewingHistory ? " in preview" : " hidden");
+    for (const note of panel.querySelectorAll(".folded-status")) note.textContent = previewingHistory ? "Previewed on map" : "Hidden on map";
     if (state.focus && clusters.has(state.focus)) partitionTargets(clusters.get(state.focus), false);
     drawLineage(state.hovered || state.selected || state.hub);
     resolveLabels(currentField);
@@ -1370,14 +1465,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       }
       if (rebuild) layout(field);
       for (const id of ["selected", "highlight", "hovered"]) if (!field.byId(state[id])) state[id] = null;
-      if (state.hub && (!field.byId(state.hub) || !field.children(state.hub).length)) {
-        state.hub = null; state.level = 1;
-      }
       const subject = state.selected || state.highlight;
       if (subject && state.focus && clusterOf(subject)?.key !== state.focus) {
         state.focus = clusterOf(subject)?.key; state.fitted = true;
       }
-      if (state.hub && subject && rootOf(subject)?.id !== state.hub) {
+      if (subject && (state.hub || state.selected)) {
+        const root = rootOf(subject);
+        state.hub = field.children(root.id).length ? root.id : null;
+        state.level = state.hub ? 2 : 1;
+      } else if (state.hub && (!field.children(state.hub).length || clusterOf(state.hub)?.key !== state.focus)) {
         state.hub = null; state.level = 1;
       }
       if (state.focus && !clusters.has(state.focus)) {

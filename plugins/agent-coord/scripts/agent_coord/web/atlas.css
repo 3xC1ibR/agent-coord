@@ -81,6 +81,11 @@
   font-weight: 500;
 }
 .live-atlas .crumb .all-territories { flex: none; }
+.live-atlas .crumb .family-name { flex: 0 1 auto; min-width: min(32%, var(--panel-xs)); max-width: 50%; }
+.live-atlas .crumb :is(.ancestor, button.place) { flex-shrink: 3; }
+.live-atlas .crumb .ancestors { max-width: var(--panel-xs); }
+.live-atlas .toolbar:has(.family-name) { flex-wrap: wrap; }
+.live-atlas .toolbar .crumb:has(.family-name) { min-width: min(100%, var(--popover-md)); }
 .live-atlas .history { flex: none; font-size: var(--text-sm); }
 .live-atlas .atlas-footer { grid-area: controls; border-top: var(--rule-width) solid var(--line); font-size: var(--text-sm); flex-wrap: wrap; }
 .live-atlas .controls { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
@@ -190,6 +195,12 @@
 .live-atlas .phase-entry[data-band="needs"] { color: var(--atlas-attention); }
 .live-atlas .phase-entry.active { background: var(--atlas-active); color: var(--atlas-action); }
 .live-atlas .phase-entry.active .phase-label { text-decoration: underline; }
+.live-atlas .finished-phase { display: flex; align-items: center; max-width: 100%; }
+.live-atlas .side .finished-phase { flex-wrap: wrap; justify-content: center; }
+/* Changing the preview text must not move the hovered phase button. */
+.live-atlas .phase-disclosure { min-width: calc(6 * var(--text-sm)); white-space: nowrap; color: var(--atlas-meta); }
+.live-atlas .phase-disclosure::before { content: "· "; }
+.live-atlas .folded-status::before { content: " · "; }
 .live-atlas .pin-tether, .live-atlas .home-ghost, .live-atlas .tie { stroke: var(--muted); stroke-dasharray: 2 4; pointer-events: none; fill: none; }
 .live-atlas .lineage { fill: none; stroke: color-mix(in srgb, var(--ink) 45%, transparent); stroke-width: 1.25; pointer-events: none; }
 .live-atlas .lineage.active { stroke: var(--accent); stroke-width: 1.75; }
@@ -242,6 +253,18 @@
 .live-atlas .requests-list > .panel-head,
 .live-atlas .place-index > h2.panel-head { min-height: var(--control-sm); padding-block: var(--space-1); }
 .live-atlas .panel .total { color: var(--atlas-meta); font-size: var(--text-base); font-weight: 400; }
+.live-atlas .request-scope .panel-head { min-height: var(--control-sm); padding-block: var(--space-1); }
+.live-atlas .request-scope h2 { min-width: 0; }
+.live-atlas .request-scope .jump-index { flex: none; }
+.live-atlas .request-scope .scope-counts { color: var(--atlas-meta); font-size: var(--text-md); font-weight: 400; }
+.live-atlas .request-scope.local .scope-counts { display: block; }
+.live-atlas .request-scope.other { border-top: var(--rule-width) solid var(--line-strong); }
+.live-atlas .request-scope.other h2 { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--space-2); font-size: var(--text-base); }
+.live-atlas .request-scope .needs-count { color: var(--atlas-attention); font-weight: 600; }
+.live-atlas .scope-counts .total { font: inherit; color: inherit; }
+.live-atlas[data-panel="right"] .request-scope .ask-item { padding-bottom: var(--space-0-5); }
+.live-atlas[data-panel="right"] .request-scope .top { margin-bottom: 0; }
+.live-atlas[data-panel="right"] .request-scope .q { line-height: var(--leading-snug); }
 .live-atlas .place-index, .live-atlas .atlas-inspector, .live-atlas .family-panel {
   padding-bottom: var(--space-2);
   border-bottom: var(--rule-width) solid var(--line-strong);
@@ -319,6 +342,7 @@
 .live-atlas .ask-item .top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-2); font-size: var(--text-md); margin-bottom: var(--space-0-5); }
 .live-atlas .ask-item b { font-weight: 600; }
 .live-atlas .kind::after, .live-atlas .from > span::after { content: " · "; color: var(--atlas-meta); font-weight: 400; }
+.live-atlas .kind:last-child::after, .live-atlas .from.client-only > span::after { content: none; }
 .live-atlas .q { line-height: var(--leading-normal); }
 .live-atlas .act { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; font-size: var(--text-sm); }
 .live-atlas .act .open { font-weight: 550; }
@@ -399,6 +423,7 @@
     .live-atlas[data-panel="bottom"] .clustering > span,
     .live-atlas[data-panel="bottom"] .crumb :is(.project-name, small) { display: none; }
     .live-atlas[data-panel="bottom"] :is(.toolbar, .crumb) { min-width: 0; gap: var(--space-1); }
+    .live-atlas[data-panel="bottom"] .crumb:has(.family-name) { flex-wrap: wrap; }
     .live-atlas[data-panel="bottom"] .history { max-width: 30%; }
   }
 }
