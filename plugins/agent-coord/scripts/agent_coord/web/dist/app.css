@@ -20831,6 +20831,15 @@ body.dispatcher-workspace .dispatch-dismiss:is(:hover, :focus-visible):not(:disa
   body.dispatcher-workspace .dispatch-work-item[data-dispatch-thread]:only-child .dispatch-item-action {
     margin-inline-end: var(--dispatch-actions);
   }
+  body.dispatcher-workspace .dispatch-work-item[data-mark=question]:only-child .dispatch-item-title {
+    margin-inline-end: calc(-1 * var(--dispatch-actions));
+  }
+  body.dispatcher-workspace .dispatch-work-item[data-mark=question]:only-child .dispatch-item-title::before {
+    content: "";
+    float: inline-end;
+    width: var(--dispatch-actions);
+    height: var(--dispatch-title-line);
+  }
   body.dispatcher-workspace .dispatch-item-summary {
     margin-top: var(--space-1);
   }
@@ -21188,13 +21197,20 @@ body.dispatcher-workspace #dispatcher-dock #dispatcher-receipt {
   body.dispatcher-workspace #dispatcher-dock .conversation-content {
     min-height: var(--panel-2xs);
   }
-}
-@media (min-width: 801px) and (max-width: 1019px) and (max-height: 600px), (min-width: 1020px) and (max-height: 460px) {
   body.dispatcher-workspace.panes-visible {
     --dispatch-inset: var(--space-2);
   }
   body.dispatcher-workspace.panes-visible .pane-layout {
     padding: var(--space-1);
+  }
+  body.dispatcher-workspace .pane-timeline {
+    padding: var(--space-2) var(--space-3);
+  }
+  body.dispatcher-workspace .pane-timeline > .message {
+    margin-bottom: var(--space-3);
+  }
+  body.dispatcher-workspace .pane-timeline > .message.user {
+    padding: var(--space-2) var(--space-3);
   }
   body.dispatcher-workspace.panes-visible .pane-composer {
     display: grid;
@@ -21208,7 +21224,7 @@ body.dispatcher-workspace #dispatcher-dock #dispatcher-receipt {
   }
   body.dispatcher-workspace .pane-composer .pane-message {
     min-width: 0;
-    height: var(--dispatch-target);
+    height: max(var(--dispatch-target), calc(1lh + var(--space-2)));
     line-height: var(--leading-normal);
     padding-block: var(--space-1);
     overflow-y: auto;
