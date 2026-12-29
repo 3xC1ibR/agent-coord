@@ -2,6 +2,7 @@
   "use strict";
   const routed = new Set(["queued", "sending", "accepted"]);
   const markdown = typeof module !== "undefined" && module.exports ? require("./markdown.js") : root.messageMarkdown;
+  const layoutTools = typeof module !== "undefined" && module.exports ? require("./thread-panes.js").paneLayout : paneLayout;
   function preview(value) {
     const text = String(value || "");
     return markdown?.inlineText ? markdown.inlineText(text) : text;
@@ -116,13 +117,6 @@
       panes.onResize = () => this.sync();
       view.addEventListener("agent-coord-pane-state", () => {
         if (this.active && !this.syncing && panes.viewId === "dispatcher:" + this.id) {
-          // Keyboard cycling changes the maximized index in the shared shell
-          // without rebuilding its previously hidden slot.
-          const index = panes.layout?.maximized;
-          if (index != null && panes.slots?.[index]?.pane.hidden) {
-            panes.render();
-            panes.focusedRecord?.api?.focus();
-          }
           this.render(this.model.items);
           this.save();
         }
@@ -147,6 +141,17 @@
       this.$("dispatcher-options-toggle").onclick = () => this.options(!this.optionsOpen);
       this.$("dispatcher-projects-toggle").onclick = () => this.projects(!this.projectsOpen);
       this.$("dispatcher-mobile-conversation").onclick = () => this.$("dispatcher-expand").click();
+      // Handle pane navigation before the shell's bubbling shortcut handler.
+      // The shell otherwise activates a hidden tab before repositioning it.
+      document.addEventListener("keydown", event => {
+        if (!this.active || event.defaultPrevented || panes.viewId !== "dispatcher:" + this.id) return;
+        const command = layoutTools.shortcut(event);
+        if ((command !== "previous" && command !== "next") || document.querySelector("dialog[open]")) return;
+        const tabs = panes.layout.tabs, index = tabs.indexOf(panes.selected);
+        if (index < 0 || tabs.length < 2) return;
+        event.preventDefault();
+        this.focusPane(tabs[(index + (command === "next" ? 1 : -1) + tabs.length) % tabs.length]);
+      }, true);
       document.addEventListener("keydown", event => {
         if (!this.active || event.key !== "Escape" || event.defaultPrevented ||
             !this.$("dispatcher-options-toggle").offsetHeight || document.querySelector("dialog[open]")) return;
@@ -233,6 +238,48 @@
           record?.frame?.contentDocument?.querySelector("dialog[open]");
       });
     }
+    mountPanes(threads, rect) {
+      const panes = this.panes, viewId = "dispatcher:" + this.id;
+      const previous = panes.layouts.get(viewId);
+      const order = threads.map(thread => thread.thread_id);
+      const preferred = this.opening || previous?.selected || this.model.selected;
+      const selected = order.includes(preferred) ? preferred : order[0] || null;
+      // The shell's tile() can activate a record during attachment, before
+      // its transcript is in the document. Render with no active recipient.
+      const layout = layoutTools.arrange(order, rect.width, rect.height);
+      layout.order = order;
+      layout.tabs = layout.groups.map(group => group.includes(selected) ? selected :
+        previous?.tabs.find(id => group.includes(id)) || group[0]);
+      layout.maximized = null;
+      layout.selected = null;
+      for (const thread of threads) panes.record(thread);
+      panes.viewId = viewId;
+      panes.layouts.set(viewId, layout);
+      panes.active = true;
+      panes.render();
+      this.labelPaneTabs();
+      if (!this.opening) {
+        layout.selected = selected;
+        if (selected) panes.position();
+        panes.onFocus?.(selected, {restored: true});
+      }
+    }
+    focusPane(id) {
+      const panes = this.panes, layout = panes.layout;
+      const slot = layout.groups.findIndex(group => group.includes(id));
+      if (slot < 0 || this.document.querySelector("dialog[open]")) return;
+      if (layout.tabs[slot] !== id || (layout.maximized != null && layout.maximized !== slot)) {
+        layout.selected = null;
+        layout.tabs[slot] = id;
+        if (layout.maximized != null) layout.maximized = slot;
+        panes.render();
+        this.labelPaneTabs();
+      }
+      // Focusing the mounted editor lets its ordinary focusin handler select
+      // the pane and send its own read. Read-only panes may have no editor.
+      panes.records.get(id)?.api?.focus();
+      if (panes.selected !== id) panes.focus(id);
+    }
     sync() {
       if (!this.active || this.syncing) return;
       this.syncing = true;
@@ -261,22 +308,10 @@
         if (this.receiptsReady) this.model.visible = this.model.visible.filter(id => available.has(id));
         const visible = this.model.visible.map(id => available.get(id)).filter(Boolean);
         const ids = visible.map(t => t.thread_id), current = this.panes.viewId === "dispatcher:" + this.id ? this.panes.layout?.order || [] : [];
-        if (resized || this.panes.viewId !== "dispatcher:" + this.id || JSON.stringify(ids) !== JSON.stringify(current) || !this.panes.active) {
-          if (visible.length) {
-            this.panes.container.hidden = false;
-            const viewId = "dispatcher:" + this.id, previous = this.panes.layouts.get(viewId);
-            // tile activates its selection immediately. Seed the intended recipient
-            // before tiling to avoid a seen receipt for an intermediate pane.
-            const selected = this.opening || previous?.selected || this.model.selected;
-            if (ids.includes(selected) && selected !== previous?.selected) this.panes.layouts.set(viewId, {tabs: [], ...previous, selected});
-            this.panes.tile(viewId, visible);
-          } else {
-            this.panes.viewId = "dispatcher:" + this.id;
-            this.panes.layouts.set(this.panes.viewId, {order: [], columns: [], groups: [], tabs: [], selected: null, maximized: null});
-            this.panes.active = true; this.panes.render(); this.panes.onFocus?.(null);
-          }
-        }
         this.document.body.classList.toggle("panes-visible", !!visible.length);
+        if (resized || this.panes.viewId !== "dispatcher:" + this.id || JSON.stringify(ids) !== JSON.stringify(current) || !this.panes.active) {
+          this.mountPanes(visible, rect);
+        }
         this.$("dispatcher-empty").hidden = !!visible.length || !!items.length || !!this.model.receipts.length;
         // A hidden empty canvas still needs a width for capacity calculation.
         this.panes.container.hidden = false;
@@ -293,6 +328,7 @@
           if (source) this.panes.changed(source, item.thread);
         }
         this.document.body.classList.toggle("dispatcher-has-activity", !!items.length || !!this.model.receipts.length);
+        if (this.opening) this.focusPane(this.opening);
         this.render(items); this.save();
       } finally { this.syncing = false; }
     }
@@ -301,7 +337,7 @@
       try {
         let thread = this.threads.find(t => t.thread_id === id);
         if (!thread) thread = await this.fetchThread(id);
-        if (!this.active || dispatcher !== this.id || activation !== this.activation) return;
+        if (!this.active || dispatcher !== this.id || activation !== this.activation || this.document.querySelector("dialog[open]")) return;
         if (thread.dispatcher && id === this.id) { this.openDispatcher(); return; }
         if (thread.attention === "archived") throw new Error("This conversation is closed. Reopen it from the overview or send a new request through the dispatcher.");
         if ((thread.project_cwd || thread.cwd) !== this.cwd) throw new Error("Open this conversation from its project overview.");
@@ -315,7 +351,6 @@
         this.model.open(id, this.capacity);
         this.opening = id;
         try { this.sync(); } finally { this.opening = null; }
-        this.panes.focus(id);
         // Narrowing the list can push the original button out of sight.
         // Scroll its replacement after layout without refocusing the list.
         const row = this.actions?.get("open:" + id);
@@ -373,12 +408,20 @@
       catch (error) { this.onError(error); }
       finally { this.dismissing.delete(id); this.sync(); }
     }
+    labelPaneTabs() {
+      const slots = this.mobile ? [] : this.panes.layout?.tabs || [];
+      for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
+        if (tab.getAttribute("aria-label") !== tab.textContent) tab.setAttribute("aria-label", tab.textContent);
+        const number = slots.indexOf(tab.dataset.paneThread) + 1;
+        if (!number) delete tab.dataset.dispatchOrdinal;
+        else if (tab.dataset.dispatchOrdinal !== String(number)) tab.dataset.dispatchOrdinal = String(number);
+      }
+      return slots;
+    }
     render(items) {
       const {selected, layout} = this.panes;
       const visible = layout?.order || [];
-      for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
-        if (tab.getAttribute("aria-label") !== tab.textContent) tab.setAttribute("aria-label", tab.textContent);
-      }
+      const slots = this.labelPaneTabs();
       // The embedded conversation shares this document. Its own header
       // has no navigation. Reuse the shell's existing draft-preserving close.
       if (this.mobile) {
@@ -394,7 +437,7 @@
       const signature = JSON.stringify([items.map(({thread, kind, label, summary, unread, time}) =>
         [thread.thread_id, thread.title, kind, label, summary, unread, time, canDismiss(thread),
           thread.checkpoint?.id, thread.turn_completion?.id, thread.attention_key]),
-        receipts, visible, selected, this.resultLimit, [...this.dismissing]]);
+        receipts, visible, slots, selected, this.resultLimit, [...this.dismissing]]);
       if (signature === this.signature) return;
       this.signature = signature;
       const focused = this.document.activeElement?.dataset?.dispatchKey;
@@ -447,13 +490,14 @@
           const thread = item.thread, id = thread.thread_id;
           const button = buttonFor("open:" + id, "dispatch-work-item" + (item.unread ? " is-unread" : ""), () => this.open(id));
           button.dataset.dispatchThread = id;
-          button.setAttribute("aria-current", String(visible.includes(id)));
+          button.setAttribute("aria-current", String(layout.tabs.includes(id)));
           button.dataset.selected = String(selected === id);
           button.dataset.response = thread.response_state;
           const title = thread.title || id;
-          const action = selected === id ? "Selected" : visible.includes(id) ? "Focus" : "Open";
+          const number = slots.indexOf(id) + 1;
+          const action = number ? (selected === id ? "Viewing " : "Focus ") + number : "Open";
           const row = addRow(list, button, kind, title, item.label + (item.unread ? " · Unread" : ""), item.summary, action);
-          button.setAttribute("aria-label", (selected === id ? "Focus selected conversation" : action) + " · " + title);
+          button.setAttribute("aria-label", action + " · " + title);
           button.setAttribute("aria-description", item.label + (item.unread ? " · Unread" : "") + " · " + item.summary);
           if (canDismiss(thread) && this.dismissThread) {
             const dismiss = buttonFor("dismiss:" + id, "quiet dispatch-dismiss", () => this.dismiss(thread));

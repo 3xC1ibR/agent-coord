@@ -18656,6 +18656,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
   "use strict";
   const routed = /* @__PURE__ */ new Set(["queued", "sending", "accepted"]);
   const markdown = typeof module !== "undefined" && module.exports ? require("./markdown.js") : root.messageMarkdown;
+  const layoutTools = typeof module !== "undefined" && module.exports ? require("./thread-panes.js").paneLayout : paneLayout;
   function preview(value) {
     const text = String(value || "");
     return markdown?.inlineText ? markdown.inlineText(text) : text;
@@ -18801,11 +18802,6 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       panes.onResize = () => this.sync();
       view.addEventListener("agent-coord-pane-state", () => {
         if (this.active && !this.syncing && panes.viewId === "dispatcher:" + this.id) {
-          const index = panes.layout?.maximized;
-          if (index != null && panes.slots?.[index]?.pane.hidden) {
-            panes.render();
-            panes.focusedRecord?.api?.focus();
-          }
           this.render(this.model.items);
           this.save();
         }
@@ -18827,6 +18823,15 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.$("dispatcher-options-toggle").onclick = () => this.options(!this.optionsOpen);
       this.$("dispatcher-projects-toggle").onclick = () => this.projects(!this.projectsOpen);
       this.$("dispatcher-mobile-conversation").onclick = () => this.$("dispatcher-expand").click();
+      document2.addEventListener("keydown", (event) => {
+        if (!this.active || event.defaultPrevented || panes.viewId !== "dispatcher:" + this.id) return;
+        const command = layoutTools.shortcut(event);
+        if (command !== "previous" && command !== "next" || document2.querySelector("dialog[open]")) return;
+        const tabs = panes.layout.tabs, index = tabs.indexOf(panes.selected);
+        if (index < 0 || tabs.length < 2) return;
+        event.preventDefault();
+        this.focusPane(tabs[(index + (command === "next" ? 1 : -1) + tabs.length) % tabs.length]);
+      }, true);
       document2.addEventListener("keydown", (event) => {
         if (!this.active || event.key !== "Escape" || event.defaultPrevented || !this.$("dispatcher-options-toggle").offsetHeight || document2.querySelector("dialog[open]")) return;
         if (this.optionsOpen && this.$("composer").contains(document2.activeElement)) {
@@ -18935,6 +18940,43 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         return activeFocused || draft?.text?.trim() || draft?.images?.length || record?.frame?.contentDocument?.querySelector("dialog[open]");
       });
     }
+    mountPanes(threads, rect) {
+      const panes = this.panes, viewId = "dispatcher:" + this.id;
+      const previous = panes.layouts.get(viewId);
+      const order = threads.map((thread) => thread.thread_id);
+      const preferred = this.opening || previous?.selected || this.model.selected;
+      const selected = order.includes(preferred) ? preferred : order[0] || null;
+      const layout = layoutTools.arrange(order, rect.width, rect.height);
+      layout.order = order;
+      layout.tabs = layout.groups.map((group) => group.includes(selected) ? selected : previous?.tabs.find((id) => group.includes(id)) || group[0]);
+      layout.maximized = null;
+      layout.selected = null;
+      for (const thread of threads) panes.record(thread);
+      panes.viewId = viewId;
+      panes.layouts.set(viewId, layout);
+      panes.active = true;
+      panes.render();
+      this.labelPaneTabs();
+      if (!this.opening) {
+        layout.selected = selected;
+        if (selected) panes.position();
+        panes.onFocus?.(selected, { restored: true });
+      }
+    }
+    focusPane(id) {
+      const panes = this.panes, layout = panes.layout;
+      const slot = layout.groups.findIndex((group) => group.includes(id));
+      if (slot < 0 || this.document.querySelector("dialog[open]")) return;
+      if (layout.tabs[slot] !== id || layout.maximized != null && layout.maximized !== slot) {
+        layout.selected = null;
+        layout.tabs[slot] = id;
+        if (layout.maximized != null) layout.maximized = slot;
+        panes.render();
+        this.labelPaneTabs();
+      }
+      panes.records.get(id)?.api?.focus();
+      if (panes.selected !== id) panes.focus(id);
+    }
     sync() {
       if (!this.active || this.syncing) return;
       this.syncing = true;
@@ -18964,22 +19006,10 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         if (this.receiptsReady) this.model.visible = this.model.visible.filter((id) => available.has(id));
         const visible = this.model.visible.map((id) => available.get(id)).filter(Boolean);
         const ids = visible.map((t) => t.thread_id), current = this.panes.viewId === "dispatcher:" + this.id ? this.panes.layout?.order || [] : [];
-        if (resized || this.panes.viewId !== "dispatcher:" + this.id || JSON.stringify(ids) !== JSON.stringify(current) || !this.panes.active) {
-          if (visible.length) {
-            this.panes.container.hidden = false;
-            const viewId = "dispatcher:" + this.id, previous = this.panes.layouts.get(viewId);
-            const selected = this.opening || previous?.selected || this.model.selected;
-            if (ids.includes(selected) && selected !== previous?.selected) this.panes.layouts.set(viewId, { tabs: [], ...previous, selected });
-            this.panes.tile(viewId, visible);
-          } else {
-            this.panes.viewId = "dispatcher:" + this.id;
-            this.panes.layouts.set(this.panes.viewId, { order: [], columns: [], groups: [], tabs: [], selected: null, maximized: null });
-            this.panes.active = true;
-            this.panes.render();
-            this.panes.onFocus?.(null);
-          }
-        }
         this.document.body.classList.toggle("panes-visible", !!visible.length);
+        if (resized || this.panes.viewId !== "dispatcher:" + this.id || JSON.stringify(ids) !== JSON.stringify(current) || !this.panes.active) {
+          this.mountPanes(visible, rect);
+        }
         this.$("dispatcher-empty").hidden = !!visible.length || !!items.length || !!this.model.receipts.length;
         this.panes.container.hidden = false;
         for (const id of ids) {
@@ -18997,6 +19027,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           if (source) this.panes.changed(source, item.thread);
         }
         this.document.body.classList.toggle("dispatcher-has-activity", !!items.length || !!this.model.receipts.length);
+        if (this.opening) this.focusPane(this.opening);
         this.render(items);
         this.save();
       } finally {
@@ -19008,7 +19039,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       try {
         let thread = this.threads.find((t) => t.thread_id === id);
         if (!thread) thread = await this.fetchThread(id);
-        if (!this.active || dispatcher !== this.id || activation !== this.activation) return;
+        if (!this.active || dispatcher !== this.id || activation !== this.activation || this.document.querySelector("dialog[open]")) return;
         if (thread.dispatcher && id === this.id) {
           this.openDispatcher();
           return;
@@ -19029,7 +19060,6 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         } finally {
           this.opening = null;
         }
-        this.panes.focus(id);
         const row = this.actions?.get("open:" + id);
         if (!this.mobile && row && this.panes.selected === id) {
           scrollToRow(row);
@@ -19097,12 +19127,20 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.sync();
       }
     }
+    labelPaneTabs() {
+      const slots = this.mobile ? [] : this.panes.layout?.tabs || [];
+      for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
+        if (tab.getAttribute("aria-label") !== tab.textContent) tab.setAttribute("aria-label", tab.textContent);
+        const number = slots.indexOf(tab.dataset.paneThread) + 1;
+        if (!number) delete tab.dataset.dispatchOrdinal;
+        else if (tab.dataset.dispatchOrdinal !== String(number)) tab.dataset.dispatchOrdinal = String(number);
+      }
+      return slots;
+    }
     render(items) {
       const { selected, layout } = this.panes;
       const visible = layout?.order || [];
-      for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
-        if (tab.getAttribute("aria-label") !== tab.textContent) tab.setAttribute("aria-label", tab.textContent);
-      }
+      const slots = this.labelPaneTabs();
       if (this.mobile) {
         const back = this.panes.container.querySelector?.(".pane-header > button:last-child");
         if (back && !back.dataset.dispatchBack) {
@@ -19129,6 +19167,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         ]),
         receipts,
         visible,
+        slots,
         selected,
         this.resultLimit,
         [...this.dismissing]
@@ -19188,13 +19227,14 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           const thread = item.thread, id = thread.thread_id;
           const button = buttonFor("open:" + id, "dispatch-work-item" + (item.unread ? " is-unread" : ""), () => this.open(id));
           button.dataset.dispatchThread = id;
-          button.setAttribute("aria-current", String(visible.includes(id)));
+          button.setAttribute("aria-current", String(layout.tabs.includes(id)));
           button.dataset.selected = String(selected === id);
           button.dataset.response = thread.response_state;
           const title = thread.title || id;
-          const action2 = selected === id ? "Selected" : visible.includes(id) ? "Focus" : "Open";
+          const number = slots.indexOf(id) + 1;
+          const action2 = number ? (selected === id ? "Viewing " : "Focus ") + number : "Open";
           const row = addRow(list, button, kind, title, item.label + (item.unread ? " · Unread" : ""), item.summary, action2);
-          button.setAttribute("aria-label", (selected === id ? "Focus selected conversation" : action2) + " · " + title);
+          button.setAttribute("aria-label", action2 + " · " + title);
           button.setAttribute("aria-description", item.label + (item.unread ? " · Unread" : "") + " · " + item.summary);
           if (canDismiss(thread) && this.dismissThread) {
             const dismiss = buttonFor("dismiss:" + id, "quiet dispatch-dismiss", () => this.dismiss(thread));

@@ -1,6 +1,7 @@
 "use strict";
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
+const {ThreadPanes} = require("../plugins/agent-coord/scripts/agent_coord/web/thread-panes.js");
 const {Model, Workspace, describe} = require("../plugins/agent-coord/scripts/agent_coord/web/dispatcher-workspace.js");
 require("../plugins/agent-coord/scripts/agent_coord/web/dispatch.js");
 
@@ -18,7 +19,9 @@ function workspaceLifecycle({width = 1080, height = 600} = {}) {
   const callbacks = {}, elements = new Map();
   const document = {
     activeElement: null, querySelector: () => null,
-    addEventListener: (name, callback) => { callbacks[name] = callback; },
+    addEventListener: (name, callback, capture) => {
+      callbacks[name === "keydown" && capture ? "shortcut" : name] = callback;
+    },
     getElementById: id => {
       if (!elements.has(id)) elements.set(id, {hidden: true,
         classList: {toggle() {}}, setAttribute() {}, focus() { document.activeElement = this; },
@@ -35,13 +38,11 @@ function workspaceLifecycle({width = 1080, height = 600} = {}) {
       return {width: this.hidden ? 0 : width, height: this.hidden ? 0 : height};
     }},
     get layout() { return this.layouts.get(this.viewId); },
-    tile(id, threads) {
-      this.active = true; this.viewId = id;
-      this.layouts.set(id, {order: threads.map(item => item.thread_id)});
-      for (const item of threads) if (!this.records.has(item.thread_id)) this.records.set(item.thread_id, {thread: item});
-    },
+    get selected() { return this.layout?.selected; },
+    set selected(id) { this.layout.selected = id; },
+    record(item) { this.records.set(item.thread_id, {...this.records.get(item.thread_id), thread: item}); },
     getDraft: () => ({text: "", images: []}), render() {}, changed() {}, onFocus() {},
-    focus: id => focused.push(id),
+    position() {}, focus(id) { this.selected = id; focused.push(id); },
   };
   const workspace = new Workspace({document, panes,
     view: {matchMedia: () => media, addEventListener: (name, callback) => { callbacks[name] = callback; }, setTimeout: callback => callback()},
@@ -168,11 +169,10 @@ test("the embedded phone pane uses its existing close action to return to the or
 
 test("restoring and replacing panes supplies the intended selection before the renderer activates a thread", async () => {
   const {workspace, panes, storage} = workspaceLifecycle({width: 920, height: 350});
-  const selections = [], tile = panes.tile.bind(panes);
-  panes.tile = (id, threads) => {
-    selections.push(panes.layouts.get(id)?.selected);
-    tile(id, threads);
-  };
+  const selections = [];
+  panes.render = () => assert.equal(panes.selected, null, "no recipient during attachment");
+  panes.position = () => selections.push(panes.selected);
+  panes.focus = id => { panes.selected = id; selections.push(id); };
   storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({
     ids: ["a", "b", "c"], visible: ["a", "b"], selected: "b",
   }));
@@ -182,7 +182,7 @@ test("restoring and replacing panes supplies the intended selection before the r
   assert.deepEqual(selections, ["b", "c"]);
 });
 
-test("only the selected pane says Selected, including after a change from the pane shell", async () => {
+test("Viewing and Focus use the current pane slot, including changes from the pane shell", async () => {
   const {workspace, panes, media, callbacks} = renderedWorkspace();
   media.matches = false;
   panes.container.getBoundingClientRect = () => ({width: 1080, height: 600});
@@ -192,9 +192,119 @@ test("only the selected pane says Selected, including after a change from the pa
   panes.selected = "b";
   workspace.sync();
   const action = id => workspace.actions.get("open:" + id).children.at(-1).textContent;
-  assert.deepEqual(["a", "b", "c"].map(action), ["Focus", "Selected", "Open"]);
+  assert.deepEqual(["a", "b", "c"].map(action), ["Focus 1", "Viewing 2", "Open"]);
   panes.selected = "a"; callbacks["agent-coord-pane-state"]();
-  assert.deepEqual(["a", "b", "c"].map(action), ["Selected", "Focus", "Open"]);
+  assert.deepEqual(["a", "b", "c"].map(action), ["Viewing 1", "Focus 2", "Open"]);
+  panes.layout.tabs.reverse(); callbacks["agent-coord-pane-state"]();
+  assert.deepEqual(["a", "b", "c"].map(action), ["Viewing 2", "Focus 1", "Open"]);
+  media.matches = true; callbacks.resize();
+  assert.deepEqual(["a", "b", "c"].map(action), ["Open", "Open", "Open"]);
+});
+
+// Use the shared shell's real render, position, focus and shortcut paths.
+// Capture the first activation synchronously, before a later redraw can mask it.
+function dispatcherPanes() {
+  const {workspace: fixture, callbacks, media} = renderedWorkspace();
+  media.matches = false;
+  const {document, view} = fixture, create = document.createElement;
+  const reads = [], seen = new Set();
+  document.createElement = tag => {
+    const node = create(tag), classes = new Set();
+    node.style = {};
+    node.classList = {add: name => classes.add(name), contains: name => classes.has(name),
+      toggle: (name, on) => on ? classes.add(name) : classes.delete(name)};
+    node.getAttribute = key => node.attributes[key];
+    node.querySelectorAll = query => node.children.flatMap(child => [
+      ...(query === "[data-pane-thread]" && child.dataset.paneThread ? [child] : []),
+      ...child.querySelectorAll(query),
+    ]);
+    return node;
+  };
+  const container = document.createElement("div");
+  container.getBoundingClientRect = () => ({width: 1080, height: 450});
+  const panes = new ThreadPanes({document, container, getDraft: () => ({text: ""}),
+    onFocus: () => callbacks["agent-coord-pane-state"](),
+    createPane({id, onFocus}) {
+      const element = document.createElement("div"), input = document.createElement("textarea");
+      element.append(input);
+      return {element, input, api: {
+        restoreDraft() {}, exportDraft: () => ({}),
+        focus() { input.focus(); onFocus(); },
+        setActive(active) {
+          if (!active || seen.has(id)) return;
+          seen.add(id);
+          const visible = panes.slots.filter(slot => !slot.pane.hidden);
+          const target = visible.find(slot => slot.body.children.includes(element));
+          const tab = target?.pane.querySelectorAll("[data-pane-thread]").find(t => t.attributes["aria-selected"] === "true");
+          reads.push({id, selected: panes.selected, visible: visible.map(s => s.id),
+            mounted: !!target && !element.hidden, focused: target?.pane.classList.contains("pane-focused"),
+            editor: document.activeElement === input, tab: tab?.dataset.paneThread, title: tab?.textContent});
+        },
+      }};
+    }});
+  const workspace = new Workspace({document, view, panes, onError: error => { throw error; }});
+  workspace.show("dispatcher", "/work");
+  const inventory = ["a", "b", "c"].map(id => thread(id));
+  workspace.update(inventory, {work_thread: {thread_id: "dispatcher"},
+    dispatchRequests: inventory.map((t, i) => ({id: i + 1, dispatcher_id: "dispatcher",
+      target_id: t.thread_id, state: "accepted", created_at: i + 1}))});
+  const cycle = key => {
+    const event = {key, ctrlKey: true, altKey: true, preventDefault() { this.defaultPrevented = true; }};
+    callbacks.shortcut(event);
+    if (!document.querySelector("dialog[open]")) panes.keydown(event);
+    return event.defaultPrevented;
+  };
+  return {workspace, panes, reads, cycle, document, inventory};
+}
+
+for (const method of ["row", "ArrowLeft", "ArrowRight"]) {
+  test("maximized " + method + " mounts and focuses the destination before activation", async () => {
+    const {workspace, panes, reads, cycle, document, inventory} = dispatcherPanes();
+    assert.equal(reads.length, 1);
+    assert.ok(reads[0].mounted && reads[0].focused);
+    const [source, next, previous] = panes.layout.tabs, id = method === "ArrowLeft" ? previous : next;
+    panes.records.get(source).input.value = "Preserve my draft";
+    panes.maximize();
+    document.querySelector = () => ({open: true});
+    assert.ok(!cycle("ArrowRight"));
+    await workspace.open(id);
+    assert.equal(panes.selected, source);
+    document.querySelector = () => null;
+    if (method === "row") await workspace.actions.get("open:" + id).onclick();
+    else assert.ok(cycle(method));
+    assert.deepEqual(reads.slice(1), [{id, selected: id, visible: [id], mounted: true, focused: true,
+      editor: true, tab: id, title: "Work " + id}]);
+    await workspace.open(id);
+    workspace.update([...inventory].reverse());
+    assert.equal(panes.layout.maximized, panes.layout.tabs.indexOf(id));
+    panes.keydown({key: "Escape", preventDefault() {}});
+    assert.equal(panes.layout.maximized, null);
+    assert.equal(panes.records.get(source).input.value, "Preserve my draft");
+    assert.equal(document.activeElement, panes.records.get(id).input);
+    assert.equal(reads.length, 2);
+    for (const [index, tab] of panes.container.querySelectorAll("[data-pane-thread]").entries()) {
+      assert.equal(tab.dataset.dispatchOrdinal, String(index + 1));
+      assert.equal(tab.attributes["aria-label"], tab.textContent);
+      const action = workspace.actions.get("open:" + tab.dataset.paneThread);
+      assert.equal(action.children.at(-1).textContent, (tab.dataset.paneThread === id ? "Viewing " : "Focus ") + (index + 1));
+    }
+  });
+}
+
+test("a single replacement pane is mounted before activation and reuses slot one", async () => {
+  const {workspace, panes, reads} = dispatcherPanes();
+  const [first, next] = panes.layout.tabs;
+  panes.container.getBoundingClientRect = () => ({width: 500, height: 400});
+  panes.onResize();
+  assert.deepEqual(panes.layout.tabs, [first]);
+  assert.equal(workspace.actions.get("open:" + next).children.at(-1).textContent, "Open");
+  await workspace.open(next);
+  assert.deepEqual(reads.slice(1), [{id: next, selected: next, visible: [next], mounted: true, focused: true,
+    editor: true, tab: next, title: "Work " + next}]);
+  assert.equal(workspace.actions.get("open:" + next).children.at(-1).textContent, "Viewing 1");
+  panes.close(0);
+  assert.equal(workspace.actions.get("open:" + next).children.at(-1).textContent, "Open");
+  assert.equal(reads.length, 2);
 });
 
 test("a stale press cannot dismiss a replacement version and removal restores visible focus", async () => {
