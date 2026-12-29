@@ -12258,6 +12258,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   margin: 0;
 }
 .live-atlas .directory {
+  flex: none;
   width: var(--thumb-width);
   margin-left: auto;
 }
@@ -12267,17 +12268,23 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   gap: var(--space-1);
   min-width: 0;
 }
-.live-atlas .crumb :is(b, small, button) {
+.live-atlas .crumb :is(b, small) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .live-atlas .crumb button {
+  flex: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--accent);
   border: 0;
   padding: 0 var(--space-1);
   font: inherit;
   background: transparent;
+}
+.live-atlas .crumb button + span + button {
+  flex-shrink: 1;
 }
 .live-atlas .crumb button:hover {
   text-decoration: underline;
@@ -12294,23 +12301,20 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
     display: none;
   }
 }
-@container (max-width: 470px) {
-  .live-atlas .toolbar,
-  .live-atlas .controls {
+@container (max-width: 820px) {
+  .live-atlas .crumb:has(button + span + button) > :is(b:first-child, small, span:nth-child(3)) {
+    display: none;
+  }
+}
+@container (max-width: 500px) {
+  .live-atlas .toolbar {
     flex-wrap: wrap;
     padding: var(--space-1);
-  }
-  .live-atlas .controls select {
-    flex: 1 1 40%;
   }
   .live-atlas .crumb {
     flex: 1 0 auto;
     max-width: 100%;
     flex-wrap: wrap;
-  }
-  .live-atlas .crumb button {
-    white-space: normal;
-    overflow-wrap: anywhere;
   }
   .live-atlas .toolbar:has(> button) .crumb {
     flex-basis: 65%;
@@ -12319,11 +12323,17 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
     margin-left: 0;
     flex-grow: 1;
   }
-  .live-atlas .directory {
-    width: var(--thumb-width);
-  }
   .live-atlas .toolbar > button {
     max-width: 50%;
+  }
+}
+@container (max-width: 470px) {
+  .live-atlas .controls {
+    flex-wrap: wrap;
+    padding: var(--space-1);
+  }
+  .live-atlas .controls select {
+    flex: 1 1 40%;
   }
 }
 @container (max-width: 370px) {
