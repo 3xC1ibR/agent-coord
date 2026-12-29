@@ -327,6 +327,64 @@ test("pane and row share attention, failure and unread states without overwritin
   assert.equal(native.textContent, "Validation");
 });
 
+test("stalled health overrides the synthetic action but keeps an outstanding decision and its unread state", () => {
+  const stalled = completed("a", {status: "stalled", response_state: "action", attention_reason: "blocked",
+    needs_attention: true, turn_active: true, can_handle_response: false, turn_health: {state: "stalled"},
+    checkpoint: {next_actor: "user", next_action: "Approve the old route.", summary: "Checking the timetable."}});
+  const item = describe(stalled);
+  assert.equal(item.kind, "needs");
+  assert.equal(item.mark, "request");
+  assert.equal(item.label, "Stalled");
+  assert.equal(item.summary, "Checking the timetable.");
+  assert.equal(item.unread, true);
+  const ask = {kind: "review", question: "Publish the new **schedule**?"};
+  const decision = describe({...stalled, browser_session: false, open_ask: ask});
+  assert.equal(decision.label, "Needs your review · Stalled · Read only");
+  assert.equal(decision.summary, "Publish the new schedule?");
+  assert.equal(describe({...stalled, open_ask: {...ask, snoozed: true}}).label, "Stalled");
+  assert.equal(describe({...stalled, status: "idle"}).label, "Needs your review");
+});
+
+test("health and access refresh in the row and live header without changing receipts, phase or Dismiss eligibility", () => {
+  const {workspace, panes, inventory, reads} = dispatcherPanes();
+  const id = panes.selected;
+  workspace.model.manual.add(id);
+  workspace.dismissThread = () => assert.fail("An update must never dismiss a response");
+  const work = completed(id, {can_handle_response: false, unread_result: false, work_phase: "validation",
+    status: "stalled", response_state: "action", attention_reason: "blocked", needs_attention: true});
+  const refresh = (changes, label, mark, dismissible = false) => {
+    Object.assign(work, changes);
+    workspace.update(inventory.map(t => t.thread_id === id ? {...work} : t));
+    const row = workspace.actions.get("open:" + id);
+    const header = panes.slots.find(slot => slot.id === id).pane;
+    const statuses = header.querySelectorAll(".dispatch-pane-status");
+    assert.equal(statuses.length, 1);
+    assert.equal(statuses[0].getAttribute("role"), "status");
+    assert.equal(statuses[0].textContent, label);
+    assert.equal(statuses[0].title, work.work_phase === "working" ? "" : "Phase · " + work.work_phase);
+    assert.equal(statuses[0].dataset.qualified, work.browser_session === false ? "true" : undefined);
+    assert.equal(statuses[0].dataset.mark, mark);
+    assert.equal(row.dataset.mark, mark);
+    const state = label + (work.unread_result ? " · Unread" : "");
+    assert.equal(row.children[1].textContent, state);
+    assert.ok(row.getAttribute("aria-description").startsWith(state + " · "));
+    assert.equal(workspace.actions.has("dismiss:" + id), dismissible);
+    assert.equal(panes.selected, id);
+    assert.equal(reads.length, 1);
+  };
+  refresh({}, "Stalled", "request");
+  refresh({status: "idle", response_state: "available", browser_session: false, attention_reason: "done",
+    needs_attention: false, work_phase: "finished"}, "Completed · Read only", undefined);
+  refresh({browser_session: true}, "Completed", undefined);
+  refresh({browser_session: false, unread_result: true, can_handle_response: true, response_state: "update"},
+    "Completed · Read only", "reply", true);
+  refresh({response_state: "failed"}, "Failed · Read only", "failed", true);
+  refresh({open_ask: {question: "Send the timetable?"}}, "Needs your answer · Read only", "request");
+  refresh({status: "running", response_state: "working", open_ask: null,
+    can_handle_response: false, unread_result: false, work_phase: "working"}, "Working · Read only", undefined);
+  refresh({browser_session: true, work_phase: "implementation"}, "Working", undefined);
+});
+
 for (const method of ["row", "ArrowLeft", "ArrowRight"]) {
   test("maximized " + method + " mounts and focuses the destination before activation", async () => {
     const {workspace, panes, reads, cycle, document, inventory} = dispatcherPanes();

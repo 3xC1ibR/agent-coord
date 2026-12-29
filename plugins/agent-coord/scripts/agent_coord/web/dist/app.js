@@ -18686,11 +18686,16 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     const completion = thread.turn_completion;
     const acknowledged = ["input", "action"].includes(state2) && thread.needs_attention === false && thread.unhandled_response === false && thread.can_handle_response === false && !["running", "needs input"].includes(thread.status);
     const question = !thread.open_ask?.snoozed && thread.open_ask?.question;
+    const stalled = thread.status === "stalled";
     let kind, label, starting = false, mark = "";
     if (question || thread.status === "needs input") {
       mark = "request";
       kind = "needs";
       label = thread.open_ask?.kind === "review" ? "Needs your review" : "Needs your answer";
+    } else if (stalled) {
+      kind = "needs";
+      mark = "request";
+      label = "Stalled";
     } else if (!acknowledged && ["input", "action", "failed", "interrupted", "reply"].includes(state2)) {
       kind = "needs";
       mark = state2 === "failed" ? "failed" : "request";
@@ -18710,13 +18715,17 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       kind = "running";
       label = "Waiting";
     }
+    const primaryLabel = label;
+    if (stalled && question) label += " · Stalled";
+    if (thread.browser_session === false) label += " · Read only";
     const action2 = (kind === "needs" || acknowledged) && checkpoint?.next_actor === "user" && checkpoint.next_action;
     const failure = state2 === "failed" && checkpoint?.summary;
-    const summary = starting ? handoff.receipt?.body?.message : question || (failure && action2 && failure !== action2 ? failure + " " + action2 : action2) || checkpoint?.summary;
+    const summary = starting ? handoff.receipt?.body?.message : stalled ? question || checkpoint?.summary || thread.attention_action : question || (failure && action2 && failure !== action2 ? failure + " " + action2 : action2) || checkpoint?.summary;
     return {
       thread,
       kind,
       label,
+      primaryLabel,
       mark,
       unread: !!thread.unread_result,
       summary: preview(summary) || (kind === "running" ? "Waiting for the next update." : "Open the conversation to read the response."),
@@ -19152,8 +19161,10 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       if (!item.mark) delete status.dataset.mark;
       else if (status.dataset.mark !== item.mark) status.dataset.mark = item.mark;
       const thread = item.thread;
+      if (item.primaryLabel === item.label) delete status.dataset.qualified;
+      else if (!status.dataset.qualified) status.dataset.qualified = "true";
       const phase = thread.work_phase || !thread.checkpoint_stale && thread.checkpoint?.phase;
-      const detail = typeof phase === "string" && phase && phase.toLowerCase() !== item.label.toLowerCase() ? "Phase · " + phase : "";
+      const detail = typeof phase === "string" && phase && phase.toLowerCase() !== item.primaryLabel.toLowerCase() ? "Phase · " + phase : "";
       if (status.title !== detail) status.title = detail;
       if (detail && tab.getAttribute("aria-description") !== detail) tab.setAttribute("aria-description", detail);
       else if (!detail && tab.hasAttribute("aria-description")) tab.removeAttribute("aria-description");

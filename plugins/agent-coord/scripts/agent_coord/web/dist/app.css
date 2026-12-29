@@ -20987,6 +20987,10 @@ body.dispatcher-workspace .dispatch-pane-status {
   text-align: end;
   text-wrap: balance;
 }
+body.dispatcher-workspace .pane-header:has(.dispatch-pane-status[data-qualified]) {
+  height: auto;
+  min-height: var(--dispatch-header);
+}
 body.dispatcher-workspace .pane-composer {
   margin: 0;
   padding: var(--space-2) var(--space-3);
@@ -21306,6 +21310,23 @@ body.dispatcher-workspace #dispatcher-dock #dispatcher-receipt {
     left: calc(var(--dispatch-back-width) + var(--space-2));
     right: var(--space-1);
     text-align: start;
+  }
+  body.dispatcher-workspace .pane-header:has(.dispatch-pane-status[data-qualified]) {
+    display: grid;
+    grid-template-columns: var(--dispatch-back-width) minmax(0, 1fr);
+    grid-template-rows: minmax(var(--dispatch-title-height), 1fr) auto;
+    row-gap: 0;
+  }
+  body.dispatcher-workspace .pane-header:has(.dispatch-pane-status[data-qualified]) > [data-dispatch-back] {
+    grid-area: 1 / 1 / 3;
+  }
+  body.dispatcher-workspace .pane-header:has(.dispatch-pane-status[data-qualified]) .pane-tabs {
+    grid-area: 1 / 2 / 3;
+    align-self: start;
+  }
+  body.dispatcher-workspace .dispatch-pane-status[data-qualified] {
+    position: static;
+    grid-area: 2 / 2;
   }
   body.dispatcher-workspace .pane-composer {
     padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
