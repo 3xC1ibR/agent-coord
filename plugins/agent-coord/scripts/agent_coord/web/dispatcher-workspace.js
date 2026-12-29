@@ -23,6 +23,9 @@
     return width > 0 && height > 0 && button.contains(
       button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2));
   }
+  function scrollToRow(target) {
+    target.scrollIntoView?.({block: "nearest", inline: "nearest", behavior: "instant"});
+  }
   function describe(thread, handoff) {
     const state = thread.response_state, checkpoint = !thread.checkpoint_stale && thread.checkpoint;
     const completion = thread.turn_completion;
@@ -179,6 +182,7 @@
       this.options(false); this.projects(false);
       this.active = true; this.id = id; this.cwd = cwd; this.entries = []; this.signature = null;
       this.activation = {}; this.receiptsReady = false;
+      this.readOrigin = null;
       this.restored = new Set(); this.geometry = null; this.resultLimit = 8; this.origin = null;
       this.key = "ribbon-field.dispatcher-workspace:" + id;
       if (!this.models.has(id)) {
@@ -301,6 +305,7 @@
         if (thread.dispatcher && id === this.id) { this.openDispatcher(); return; }
         if (thread.attention === "archived") throw new Error("This conversation is closed. Reopen it from the overview or send a new request through the dispatcher.");
         if ((thread.project_cwd || thread.cwd) !== this.cwd) throw new Error("Open this conversation from its project overview.");
+        this.readOrigin = null;
         if (this.mobile) {
           const row = this.actions?.get("open:" + id);
           const list = this.$("dispatcher-workspace");
@@ -311,6 +316,16 @@
         this.opening = id;
         try { this.sync(); } finally { this.opening = null; }
         this.panes.focus(id);
+        // Narrowing the list can push the original button out of sight.
+        // Scroll its replacement after layout without refocusing the list.
+        const row = this.actions?.get("open:" + id);
+        if (!this.mobile && row && this.panes.selected === id) {
+          scrollToRow(row);
+          if (thread.unread_result) this.readOrigin = {
+            id, checkpoint: thread.checkpoint?.id, completion: thread.turn_completion?.id,
+            scrollTop: this.$("dispatcher-workspace").scrollTop,
+          };
+        }
       } catch (error) { this.onError(error); }
     }
     remove(id) {
@@ -327,7 +342,7 @@
     }
     reveal(target) {
       target.focus({preventScroll: true});
-      target.scrollIntoView?.({block: "nearest", inline: "nearest", behavior: "instant"});
+      scrollToRow(target);
     }
     guardAction(button) {
       // Enter activates on keydown. Space activates on keyup, possibly
@@ -467,6 +482,22 @@
         }
       }
       this.$("dispatcher-rail-empty").hidden = !!items.length || !!receipts.length;
+      // A seen receipt can move an unread result to another page. Follow
+      // only that version, once, while the reader is still at the origin.
+      const origin = this.readOrigin;
+      if (origin) {
+        const item = items.find(entry => entry.thread.thread_id === origin.id);
+        const row = actions.get("open:" + origin.id);
+        if (this.mobile || selected !== origin.id || !row || scrollTop !== origin.scrollTop ||
+            this.document.activeElement !== this.panes.records.get(origin.id)?.input ||
+            !item || item.thread.checkpoint?.id !== origin.checkpoint ||
+            item.thread.turn_completion?.id !== origin.completion) {
+          this.readOrigin = null;
+        } else if (!item.unread) {
+          this.readOrigin = null;
+          scrollToRow(row);
+        }
+      }
       if (focused && !(this.mobile && visible.length)) {
         let target = actions.get(focused);
         if (!target || target.disabled) target = actions.get("open:" + focusId);

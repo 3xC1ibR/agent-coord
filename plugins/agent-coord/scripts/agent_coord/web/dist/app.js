@@ -18677,6 +18677,9 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2)
     );
   }
+  function scrollToRow(target) {
+    target.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
+  }
   function describe(thread, handoff) {
     const state2 = thread.response_state, checkpoint = !thread.checkpoint_stale && thread.checkpoint;
     const completion = thread.turn_completion;
@@ -18869,6 +18872,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.signature = null;
       this.activation = {};
       this.receiptsReady = false;
+      this.readOrigin = null;
       this.restored = /* @__PURE__ */ new Set();
       this.geometry = null;
       this.resultLimit = 8;
@@ -19011,10 +19015,11 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         }
         if (thread.attention === "archived") throw new Error("This conversation is closed. Reopen it from the overview or send a new request through the dispatcher.");
         if ((thread.project_cwd || thread.cwd) !== this.cwd) throw new Error("Open this conversation from its project overview.");
+        this.readOrigin = null;
         if (this.mobile) {
-          const row = this.actions?.get("open:" + id);
+          const row2 = this.actions?.get("open:" + id);
           const list = this.$("dispatcher-workspace");
-          this.origin = row?.offsetHeight ? { id, offset: row.getBoundingClientRect().top - list.getBoundingClientRect().top } : null;
+          this.origin = row2?.offsetHeight ? { id, offset: row2.getBoundingClientRect().top - list.getBoundingClientRect().top } : null;
         }
         if (!this.threads.includes(thread)) this.threads = [...this.threads.filter((t) => t.thread_id !== id), thread];
         this.model.open(id, this.capacity);
@@ -19025,6 +19030,16 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           this.opening = null;
         }
         this.panes.focus(id);
+        const row = this.actions?.get("open:" + id);
+        if (!this.mobile && row && this.panes.selected === id) {
+          scrollToRow(row);
+          if (thread.unread_result) this.readOrigin = {
+            id,
+            checkpoint: thread.checkpoint?.id,
+            completion: thread.turn_completion?.id,
+            scrollTop: this.$("dispatcher-workspace").scrollTop
+          };
+        }
       } catch (error) {
         this.onError(error);
       }
@@ -19043,7 +19058,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     }
     reveal(target) {
       target.focus({ preventScroll: true });
-      target.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
+      scrollToRow(target);
     }
     guardAction(button) {
       let start = null;
@@ -19214,6 +19229,17 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         }
       }
       this.$("dispatcher-rail-empty").hidden = !!items.length || !!receipts.length;
+      const origin = this.readOrigin;
+      if (origin) {
+        const item = items.find((entry) => entry.thread.thread_id === origin.id);
+        const row = actions.get("open:" + origin.id);
+        if (this.mobile || selected !== origin.id || !row || scrollTop !== origin.scrollTop || this.document.activeElement !== this.panes.records.get(origin.id)?.input || !item || item.thread.checkpoint?.id !== origin.checkpoint || item.thread.turn_completion?.id !== origin.completion) {
+          this.readOrigin = null;
+        } else if (!item.unread) {
+          this.readOrigin = null;
+          scrollToRow(row);
+        }
+      }
       if (focused && !(this.mobile && visible.length)) {
         let target = actions.get(focused);
         if (!target || target.disabled) target = actions.get("open:" + focusId);

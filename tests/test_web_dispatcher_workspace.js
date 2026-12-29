@@ -310,6 +310,61 @@ test("after a read moves the last unread result beyond the page, Back still find
   assert.equal(workspace.actions.has("more"), false);
 });
 
+function desktopHistory() {
+  const {workspace, panes, media, callbacks} = renderedWorkspace();
+  media.matches = false;
+  const list = workspace.$("dispatcher-workspace"), editor = workspace.document.createElement("textarea");
+  list.scrollTop = 327;
+  panes.focus = id => {
+    panes.selected = id;
+    panes.records.get(id).input = editor;
+    editor.focus();
+    callbacks["agent-coord-pane-state"]();
+  };
+  const items = Array.from({length: 15}, (_, index) => completed(String(index), {
+    unread_result: index === 12, checkpoint: {id: 100 + index},
+  }));
+  workspace.model.ids = new Set(items.map(item => item.thread_id));
+  workspace.update(items);
+  const row = id => workspace.actions.get("open:" + id);
+  return {workspace, list, editor, items, row};
+}
+
+test("opening the last result reveals its replacement in the narrow list without taking editor focus", async () => {
+  const {workspace, list, editor, items, row} = desktopHistory();
+  workspace.actions.get("more").onclick();
+  const last = row("14");
+  last.focus();
+  workspace.document.elementFromPoint = () => null; // The focused row moved below the new scrollport.
+  await last.onclick();
+  assert.notEqual(row("14"), last);
+  assert.equal(row("14").dataset.selected, "true");
+  assert.equal(row("14").scrolled?.block, "nearest");
+  assert.equal(workspace.document.activeElement, editor);
+  list.scrollTop = 0;
+  workspace.update([{...items[0], title: "New title"}, ...items.slice(1)]);
+  assert.equal(row("14").scrolled, undefined);
+  assert.equal(list.scrollTop, 0);
+});
+
+test("an unread result follows its own read once unless the reader scrolls, changes focus or gets a new version", async () => {
+  for (const change of ["read", "scroll", "focus", "version"]) {
+    const {workspace, list, editor, items, row} = desktopHistory();
+    await row("12").onclick();
+    assert.equal(row("12").scrolled?.block, "nearest");
+    if (change === "scroll") list.scrollTop = 0;
+    if (change === "focus") workspace.$("message").focus();
+    const read = {...items[12], unread_result: false};
+    if (change === "version") read.checkpoint = {id: 200};
+    items[12] = read;
+    workspace.update(items);
+    assert.equal(row("12").scrolled?.block, change === "read" ? "nearest" : undefined, change);
+    assert.equal(workspace.document.activeElement, change === "focus" ? workspace.$("message") : editor);
+    workspace.update([{...items[0], title: "New title"}, ...items.slice(1)]);
+    assert.equal(row("12").scrolled, undefined, change);
+  }
+});
+
 test("dispatcher result Dismiss handles the displayed response without opening or removing its conversation", async () => {
   const {workspace, lists, panes} = renderedWorkspace();
   const item = completed("a", {can_handle_response: true, checkpoint: {id: 12}, turn_completion: {id: 8}});

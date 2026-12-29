@@ -78,7 +78,7 @@
     "conversation-scroll.js": "2ffa2b1d4d559cae0359821b6efaead48e54d9f2ba12c47358164aff25527092",
     "conversation-search.js": "8ac59828f920a10fc4a1dc7807f3bec16dffe91941c6fa6d362dda2b3faca3bd",
     "dispatch.js": "72d84a74b6cbf5d4615dd765bc00c48486f01851f56153d6332953357492eda2",
-    "dispatcher-workspace.js": "6f40afe60370f1003d7e5c67aa2ad70ae6bec43f4a8d6eb79ead26e34bb351a8",
+    "dispatcher-workspace.js": "5bfb7d02a97085e6505a04042d93c28f007dc7981ed7bb5dc527d05e7da45605",
     "error-alerts.js": "cec98131aa27b62238ec6bb295199ca0293d1d8402569c4c8a1cadeb04a7dabe",
     "filter-menu.js": "641eeb3cf991b20071ea20c57716c97bbb9f8d95457b13fef2da973c0ba170f9",
     "folders.js": "31809cad31621997704893edd29f902cf472ba995decefadffd166bc2012c2a6",
@@ -186,8 +186,8 @@
       "sha256": "bab822e95d17a663e327c86da1a92fb762181b7cd61b452b45cc8ff93e4d2430"
     },
     "dist/app.js": {
-      "bytes": 1466509,
-      "sha256": "4a715f772c18d69d2f42fb3ab9859f848216a29da4c17e23ccecc564e5a7c772"
+      "bytes": 1467672,
+      "sha256": "756178f770bc020da49a623f35be492f2e706eae3a9ccd8c9628afa63d262ef9"
     }
   },
   "version": 1
