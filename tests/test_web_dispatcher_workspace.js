@@ -21,7 +21,9 @@ function workspaceLifecycle({width = 1080, height = 600} = {}) {
     addEventListener: (name, callback) => { callbacks[name] = callback; },
     getElementById: id => {
       if (!elements.has(id)) elements.set(id, {hidden: true,
-        classList: {toggle() {}}, setAttribute() {}, focus() { document.activeElement = this; },
+        classList: {toggle() {}, contains: () => false}, setAttribute() {}, focus() { document.activeElement = this; },
+        addEventListener() {}, prepend() {}, replaceChildren(...children) { this.children = children; },
+        append(...children) { this.children.push(...children); },
         contains(element) { return this === element; },
       });
       return elements.get(id);
@@ -75,15 +77,28 @@ function renderedWorkspace() {
   const fixture = workspaceLifecycle({width: 390, height: 844}), {workspace} = fixture;
   function element(tag = "div") {
     return {tag, children: [], dataset: {}, attributes: {}, className: "", disabled: false,
-      append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; },
+      append(...children) { for (const child of children) { this.children.push(child); child.parentElement = this; } },
+      replaceChildren(...children) {
+        for (const child of this.children) { child.isConnected = false; for (const node of child.children) node.isConnected = false; }
+        this.children = []; this.append(...children);
+      },
+      focus() { workspace.document.activeElement = this; },
+      getBoundingClientRect() {
+        workspace.hitTarget = this;
+        return {x: 0, y: 0, width: 44, height: 44};
+      },
+      contains(child) { return child === this || this.children.some(node => node.contains?.(child)); },
+      querySelector(selector) {
+        if (selector === ".dispatch-dismiss:enabled") return this.children.find(child => child.dataset.dispatchAction === "dismiss" && !child.disabled);
+      },
       setAttribute(key, value) { this.attributes[key] = value; }};
   }
   workspace.document.createElement = element;
+  workspace.document.elementFromPoint = () => workspace.hitTarget;
   const lists = {};
   for (const id of ["dispatcher-attention", "dispatcher-running", "dispatcher-results"]) {
-    const list = lists[id] = element(), count = element("small");
-    workspace.$(id).querySelector = selector => selector === ".dispatch-items" ? list : count;
+    const list = lists[id] = element(), count = element("small"), heading = element("h2");
+    workspace.$(id).querySelector = selector => selector === ".dispatch-items" ? list : selector === "h2" ? heading : count;
   }
   workspace.render = Workspace.prototype.render;
   workspace.show("dispatcher", "/work");
@@ -513,4 +528,156 @@ test("Escape dismisses mobile options with focus return but does not intercept d
   assert.equal(workspace.optionsOpen, false);
   assert.equal(workspace.document.activeElement, trigger);
   assert.equal(prevented, 1);
+});
+
+test("previews extract inline Markdown without parsing literal code or changing source data", () => {
+  const text = "Check **Thursday**, [the route](/route), `**raw**`, __init__, a_b_c and <input>.";
+  const item = completed("a", {response_state: "action",
+    checkpoint: {next_actor: "user", next_action: text, summary: "Do not repeat this."}});
+  assert.equal(describe(item).summary, "Check Thursday, the route, **raw**, __init__, a_b_c and <input>.");
+  assert.equal(item.checkpoint.next_action, text);
+  const code = "~~~\n**not formatting**\n~~~";
+  assert.equal(describe(completed("b", {checkpoint: {summary: code}})).summary, code);
+  assert.equal(describe(completed("c", {response_state: "failed", checkpoint: null,
+    turn_completion: {error: "Connection expired."}})).summary, "Connection expired.");
+});
+
+test("a restored phone lists every saved thread before opening any pane", () => {
+  const {workspace, storage, panes} = workspaceLifecycle({width: 390});
+  const ids = ["one", "two"];
+  storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({ids, visible: ids, selected: "two"}));
+  workspace.update(ids.map(id => thread(id)));
+  workspace.show("dispatcher", "/work");
+  assert.deepEqual(workspace.model.items.map(item => item.thread.thread_id), ids);
+  assert.deepEqual(panes.layout.order, []);
+});
+
+test("desktop restoration selects the saved recipient before any tile is activated", () => {
+  const {workspace, storage, panes} = workspaceLifecycle();
+  const ids = ["first", "second"];
+  storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({ids, visible: ids, selected: "second"}));
+  workspace.show("dispatcher", "/work");
+  const tile = panes.tile.bind(panes);
+  let selection;
+  panes.tile = (id, threads) => {
+    selection = panes.layouts.get(id)?.selected;
+    tile(id, threads);
+  };
+  workspace.update(ids.map(id => thread(id)));
+  assert.equal(selection, "second");
+  assert.deepEqual(panes.layout.order, ids);
+});
+
+test("opening work with a maximized sibling switches the visible pane", async () => {
+  const {workspace, panes} = workspaceLifecycle();
+  workspace.show("dispatcher", "/work");
+  workspace.update([thread("first"), thread("second")]);
+  await workspace.open("first");
+  await workspace.open("second");
+  Object.assign(panes.layout, {maximized: 0, groups: [["first"], ["second"]], selected: "first"});
+  let rendered;
+  panes.render = () => { rendered = panes.layout.maximized; };
+  await workspace.open("second");
+  assert.equal(rendered, 1);
+  assert.deepEqual(workspace.threads.map(t => t.thread_id), ["first", "second"]);
+});
+
+test("waiting, progress and result commands identify navigation and keep delivery review separate", async () => {
+  const {workspace, panes} = renderedWorkspace();
+  const items = [thread("ask", {response_state: "input"}), thread("review", {response_state: "action"}),
+    thread("error", {response_state: "failed"}), thread("activity"), completed("result")];
+  for (const item of items) workspace.model.ids.add(item.thread_id);
+  let expansions = 0;
+  workspace.openDispatcher = () => { expansions++; };
+  workspace.update(items, {work_thread: {thread_id: "dispatcher"}, dispatchRequests: [
+    {id: "problem", state: "uncertain", body: {message: "Try the **east** entrance."}}]});
+  assert.deepEqual([...workspace.jumps.values()].map(button => button.textContent),
+    ["Needs you 4", "In progress 1", "Results 1"]);
+  assert.deepEqual(items.map(item => workspace.threadButton(item.thread_id).children.at(-1).children.at(-1).textContent),
+    ["Open to answer", "Open to review", "Open to investigate", "Open thread", "Open result"]);
+  const receipt = workspace.buttons.get("receipt:request:problem");
+  assert.equal(receipt.children[1].textContent, "Try the east entrance.");
+  receipt.onclick();
+  assert.equal(expansions, 1);
+  assert.deepEqual(panes.layout.order, []);
+  await workspace.next.onclick();
+  assert.deepEqual(panes.layout.order, ["ask"]);
+  workspace.remove("ask");
+  await workspace.next.onclick();
+  assert.deepEqual(panes.layout.order, ["review"]);
+});
+
+test("a read receipt keeps the selected result reachable past pagination and returns focus after closing", async () => {
+  const {workspace, panes} = renderedWorkspace();
+  const items = Array.from({length: 15}, (_, i) => completed(String(i), {unread_result: i === 14}));
+  for (const item of items) workspace.model.ids.add(item.thread_id);
+  workspace.update(items);
+  assert.ok(workspace.buttons.has("more"));
+  await workspace.threadButton("14").onclick();
+  panes.selected = "14";
+  workspace.update(items.map(item => ({...item, unread_result: false})));
+  assert.equal(workspace.threadButton("14").dataset.selected, "true");
+  assert.equal(workspace.buttons.has("more"), false);
+  workspace.remove("14");
+  assert.equal(workspace.document.activeElement, workspace.threadButton("14"));
+});
+
+test("sorting follows a visible selection while respecting a reader who has scrolled away", () => {
+  const {workspace, panes} = renderedWorkspace();
+  workspace.model.ids.add("a");
+  workspace.update([completed("a")]);
+  panes.selected = "a";
+  let followed = 0;
+  workspace.reveal = () => { followed++; };
+  workspace.list.getBoundingClientRect = () => ({top: 10, bottom: 210});
+  for (const [top, expected] of [[20, 1], [-200, 1]]) {
+    const row = workspace.threadButton("a");
+    row.offsetHeight = 80;
+    row.getBoundingClientRect = () => ({top, bottom: top + 80});
+    workspace.list.contains = target => target === row;
+    workspace.update([completed("a", {title: "Reordered " + top})]);
+    assert.equal(followed, expected);
+  }
+});
+
+test("Dismiss requires one uninterrupted press on the same visible response", async () => {
+  const {workspace, lists} = renderedWorkspace();
+  const item = completed("a", {can_handle_response: true, checkpoint: {id: 3}});
+  workspace.model.ids.add("a");
+  const dismissed = [];
+  workspace.dismissThread = async thread => dismissed.push(thread.checkpoint.id);
+  workspace.update([item]);
+  const button = lists["dispatcher-results"].children[0].children[1];
+  let top = 10, covered = false;
+  button.getBoundingClientRect = () => ({x: 10, y: top, width: 44, height: 44});
+  workspace.document.elementFromPoint = () => covered ? null : button;
+  const pointer = {pointerId: 1, detail: 1};
+  button.onpointerdown(pointer);
+  top++;
+  await button.onclick(pointer);
+  button.onpointerdown(pointer);
+  covered = true;
+  await button.onclick(pointer);
+  covered = false;
+  button.focus();
+  const key = {key: "Enter", preventDefault() {}};
+  button.onkeydown(key);
+  button.onblur();
+  await button.onkeyup(key);
+  button.onkeydown(key);
+  top++;
+  await button.onkeyup(key);
+  button.onpointerdown(pointer);
+  workspace.update([{...item, checkpoint: {id: 4}}]);
+  await button.onclick(pointer);
+  const replacement = lists["dispatcher-results"].children[0].children[1];
+  await replacement.onclick(pointer);
+  assert.deepEqual(dismissed, []);
+  replacement.getBoundingClientRect = button.getBoundingClientRect;
+  workspace.document.elementFromPoint = () => replacement;
+  replacement.focus();
+  replacement.onkeydown(key);
+  assert.deepEqual(dismissed, []);
+  await replacement.onkeyup(key);
+  assert.deepEqual(dismissed, [4]);
 });

@@ -18655,6 +18655,21 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
 (function(root) {
   "use strict";
   const routed = /* @__PURE__ */ new Set(["queued", "sending", "accepted"]);
+  const sections = [
+    ["needs", "dispatcher-attention", "Needs you", ["failed", "uncertain", "paused"]],
+    ["running", "dispatcher-running", "In progress", ["pending", "routing", "creating"]],
+    ["results", "dispatcher-results", "Results", []]
+  ];
+  const markdown = typeof module !== "undefined" && module.exports ? require("./markdown.js") : root.messageMarkdown;
+  function preview(value) {
+    const text = String(value || "").trim();
+    return /^\s*(?:```|~~~)/m.test(text) ? text : markdown.inlineText(text);
+  }
+  function openLabel(item) {
+    if (item.kind === "results") return "Open result";
+    if (item.kind === "running") return "Open thread";
+    return { input: "Open to answer", action: "Open to review", reply: "Open to review" }[item.thread.response_state] || "Open to investigate";
+  }
   function describe(thread, handoff) {
     const state2 = thread.response_state, checkpoint = !thread.checkpoint_stale && thread.checkpoint;
     const completion = thread.turn_completion;
@@ -18681,7 +18696,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       kind,
       label,
       unread: !!thread.unread_result,
-      summary: (kind === "needs" || acknowledged) && checkpoint?.next_actor === "user" && checkpoint.next_action ? checkpoint.next_action : checkpoint?.summary || (kind === "running" ? "Waiting for the next update." : "Open the conversation to read the response."),
+      summary: preview((kind === "needs" || acknowledged) && checkpoint?.next_actor === "user" && checkpoint.next_action ? checkpoint.next_action : checkpoint?.summary || completion?.error || ""),
       time: completion?.completed_at || thread.last_work_at || 0
     };
   }
@@ -18764,9 +18779,20 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.resultLimit = 8;
       this.dismissing = /* @__PURE__ */ new Set();
       panes.onResize = () => this.sync();
+      view.addEventListener("agent-coord-pane-state", () => {
+        if (this.active && !this.syncing) {
+          this.reflectSelection();
+          this.save();
+        }
+      });
       this.$("dispatcher-options-toggle").onclick = () => this.options(!this.optionsOpen);
       this.$("dispatcher-projects-toggle").onclick = () => this.projects(!this.projectsOpen);
       this.$("dispatcher-mobile-conversation").onclick = () => this.$("dispatcher-expand").click();
+      this.$("dispatcher-expand").addEventListener("click", () => {
+        if (this.active && this.receiptOrigin && !this.$("dispatcher-dock").classList.contains("expanded")) {
+          this.returnFromReceipt();
+        }
+      });
       document2.addEventListener("keydown", (event) => {
         if (!this.active || event.key !== "Escape" || event.defaultPrevented || !this.$("dispatcher-options-toggle").offsetHeight || document2.querySelector("dialog[open]")) return;
         if (this.optionsOpen && this.$("composer").contains(document2.activeElement)) {
@@ -18812,6 +18838,9 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.signature = null;
       this.activation = {};
       this.receiptsReady = false;
+      this.resultLimit = 8;
+      this.receiptOrigin = null;
+      this.lastOpened = null;
       this.restored = /* @__PURE__ */ new Set();
       this.geometry = null;
       this.key = "ribbon-field.dispatcher-workspace:" + id;
@@ -18822,8 +18851,11 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         } catch {
         }
         this.models.set(id, new Model(saved || {}));
+        const model = this.models.get(id);
+        if (model.visible.includes(saved?.selected)) model.selected = saved.selected;
       }
       this.model = this.models.get(id);
+      if (this.mobile) this.model.visible = [];
       this.document.body.classList.add("dispatcher-workspace");
       this.$("dispatcher-workspace").hidden = false;
       this.$("dispatcher-empty").hidden = false;
@@ -18845,7 +18877,10 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     }
     save() {
       try {
-        this.storage?.setItem(this.key, JSON.stringify(this.model.snapshot()));
+        const snapshot = this.model.snapshot();
+        if (snapshot.visible.includes(this.panes.selected)) this.model.selected = this.panes.selected;
+        if (snapshot.visible.includes(this.model.selected)) snapshot.selected = this.model.selected;
+        this.storage?.setItem(this.key, JSON.stringify(snapshot));
       } catch {
       }
     }
@@ -18884,11 +18919,14 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           autoOpen: !this.mobile,
           protectedIds: this.receiptsReady ? protectedIds : ["loading"]
         });
-        const visible = this.model.visible.map((id) => threads.find((t) => t.thread_id === id)).filter(Boolean);
+        const visible = this.model.visible.map((id) => threads.find((t) => t.thread_id === id && t.attention !== "archived")).filter(Boolean);
         const ids = visible.map((t) => t.thread_id), current = this.panes.viewId === "dispatcher:" + this.id ? this.panes.layout?.order || [] : [];
         if (resized || this.panes.viewId !== "dispatcher:" + this.id || JSON.stringify(ids) !== JSON.stringify(current) || !this.panes.active) {
           if (visible.length) {
             this.panes.container.hidden = false;
+            if (!current.length && ids.includes(this.model.selected)) {
+              this.panes.layouts.set("dispatcher:" + this.id, { order: [], tabs: [], selected: this.model.selected });
+            }
             this.panes.tile("dispatcher:" + this.id, visible);
           } else {
             this.panes.viewId = "dispatcher:" + this.id;
@@ -18917,6 +18955,14 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         }
         this.document.body.classList.toggle("dispatcher-has-activity", !!items.length || !!this.model.receipts.length);
         this.render(items);
+        if (this.mobile && visible.length) {
+          const back = this.panes.container.querySelector?.(".pane-header > button:last-child");
+          if (back && back.textContent !== "‹ Back") {
+            back.textContent = "‹ Back";
+            back.title = "Back to activity";
+            back.setAttribute("aria-label", back.title);
+          }
+        }
         this.save();
       } finally {
         this.syncing = false;
@@ -18934,10 +18980,26 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         }
         if (thread.attention === "archived") throw new Error("This conversation is closed. Reopen it from the overview or send a new request through the dispatcher.");
         if ((thread.project_cwd || thread.cwd) !== this.cwd) throw new Error("Open this conversation from its project overview.");
-        this.threads = [...this.threads.filter((t) => t.thread_id !== id), thread];
+        if (this.$("dispatcher-dock").classList.contains("expanded")) {
+          this.receiptOrigin = null;
+          this.$("dispatcher-expand").click();
+        }
+        if (!this.threads.includes(thread)) this.threads = [...this.threads.filter((t) => t.thread_id !== id), thread];
+        this.lastOpened = this.model.selected = id;
         this.model.open(id, this.capacity);
+        const layout = this.panes.layout;
+        if (layout && !layout.order.includes(id)) layout.selected = id;
         this.sync();
+        if (layout?.maximized != null && layout === this.panes.layout && layout.selected !== id) {
+          layout.maximized = layout.groups.findIndex((group) => group.includes(id));
+          this.panes.render();
+        }
         this.panes.focus(id);
+        const editor = this.panes.records.get(id)?.input;
+        if (editor && (editor.disabled || !editor.offsetHeight)) {
+          this.panes.container.querySelector(".pane-focused [aria-selected=true]")?.focus({ preventScroll: true });
+        }
+        if (!this.mobile) this.reveal(this.threadButton(id));
       } catch (error) {
         this.onError(error);
       }
@@ -18945,10 +19007,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     remove(id) {
       this.model.remove(id);
       this.sync();
-      if (!this.model.visible.length) {
-        const target = this.mobile && this.$("dispatcher-workspace").querySelector('[data-dispatch-thread="' + root.CSS.escape(id) + '"]');
-        (target || this.$("message")).focus({ preventScroll: true });
-      }
+      this.reveal(this.threadButton(id) || this.$("message"), true);
     }
     async dismiss(thread) {
       const id = thread.thread_id;
@@ -18964,78 +19023,270 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.sync();
       }
     }
+    element(tag, className, text) {
+      const node2 = this.document.createElement(tag);
+      node2.className = className;
+      if (tag === "button") node2.type = "button";
+      if (text) node2.textContent = text;
+      return node2;
+    }
+    configureList() {
+      const rail = this.$("dispatcher-workspace");
+      this.navigation = this.element("nav", "dispatch-navigation");
+      this.navigation.setAttribute("aria-label", "Jump to activity");
+      this.list = this.element("div", "dispatch-list");
+      this.list.onkeydown = (event) => {
+        if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const rows = [...this.buttons.values()], index = rows.indexOf(event.target);
+        if (index < 0) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : index + (event.key === "ArrowDown" ? 1 : -1);
+        this.reveal(rows[next], true);
+      };
+      this.jumps = /* @__PURE__ */ new Map();
+      for (const [kind, id, name] of sections) {
+        const section = this.$(id);
+        this.list.append(section);
+        const jump = this.element("button", "quiet", name);
+        jump.setAttribute("aria-controls", id);
+        jump.onclick = () => {
+          const row = section.querySelector(".dispatch-work-item");
+          this.reveal(row, true);
+          this.list.scrollTop += section.getBoundingClientRect().top - this.list.getBoundingClientRect().top;
+        };
+        this.navigation.append(jump);
+        this.jumps.set(kind, jump);
+      }
+      this.next = this.element("button", "quiet dispatch-next", "Open next");
+      this.$("dispatcher-attention").querySelector("h2").append(this.next);
+      rail.prepend(this.navigation, this.list);
+    }
+    threadButton(id) {
+      return this.buttons?.get("thread:" + id);
+    }
+    reveal(button, focus = false) {
+      if (!button) return;
+      if (focus) button.focus({ preventScroll: true });
+      button.scrollIntoView?.({ block: button.offsetHeight > this.list?.clientHeight ? "center" : "nearest", inline: "nearest" });
+    }
+    inList(button) {
+      if (!button?.offsetHeight || !this.list.contains(button)) return false;
+      const row = button.getBoundingClientRect(), bounds = this.list.getBoundingClientRect();
+      const center = (row.top + row.bottom) / 2;
+      return center > bounds.top && center < bounds.bottom;
+    }
+    reflectSelection() {
+      const selected = this.panes.selected;
+      if (this.selectedButton) this.selectedButton.dataset.selected = "false";
+      this.selectedButton = this.threadButton(selected);
+      if (this.selectedButton) this.selectedButton.dataset.selected = "true";
+      if (!this.waiting) return;
+      const index = this.waiting.findIndex((item) => item.thread.thread_id === (selected || this.lastOpened));
+      const next = this.waiting[index + 1] || this.waiting[0];
+      this.next.hidden = !next || next.thread.thread_id === selected;
+      if (!this.next.hidden) {
+        this.next.title = "Open next · " + next.thread.title;
+        this.next.setAttribute("aria-label", this.next.title);
+        this.next.onclick = () => this.open(next.thread.thread_id);
+      }
+    }
+    returnFromReceipt() {
+      this.reveal(this.buttons.get(this.receiptOrigin) || this.buttons.values().next().value || this.$("message"), true);
+      this.receiptOrigin = null;
+    }
+    receiptButton(entry, kind) {
+      const button = this.element("button", "dispatch-work-item");
+      button.dataset.kind = kind;
+      const key = "receipt:" + entry.key;
+      const label = {
+        failed: "Routing failed",
+        uncertain: "Delivery needs review",
+        paused: "Delivery paused",
+        creating: "Creating a conversation…"
+      }[entry.state] || "Finding a conversation…";
+      button.append(
+        this.element("span", "dispatch-item-title", label),
+        this.element("span", "dispatch-item-summary", preview(entry.receipt?.error || entry.receipt?.body?.message || entry.title)),
+        this.element("span", "dispatch-item-open", "Open dispatcher")
+      );
+      button.onclick = () => {
+        this.receiptOrigin = key;
+        this.openDispatcher();
+        (this.mobile ? this.$("dispatcher-mobile-conversation") : this.$("dispatcher-expand")).focus({ preventScroll: true });
+      };
+      this.buttons.set(key, button);
+      return button;
+    }
+    // Acknowledgement changes persisted state. A key repeat, focus transfer,
+    // list replacement or a shift under a stationary pointer cancels the press.
+    dismissal(thread) {
+      const id = thread.thread_id;
+      const button = this.element("button", "quiet dispatch-dismiss", "Dismiss");
+      button.dataset.dispatchThread = id;
+      button.dataset.dispatchAction = "dismiss";
+      button.setAttribute("aria-label", "Dismiss · " + thread.title);
+      button.title = "Mark this response handled";
+      button.setAttribute("aria-description", button.title);
+      button.disabled = this.dismissing.has(id);
+      const version = (t) => [t.checkpoint?.id, t.turn_completion?.id, t.attention_key].join(":");
+      const displayed = version(thread);
+      const position = () => {
+        if (button.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return;
+        const { x, y, width, height } = button.getBoundingClientRect();
+        if (width && height && button.contains(this.document.elementFromPoint(x + width / 2, y + height / 2))) {
+          return [x, y, width, height].join(":");
+        }
+      };
+      let press;
+      const begin = (key) => {
+        press = { key, position: position() };
+      };
+      const release = (key) => {
+        const start = press;
+        press = null;
+        if (start && start.key === key && start.position && start.position === position()) return commit();
+      };
+      const commit = () => {
+        if (!this.active || button.disabled || button.isConnected === false) return;
+        const current = this.model.items.find((item) => item.thread.thread_id === id)?.thread;
+        if (current && version(current) === displayed) return this.dismiss(current);
+      };
+      button.onpointerdown = (event) => {
+        if (!event.button) begin(event.pointerId);
+      };
+      button.onpointerup = (event) => {
+        if (!button.contains(this.document.elementFromPoint(event.clientX, event.clientY))) press = null;
+      };
+      button.onpointercancel = button.onblur = () => {
+        press = null;
+      };
+      button.onkeydown = (event) => {
+        if (!["Enter", " "].includes(event.key)) return;
+        event.preventDefault();
+        if (!event.repeat) begin(event.key);
+      };
+      button.onkeyup = (event) => {
+        if (!["Enter", " "].includes(event.key)) return;
+        event.preventDefault();
+        if (this.document.activeElement === button) return release(event.key);
+      };
+      button.onclick = (event) => {
+        if (!event?.detail && !event?.pointerType) return position() && commit();
+        return release(event.pointerId ?? press?.key);
+      };
+      return button;
+    }
+    workCard(item) {
+      const { thread, kind } = item, id = thread.thread_id;
+      const button = this.element("button", "dispatch-work-item" + (item.unread ? " is-unread" : ""));
+      button.dataset.kind = kind;
+      button.dataset.dispatchThread = id;
+      button.setAttribute("aria-current", String(this.model.visible.includes(id)));
+      button.onclick = () => this.open(id);
+      button.append(this.element("span", "dispatch-item-title", thread.title || "Untitled conversation"));
+      if (item.summary) button.append(this.element("span", "dispatch-item-summary", item.summary));
+      const actions = this.element("span", "dispatch-item-actions");
+      actions.append(
+        this.element("span", "dispatch-item-state", item.label + (item.unread ? " · Unread" : "")),
+        this.element("span", "dispatch-item-open", openLabel(item))
+      );
+      button.append(actions);
+      const card = this.element("div", "dispatch-work-card");
+      card.append(button);
+      if (thread.can_handle_response && this.dismissThread) card.append(this.dismissal(thread));
+      this.buttons.set("thread:" + id, button);
+      return card;
+    }
+    emptyCanvas(first) {
+      const canvas = this.$("dispatcher-empty");
+      if (canvas.hidden) return;
+      const heading = this.element("h1", "", first ? first.thread.title : "What would you like to work on?");
+      const action2 = this.element("button", "primary", first ? openLabel(first) : "Write a request");
+      action2.onclick = () => first ? this.open(first.thread.thread_id) : this.$("message").focus();
+      canvas.replaceChildren(heading);
+      if (first?.summary) canvas.append(this.element("p", "", first.summary));
+      canvas.append(action2);
+    }
     render(items) {
-      const signature = JSON.stringify([items, this.model.receipts, this.model.visible, this.resultLimit, [...this.dismissing]]);
+      const signature = JSON.stringify([
+        items.map(({ thread, kind, label, unread, summary, time }) => [
+          thread.thread_id,
+          thread.title,
+          thread.response_state,
+          thread.can_handle_response,
+          thread.checkpoint?.id,
+          thread.turn_completion?.id,
+          thread.attention_key,
+          kind,
+          label,
+          unread,
+          summary,
+          time
+        ]),
+        this.model.receipts.map(({ key: key2, state: state2, title, receipt }) => [key2, state2, title, receipt?.error, receipt?.body?.message]),
+        this.model.visible,
+        this.resultLimit,
+        [...this.dismissing]
+      ]);
       if (signature === this.signature) return;
       this.signature = signature;
-      const focused = this.document.activeElement?.dataset?.dispatchThread;
-      const focusedAction = this.document.activeElement?.dataset?.dispatchAction;
-      for (const [kind, sectionId] of [["needs", "dispatcher-attention"], ["running", "dispatcher-running"], ["results", "dispatcher-results"]]) {
+      if (!this.list) this.configureList();
+      const focused = this.document.activeElement, dismiss = focused?.dataset?.dispatchAction === "dismiss";
+      const previous = [...this.buttons || []];
+      const index = previous.findIndex(([, button]) => button === focused || dismiss && button.dataset.dispatchThread === focused.dataset.dispatchThread);
+      const key = previous[index]?.[0];
+      const visibleFocus = this.inList(focused);
+      const selected = this.panes.selected;
+      const follow = this.inList(this.threadButton(selected));
+      const top = this.list.scrollTop;
+      this.buttons = /* @__PURE__ */ new Map();
+      let first, groups = 0;
+      for (const [kind, sectionId, name, states] of sections) {
         const section = this.$(sectionId), list = section.querySelector(".dispatch-items");
         const entries = items.filter((item) => item.kind === kind).sort((a, b) => Number(b.unread) - Number(a.unread) || b.time - a.time);
-        const receipts = kind === "needs" ? this.model.receipts.filter((e) => ["failed", "uncertain", "paused"].includes(e.state)) : kind === "running" ? this.model.receipts.filter((e) => ["pending", "routing", "creating"].includes(e.state)) : [];
-        section.hidden = !entries.length && !receipts.length;
-        section.querySelector("small").textContent = String(entries.length + receipts.length);
-        list.replaceChildren();
-        const displayed = kind === "results" ? entries.slice(0, entries.filter((item) => item.unread).length + this.resultLimit) : entries;
-        for (const item of displayed) {
-          const button = this.document.createElement("button");
-          button.type = "button";
-          button.className = "dispatch-work-item" + (item.unread ? " is-unread" : "");
-          button.dataset.kind = kind;
-          button.dataset.dispatchThread = item.thread.thread_id;
-          button.setAttribute("aria-current", String(this.model.visible.includes(item.thread.thread_id)));
-          button.onclick = () => this.open(item.thread.thread_id);
-          for (const [text, cls] of [[item.thread.title, "title"], [item.label + (item.unread ? " · Unread" : ""), "state"], [item.summary, "summary"]]) {
-            const span = this.document.createElement("span");
-            span.className = "dispatch-item-" + cls;
-            span.textContent = text;
-            button.append(span);
-          }
-          const card = this.document.createElement("div");
-          card.className = "dispatch-work-card";
-          card.append(button);
-          if (item.thread.can_handle_response && this.dismissThread) {
-            const dismiss = this.document.createElement("button");
-            dismiss.type = "button";
-            dismiss.className = "quiet dispatch-dismiss";
-            dismiss.textContent = "Dismiss";
-            dismiss.dataset.dispatchThread = item.thread.thread_id;
-            dismiss.dataset.dispatchAction = "dismiss";
-            dismiss.setAttribute("aria-label", "Dismiss · " + item.thread.title);
-            dismiss.disabled = this.dismissing.has(item.thread.thread_id);
-            dismiss.onclick = () => this.dismiss(item.thread);
-            card.append(dismiss);
-          }
-          list.append(card);
+        first ||= entries[0];
+        if (kind === "needs") this.waiting = entries;
+        const receipts = this.model.receipts.filter((entry) => states.includes(entry.state));
+        const count = entries.length + receipts.length;
+        section.hidden = !count;
+        if (count) groups++;
+        section.querySelector("small").textContent = String(count);
+        const jump = this.jumps.get(kind);
+        jump.hidden = !count;
+        jump.textContent = name + " " + count;
+        let limit = entries.length;
+        if (kind === "results") {
+          const unread = entries.filter((item) => item.unread).length;
+          const retained = entries.findLastIndex((item) => this.model.visible.includes(item.thread.thread_id) || item.thread.thread_id === this.lastOpened || "thread:" + item.thread.thread_id === key);
+          this.resultLimit = Math.max(this.resultLimit, retained + 1 - unread);
+          limit = unread + this.resultLimit;
         }
-        if (displayed.length < entries.length) {
-          const more = this.document.createElement("button");
-          more.type = "button";
-          more.className = "quiet";
-          more.textContent = "Earlier results (" + (entries.length - displayed.length) + ")";
+        const rows = entries.slice(0, limit).map((item) => this.workCard(item));
+        if (limit < entries.length) {
+          const more = this.element("button", "quiet dispatch-more", "Earlier results (" + (entries.length - limit) + ")");
           more.onclick = () => {
             this.resultLimit += 8;
-            this.render(items);
+            this.render(this.model.items);
+            this.reveal(this.threadButton(entries[limit].thread.thread_id), true);
           };
-          list.append(more);
+          rows.push(more);
+          this.buttons.set("more", more);
         }
-        for (const entry of receipts) {
-          const button = this.document.createElement("button");
-          button.type = "button";
-          button.className = "dispatch-work-item";
-          button.dataset.kind = kind;
-          button.textContent = { failed: "Routing failed", uncertain: "Delivery needs review", paused: "Delivery paused", creating: "Creating a conversation…" }[entry.state] || "Finding a conversation…";
-          button.onclick = () => this.openDispatcher();
-          list.append(button);
-        }
+        for (const entry of receipts) rows.push(this.receiptButton(entry, kind));
+        list.replaceChildren(...rows);
       }
-      this.$("dispatcher-rail-empty").hidden = !!items.length || !!this.model.receipts.length;
-      if (focused) {
-        const selector = '[data-dispatch-thread="' + root.CSS.escape(focused) + '"]';
-        const action2 = focusedAction && this.$("dispatcher-workspace").querySelector(selector + '[data-dispatch-action="dismiss"]');
-        (action2 && !action2.disabled ? action2 : this.$("dispatcher-workspace").querySelector(selector))?.focus({ preventScroll: true });
-      }
+      this.navigation.hidden = groups < 2;
+      this.$("dispatcher-rail-empty").hidden = !!groups;
+      this.emptyCanvas(first);
+      this.reflectSelection();
+      this.list.scrollTop = top;
+      if (key) {
+        const row = this.buttons.get(key) || [...this.buttons.values()][Math.min(index, this.buttons.size - 1)];
+        const action2 = dismiss && this.buttons.has(key) && row.parentElement.querySelector(".dispatch-dismiss:enabled");
+        const target = action2 || row || this.$("message");
+        target.focus({ preventScroll: true });
+        if (visibleFocus) this.reveal(target);
+      } else if (follow) this.reveal(this.threadButton(selected));
     }
   }
   root.DispatcherWorkspace = { Model, Workspace, describe };
