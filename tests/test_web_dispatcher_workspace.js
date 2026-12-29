@@ -75,6 +75,8 @@ function renderedWorkspace() {
   const fixture = workspaceLifecycle({width: 390, height: 844}), {workspace} = fixture;
   function element(tag = "div") {
     return {tag, children: [], dataset: {}, attributes: {}, className: "", disabled: false,
+      focus() { workspace.document.activeElement = this; },
+      scrollIntoView(options) { this.scrolled = options; },
       append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
       setAttribute(key, value) { this.attributes[key] = value; }};
@@ -89,6 +91,134 @@ function renderedWorkspace() {
   workspace.show("dispatcher", "/work");
   return {...fixture, lists};
 }
+
+test("activity previews extract text while preserving code, identifiers, failure details and source", () => {
+  const checkpoint = {summary: "Import **failed** for `**literal**` in __init__ and file_name_v2.",
+    next_actor: "user", next_action: "Check [logs](https://example.invalid) for <input>."};
+  const original = JSON.stringify(checkpoint);
+  const item = describe(completed("a", {checkpoint, response_state: "failed"}));
+  assert.equal(item.summary, "Import failed for **literal** in __init__ and file_name_v2. Check logs for <input>.");
+  assert.equal(JSON.stringify(checkpoint), original);
+  const request = handoff(22, "a", {state: "queued", receipt: {body: {message: "Run **again**"}}});
+  assert.equal(describe(completed("a", {checkpoint}), request).summary, "Run again");
+});
+
+test("an unsnoozed question takes precedence over progress and cannot be handled from the list", async () => {
+  const {workspace, lists} = renderedWorkspace();
+  workspace.dismissThread = () => assert.fail("A question is answered in its conversation");
+  const item = thread("a", {can_handle_response: true, open_ask: {question: "Include **both** branches?"},
+    checkpoint: {summary: "Comparing branches."}});
+  workspace.model.ids.add("a");
+  workspace.update([item]);
+  assert.equal(workspace.model.items[0].summary, "Include both branches?");
+  assert.equal(lists["dispatcher-attention"].children[0].children.length, 1);
+  await workspace.dismiss(item);
+  workspace.update([{...item, open_ask: {...item.open_ask, snoozed: true}}]);
+  assert.equal(workspace.model.items[0].summary, "Comparing branches.");
+});
+
+test("delivery alone replaces first use and opens only the project dispatcher", () => {
+  const {workspace, lists} = renderedWorkspace();
+  let expanded = 0;
+  workspace.openDispatcher = () => expanded++;
+  const receipt = {id: 9, state: "failed", error: "Unknown folder", body: {message: "Find **maps**"}};
+  workspace.update([], {work_thread: {thread_id: "dispatcher"}, dispatchRequests: [receipt]});
+  assert.equal(workspace.$("dispatcher-empty").hidden, true);
+  const button = lists["dispatcher-attention"].children[0].children[0];
+  assert.deepEqual(button.children.map(span => span.textContent),
+    ["Routing failed", "Unknown folder · Find maps", "Open dispatcher"]);
+  button.onclick();
+  assert.equal(expanded, 1);
+  assert.deepEqual(workspace.model.visible, []);
+});
+
+test("restoring on a phone starts with activity and keeps the saved desktop selection", () => {
+  const {workspace, panes, storage} = workspaceLifecycle({width: 390});
+  const key = "ribbon-field.dispatcher-workspace:dispatcher";
+  storage.set(key, JSON.stringify({ids: ["a", "b"], visible: ["a", "b"], selected: "b"}));
+  workspace.update([thread("a"), thread("b")]);
+  workspace.show("dispatcher", "/work");
+  assert.deepEqual(panes.layout.order, []);
+  assert.deepEqual(JSON.parse(storage.get(key)).visible, ["a", "b"]);
+  assert.equal(JSON.parse(storage.get(key)).selected, "b");
+  assert.equal(workspace.model.items.length, 2);
+});
+
+test("the embedded phone pane uses its existing close action to return to the originating row", async () => {
+  const {workspace, panes} = renderedWorkspace();
+  const back = workspace.document.createElement("button");
+  back.onclick = () => panes.workspaceClose("a");
+  panes.container.querySelector = () => panes.layout.order.length ? back : null;
+  workspace.model.ids.add("a");
+  workspace.update([completed("a")]);
+  await workspace.actions.get("open:a").onclick();
+  assert.equal(back.attributes["aria-label"], "Back to activity");
+  back.onclick();
+  assert.deepEqual(panes.layout.order, []);
+  assert.equal(workspace.document.activeElement, workspace.actions.get("open:a"));
+});
+
+test("restoring and replacing panes supplies the intended selection before the renderer activates a thread", async () => {
+  const {workspace, panes, storage} = workspaceLifecycle({width: 920, height: 350});
+  const selections = [], tile = panes.tile.bind(panes);
+  panes.tile = (id, threads) => {
+    selections.push(panes.layouts.get(id)?.selected);
+    tile(id, threads);
+  };
+  storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({
+    ids: ["a", "b", "c"], visible: ["a", "b"], selected: "b",
+  }));
+  workspace.update([thread("a"), thread("b"), thread("c")]);
+  workspace.show("dispatcher", "/work");
+  await workspace.open("c");
+  assert.deepEqual(selections, ["b", "c"]);
+});
+
+test("only the selected pane says Selected, including after a change from the pane shell", async () => {
+  const {workspace, panes, media, callbacks} = renderedWorkspace();
+  media.matches = false;
+  panes.container.getBoundingClientRect = () => ({width: 1080, height: 600});
+  workspace.update([thread("a"), thread("b"), thread("c")]);
+  await workspace.open("a"); await workspace.open("b");
+  workspace.model.ids.add("c");
+  panes.selected = "b";
+  workspace.sync();
+  const action = id => workspace.actions.get("open:" + id).children.at(-1).textContent;
+  assert.deepEqual(["a", "b", "c"].map(action), ["Focus", "Selected", "Open"]);
+  panes.selected = "a"; callbacks["agent-coord-pane-state"]();
+  assert.deepEqual(["a", "b", "c"].map(action), ["Selected", "Focus", "Open"]);
+});
+
+test("a stale press cannot dismiss a replacement version and removal restores visible focus", async () => {
+  const {workspace} = renderedWorkspace(), calls = [];
+  workspace.dismissThread = item => calls.push(item.checkpoint.id);
+  const first = completed("a", {can_handle_response: true, checkpoint: {id: 12}});
+  const second = completed("b");
+  workspace.model.ids = new Set(["a", "b"]);
+  workspace.update([first, second]);
+  const old = workspace.actions.get("dismiss:a");
+  old.focus();
+  workspace.update([{...first, checkpoint: {id: 13}}, second]);
+  await old.onclick();
+  assert.deepEqual(calls, []);
+  assert.equal(workspace.document.activeElement, workspace.actions.get("dismiss:a"));
+  workspace.update([second]);
+  assert.equal(workspace.document.activeElement, workspace.actions.get("open:b"));
+  assert.equal(workspace.document.activeElement.scrolled.block, "nearest");
+});
+
+test("after a read moves the last unread result beyond the page, Back still finds its row", async () => {
+  const {workspace} = renderedWorkspace();
+  const items = Array.from({length: 15}, (_, i) => completed(String(i), {unread_result: i === 14}));
+  workspace.model.ids = new Set(items.map(item => item.thread_id));
+  workspace.update(items);
+  assert.ok(workspace.actions.has("more"));
+  await workspace.actions.get("open:14").onclick();
+  workspace.update(items.map(item => ({...item, unread_result: false})));
+  workspace.remove("14");
+  assert.equal(workspace.document.activeElement.dataset.dispatchThread, "14");
+  assert.equal(workspace.actions.has("more"), false);
+});
 
 test("dispatcher result Dismiss handles the displayed response without opening or removing its conversation", async () => {
   const {workspace, lists, panes} = renderedWorkspace();
