@@ -67,6 +67,23 @@
   background: var(--surface);
 }
 .live-atlas .toolbar { grid-area: tools; border-bottom: var(--rule-width) solid var(--line); }
+.live-atlas .overview-guidance {
+  display: flex;
+  flex: none;
+  gap: var(--space-3);
+  margin-left: auto;
+  color: var(--atlas-meta);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.live-atlas .overview-scale { display: none; }
+@container (width < 50em) {
+  .live-atlas .overview-guidance { flex-direction: column; gap: 0; line-height: var(--leading-tight); }
+  .live-atlas .overview-tools .clustering > span { display: none; }
+}
+@container (width < 36em) {
+  .live-atlas .overview-guidance { display: none; }
+}
 .live-atlas .clustering { flex-flow: row; align-items: center; margin: 0; color: var(--atlas-meta); white-space: nowrap; }
 .live-atlas .clustering select { color: var(--ink); font-size: var(--text-md); font-weight: 500; }
 .live-atlas .crumb { display: flex; flex: 1; align-items: center; min-width: 0; gap: var(--space-2); }
@@ -101,6 +118,7 @@
   column-gap: var(--space-3);
   color: var(--atlas-meta);
 }
+.live-atlas .legend:has(.progress-key) { line-height: var(--leading-tight); }
 .live-atlas .legend span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .live-atlas .legend i, .live-atlas .panel-head i {
   width: var(--dot-md);
@@ -216,6 +234,19 @@
 /* Changing the preview text must not move the hovered phase button. */
 .live-atlas .phase-disclosure { min-width: calc(6 * var(--text-sm)); white-space: nowrap; color: var(--atlas-meta); }
 .live-atlas .phase-disclosure::before { content: "· "; }
+.live-atlas .column .phase-list {
+  flex-flow: column nowrap;
+  align-items: stretch;
+  padding: var(--space-1);
+  gap: var(--space-0-5);
+}
+.live-atlas .column .phase-entry { justify-content: flex-start; }
+.live-atlas .column .phase-label { min-width: 0; }
+.live-atlas .column .phase-entry b { margin-left: auto; }
+.live-atlas .column .finished-phase { display: grid; grid-template-columns: minmax(0, 1fr); }
+.live-atlas .column .phase-disclosure { padding-left: var(--space-5); }
+.live-atlas .column .phase-disclosure::before, .live-atlas .column .phase-list > span:last-child::before { content: none; }
+.live-atlas .column .phase-list > span:first-child::after { content: " ↓"; }
 .live-atlas .folded-status::before { content: " · "; }
 .live-atlas .pin-tether, .live-atlas .home-ghost, .live-atlas .tie { stroke: var(--muted); stroke-dasharray: 2 4; pointer-events: none; fill: none; }
 .live-atlas .lineage { fill: none; stroke: color-mix(in srgb, var(--ink) 45%, transparent); stroke-width: 1.25; pointer-events: none; }
@@ -435,7 +466,11 @@
 }
 @container (max-width: 900px) {
   .live-atlas .legend .scale-key { display: none; }
-  .live-atlas .crumb .project-name, .live-atlas .crumb small { display: none; }
+  .live-atlas .atlas-footer:has(.progress-key) { padding-block: var(--space-1); }
+  .live-atlas .legend:has(.progress-key) { column-gap: var(--space-1); }
+  .live-atlas .legend .progress-key { gap: var(--space-0-5); }
+  .live-atlas .overview-scale { display: inline; }
+  .live-atlas .crumb:has(.place) :is(.project-name, small) { display: none; }
 }
 @container (max-width: 760px) {
   .live-atlas .legend .symbol-key, .live-atlas .legend .rim-key, .live-atlas .legend .progress-key { display: none; }
@@ -447,6 +482,12 @@
   #welcome:has(> .live-atlas:not([hidden])) { padding-block: var(--space-2); }
   .live-atlas .toolbar, .live-atlas .atlas-footer { padding-block: var(--space-1); }
   .live-atlas .legend .scale-key { display: none; }
+  .live-atlas .overview-scale { display: inline; }
+  .live-atlas[data-panel="right"] .requests-list:first-child .request-summary { padding-block: 0; }
+  .live-atlas[data-panel="right"] .requests-list:first-child .request-scope .panel-head {
+    min-height: var(--control-2xs);
+    padding-block: var(--space-0-5);
+  }
   /* A path gets the full row. Share the remaining height between the
      map and two independently scrollable columns after both control rows. */
   .live-atlas[data-panel="bottom"] {
@@ -479,6 +520,7 @@
       grid-template-rows: auto minmax(0, 1fr) max(35%, calc(3 * var(--atlas-target))) auto;
     }
     .live-atlas[data-panel="bottom"]:not(:has(.place)) .atlas-footer { display: contents; }
+    .live-atlas[data-panel="bottom"] .overview-guidance { display: none; }
     .live-atlas[data-panel="bottom"]:not(:has(.place)) .controls {
       grid-area: controls;
       flex-wrap: wrap;

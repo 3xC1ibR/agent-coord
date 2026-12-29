@@ -532,6 +532,93 @@ function catalogFamily(){
   return source;
 }
 
+test("overview reports the current workspace and filtered count in either grouping",()=>{
+  for(const touch of [false,true]){
+    const c=setup(touch),source=catalogFamily(),workspace="/projects/"+"Regional library ".repeat(12)+"catalog";
+    c.render(source,workspace);
+    const crumb=()=>c.host.querySelector(".crumb");
+    assert.equal(crumb().querySelector(".project-name").title,workspace);
+    assert.equal(crumb().querySelector("small").textContent,"5 threads");
+    assert.match(crumb().querySelector(".overview-guidance").textContent,touch?/Tap.*zoom.*Drag/:/Select.*Drag.*zoom/);
+    assert.equal(crumb().querySelector(".overview-scale").textContent,"Size by thread count");
+    c.render(source.slice(0,1),"all");
+    selectValue(control(c.host,"Cluster by"),"group");
+    assert.equal(crumb().querySelector(".project-name").textContent,"All projects");
+    assert.equal(crumb().querySelector("small").textContent,"1 thread");
+    assert.equal(crumb().querySelector(".all-territories").textContent,"All groups");
+    const svg=c.host.querySelector(".atlas"),original=svg.getAttribute("viewBox");
+    press(c.host.querySelector(".index-place"));
+    assert.equal(crumb().querySelector(".overview-guidance"),null);
+    press(crumb().querySelector(".all-territories"));
+    assert.equal(svg.getAttribute("viewBox"),original);
+  }
+});
+
+test("first Fit and Reset layout use the same available height in a short overview",()=>{
+  const c=setup(false);
+  const create=c.doc.createElement;
+  c.doc.createElement=tag=>{
+    const el=create(tag);
+    Object.defineProperty(el,"clientHeight",{get(){
+      if (!el.classList.contains("canvas")) return 700;
+      return !c.host.querySelector(".clustering") ? 295 : c.host.querySelector(".overview-guidance") ? 225 : 228;
+    }});
+    el.clientWidth=618;
+    return el;
+  };
+  const source=[...catalogFamily(),...["Delivery","History","Outreach","Outreach","Outreach","Reading","Reading",null]
+    .map((domain,i)=>thread("item-"+i,{domain}))];
+  c.render(source);
+  const svg=c.host.querySelector(".atlas"),initial=svg.getAttribute("viewBox");
+  press(c.host.querySelector(".index-place"));
+  press(c.host.querySelector(".reset"));
+  assert.equal(svg.dataset.detail,"off");
+  assert.equal(svg.getAttribute("viewBox"),initial);
+});
+
+test("short right detail fits the contour between exterior names and a full-height phase key",t=>{
+  const c=setup(false),source=catalogFamily(),width=618,height=228;
+  c.render(source);
+  const canvas=c.host.querySelector(".canvas"),svg=c.host.querySelector(".atlas");
+  Object.assign(canvas,{clientWidth:width,clientHeight:height});c.observers[0].fn();
+  press(c.host.querySelector(".index-place"));
+  const key=svg.querySelector(".phase-ruler"),number=(el,attr)=>Number(el.getAttribute(attr));
+  assert.equal(number(key,"height"),height);
+  assert.ok(number(key,"x")>0);
+  assert.equal(key.querySelectorAll(".phase-entry").length,4);
+  const [x,y,w]=svg.getAttribute("viewBox").split(" ").map(Number),scale=width/w;
+  const points=svg.querySelector(".blob").getAttribute("d").match(/[ML][^MLZ]+/g).map(p=>{
+    const [a,b]=p.slice(1).trim().split(" ").map(Number);
+    return [(a-x)*scale,(b-y)*scale];
+  });
+  const ys=points.map(p=>p[1]),extent=Math.max(...ys)-Math.min(...ys);
+  assert.ok(extent>=178);
+  const translation=el=>el.getAttribute("transform").slice(10).split(")")[0].split(" ").map(Number);
+  const lengths=[];
+  for(const item of source.filter(row=>row.work_phase!=="finished")){
+    const mark=byAgent(c.host,item.thread_id).at(-1),caption=mark.querySelector(".node-caption");
+    const paper=caption.querySelector(".label-paper"),leader=caption.querySelector(".label-leader");
+    assert.ok(!mark.classList.contains("label-hidden")&&leader,item.title);
+    assert.equal(caption.querySelector(".node-label").textContent,item.title);
+    const [mx,my]=translation(mark),[dx,dy]=translation(caption);
+    const left=(mx+dx-x)*scale+number(paper,"x"),right=left+number(paper,"width");
+    const top=(my+dy-y)*scale+number(paper,"y"),bottom=top+number(paper,"height");
+    assert.ok(left>=0&&right<=number(key,"x")&&top>=0&&bottom<=height);
+    const span=points.filter(([,v])=>v>=top-3&&v<=bottom+3);
+    assert.ok(span.every(([u])=>u>right+3)||span.every(([u])=>u<left-3),item.title);
+    const length=Math.hypot(number(leader,"x2")-number(leader,"x1"),number(leader,"y2")-number(leader,"y1"));
+    assert.ok(length>0&&length<height/2);
+    lengths.push(Math.round(length));
+  }
+  t.diagnostic("short map contour "+Math.round(extent)+" px, leaders "+lengths.join(", ")+" px");
+  canvas.clientHeight=489;c.observers[0].fn();
+  assert.equal(number(svg.querySelector(".phase-ruler"),"x"),0);
+  canvas.clientHeight=height;c.observers[0].fn();
+  press(c.host.querySelector(".fit"));
+  assert.equal(number(svg.querySelector(".phase-ruler"),"height"),height);
+  assert.equal(svg.querySelectorAll(".label-leader").length,4);
+});
+
 test("domain and family display complete names for current and revealed members",()=>{
   const c=setup(false),source=catalogFamily();
   c.render(source);
@@ -562,7 +649,7 @@ test("detail scale separates waiting marks without moving pins or changing saved
     node.emit("pointerdown",{button:0,clientX:0,clientY:0});
     node.emit("pointermove",{buttons:1,clientX:x,clientY:y});node.emit("pointerup");
   };
-  for(const [width,height,target] of [[603,489,32],[722,589,32],[483,710,44]]){
+  for(const [width,height,target] of [[603,489,32],[722,589,32],[483,710,44],[618,228,32]]){
     const c=setup(target===44);c.render(source);
     const canvas=c.host.querySelector(".canvas"),svg=c.host.querySelector(".atlas");
     canvas.clientWidth=width;canvas.clientHeight=height;c.observers[0].fn();

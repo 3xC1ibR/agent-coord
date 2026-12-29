@@ -1986,10 +1986,14 @@ const LiveAtlas = (() => {
       c.positions = positions;
       c.geometry = radial.describe(c.key);
       c.r = c.geometry.rim;
-      const core = c.geometry.bands[0];
-      c.detailCore = core.count > 1 && core.outer < c.r * 0.31 ? c.r * 0.31 : null;
+      projectMembers(c, field);
+    }
+    function projectMembers(c, field) {
+      c.column = c.key === state2.focus && columnKey();
+      const core = c.geometry.bands[0], extent = c.r * (c.column ? 0.48 : 0.31);
+      c.detailCore = core.count > 1 && core.outer < extent ? extent : null;
       for (const a of c.members) {
-        const p = positions.get(a.id);
+        const p = c.positions.get(a.id);
         const home = projectPoint(c, p.home), position = p.pinned ? p : home;
         a._x = c.x + position.x;
         a._y = c.y + position.y;
@@ -2032,7 +2036,8 @@ const LiveAtlas = (() => {
     const shallowSize = () => state2.panel === "bottom" && W() > 3 * H() ? W() + "x" + H() : null;
     const canArrange = () => automaticArrangement && !state2.level && state2.fitted && clusterPos.size === clusters.size && !radial.snapshot().pins.length;
     const overviewHeight = () => Math.max(40, Math.min(H() - targetSize() * 1.5 - 18, (H() - targetSize() - 10) * 0.6));
-    const phaseWidth = () => state2.focus && shallowMap() ? Math.round(W() * 0.41) : 0;
+    const columnKey = () => state2.focus && state2.panel === "right" && H() < 280 && W() >= Math.max(440, H() * 1.9);
+    const phaseWidth = () => columnKey() ? Math.max(150, targetSize() * 4) : state2.focus && shallowMap() ? Math.round(W() * 0.41) : 0;
     const phaseHeight = () => state2.focus && !phaseWidth() ? targetSize() + 12 : 0;
     function layout(field) {
       clusters = buildClusters(field);
@@ -2115,7 +2120,7 @@ const LiveAtlas = (() => {
         Math.max(40, width - side - margin * 2) / Math.max(1, x1 - x0),
         Math.max(40, height - top - bottom) / Math.max(1, y1 - y0)
       );
-      const center = side ? Math.min((width - side) * 0.62, width - side - margin - (x1 - x0) * scale / 2) : width / 2;
+      const center = side && !columnKey() ? Math.min((width - side) * 0.62, width - side - margin - (x1 - x0) * scale / 2) : (width - side) / 2;
       return {
         x: (x0 + x1) / 2 - center / scale,
         y: (y0 + y1 - (height + top - bottom) / scale) / 2,
@@ -2315,6 +2320,15 @@ const LiveAtlas = (() => {
       const subject = field.byId(state2.selected || state2.highlight || state2.hub);
       if (!subject) crumb.append(name, $2("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")));
       crumb.append(button(byGroup ? "All groups" : "All domains", "all-territories", () => fitAll(), "all"));
+      if (!c) {
+        const guidance2 = $2("span", "overview-guidance");
+        guidance2.append(
+          $2("span", "overview-scale", "Size by thread count"),
+          targetSize() === 44 ? "Tap to zoom · Drag to move" : "Select to enter · Drag to move · Scroll to zoom"
+        );
+        toolbar.classList.add("overview-tools");
+        crumb.append(guidance2);
+      } else toolbar.classList.remove("overview-tools");
       const step = (element) => crumb.append($2("span", "separator", "›"), element);
       if (c) {
         const label = c.reference + " · " + c.label;
@@ -2368,7 +2382,8 @@ const LiveAtlas = (() => {
       svgEl("path", { d: examplePath, transform: "scale(10)" }, example);
       svgEl("circle", { class: "parent-center", r: 2.9 }, example);
       svgEl("path", { d: examplePath, transform: "translate(14 0) scale(6)" }, example);
-      family.append(example, "Same family", $2("span", null, "Parent has open center"));
+      family.append(example, "Shape shows family", $2("span", null, "Hollow parent"));
+      family.title = "Matching shapes belong to the same family. The parent has an open center.";
       const needs = $2("span");
       needs.append($2("i", "needs-you"), c ? "Needs you" : "Needs you at center");
       const running = $2("span");
@@ -2379,7 +2394,7 @@ const LiveAtlas = (() => {
       legend.replaceChildren(needs, running, rim, scale, family, guidance);
       if (!c) {
         const progress = $2("span", "progress-key");
-        progress.append($2("i"), "In progress");
+        progress.append("→", $2("i"), "In progress", "→");
         legend.replaceChildren(needs, progress, rim, running, scale, family);
       }
       const hint = c ? "Select a thread to inspect it. Drag outside the rim to pin, then back inside to release. To release a thread pinned with Pin freely, choose Return to phase layout. Escape returns one level." : "Select a territory to zoom in. Drag to move it. Scroll to zoom.";
@@ -2753,6 +2768,7 @@ const LiveAtlas = (() => {
       return section;
     }
     function drawCanvas(field) {
+      if (state2.focus && clusters.get(state2.focus).column !== columnKey()) projectMembers(clusters.get(state2.focus), field);
       state2.phasePreview = null;
       phaseKey = null;
       nodeEls.clear();
@@ -2859,7 +2875,7 @@ const LiveAtlas = (() => {
     function drawPhaseKey(c) {
       const side = phaseWidth();
       phaseKey = svgEl("foreignObject", {
-        class: side ? "phase-ruler side" : "phase-ruler",
+        class: columnKey() ? "phase-ruler side column" : side ? "phase-ruler side" : "phase-ruler",
         x: side ? W() - side : 0,
         width: side || W(),
         height: side ? H() : phaseHeight()
@@ -3135,7 +3151,7 @@ const LiveAtlas = (() => {
         }
         return chars.slice(0, lo).join("") + "…";
       }
-      const occupied = [], top = phaseHeight() + 2;
+      const occupied = [], top = phaseHeight() + 2, lateral = columnKey();
       const side = phaseWidth();
       if (side) occupied.push({ x: width - side, y: 0, w: side, h: height });
       const clear = (box) => box.x >= 2 && box.y >= top && box.x + box.w <= width - 2 && box.y + box.h <= height - 2 && !occupied.some((other) => other.x < box.x + box.w && box.x < other.x + other.w && other.y < box.y + box.h && box.y < other.y + other.h);
@@ -3148,7 +3164,7 @@ const LiveAtlas = (() => {
         const radius = radiusFor(a, far, k) / k + (a._pinned || field.children(a.id).length && a.parentId ? 10 : 5);
         const mark = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
         positions.set(a.id, { cx, cy, radius, mark });
-        occupied.push(mark);
+        if (!lateral || !foldedFinished(field, a) || phaseMatches(a)) occupied.push(mark);
       }
       const singleHeight = Math.max(targetSize(), nameSize * 1.6);
       const regions = far ? new Map([...clusters.values()].map((c) => [c, overviewBounds(c)])) : null;
@@ -3197,6 +3213,7 @@ const LiveAtlas = (() => {
           const before = [x(bounds.left) - w - 2, cy - h / 2], after = [x(bounds.right) + 2, cy - h / 2];
           const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + h]];
           const candidates = includeCounts ? [[left, above]] : side ? [before, after, ...vertical] : [...vertical, after, before];
+          if (lateral) candidates.unshift([before[0], top + 2], [after[0], top + 2]);
           placed = candidates.map(([x2, y2]) => ({ x: x2, y: y2, w, h })).find(clear);
           if (!placed) continue;
           occupied.push(placed);
@@ -3257,6 +3274,10 @@ const LiveAtlas = (() => {
         }
         return result;
       }
+      function intersectsLink([p, q]) {
+        const turn = (a, b, v) => (b.cx - a.cx) * (v.cy - a.cy) - (b.cy - a.cy) * (v.cx - a.cx);
+        return edges.some(([a, b]) => turn(p, q, a) * turn(p, q, b) < 0 && turn(a, b, p) * turn(a, b, q) < 0);
+      }
       for (const a of [...members].sort((a2, b) => rank(a2) - rank(b))) {
         const el2 = nodeEls.get(a.id), caption = el2?.querySelector(".node-caption");
         if (!caption) continue;
@@ -3285,11 +3306,13 @@ const LiveAtlas = (() => {
             if (box && name !== a.title && titleLines.length > 1) break;
             const w = Math.max(...lines.map((line) => measure(line)), measure(detail2)) + 8;
             const h = (lines.length + Number(!!detail2)) * lineHeight + 4;
-            const consider = (left, top2) => {
-              const candidate = { x: left, y: top2, w, h };
+            const consider = (left, top2, exterior = false) => {
+              const candidate = { x: left, y: top2, w, h, exterior };
               const dx = Math.min(left + w, Math.max(left, cx)) - cx, dy = Math.min(top2 + h, Math.max(top2, cy)) - cy;
               const distance = Math.hypot(dx, dy);
               let score = distance + Math.hypot(left + w / 2 - cx, top2 + h / 2 - cy) * 0.08 + (lines.length - 1) * lineHeight * 0.45 - (detail2 ? detailBonus : 0);
+              if (lateral && !exterior) score += width;
+              if (exterior && (distance <= radius + 7 || distance > height / 2)) return;
               if (score >= best || !clear(candidate) || crosses(candidate, edges, 4)) return;
               if (focused) {
                 if (crosses(candidate, edges, 7)) score += lineHeight;
@@ -3297,7 +3320,7 @@ const LiveAtlas = (() => {
               }
               const boundary = outline(territory);
               if (crosses(candidate, boundary, 2)) {
-                if (automatic) return;
+                if (automatic || exterior) return;
                 score += lineHeight;
               }
               if (score >= best) return;
@@ -3305,6 +3328,7 @@ const LiveAtlas = (() => {
                 const along = (d) => ({ cx: cx + dx * d / distance, cy: cy + dy * d / distance });
                 candidate.leader = [along(radius), along(distance - 3)];
                 if (occupied.some((other) => other !== mark && crosses(other, [candidate.leader], 3))) return;
+                if (lateral && intersectsLink(candidate.leader)) return;
               }
               if (automatic) {
                 const u = left + w / 2, v = top2 + h / 2;
@@ -3320,6 +3344,18 @@ const LiveAtlas = (() => {
               titleLines = lines;
             };
             const shifts = focused || active(a) ? [0, -0.5, 0.5, -1, 1, -1.5, 1.5, -2, 2] : [0, -0.5, 0.5];
+            if (lateral) for (const shift of shifts) {
+              const y0 = cy - h / 2 + shift * lineHeight;
+              let left = Infinity, right = -Infinity;
+              for (const [p, q] of outline(territory)) {
+                if (Math.max(p.cy, q.cy) < y0 - 4 || Math.min(p.cy, q.cy) > y0 + h + 4) continue;
+                left = Math.min(left, p.cx, q.cx);
+                right = Math.max(right, p.cx, q.cx);
+              }
+              if (left > right) continue;
+              consider(left - w - 6, y0, true);
+              consider(right + 6, y0, true);
+            }
             const distances = active(a) ? [gap, gap + lineHeight / 2, gap + lineHeight, gap + 1.5 * lineHeight, gap + 2 * lineHeight] : focused ? [gap, gap + lineHeight / 2, gap + lineHeight] : [gap];
             for (const distance of distances) for (const shift of shifts) {
               const top2 = cy - h / 2 + shift * lineHeight, left = cx - w / 2 + shift * w / 4;
@@ -3338,6 +3374,9 @@ const LiveAtlas = (() => {
           occupied.push(box);
           caption.setAttribute("transform", "translate(" + (box.x - cx + 4) * k + " " + (box.y - cy + lineHeight * 0.8) * k + ") scale(" + k + ")");
           const label = caption.querySelector(".node-label");
+          const alignEnd = box.exterior && box.x < cx;
+          label.setAttribute("text-anchor", alignEnd ? "end" : "start");
+          label.setAttribute("transform", "translate(" + (alignEnd ? box.w - 8 : 0) + " 0)");
           if (titleLines.length === 1) label.textContent = name;
           else {
             label.replaceChildren();
@@ -3409,6 +3448,8 @@ const LiveAtlas = (() => {
           clusterPos.clear();
           rebuild = true;
         }
+        const initialOverview = rebuild && !state2.focus && !clusterPos.size;
+        if (initialOverview) drawToolbar(field);
         if (rebuild) layout(field);
         for (const id of ["selected", "highlight", "hovered"]) if (!field.byId(state2[id])) state2[id] = null;
         const subject = state2.selected || state2.highlight;
@@ -3427,7 +3468,7 @@ const LiveAtlas = (() => {
         if (state2.focus && !clusters.has(state2.focus)) {
           Object.assign(state2, { level: 0, focus: null, hub: null, fitted: true, fitKey: null });
         }
-        drawToolbar(field);
+        if (!initialOverview) drawToolbar(field);
         if (state2.fitted || !state2.view) {
           const box = state2.focus ? viewFor([clusters.get(state2.focus)]) : allBounds();
           const signature = JSON.stringify(box);

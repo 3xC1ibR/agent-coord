@@ -320,10 +320,14 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const positions = radial.place(c.key, c.members, a => rootOf(a.id).id, field.needsUser);
     c.positions = positions;
     c.geometry = radial.describe(c.key); c.r = c.geometry.rim;
-    const core = c.geometry.bands[0];
-    c.detailCore = core.count > 1 && core.outer < c.r * .31 ? c.r * .31 : null;
+    projectMembers(c, field);
+  }
+  function projectMembers(c, field) {
+    c.column = c.key === state.focus && columnKey();
+    const core = c.geometry.bands[0], extent = c.r * (c.column ? .48 : .31);
+    c.detailCore = core.count > 1 && core.outer < extent ? extent : null;
     for (const a of c.members) {
-      const p = positions.get(a.id);
+      const p = c.positions.get(a.id);
       const home = projectPoint(c, p.home), position = p.pinned ? p : home;
       a._x = c.x + position.x; a._y = c.y + position.y;
       a._home = {x: c.x + home.x, y: c.y + home.y}; a._ang = p.angle; a._band = p.band; a._family = p.family; a._pinned = p.pinned;
@@ -365,7 +369,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   // Keep space for a full caption and make the focused contour visibly
   // larger even when the map has substantially more width than height.
   const overviewHeight = () => Math.max(40, Math.min(H() - targetSize() * 1.5 - 18, (H() - targetSize() - 10) * .6));
-  const phaseWidth = () => state.focus && shallowMap() ? Math.round(W() * .41) : 0;
+  const columnKey = () => state.focus && state.panel === "right" && H() < 280 && W() >= Math.max(440, H() * 1.9);
+  const phaseWidth = () => columnKey() ? Math.max(150, targetSize() * 4)
+    : state.focus && shallowMap() ? Math.round(W() * .41) : 0;
   const phaseHeight = () => state.focus && !phaseWidth() ? targetSize() + 12 : 0;
   function layout(field) {
     clusters = buildClusters(field);
@@ -433,7 +439,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       Math.max(40, height - top - bottom) / Math.max(1, y1 - y0));
     // Leave room for the name on the left without pushing a distant
     // pinned member under the phase key on the right.
-    const center = side ? Math.min((width - side) * .62, width - side - margin - (x1 - x0) * scale / 2) : width / 2;
+    const center = side && !columnKey() ? Math.min((width - side) * .62, width - side - margin - (x1 - x0) * scale / 2)
+      : (width - side) / 2;
     return {x: (x0 + x1) / 2 - center / scale, y: (y0 + y1 - (height + top - bottom) / scale) / 2,
       w: width / scale, h: height / scale};
   }
@@ -585,6 +592,13 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const subject = field.byId(state.selected || state.highlight || state.hub);
     if (!subject) crumb.append(name, $("small", null, field.agents.length + (field.agents.length === 1 ? " thread" : " threads")));
     crumb.append(button(byGroup ? "All groups" : "All domains", "all-territories", () => fitAll(), "all"));
+    if (!c) {
+      const guidance = $("span", "overview-guidance");
+      guidance.append($("span", "overview-scale", "Size by thread count"),
+        targetSize() === 44 ? "Tap to zoom · Drag to move" : "Select to enter · Drag to move · Scroll to zoom");
+      toolbar.classList.add("overview-tools");
+      crumb.append(guidance);
+    } else toolbar.classList.remove("overview-tools");
     const step = element => crumb.append($("span", "separator", "›"), element);
     if (c) {
       const label = c.reference + " · " + c.label;
@@ -636,7 +650,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     svgEl("path", {d: examplePath, transform: "scale(10)"}, example);
     svgEl("circle", {class: "parent-center", r: 2.9}, example);
     svgEl("path", {d: examplePath, transform: "translate(14 0) scale(6)"}, example);
-    family.append(example, "Same family", $("span", null, "Parent has open center"));
+    family.append(example, "Shape shows family", $("span", null, "Hollow parent"));
+    family.title = "Matching shapes belong to the same family. The parent has an open center.";
     const needs = $("span"); needs.append($("i", "needs-you"), c ? "Needs you" : "Needs you at center");
     const running = $("span"); running.append($("i", "working"), "Running");
     const scale = $("span", "scale-key", c ? "◆ Pinned" : "Size by thread count");
@@ -646,7 +661,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     legend.replaceChildren(needs, running, rim, scale, family, guidance);
     if (!c) {
       const progress = $("span", "progress-key");
-      progress.append($("i"), "In progress");
+      progress.append("→", $("i"), "In progress", "→");
       legend.replaceChildren(needs, progress, rim, running, scale, family);
     }
     const hint = c ? "Select a thread to inspect it. Drag outside the rim to pin, then back inside to release. " +
@@ -1012,6 +1027,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return section;
   }
   function drawCanvas(field) {
+    // A change of dock or available height can select a different key
+    // without rebuilding the underlying world layout.
+    if (state.focus && clusters.get(state.focus).column !== columnKey()) projectMembers(clusters.get(state.focus), field);
     state.phasePreview = null;
     phaseKey = null;
     nodeEls.clear(); svg.replaceChildren(); drawnScale = layoutScale();
@@ -1092,7 +1110,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   function drawPhaseKey(c) {
     const side = phaseWidth();
-    phaseKey = svgEl("foreignObject", {class: side ? "phase-ruler side" : "phase-ruler",
+    phaseKey = svgEl("foreignObject", {class: columnKey() ? "phase-ruler side column" : side ? "phase-ruler side" : "phase-ruler",
       x: side ? W() - side : 0, width: side || W(), height: side ? H() : phaseHeight()}, svg);
     const ruler = $("div", "phase-list");
     ruler.setAttribute("role", "group");
@@ -1336,7 +1354,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       }
       return chars.slice(0, lo).join("") + "…";
     }
-    const occupied = [], top = phaseHeight() + 2;
+    const occupied = [], top = phaseHeight() + 2, lateral = columnKey();
     const side = phaseWidth();
     if (side) occupied.push({x: width - side, y: 0, w: side, h: height});
     const clear = box => box.x >= 2 && box.y >= top && box.x + box.w <= width - 2 && box.y + box.h <= height - 2 &&
@@ -1350,7 +1368,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const radius = radiusFor(a, far, k) / k + (a._pinned || field.children(a.id).length && a.parentId ? 10 : 5);
       const mark = {x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2};
       positions.set(a.id, {cx, cy, radius, mark});
-      occupied.push(mark);
+      if (!lateral || !foldedFinished(field, a) || phaseMatches(a)) occupied.push(mark);
     }
     const singleHeight = Math.max(targetSize(), nameSize * 1.6);
     const regions = far ? new Map([...clusters.values()].map(c => [c, overviewBounds(c)])) : null;
@@ -1400,6 +1418,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         const before = [x(bounds.left) - w - 2, cy - h / 2], after = [x(bounds.right) + 2, cy - h / 2];
         const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + h]];
         const candidates = includeCounts ? [[left, above]] : side ? [before, after, ...vertical] : [...vertical, after, before];
+        if (lateral) candidates.unshift([before[0], top + 2], [after[0], top + 2]);
         placed = candidates.map(([x, y]) => ({x, y, w, h})).find(clear);
         if (!placed) continue;
         occupied.push(placed);
@@ -1459,6 +1478,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       }
       return result;
     }
+    function intersectsLink([p, q]) {
+      const turn = (a, b, v) => (b.cx - a.cx) * (v.cy - a.cy) - (b.cy - a.cy) * (v.cx - a.cx);
+      return edges.some(([a, b]) => turn(p, q, a) * turn(p, q, b) < 0 && turn(a, b, p) * turn(a, b, q) < 0);
+    }
     for (const a of [...members].sort((a, b) => rank(a) - rank(b))) {
       const el = nodeEls.get(a.id), caption = el?.querySelector(".node-caption");
       if (!caption) continue;
@@ -1489,12 +1512,14 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
           if (box && name !== a.title && titleLines.length > 1) break;
           const w = Math.max(...lines.map(line => measure(line)), measure(detail)) + 8;
           const h = (lines.length + Number(!!detail)) * lineHeight + 4;
-          const consider = (left, top) => {
-            const candidate = {x: left, y: top, w, h};
+          const consider = (left, top, exterior = false) => {
+            const candidate = {x: left, y: top, w, h, exterior};
             const dx = Math.min(left + w, Math.max(left, cx)) - cx, dy = Math.min(top + h, Math.max(top, cy)) - cy;
             const distance = Math.hypot(dx, dy);
             let score = distance + Math.hypot(left + w / 2 - cx, top + h / 2 - cy) * .08
               + (lines.length - 1) * lineHeight * .45 - (detail ? detailBonus : 0);
+            if (lateral && !exterior) score += width;
+            if (exterior && (distance <= radius + 7 || distance > height / 2)) return;
             if (score >= best || !clear(candidate) || crosses(candidate, edges, 4)) return;
             if (focused) {
               if (crosses(candidate, edges, 7)) score += lineHeight;
@@ -1503,7 +1528,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
             }
             const boundary = outline(territory);
             if (crosses(candidate, boundary, 2)) {
-              if (automatic) return;
+              if (automatic || exterior) return;
               score += lineHeight;
             }
             if (score >= best) return;
@@ -1512,6 +1537,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
               const along = d => ({cx: cx + dx * d / distance, cy: cy + dy * d / distance});
               candidate.leader = [along(radius), along(distance - 3)];
               if (occupied.some(other => other !== mark && crosses(other, [candidate.leader], 3))) return;
+              if (lateral && intersectsLink(candidate.leader)) return;
             }
             if (automatic) {
               const u = left + w / 2, v = top + h / 2;
@@ -1524,6 +1550,19 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
             best = score; box = candidate; second = detail; titleLines = lines;
           };
           const shifts = focused || active(a) ? [0, -.5, .5, -1, 1, -1.5, 1.5, -2, 2] : [0, -.5, .5];
+          // The contour can taper considerably near its top and bottom. Fit
+          // each label just beyond the widest part of its own vertical span.
+          if (lateral) for (const shift of shifts) {
+            const y0 = cy - h / 2 + shift * lineHeight;
+            let left = Infinity, right = -Infinity;
+            for (const [p, q] of outline(territory)) {
+              if (Math.max(p.cy, q.cy) < y0 - 4 || Math.min(p.cy, q.cy) > y0 + h + 4) continue;
+              left = Math.min(left, p.cx, q.cx); right = Math.max(right, p.cx, q.cx);
+            }
+            if (left > right) continue;
+            consider(left - w - 6, y0, true);
+            consider(right + 6, y0, true);
+          }
           const distances = active(a) ? [gap, gap + lineHeight / 2, gap + lineHeight, gap + 1.5 * lineHeight, gap + 2 * lineHeight]
             : focused ? [gap, gap + lineHeight / 2, gap + lineHeight] : [gap];
           for (const distance of distances) for (const shift of shifts) {
@@ -1539,6 +1578,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         occupied.push(box);
         caption.setAttribute("transform", "translate(" + (box.x - cx + 4) * k + " " + (box.y - cy + lineHeight * .8) * k + ") scale(" + k + ")");
         const label = caption.querySelector(".node-label");
+        const alignEnd = box.exterior && box.x < cx;
+        label.setAttribute("text-anchor", alignEnd ? "end" : "start");
+        label.setAttribute("transform", "translate(" + (alignEnd ? box.w - 8 : 0) + " 0)");
         if (titleLines.length === 1) label.textContent = name;
         else {
           label.replaceChildren();
@@ -1598,6 +1640,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         clusterPos.clear();
         rebuild = true;
       }
+      // First placement and Reset must measure the overview with its controls
+      // in place. An empty frame can fit a different number of columns.
+      const initialOverview = rebuild && !state.focus && !clusterPos.size;
+      if (initialOverview) drawToolbar(field);
       if (rebuild) layout(field);
       for (const id of ["selected", "highlight", "hovered"]) if (!field.byId(state[id])) state[id] = null;
       const subject = state.selected || state.highlight;
@@ -1614,7 +1660,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       if (state.focus && !clusters.has(state.focus)) {
         Object.assign(state, {level: 0, focus: null, hub: null, fitted: true, fitKey: null});
       }
-      drawToolbar(field);
+      if (!initialOverview) drawToolbar(field);
       if (state.fitted || !state.view) {
         const box = state.focus ? viewFor([clusters.get(state.focus)]) : allBounds();
         const signature = JSON.stringify(box);
