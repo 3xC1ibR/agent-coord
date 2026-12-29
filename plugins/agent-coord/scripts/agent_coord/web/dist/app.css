@@ -12191,7 +12191,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas[data-panel=bottom] {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) min(42%, max(var(--atlas-bottom-panel), 40%));
+  grid-template-rows: minmax(var(--atlas-map-minimum, 0px), 1fr) min(42%, max(var(--atlas-bottom-panel), 40%), 100% - var(--atlas-map-minimum, 0px));
 }
 .live-atlas :is(button, select) {
   min-height: var(--atlas-target);
@@ -12335,6 +12335,40 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+@media (max-height: 640px) {
+  @container (min-width: 840px) {
+    .live-atlas[data-panel=bottom] {
+      grid-template-rows: minmax(var(--atlas-map-minimum, 0px), 1fr) min(36%, 100% - var(--atlas-map-minimum, 0px));
+    }
+    .live-atlas[data-panel=bottom] .canvas {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .live-atlas[data-panel=bottom] .controls {
+      grid-row: 1;
+      grid-column: 2;
+      border-top: 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .live-atlas[data-panel=bottom] .toolbar {
+      grid-column: 1;
+    }
+    .live-atlas[data-panel=bottom] .crumb > :is(b, small, span) {
+      display: none;
+    }
+    .live-atlas[data-panel=bottom] svg.atlas {
+      grid-column: 1 / -1;
+    }
+    .live-atlas[data-panel=bottom] .panel {
+      grid-template-columns: var(--panel-md) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .live-atlas[data-panel=bottom] .review-navigation {
+      align-content: center;
+      border-right: 1px solid var(--line);
+      overflow: auto;
+    }
+  }
 }
 .live-atlas .canvas-empty {
   position: absolute;
@@ -12749,8 +12783,8 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas svg[data-labels=needs] .node.needs-you .node-label {
   display: block;
 }
-.live-atlas .node.peeked .node-label,
-.live-atlas .node.peeked .node-doing,
+.live-atlas svg:is([data-labels=auto], [data-labels=on]) .node.peeked :is(.node-label, .node-doing),
+.live-atlas svg[data-labels=needs] .node.peeked.needs-you .node-doing,
 .live-atlas svg.atlas .node:hover .node-label,
 .live-atlas svg.atlas .node:hover .node-doing,
 .live-atlas svg.atlas .node:focus .node-label,
@@ -12858,9 +12892,12 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   overscroll-behavior: contain;
   min-width: 0;
 }
-.live-atlas .requests {
+.live-atlas .atlas-scroll > .requests {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--panel-lg)), 1fr));
+  margin: 0;
+  max-height: none;
+  overflow: visible;
 }
 .live-atlas .requests h2 {
   grid-column: 1 / -1;

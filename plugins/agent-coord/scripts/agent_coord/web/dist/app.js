@@ -1755,12 +1755,19 @@ const LiveAtlas = (() => {
       const active = document2.activeElement;
       return active && stageRoot.contains(active) ? active.dataset.control : null;
     }
-    function restoreFocus(key) {
+    function revealInPanel(target, alignStart = false) {
+      const body = panel.querySelector(".atlas-scroll");
+      if (!body?.contains(target) || !body.getBoundingClientRect) return;
+      const pane = body.getBoundingClientRect(), rect = target.getBoundingClientRect();
+      if (alignStart || rect.top < pane.top) body.scrollTop += rect.top - pane.top;
+      else if (rect.bottom > pane.bottom) body.scrollTop += rect.bottom - pane.bottom;
+    }
+    function restoreFocus(key, reveal = true) {
       if (!key) return;
       const target = [...stageRoot.querySelectorAll("button,select,g,section,div")].find((e) => e.dataset.control === key && (!e.getClientRects || e.getClientRects().length));
       const next = target || toolbar.querySelector("select");
       next?.focus({ preventScroll: true });
-      if (panel.contains(next) && next?.tagName.toLowerCase() === "button") next.scrollIntoView?.({ block: "nearest" });
+      if (reveal && next?.tagName.toLowerCase() === "button") revealInPanel(next);
     }
     const viewScale = () => W() / (state2.view?.w || 1600);
     const layoutScale = () => state2.targetScale || viewScale();
@@ -1958,22 +1965,73 @@ const LiveAtlas = (() => {
       return { left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale };
     };
     const intersects = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-    function domainLabels(list, k) {
+    function domainLabels(list, k, view = state2.fitted && !state2.focus ? destination : null) {
       const occupied = list.map((c) => {
         const b = overviewBounds(c);
         return { x: b.left, y: b.top, w: b.right - b.left, h: b.bottom - b.top };
       });
+      const gap = 6 * k, width = W(), wide = width > H() * 2;
       return list.map((c) => {
         const b = overviewBounds(c), rows = 2 + Number(c.needs > 0);
-        const title = c.label.length > 24 ? c.label.slice(0, 23) + "…" : c.label;
-        const w = Math.max(100, title.length * 8 + 14) * k, h = rows * 16 * k;
-        const above = { x: c.x - w / 2, y: b.top - h - 6 * k };
-        const below = { x: above.x, y: b.bottom + 6 * k };
-        const sides = [b.right + 8 * k, b.left - w - 8 * k].map((x) => ({ x, y: c.y - h / 2 }));
-        const options = W() > H() * 2 ? [...sides, above, below] : [above, below, ...sides];
-        const box = options.map((point) => ({ ...point, w, h })).find((rect) => !occupied.some((other) => intersects(rect, other)));
-        if (box) occupied.push(box);
-        return { ...box || above, w, h, key: c.key, title, scale: k, rows, crowded: !box };
+        const title = c.label;
+        const lines = [];
+        const limit = width < 480 ? 14 : 26;
+        for (let rest = title; rest; ) {
+          const space = rest.lastIndexOf(" ", limit);
+          const split = rest.length <= limit ? rest.length : space > 0 ? space : limit;
+          lines.push(rest.slice(0, split));
+          rest = rest.slice(split).trimStart();
+        }
+        const w = Math.max(84, ...lines.map((line) => line.length * 8 + 12)) * k;
+        const h = (rows + lines.length - 1) * 16 * k;
+        const x = c.x - w / 2, y = c.y - h / 2;
+        const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+        function available(left, top) {
+          if (view) {
+            left = clamp(left, view.x + gap, view.x + view.w - w - gap);
+            top = clamp(top, view.y + gap, view.y + view.h - h - gap);
+          }
+          const box2 = { x: left, y: top, w, h };
+          return occupied.some((other) => intersects(box2, other)) ? null : box2;
+        }
+        const vertical = () => available(x, b.top - h - gap) || available(x, b.bottom + gap);
+        const horizontal = () => available(b.right + gap, y) || available(b.left - w - gap, y);
+        let box = wide ? horizontal() || vertical() : vertical() || horizontal();
+        if (!box) {
+          let distance = Infinity;
+          const scan = /* @__PURE__ */ new Set([y]);
+          for (const other of occupied) {
+            scan.add(other.y - h - gap);
+            scan.add(other.y + other.h + gap);
+          }
+          const sorted = [...occupied].sort((a, b2) => a.x - b2.x);
+          for (const top of scan) {
+            if (Math.abs(top - y) >= distance) continue;
+            let start = view ? view.x + gap : -Infinity;
+            const consider = (end) => {
+              if (end < start + w) return;
+              const candidate = available(clamp(x, start, end - w), top);
+              if (!candidate) return;
+              const d = Math.hypot(candidate.x - x, candidate.y - y);
+              if (d < distance) {
+                distance = d;
+                box = candidate;
+              }
+            };
+            for (const other of sorted) {
+              if (other.y >= top + h || other.y + other.h <= top) continue;
+              consider(other.x - gap);
+              start = Math.max(start, other.x + other.w + gap);
+            }
+            consider(view ? view.x + view.w - gap : Infinity);
+          }
+        }
+        if (!box) {
+          const top = Math.min(...occupied.map((rect) => rect.y)) - h - gap;
+          box = { x, y: top, w, h };
+        }
+        occupied.push(box);
+        return { ...box, key: c.key, title, lines, scale: k, rows };
       });
     }
     function placeOverviewMembers(c) {
@@ -1992,7 +2050,7 @@ const LiveAtlas = (() => {
     function phaseRuler(c, k) {
       const x = territoryBounds(c).right + 12 * k;
       const count = c.geometry.bands.filter((band) => band.count).length;
-      const step = Math.min(targetSize(), (H() - 32) / Math.max(1, count)) * k;
+      const step = targetSize() * k;
       const center = (territoryBounds(c).top + territoryBounds(c).bottom) / 2;
       let index = 0;
       const rows = c.geometry.bands.map((band) => {
@@ -2021,7 +2079,9 @@ const LiveAtlas = (() => {
       svg.dataset.detail = detail ? "on" : "off";
       svg.dataset.lineage = svg.dataset.detail;
     }
+    let destination;
     function setView(box, animate = true) {
+      destination = box;
       const target = box;
       cancelAnimationFrame(state2.anim);
       state2.targetScale = W() / target.w;
@@ -2057,6 +2117,23 @@ const LiveAtlas = (() => {
           y1 = Math.max(y1, y + 12);
         }
       }
+      if (!state2.focus) {
+        const margin = Math.max(12, targetSize() / 2 - 4);
+        const width = W(), height = H();
+        let scale2 = Math.min(
+          2.2,
+          Math.max(80, width - 2 * margin) / Math.max(1, x1 - x0),
+          Math.max(80, height - 2 * margin) / Math.max(1, y1 - y0)
+        );
+        let view;
+        for (let pass = 0; pass < 6; pass++) {
+          view = { x: (x0 + x1 - width / scale2) / 2, y: (y0 + y1 - height / scale2) / 2, w: width / scale2, h: height / scale2 };
+          const captions = domainLabels(list, 1 / scale2, view);
+          if (captions.every((b) => b.x >= view.x && b.y >= view.y && b.x + b.w <= view.x + view.w && b.y + b.h <= view.y + view.h)) break;
+          scale2 *= 0.87;
+        }
+        return view;
+      }
       const top = 12, bottom = 12;
       const availableHeight = Math.max(80, H() - top - bottom);
       const base2 = { x0, y0, x1, y1 };
@@ -2065,7 +2142,7 @@ const LiveAtlas = (() => {
         scale = Math.min(2.2, Math.max(80, W() - 32) / Math.max(1, x1 - x0), availableHeight / Math.max(1, y1 - y0));
         ({ x0, y0, x1, y1 } = base2);
         const rulerBoxes = list.filter((c) => state2.focus === c.key).map((c) => phaseRuler(c, 1 / scale));
-        for (const box of [...domainLabels(list.filter((c) => c.key !== state2.focus), 1 / scale), ...rulerBoxes]) {
+        for (const box of rulerBoxes) {
           x0 = Math.min(x0, box.x);
           y0 = Math.min(y0, box.y);
           x1 = Math.max(x1, box.x + box.w);
@@ -2182,7 +2259,8 @@ const LiveAtlas = (() => {
       const zoom = (k, fx, fy) => {
         state2.fitted = false;
         const v = state2.view;
-        const nw = Math.max(100, Math.min(Math.max(4e3, allBounds().w * 1.2), v.w * k)), nh = v.h * (nw / v.w);
+        const limit = Math.max(4e3, W() / (state2.overviewScale || viewScale()) * 1.2);
+        const nw = Math.max(100, Math.min(limit, v.w * k)), nh = v.h * (nw / v.w);
         cancelAnimationFrame(state2.anim);
         state2.view = { x: v.x + (v.w - nw) * fx, y: v.y + (v.h - nh) * fy, w: nw, h: nh };
         state2.targetScale = viewScale();
@@ -2353,11 +2431,10 @@ const LiveAtlas = (() => {
       };
       controls.append(panelSel, labelSel, fit, reset, action2("Map key", "key", () => {
         legend.focus({ preventScroll: true });
-        legend.scrollIntoView({ block: "nearest" });
+        revealInPanel(legend, true);
       }));
     }
-    function drawPanel(field) {
-      const scroll = panel.querySelector(".atlas-scroll")?.scrollTop || 0;
+    function drawPanel(field, scroll = panel.querySelector(".atlas-scroll")?.scrollTop || 0) {
       const selected = field.byId(state2.selected), asks = field.asks();
       const index = asks.findIndex((a) => a.id === state2.selected);
       const navigation2 = $2("nav", "review-navigation");
@@ -2368,7 +2445,7 @@ const LiveAtlas = (() => {
       const jump = (name, section) => action2(name, "jump-" + section, () => {
         const target = body.querySelector("." + section);
         target?.focus({ preventScroll: true });
-        target?.scrollIntoView({ block: "start" });
+        revealInPanel(target, true);
       }, "jump");
       navigation2.append(jump("Needs you · " + asks.length, "requests"));
       if (selected) navigation2.append(jump("Preview", "atlas-inspector"));
@@ -2582,17 +2659,17 @@ const LiveAtlas = (() => {
         }
       }
       const captions = svgEl("g", { class: "captions" }, svg);
-      for (const box of domainLabels([...clusters.values()], k)) {
+      const captionBoxes = domainLabels([...clusters.values()], k);
+      for (const box of captionBoxes) {
         const c = clusters.get(box.key), focused = state2.focus === c.key, scale = box.scale;
         const group = svgEl("g", { class: "domain-caption overview-caption" + (focused ? " focused" : state2.level ? " dim" : ""), "data-domain": c.key }, captions);
-        if (box.crowded) group.setAttribute("display", "none");
         let y = box.y + 12 * scale;
         const line = (text, cls) => {
           const el2 = svgEl("text", { class: cls, x: box.x + box.w / 2, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 14 : 12) * scale}px;stroke-width:${3 * scale}px` }, group);
           el2.textContent = text;
           y += 16 * scale;
         };
-        line(box.title, "cluster-label");
+        for (const title of box.lines) line(title, "cluster-label");
         if (box.rows > 1) line(c.members.length + (c.members.length === 1 ? " thread" : " threads"), "cluster-sub");
         if (box.rows > 2) line(`${c.needs} need${c.needs === 1 ? "s" : ""} you`, "cluster-needs");
         if (focused) {
@@ -2607,7 +2684,7 @@ const LiveAtlas = (() => {
           label.textContent = box.title;
         }
       }
-      resolveLabels(field);
+      resolveLabels(field, captionBoxes);
       drawLineage(state2.hovered || state2.selected || state2.hub);
     }
     function stateClass(a) {
@@ -2844,7 +2921,7 @@ const LiveAtlas = (() => {
       } });
       nodeEls.set(a.id, g);
     }
-    function resolveLabels(field) {
+    function resolveLabels(field, captionBoxes) {
       const k = px(), prominent = /* @__PURE__ */ new Set(), boxes = [];
       const focused = clusters.get(state2.focus);
       const visible = focused ? focused.members : field.agents;
@@ -2852,13 +2929,13 @@ const LiveAtlas = (() => {
       if (focused) {
         boxes.push(phaseRuler(focused, k));
         boxes.push({ x: focused.x - 100 * k, y: focused.y - AtlasLayout2.radiusAt(focused.geometry, -Math.PI / 2), w: 200 * k, h: 26 * k });
-      } else boxes.push(...domainLabels([...clusters.values()], k));
+      } else boxes.push(...captionBoxes || domainLabels([...clusters.values()], k));
       for (const a of visible) {
         if (foldedFinished(field, a)) continue;
         const p = position(a), r = radiusFor(a, !focused, k) + 4 * k;
         boxes.push({ x: p.x - r, y: p.y - r, w: r * 2, h: r * 2 });
       }
-      const bounds = state2.fitted && focused ? viewFor([focused]) : state2.view;
+      const bounds = state2.fitted ? destination : state2.view;
       if (state2.focus) {
         const c = clusters.get(state2.focus);
         for (const a of [...c?.members || []].filter((a2) => !field.needsUser(a2) && a2._band !== "finished").sort((a2, b) => (b.userTurns || 0) - (a2.userTurns || 0) || a2.id.localeCompare(b.id)).slice(0, 3)) prominent.add(a.id);
@@ -2872,7 +2949,7 @@ const LiveAtlas = (() => {
         const eligible = essential || inFamily || state2.focus === clusterOf(a.id)?.key && field.children(a.id).length > 0 || prominent.has(a.id);
         el2.classList.toggle("auto-label", eligible);
         el2.classList.toggle("label-hidden", false);
-        if (!(state2.labels === "on" || state2.labels === "auto" && eligible || state2.labels === "needs" && field.needsUser(a) || a.id === state2.selected)) continue;
+        if (!(state2.labels === "on" || state2.labels === "auto" && eligible || state2.labels === "needs" && field.needsUser(a))) continue;
         const p = position(a), gap = radiusFor(a, !focused, k) + 8 * k;
         const label = el2.querySelector(".node-label"), doing = el2.querySelector(".node-doing");
         const selected = state2.selected === a.id;
@@ -2902,7 +2979,7 @@ const LiveAtlas = (() => {
     function loadLayout(field) {
       if (storeKey && state2.view) cameras.set(storeKey, Object.fromEntries(["level", "focus", "hub", "view", "targetScale", "detailScale", "overviewScale", "fitted", "fitKey", "historyExpanded", "selected", "highlight"].map((key) => [key, state2[key]])));
       cancelAnimationFrame(state2.anim);
-      Object.assign(state2, { phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, highlight: null, hovered: null, selected: null, targetScale: null, detailScale: null, fitted: true, fitKey: null });
+      Object.assign(state2, { phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, overviewScale: null, highlight: null, hovered: null, selected: null, targetScale: null, detailScale: null, fitted: true, fitKey: null });
       storeKey = layoutKey(field.workspace);
       let positions = {};
       try {
@@ -2918,6 +2995,7 @@ const LiveAtlas = (() => {
       }
       for (const [key, value] of Object.entries(positions.clusters || {})) clusterPos.set(key, value);
       if (cameras.has(storeKey)) Object.assign(state2, cameras.get(storeKey));
+      destination = state2.view;
     }
     function render(field, stage) {
       const changed = !currentField || currentField.workspace !== field.workspace;
@@ -2928,6 +3006,11 @@ const LiveAtlas = (() => {
       if (!svg || !svg.isConnected) build(stage);
       draw = (animate = lastDraw.size > 0) => {
         const key = focusKey();
+        const reading = panel.querySelector(".atlas-scroll");
+        const scroll = reading?.scrollTop || 0;
+        const active = document2.activeElement;
+        const pane = reading?.getBoundingClientRect?.(), rect = active?.getBoundingClientRect?.();
+        const reveal = !pane || !rect || rect.bottom > pane.top && rect.top < pane.bottom;
         layout(field);
         if (state2.selected && !field.byId(state2.selected)) state2.highlight = state2.selected = null;
         if (state2.selected) {
@@ -2942,6 +3025,14 @@ const LiveAtlas = (() => {
         if (state2.level === 2 && !state2.hub) state2.level = 1;
         if (state2.focus && !clusters.has(state2.focus)) Object.assign(state2, { level: 0, focus: null, hub: null, fitted: true, fitKey: null });
         drawToolbar(field);
+        const bands = clusters.get(state2.focus)?.geometry.bands.filter((b) => b.count).length || 0;
+        const singleRow = toolbar.offsetTop === controls.offsetTop;
+        const toolbarHeight = singleRow ? Math.max(toolbar.offsetHeight, controls.offsetHeight) : toolbar.offsetHeight + controls.offsetHeight;
+        const mapMinimum = Math.max(156, bands * targetSize() + 28);
+        const bottom = state2.panel === "bottom";
+        const panelMinimum = bottom ? singleRow ? 104 : 164 : 0;
+        stageRoot.style.setProperty?.("--atlas-map-minimum", toolbarHeight + mapMinimum + "px");
+        stageRoot.style.minHeight = toolbarHeight + mapMinimum + panelMinimum + 2 + "px";
         if (state2.fitted) {
           const box = state2.focus && clusters.has(state2.focus) ? viewFor([clusters.get(state2.focus)]) : allBounds(), key2 = JSON.stringify(box);
           if (key2 !== state2.fitKey) {
@@ -2952,9 +3043,9 @@ const LiveAtlas = (() => {
           }
         }
         drawCanvas(field);
-        drawPanel(field);
+        drawPanel(field, scroll);
         applyView();
-        restoreFocus(key);
+        restoreFocus(key, reveal);
       };
       draw();
     }

@@ -167,3 +167,68 @@ test('the directory and camera preserve exact identities across workspaces and g
   control(c, 'open-b').onclick();
   assert.deepEqual(c.opened, ['b']);
 });
+
+test('section jumps scroll only the Atlas reading pane and refresh preserves a deliberate offset', () => {
+  const c = setup(), source = [request('parent'), request('child', {
+    creation_mode: 'orchestration', created_by_thread_id: 'parent',
+  })];
+  c.render(source); c.ui.focusThread('child');
+  const body = c.host.querySelector('.atlas-scroll');
+  body.getBoundingClientRect = () => ({top: 150, bottom: 300});
+  const sections = [['key', '.legend', 920], ['jump-requests', '.requests', 480],
+    ['jump-family-panel', '.family-panel', 260], ['jump-atlas-inspector', '.atlas-inspector', 0]];
+  for (const [key, selector, offset] of sections) {
+    const el = body.querySelector(selector);
+    el.getBoundingClientRect = () => ({top: 150 + offset - body.scrollTop});
+    el.scrollIntoView = () => assert.fail('the workspace would move');
+    control(c, key).onclick();
+    assert.equal(body.scrollTop, offset);
+    assert.equal(c.doc.activeElement, el);
+  }
+  body.scrollTop = 304;
+  c.render(source);
+  assert.equal(c.host.querySelector('.atlas-scroll').scrollTop, 304);
+  assert.deepEqual(c.opened, []);
+});
+
+test('Fit retains every overview caption, full name and counts at narrow and shallow sizes', () => {
+  const c = setup(), source = ['Catalog', 'Outreach', 'Reading rooms', 'Delivery', 'History', null]
+    .map((domain, i) => request('subject-' + i, {domain, project_id: 'g' + (i % 4),
+      project_name: ['Branch operations', 'Collections and archives', 'Public programs', 'Reader services'][i % 4]}));
+  c.render(source);
+  const svg = c.host.querySelector('svg');
+  for (const [width, height, grouping] of [[422, 612, 'domain'], [358, 488, 'domain'], [966, 160, 'group']]) {
+    svg.clientWidth = width; svg.clientHeight = height;
+    const select = control(c, 'grouping'); select.value = grouping; select.onchange();
+    control(c, 'fit').onclick();
+    const [x, y, w, h] = svg.getAttribute('viewBox').split(' ').map(Number);
+    const captions = svg.querySelectorAll('.overview-caption');
+    assert.equal(captions.length, grouping === 'domain' ? 6 : 4);
+    for (const caption of captions) {
+      const hull = control(c, 'hull-' + caption.dataset.domain);
+      assert.notEqual(caption.getAttribute('display'), 'none');
+      const title = caption.querySelectorAll('.cluster-label').map(el => el.textContent).join('').replace(/\s/g, '');
+      assert.equal(title, hull.getAttribute('aria-label').split('.')[0].replace(/\s/g, ''));
+      assert.equal(parseInt(caption.querySelector('.cluster-sub').textContent), Number(hull.parent.dataset.threads));
+      assert(caption.querySelector('.cluster-needs'));
+      for (const line of caption.querySelectorAll('text')) {
+        const left = Number(line.getAttribute('x')), top = Number(line.getAttribute('y'));
+        assert(left > x && left < x + w && top > y && top < y + h, title);
+      }
+    }
+  }
+});
+
+test('turning off labels preserves selection, preview and accessible name', () => {
+  const c = setup(); c.render([request('parent'), request('child', {
+    creation_mode: 'orchestration', created_by_thread_id: 'parent',
+  })]);
+  c.ui.focusThread('child');
+  const labels = control(c, 'labels'); labels.value = 'off'; labels.onchange(); labels.focus();
+  assert.equal(c.host.querySelector('svg').dataset.labels, 'off');
+  const selected = byAgent(c.host, 'child').at(-1);
+  assert(selected.classList.contains('peeked'));
+  assert.match(selected.getAttribute('aria-label'), /Thread child/);
+  assert.equal(c.host.querySelector('.atlas-inspector').querySelector('h2').textContent, 'Thread child');
+  assert.deepEqual(c.opened, []);
+});
