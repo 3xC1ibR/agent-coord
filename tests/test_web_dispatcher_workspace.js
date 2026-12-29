@@ -214,8 +214,25 @@ function dispatcherPanes() {
     node.classList = {add: name => classes.add(name), contains: name => classes.has(name),
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name)};
     node.getAttribute = key => node.attributes[key];
+    node.hasAttribute = key => Object.hasOwn(node.attributes, key);
+    node.removeAttribute = key => { delete node.attributes[key]; };
+    node.append = (...children) => {
+      for (const child of children) { child.parentElement = node; node.children.push(child); }
+    };
+    node.closest = selector => node.className === selector.slice(1) ? node : node.parentElement?.closest(selector);
+    node.after = child => {
+      child.parentElement = node.parentElement;
+      const siblings = node.parentElement.children;
+      siblings.splice(siblings.indexOf(node) + 1, 0, child);
+    };
+    node.remove = () => {
+      const siblings = node.parentElement.children;
+      siblings.splice(siblings.indexOf(node), 1);
+    };
+    node.querySelector = query => node.querySelectorAll(query)[0];
     node.querySelectorAll = query => node.children.flatMap(child => [
-      ...(query === "[data-pane-thread]" && child.dataset.paneThread ? [child] : []),
+      ...(query === "[data-pane-thread]" ? (child.dataset.paneThread ? [child] : []) :
+        child.className === query.slice(1) ? [child] : []),
       ...child.querySelectorAll(query),
     ]);
     return node;
@@ -256,6 +273,59 @@ function dispatcherPanes() {
   };
   return {workspace, panes, reads, cycle, document, inventory};
 }
+
+test("pane and row share attention, failure and unread states without overwriting live conversation metadata", () => {
+  const {workspace, panes, reads, inventory, document} = dispatcherPanes();
+  const id = panes.selected;
+  const base = completed(id, {work_phase: "validation", can_handle_response: true});
+  const native = document.createElement("span");
+  native.className = "pane-status";
+  panes.records.get(id).element.append(native);
+  const update = values => workspace.update(inventory.map(t => t.thread_id === id ? {...base, ...values} : t));
+  const header = () => panes.slots.find(slot => slot.id === id).pane;
+  const tab = () => header().querySelector("[data-pane-thread]");
+  const assertState = (label, mark) => {
+    const row = workspace.actions.get("open:" + id);
+    const labels = header().querySelectorAll(".dispatch-pane-status");
+    assert.equal(labels.length, 1);
+    assert.equal(labels[0].getAttribute("role"), "status");
+    assert.equal(labels[0].textContent, label);
+    assert.equal(labels[0].dataset.mark, mark);
+    assert.equal(row.dataset.mark, mark);
+    assert.equal(row.children[1].textContent.split(" · ")[0], label);
+    assert.equal(tab().attributes["aria-label"], "Work " + id);
+  };
+  workspace.model.manual.add(id);
+  update({response_state: "action"});
+  assertState("Needs your review", "request");
+  assert.equal(tab().attributes["aria-description"], "Phase · validation");
+  native.textContent = "Validation";
+  workspace.sync();
+  assertState("Needs your review", "request");
+  assert.equal(native.textContent, "Validation");
+  const status = header().querySelector(".dispatch-pane-status");
+  update({response_state: "action", work_phase: "implementation"});
+  assert.equal(header().querySelector(".dispatch-pane-status"), status);
+  assert.equal(status.title, "Phase · implementation");
+  update({response_state: "failed", open_ask: {question: "Continue?"}});
+  assertState("Needs your answer", "request");
+  update({response_state: "failed"});
+  panes.maximize();
+  assertState("Failed", "failed");
+  panes.maximize();
+  update({response_state: "working", status: "running", work_phase: "working"});
+  assertState("Working", undefined);
+  assert.equal(tab().hasAttribute("aria-description"), false);
+  update({response_state: "update", unread_result: true});
+  assertState("Findings", "reply");
+  update({response_state: "update", unread_result: false});
+  assertState("Findings", undefined);
+  assert.equal(reads.length, 1);
+  workspace.hide();
+  assert.equal(panes.container.querySelectorAll(".dispatch-pane-status").length, 0);
+  assert.equal(tab().hasAttribute("aria-description"), false);
+  assert.equal(native.textContent, "Validation");
+});
 
 for (const method of ["row", "ArrowLeft", "ArrowRight"]) {
   test("maximized " + method + " mounts and focuses the destination before activation", async () => {

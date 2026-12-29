@@ -34,11 +34,13 @@
       thread.unhandled_response === false && thread.can_handle_response === false &&
       !["running", "needs input"].includes(thread.status);
     const question = !thread.open_ask?.snoozed && thread.open_ask?.question;
-    let kind, label, starting = false;
+    let kind, label, starting = false, mark = "";
     if (question || thread.status === "needs input") {
+      mark = "request";
       kind = "needs"; label = thread.open_ask?.kind === "review" ? "Needs your review" : "Needs your answer";
     } else if (!acknowledged && ["input", "action", "failed", "interrupted", "reply"].includes(state)) {
       kind = "needs";
+      mark = state === "failed" ? "failed" : "request";
       label = ({input: "Needs your answer", action: "Needs your review", failed: "Failed", interrupted: "Interrupted", reply: "Response to check"})[state];
     } else if (state === "working" || thread.status === "running") { kind = "running"; label = "Working"; }
     else if (handoff && routed.has(handoff.state) &&
@@ -47,6 +49,7 @@
       kind = "running"; label = handoff.state === "queued" ? "Queued" : "Starting";
     } else if (acknowledged || completion || ["available", "update"].includes(state)) {
       kind = "results";
+      if (thread.unread_result) mark = "reply";
       label = ({blocked: "Blocked", review: "Review requested", findings: "Findings", done: "Completed", update: "Update"})[
         thread.attention_reason || thread.response_classification?.choice] || "Result";
     } else { kind = "running"; label = "Waiting"; }
@@ -54,7 +57,7 @@
     const failure = state === "failed" && checkpoint?.summary;
     const summary = starting ? handoff.receipt?.body?.message
       : question || (failure && action && failure !== action ? failure + " " + action : action) || checkpoint?.summary;
-    return {thread, kind, label, unread: !!thread.unread_result,
+    return {thread, kind, label, mark, unread: !!thread.unread_result,
       summary: preview(summary) || (kind === "running" ? "Waiting for the next update." : "Open the conversation to read the response."),
       time: completion?.completed_at || thread.last_work_at || 0};
   }
@@ -208,6 +211,11 @@
     hide() {
       if (!this.active) return;
       this.options(false); this.projects(false);
+      for (const status of this.panes.container.querySelectorAll?.(".dispatch-pane-status") || []) status.remove();
+      for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
+        delete tab.dataset.dispatchOrdinal;
+        if (tab.getAttribute("aria-description")?.startsWith("Phase · ")) tab.removeAttribute("aria-description");
+      }
       this.document.body.classList.remove("dispatcher-has-activity");
       this.save(); this.active = false; this.panes.workspaceClose = null;
       if (this.desktopLayout) this.model.visible = this.desktopLayout;
@@ -408,6 +416,28 @@
       catch (error) { this.onError(error); }
       finally { this.dismissing.delete(id); this.sync(); }
     }
+    // The conversation renderer owns its status and may rewrite it as detail
+    // arrives. Keep our response label in the slot header, beside its tabs.
+    labelPaneStatus(tab, item) {
+      const header = tab.closest?.(".pane-header");
+      if (!header || !item) return;
+      let status = header.querySelector(".dispatch-pane-status");
+      if (!status) {
+        status = this.document.createElement("span");
+        status.className = "dispatch-pane-status";
+        status.setAttribute("role", "status");
+        tab.parentElement.after(status);
+      }
+      if (status.textContent !== item.label) status.textContent = item.label;
+      if (!item.mark) delete status.dataset.mark;
+      else if (status.dataset.mark !== item.mark) status.dataset.mark = item.mark;
+      const thread = item.thread;
+      const phase = thread.work_phase || (!thread.checkpoint_stale && thread.checkpoint?.phase);
+      const detail = typeof phase === "string" && phase && phase.toLowerCase() !== item.label.toLowerCase() ? "Phase · " + phase : "";
+      if (status.title !== detail) status.title = detail;
+      if (detail && tab.getAttribute("aria-description") !== detail) tab.setAttribute("aria-description", detail);
+      else if (!detail && tab.hasAttribute("aria-description")) tab.removeAttribute("aria-description");
+    }
     labelPaneTabs() {
       const slots = this.mobile ? [] : this.panes.layout?.tabs || [];
       for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
@@ -415,6 +445,9 @@
         const number = slots.indexOf(tab.dataset.paneThread) + 1;
         if (!number) delete tab.dataset.dispatchOrdinal;
         else if (tab.dataset.dispatchOrdinal !== String(number)) tab.dataset.dispatchOrdinal = String(number);
+        if (tab.getAttribute("aria-selected") === "true") {
+          this.labelPaneStatus(tab, this.model.items.find(item => item.thread.thread_id === tab.dataset.paneThread));
+        }
       }
       return slots;
     }
@@ -434,8 +467,8 @@
         }
       }
       const receipts = this.model.receipts;
-      const signature = JSON.stringify([items.map(({thread, kind, label, summary, unread, time}) =>
-        [thread.thread_id, thread.title, kind, label, summary, unread, time, canDismiss(thread),
+      const signature = JSON.stringify([items.map(({thread, kind, label, mark, summary, unread, time}) =>
+        [thread.thread_id, thread.title, kind, label, mark, summary, unread, time, canDismiss(thread),
           thread.checkpoint?.id, thread.turn_completion?.id, thread.attention_key]),
         receipts, visible, slots, selected, this.resultLimit, [...this.dismissing]]);
       if (signature === this.signature) return;
@@ -493,6 +526,7 @@
           button.setAttribute("aria-current", String(layout.tabs.includes(id)));
           button.dataset.selected = String(selected === id);
           button.dataset.response = thread.response_state;
+          if (item.mark) button.dataset.mark = item.mark;
           const title = thread.title || id;
           const number = slots.indexOf(id) + 1;
           const action = number ? (selected === id ? "Viewing " : "Focus ") + number : "Open";
