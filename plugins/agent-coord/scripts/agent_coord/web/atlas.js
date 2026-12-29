@@ -283,87 +283,98 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   const blobPath = c => contourPath(c);
   const territoryBounds = c => { const b = c.bounds; return {left: c.x + b.left, right: c.x + b.right, top: c.y + b.top, bottom: c.y + b.bottom}; };
-  const overviewPath = (c, radius = c.r) => AtlasLayout.contour(c.geometry, radius).map((p, i) => `${i ? "L" : "M"}${c.x + p.x * c.overviewRadius / c.r} ${c.y + p.y * c.overviewRadius / c.r}`).join(" ") + " Z";
+  // Use spare horizontal space between territories, without distorting
+  // contours, changing saved centers, or scaling a thread's local offset.
+  const overviewX = c => c.x + (c.x - state.overviewOrigin) * (state.overviewStretch - 1);
+  const overviewPath = (c, radius = c.r) => AtlasLayout.contour(c.geometry, radius).map((p, i) => `${i ? "L" : "M"}${overviewX(c) + p.x * c.overviewRadius / c.r} ${c.y + p.y * c.overviewRadius / c.r}`).join(" ") + " Z";
   const overviewBounds = c => {
     const b = c.bounds, scale = c.overviewRadius / c.r;
-    return {left: c.x + b.left * scale, right: c.x + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale};
+    return {left: overviewX(c) + b.left * scale, right: overviewX(c) + b.right * scale, top: c.y + b.top * scale, bottom: c.y + b.bottom * scale};
   };
   const intersects = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  const textContext = document.createElement("canvas").getContext?.("2d");
+  const textWidths = new Map();
+  let labelFont;
+  function textWidth(text, size, weight = 500) {
+    if (!textContext) return text.length * size * .56;
+    const key = weight + "/" + size + "/" + text;
+    if (!textWidths.has(key)) {
+      textContext.font = weight + " " + size + "px " + labelFont;
+      textWidths.set(key, textContext.measureText(text).width);
+    }
+    return textWidths.get(key);
+  }
   function domainLabels(list, k, view = state.fitted && !state.focus ? destination : null) {
-    const occupied = list.map(c => {
-      const b = overviewBounds(c);
-      return {x: b.left, y: b.top, w: b.right - b.left, h: b.bottom - b.top};
-    });
-    // Work in the destination view even during an animated zoom. Constrain
-    // fitted captions, but allow them to pan out with their territories.
-    const gap = 6 * k, width = W(), wide = width > H() * 2;
-    return list.map(c => {
-      const b = overviewBounds(c), rows = 2 + Number(c.needs > 0);
-      const title = c.label;
-      const lines = [];
-      const limit = width < 480 ? 14 : 26;
-      for (let rest = title; rest;) {
-        const space = rest.lastIndexOf(" ", limit);
-        const split = rest.length <= limit ? rest.length : space > 0 ? space : limit;
-        lines.push(rest.slice(0, split));
-        rest = rest.slice(split).trimStart();
-      }
-      const w = Math.max(84, ...lines.map(line => line.length * 8 + 12)) * k;
-      const h = (rows + lines.length - 1) * 16 * k;
-      const x = c.x - w / 2, y = c.y - h / 2;
-      const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
-      function available(left, top) {
-        if (view) {
-          left = clamp(left, view.x + gap, view.x + view.w - w - gap);
-          top = clamp(top, view.y + gap, view.y + view.h - h - gap);
+    const hulls = list.map(overviewBounds);
+    const wide = W() > H() * 2;
+    const gap = 6 * k, inset = 2 * k;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+    // Anchor side captions by the edge nearest the territory. A centered
+    // caption in a nominal width can look attached to a different contour.
+    const entries = list.map((c, index) => {
+      const b = hulls[index], rows = 2 + Number(c.needs > 0);
+      const count = c.members.length + (c.members.length === 1 ? " thread" : " threads");
+      const needs = c.needs ? c.needs + (c.needs === 1 ? " needs you" : " need you") : "";
+      const options = [];
+      for (const limit of [26, 12]) {
+        const lines = [];
+        for (let rest = c.label; rest;) {
+          const space = rest.lastIndexOf(" ", limit);
+          const split = rest.length <= limit ? rest.length : space > 0 ? space : limit;
+          lines.push(rest.slice(0, split));
+          rest = rest.slice(split).trimStart();
         }
-        const box = {x: left, y: top, w, h};
-        return occupied.some(other => intersects(box, other)) ? null : box;
-      }
-      const vertical = () => available(x, b.top - h - gap) || available(x, b.bottom + gap);
-      const horizontal = () => available(b.right + gap, y) || available(b.left - w - gap, y);
-      let box = wide ? horizontal() || vertical() : vertical() || horizontal();
-      if (!box) {
-        // Each free interval on a scan line starts or ends at an obstacle.
-        // Choose the closest such interval instead of dropping the caption.
-        let distance = Infinity;
-        const scan = new Set([y]);
-        for (const other of occupied) {
-          scan.add(other.y - h - gap);
-          scan.add(other.y + other.h + gap);
-        }
-        const sorted = [...occupied].sort((a, b) => a.x - b.x);
-        for (const top of scan) {
-          if (Math.abs(top - y) >= distance) continue;
-          let start = view ? view.x + gap : -Infinity;
-          const consider = end => {
-            if (end < start + w) return;
-            const candidate = available(clamp(x, start, end - w), top);
-            if (!candidate) return;
-            const d = Math.hypot(candidate.x - x, candidate.y - y);
-            if (d < distance) { distance = d; box = candidate; }
-          };
-          for (const other of sorted) {
-            if (other.y >= top + h || other.y + other.h <= top) continue;
-            consider(other.x - gap);
-            start = Math.max(start, other.x + other.w + gap);
+        const w = (Math.max(textWidth(count, 12, 400), textWidth(needs, 12), ...lines.map(line => textWidth(line, 14))) + 4) * k;
+        const h = ((rows + lines.length - 1) * 16 + 2) * k;
+        const add = (x, y, anchor) => {
+          if (view) {
+            x = clamp(x, view.x + inset, view.x + view.w - inset - w);
+            y = clamp(y, view.y + inset, view.y + view.h - inset - h);
           }
-          consider(view ? view.x + view.w - gap : Infinity);
+          const distance = hull => Math.hypot(Math.max(0, hull.left - x - w, x - hull.right), Math.max(0, hull.top - y - h, y - hull.bottom));
+          const own = distance(b);
+          if (own < 3 * k || own > 12 * k || hulls.some(other => other !== b && distance(other) < own + 5 * k)) return;
+          options.push({x, y, w, h, anchor, lines, key: c.key, title: c.label, scale: k, rows});
+        };
+        for (const shift of [0, -.25, .25, -.5, .5, -.75, .75]) {
+          const x = overviewX(c) - w / 2 + shift * w, y = c.y - h / 2 + shift * h;
+          const sides = () => { add(b.right + gap, y, "start"); add(b.left - w - gap, y, "end"); };
+          if (wide) sides();
+          add(x, b.top - h - gap, "middle"); add(x, b.bottom + gap, "middle");
+          if (!wide) sides();
         }
+        if (c.label.length <= 12) break;
       }
-      if (!box) {
-        const top = Math.min(...occupied.map(rect => rect.y)) - h - gap;
-        box = {x, y: top, w, h};
-      }
-      occupied.push(box);
-      return {...box, key: c.key, title, lines, scale: k, rows};
+      return {index, options};
     });
+    // Place constrained territories first. Leave the world positions alone.
+    const placed = [];
+    for (const {index, options} of entries.sort((a, b) => a.options.length - b.options.length)) {
+      const box = options.find(option => !placed.some(other => intersects(option, other)));
+      if (box) { placed[index] = box; continue; }
+      // At arbitrary zoom a territory can be surrounded on all sides.
+      // Search outward for the nearest vacant line without hiding its name.
+      const c = list[index], b = hulls[index], rows = 2 + Number(c.needs > 0);
+      const w = (Math.max(textWidth(c.label, 14), 76) + 4) * k, h = (rows * 16 + 2) * k;
+      const occupied = hulls.map(r => ({x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top})).concat(placed.filter(Boolean));
+      let x = overviewX(c) - w / 2, y = b.top - gap - h;
+      if (view) x = clamp(x, view.x + inset, view.x + view.w - inset - w);
+      const positions = occupied.flatMap(r => [r.y - gap - h, r.y + r.h + gap]);
+      positions.sort((a, b) => Math.abs(a - c.y + h / 2) - Math.abs(b - c.y + h / 2));
+      for (const top of positions) {
+        if (view && (top < view.y || top + h > view.y + view.h)) continue;
+        if (occupied.some(other => intersects({x, y: top, w, h}, other))) continue;
+        y = top; break;
+      }
+      placed[index] = {key: c.key, title: c.label, lines: [c.label], x, y, w, h, scale: k, rows, fallback: true};
+    }
+    return placed;
   }
   function placeOverviewMembers(c) {
     const scale = c.overviewRadius / c.r;
     for (const a of c.members) {
       // Use the same phase geometry as the contours at both zoom levels.
-      a._overview = {x: c.x + (a._x - c.x) * scale, y: c.y + (a._y - c.y) * scale};
+      a._overview = {x: overviewX(c) + (a._x - c.x) * scale, y: c.y + (a._y - c.y) * scale};
     }
     const visible = c.members.filter(a => !foldedFinished(currentField, a));
     for (const a of visible) a._overviewSpace = Math.min(...visible.filter(b => b !== a).map(b => Math.hypot(a._overview.x - b._overview.x, a._overview.y - b._overview.y)));
@@ -421,6 +432,18 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
 
   function viewFor(list) {
     if (!list.length) return {x: 0, y: 0, w: 1600, h: 1000};
+    if (!state.focus) {
+      const centers = list.map(c => c.x);
+      state.overviewOrigin = (Math.min(...centers) + Math.max(...centers)) / 2;
+      // A naturally wide arrangement already uses the available width.
+      // Limit the projection to spare space at the natural fit scale.
+      const span = Math.max(...centers) - Math.min(...centers);
+      const bounds = list.map(overviewBounds);
+      const height = Math.max(...bounds.map(b => b.bottom)) - Math.min(...bounds.map(b => b.top));
+      const outer = Math.max(...list.map(c => c.overviewRadius)) * 2;
+      const available = (W() / H() * height - outer) / Math.max(1, span);
+      state.overviewStretch = Math.max(1, Math.min(W() / H(), available));
+    }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const c of list) {
       const b = state.focus === c.key ? territoryBounds(c) : overviewBounds(c);
@@ -428,7 +451,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       x1 = Math.max(x1, b.right); y1 = Math.max(y1, b.bottom);
       for (const a of c.members.filter(a => a._pinned)) {
         const scale = state.focus === c.key ? 1 : c.overviewRadius / c.r;
-        const x = c.x + (a._x - c.x) * scale, y = c.y + (a._y - c.y) * scale;
+        const x = (state.focus ? c.x : overviewX(c)) + (a._x - c.x) * scale, y = c.y + (a._y - c.y) * scale;
         x0 = Math.min(x0, x - 12); y0 = Math.min(y0, y - 12); x1 = Math.max(x1, x + 12); y1 = Math.max(y1, y + 12);
       }
     }
@@ -483,12 +506,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   function zoomDetailAt(x, y) {
     if (state.focus) {
       if (viewScale() >= state.detailScale * .65) return false;
+      const previous = clusters.get(state.focus);
+      if (previous) state.view.x += overviewX(previous) - previous.x;
       state.level = 0; state.focus = null; state.hub = null; state.selected = null; state.highlight = null; state.hovered = null;
       return true;
     }
-    const nearest = [...clusters.values()].sort((a, b) => Math.hypot(x - a.x, y - a.y) / a.overviewRadius - Math.hypot(x - b.x, y - b.y) / b.overviewRadius)[0];
-    if (!nearest || Math.hypot(x - nearest.x, y - nearest.y) > nearest.overviewRadius * 1.4
+    const nearest = [...clusters.values()].sort((a, b) => Math.hypot(x - overviewX(a), y - a.y) / a.overviewRadius - Math.hypot(x - overviewX(b), y - b.y) / b.overviewRadius)[0];
+    if (!nearest || Math.hypot(x - overviewX(nearest), y - nearest.y) > nearest.overviewRadius * 1.4
       || nearest.overviewRadius * viewScale() < 150 || viewScale() < (state.overviewScale || 0) * 1.5) return false;
+    state.view.x += nearest.x - overviewX(nearest);
     state.level = 1; state.focus = nearest.key; state.detailScale = viewScale(); state.historyExpanded = false;
     return true;
   }
@@ -721,7 +747,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       Mockup.drag(overview, {onMove: ({mx, my}) => {
         if (state.level) return;
         state.fitted = false; const {dx, dy} = toCanvas(mx, my);
-        c.x += dx; c.y += dy; radial.moveHull(c.key, dx, dy); clusterPos.set(c.key, {x: c.x, y: c.y}); placeMembers(c, field);
+        const worldX = dx / state.overviewStretch;
+        c.x += worldX; c.y += dy; radial.moveHull(c.key, worldX, dy); clusterPos.set(c.key, {x: c.x, y: c.y}); placeMembers(c, field);
         for (const path of overview.querySelectorAll("path")) path.setAttribute("d", overviewPath(c, Number(path.dataset.radius) || c.r));
         placeOverviewMembers(c);
         for (const a of c.members) nodeEls.get(a.id)?.setAttribute("transform", `translate(${a._overview.x} ${a._overview.y})`);
@@ -754,9 +781,11 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     for (const box of captionBoxes) {
       const c = clusters.get(box.key), focused = state.focus === c.key, scale = box.scale;
       const group = svgEl("g", {class: "domain-caption overview-caption" + (focused ? " focused" : state.level ? " dim" : ""), "data-domain": c.key}, captions);
-      let y = box.y + 12 * scale;
+      const anchor = box.anchor || "middle";
+      const x = anchor === "start" ? box.x + 2 * scale : anchor === "end" ? box.x + box.w - 2 * scale : box.x + box.w / 2;
+      let y = box.y + 13 * scale;
       const line = (text, cls) => {
-        const el = svgEl("text", {class: cls, x: box.x + box.w / 2, y, "text-anchor": "middle", style: `font-size:${(cls === "cluster-label" ? 14 : 12) * scale}px;stroke-width:${3 * scale}px`}, group);
+        const el = svgEl("text", {class: cls, x, y, "text-anchor": anchor, style: `font-size:${(cls === "cluster-label" ? 14 : 12) * scale}px;stroke-width:${3 * scale}px`}, group);
         el.textContent = text; y += 16 * scale;
       };
       for (const title of box.lines) line(title, "cluster-label");
@@ -978,12 +1007,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const p = position(a), gap = radiusFor(a, !focused, k) + 8 * k;
       const label = el.querySelector(".node-label"), doing = el.querySelector(".node-doing");
       const selected = state.selected === a.id;
-      const w = Math.min(224, Math.max(label.textContent.length, selected ? doing.textContent.length : 0) * 7 + 6) * k;
+      const w = (Math.max(textWidth(label.textContent, 12), selected ? textWidth(doing.textContent, 12, 400) : 0) + 6) * k;
       let placed = false;
       for (const offset of [0, -16, 16, -32, 32]) {
         for (const left of [labelLeft(a), !labelLeft(a)]) {
           const x = p.x + (left ? -gap - w : gap), y = p.y + (offset - 11) * k;
-          const box = {x, y, w, h: (selected ? 32 : 17) * k};
+          const box = {x: x - 2 * k, y: y - 2 * k, w: w + 4 * k, h: (selected ? 36 : 21) * k};
           if (x < bounds.x || x + w > bounds.x + bounds.w || y < bounds.y || y + box.h > bounds.y + bounds.h ||
               boxes.some(other => intersects(box, other))) continue;
           boxes.push(box);
@@ -1001,9 +1030,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   let draw = () => {};
   function loadLayout(field) {
-    if (storeKey && state.view) cameras.set(storeKey, Object.fromEntries(["level", "focus", "hub", "view", "targetScale", "detailScale", "overviewScale", "fitted", "fitKey", "historyExpanded", "selected", "highlight"].map(key => [key, state[key]])));
+    if (storeKey && state.view) cameras.set(storeKey, Object.fromEntries(["level", "focus", "hub", "view", "targetScale", "detailScale", "overviewScale", "overviewStretch", "overviewOrigin", "fitted", "fitKey", "historyExpanded", "selected", "highlight"].map(key => [key, state[key]])));
     cancelAnimationFrame(state.anim);
-    Object.assign(state, {phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, overviewScale: null, highlight: null, hovered: null, selected: null, targetScale: null, detailScale: null, fitted: true, fitKey: null});
+    Object.assign(state, {phasePreview: null, historyExpanded: false, level: 0, focus: null, hub: null, view: null, overviewScale: null, overviewOrigin: 0, overviewStretch: 1, highlight: null, hovered: null, selected: null, targetScale: null, detailScale: null, fitted: true, fitKey: null});
     storeKey = layoutKey(field.workspace);
     let positions = {}; try { positions = JSON.parse(localStorage.getItem(storeKey) || "{}") || {}; } catch { /* private mode */ }
     clusterPos.clear(); lastDraw.clear();
@@ -1038,6 +1067,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       }
       if (state.level === 2 && !state.hub) state.level = 1;
       if (state.focus && !clusters.has(state.focus)) Object.assign(state, {level: 0, focus: null, hub: null, fitted: true, fitKey: null});
+      textWidths.clear();
+      if (textContext) labelFont = window.getComputedStyle(svg).getPropertyValue("--font-sans").trim();
       drawToolbar(field);
       // If a phase ruler needs more room, extend the workspace vertically
       // instead of shrinking its targets or covering the reading pane.

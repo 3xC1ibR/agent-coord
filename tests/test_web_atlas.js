@@ -232,3 +232,40 @@ test('turning off labels preserves selection, preview and accessible name', () =
   assert.equal(c.host.querySelector('.atlas-inspector').querySelector('h2').textContent, 'Thread child');
   assert.deepEqual(c.opened, []);
 });
+
+test('side captions stay nearest their own territory and wide drags preserve world coordinates', () => {
+  const c = setup(), source = Array.from({length:13}, (_,i) => thread('member-'+i, {
+    project_id:'group-'+i%4,
+    project_name:['Operations','Collections and archives','Public programs','Reader services'][i%4],
+  }));
+  c.render(source);
+  const svg = c.host.querySelector('svg');
+  svg.clientWidth = 966; svg.clientHeight = 156;
+  const grouping = control(c,'grouping'); grouping.value = 'group'; grouping.onchange();
+  const k = Number(svg.getAttribute('viewBox').split(' ')[2]) / svg.clientWidth;
+  const bounds = hull => {
+    const points = hull.querySelector('.overview-hit').getAttribute('d').match(/[ML][^MLZ]+/g)
+      .map(value => value.slice(1).trim().split(' ').map(Number));
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    return {left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys)};
+  };
+  const hulls = svg.querySelectorAll('.overview-hull').map(bounds);
+  svg.querySelectorAll('.overview-caption').forEach((caption,index) => {
+    const lines = caption.querySelectorAll('text'), first = lines[0];
+    const anchor = first.getAttribute('text-anchor');
+    const width = Math.max(...lines.map(e=>e.textContent.length*(e.className==='cluster-label'?14:12)*.56*k));
+    const left = Number(first.getAttribute('x')) - (anchor==='start'?0:anchor==='end'?width:width/2);
+    const top = Number(first.getAttribute('y'))-12*k, right = left+width, bottom = top+lines.length*16*k;
+    const distances = hulls.map(h=>Math.hypot(Math.max(0,h.left-right,left-h.right),Math.max(0,h.top-bottom,top-h.bottom))/k);
+    assert.equal(distances[index], Math.min(...distances), first.textContent);
+    assert(distances[index]>0 && distances[index]<20, first.textContent);
+  });
+  const first = svg.querySelector('.overview-hull');
+  first.emit('pointerdown',{button:0, pointerId:1, clientX:10, clientY:40});
+  first.emit('pointermove',{buttons:1, pointerId:1, clientX:26, clientY:40});
+  assert(Math.abs((bounds(first).left-hulls[0].left)/k-16)<.01);
+  first.emit('pointerup',{pointerId:1});
+  const shifted = bounds(svg.querySelector('.overview-hull'));
+  c.render(source);
+  assert.deepEqual(bounds(svg.querySelector('.overview-hull')),shifted);
+});
