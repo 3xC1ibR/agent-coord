@@ -679,8 +679,11 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   // Remember the visible conversation and offset, even if incoming work
   // changes its ordinal position or the row wraps differently after docking.
   let requestPosition = null;
-  function rememberRequest(active) {
+  function rememberRequest(active, indexPosition) {
     requestPosition = null;
+    // A visible keyboard target takes precedence in the shared side panel.
+    // In the bottom dock the two scroll frames are independent.
+    if (indexPosition && stageRoot.dataset.panel === "right") return;
     const list = panel.querySelector(".requests-list");
     if (!list) return;
     const frame = stageRoot.dataset.panel === "right" ? panel : list;
@@ -706,8 +709,34 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       : [...list.querySelectorAll(".ask-item")].find(row => row.dataset.agentId === requestPosition.id);
     if (!item) { requestPosition = null; return; }
     const box = item.getBoundingClientRect();
+    const current = box.top - frame.getBoundingClientRect().top;
+    if (!requestPosition.action && Math.abs(current - requestPosition.offset) < .5 &&
+        current < frame.clientHeight && current + box.height > 0) return;
     const offset = Math.max(-box.height + targetSize(), Math.min(requestPosition.offset, frame.clientHeight - targetSize()));
-    frame.scrollTop += box.top - frame.getBoundingClientRect().top - offset;
+    frame.scrollTop += current - offset;
+  }
+  function indexFrame() {
+    return stageRoot.dataset.panel === "right" ? panel : panel.querySelector(".directory");
+  }
+  function rememberIndex(active) {
+    if (!active.classList.contains("index-place") && !active.classList.contains("index-member")) return null;
+    const frame = indexFrame(), box = active.getBoundingClientRect();
+    const offset = box.top - frame.getBoundingClientRect().top - frame.clientTop;
+    // Scrolling away from keyboard focus is intentional. Leave that view alone.
+    if (offset >= frame.clientHeight || offset + box.height <= 0) return null;
+    return {offset, height: box.height, frameHeight: frame.clientHeight, key: active.dataset.atlasFocus};
+  }
+  function restoreIndex(position) {
+    const row = document.activeElement;
+    if (!position || row?.dataset.atlasFocus !== position.key) return;
+    const frame = indexFrame(), box = row.getBoundingClientRect();
+    const current = box.top - frame.getBoundingClientRect().top - frame.clientTop;
+    if (Math.abs(current - position.offset) < .5 && box.height === position.height && frame.clientHeight === position.frameHeight) return;
+    // Fit a normal row completely. For a row taller than its scroll frame,
+    // retain the portion being read, or start at the title after growth.
+    const available = frame.clientHeight - box.height;
+    const offset = Math.max(Math.min(0, available), Math.min(Math.max(0, available), position.offset));
+    if (Math.abs(current - offset) >= .5) frame.scrollTop += current - offset;
   }
   function drawPanel(field) {
     const directory = $("div", "directory"), selected = field.byId(state.selected);
@@ -1225,7 +1254,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const field = currentField;
     const active = document.activeElement;
     const key = active && stageRoot.contains(active) ? active.dataset.atlasFocus : null;
-    rememberRequest(active);
+    const indexPosition = key && rememberIndex(active);
+    rememberRequest(active, indexPosition);
     const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
     stageRoot.dataset.panel = state.panel;
     const previousPhases = phaseKey?.querySelector(".phase-list");
@@ -1275,6 +1305,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       }
     } finally { painting = false; }
     restoreFocus(key);
+    restoreIndex(indexPosition);
   }
   function render(field, stage) {
     state.hovered = null;

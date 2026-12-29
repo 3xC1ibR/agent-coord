@@ -3,7 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const {fieldFromThreads, create} = require('../plugins/agent-coord/scripts/agent_coord/web/atlas.js');
 const now = 1800000000000;
 const thread = (id, extra = {}) => ({thread_id:id, title:'Thread '+id, project_cwd:'/work', cwd:'/work', attention:'now', status:'idle', response_state:'available', work_phase:'validation', domain:'web', created_at:now/1000-10000, updated_at:now/1000-100, ...extra});
-function setup(coarse=true) {
+function setup(coarse=true, measure=null) {
   const doc = {activeElement:null, events:{}, addEventListener(type, fn) {this.events[type]=fn;}, removeEventListener(type) {delete this.events[type];}};
   class Element {
     constructor(tag) { this.tagName=tag; this.children=[]; this.attrs={}; this.dataset={}; this.style={}; this.events={}; this.isConnected=true; this.clientWidth=1000; this.clientHeight=700; this.offsetHeight=30; }
@@ -33,7 +33,8 @@ function setup(coarse=true) {
       if(doc.activeElement===this)return;
       const previous=doc.activeElement;doc.activeElement=this;previous?.emit("blur");this.emit("focus");
     }
-    getBoundingClientRect() {return {left:0,top:0,width:this.clientWidth,height:this.clientHeight};}
+    get clientTop() {return 0;}
+    getBoundingClientRect() {return measure?.(this,host) || {left:0,top:0,width:this.clientWidth,height:this.clientHeight,bottom:this.clientHeight};}
     remove() {this.isConnected=false;if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);}
     getAnimations() {return [];}
     setPointerCapture() {}
@@ -174,6 +175,74 @@ test("requests precede the side index and keep their focused action through reor
   press(panel.querySelectorAll(".family-member")[1]);
   assert.equal(panel.children[0].children[0].className,"atlas-inspector");
   assert.deepEqual(c.opened,["third"]);
+});
+
+test("a visible place or member anchors the panel across request growth, sorting and removal",()=>{
+  // Derive row positions from the current DOM so the same geometry applies
+  // before replacement, after replacement and after each scroll adjustment.
+  function measure(element,host){
+    const rect=(top,height)=>({top,height,bottom:top+height});
+    const panel=host.querySelector(".panel");
+    if(!panel)return;
+    const bottom=host.dataset.panel==="bottom";
+    const requestHeight=360+panel.querySelector(".q").textContent.length;
+    const list=panel.querySelector(".requests-list"),directory=panel.querySelector(".directory");
+    const requestTop=-(bottom?list:panel).scrollTop;
+    if(element===list)return rect(bottom?0:requestTop,requestHeight);
+    if(element.classList.contains("ask-item"))return rect(requestTop+40,requestHeight-40);
+    const start=bottom?0:requestTop+requestHeight;
+    if(element===directory)return rect(start,700);
+    let top=start+48-(bottom?directory.scrollTop:0);
+    for(const row of directory.querySelectorAll(".index-member, .index-place")){
+      const height=row.querySelector("b")?.textContent.length>80?1000:48;
+      if(element===row)return rect(top,height);
+      top+=height;
+    }
+  }
+  for(const members of [false,true]){
+    const c=setup(false,measure);
+    const checkpoint={next_actor:"user",next_action:"Confirm?"};
+    const threads=[thread("input",{checkpoint,attention_reason:"review",needs_attention:true}),
+      thread("target",{domain:"storage",title:"Priority"}),thread("other",{domain:"storage",title:"Volume"})];
+    const render=()=>c.render(threads);
+    render();
+    const panel=c.host.querySelector(".panel");
+    if(members)press(panel.querySelector(".index-place"));
+    const first=panel.querySelector(members?".index-member":".index-place");
+    const key=first.dataset.atlasFocus;
+    panel.scrollTop=160;first.focus();
+    const top=()=>c.doc.activeElement.getBoundingClientRect().top;
+    const original=top();
+    const retained=expected=>{
+      render();assert.equal(c.doc.activeElement.dataset.atlasFocus,key);assert.equal(top(),expected);
+    };
+    retained(original);assert.equal(panel.scrollTop,160);
+    checkpoint.next_action+="x".repeat(850);retained(original);
+    assert.equal(panel.scrollTop,1010);
+    threads.push(thread("earlier",{domain:members?"storage":"Accounts",title:"Accounting"}));
+    retained(original);assert.equal(panel.scrollTop,1058);
+    // The user scrolled back to the requests. Leave the focused row offscreen.
+    panel.scrollTop=0;checkpoint.next_action+="x".repeat(100);render();
+    assert.equal(panel.scrollTop,0);assert.ok(top()>panel.clientHeight);
+    assert.equal(c.doc.activeElement.dataset.atlasFocus,key);
+    panel.scrollTop=1158;checkpoint.next_action="Confirm?";retained(original);
+    assert.equal(panel.scrollTop,208);
+    if(members){
+      threads[1].title="Priority ".repeat(150);retained(0);
+      panel.scrollTop+=90;retained(-90);
+      threads[1].title="Priority";retained(0);
+      selectValue(control(c.host,"Panel position"),"bottom");
+      const directory=()=>panel.querySelector(".directory");
+      directory().scrollTop=40;panel.querySelector(".requests-list").scrollTop=70;
+      directory().querySelectorAll(".index-member").find(row=>row.dataset.atlasFocus===key).focus();
+      threads.push(thread("insert",{domain:"storage",title:"Balance"}));
+      retained(56);assert.equal(directory().scrollTop,88);
+      assert.equal(panel.querySelector(".requests-list").scrollTop,70);
+    }
+    threads.splice(1,members?1:2);render();
+    assert.equal(c.doc.activeElement,c.host.querySelector(".all-territories"));
+    assert.deepEqual(c.opened,[]);
+  }
 });
 
 test("a selected family title keeps its full text clear of branch lines and respects Off",()=>{
