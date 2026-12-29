@@ -19,6 +19,7 @@ from .codex_app_server import BrowserBusyError, BrowserNotSubmittedError
 from .execution_state import RUNTIME_STALE_SECONDS, _alive, read_many
 from .history_persistence import HistoryUnavailableError, read_history
 from .permission_modes import requested_mode
+from .provider_notices import provider_notice
 from .store import CoordinationError
 from .workspaces import matches_workspace
 
@@ -26,7 +27,7 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 SETTING_NAMES = {"cwd", "client", "model", "effort", "service_tier", "permission_mode", "yolo"}
 ACTIVE = ("pending", "running")
 RECEIPT_COLUMNS = ("source,request_id,state,thread_id,turn_id,result_json,error,"
-                   "created_at,updated_at,cancel_requested,owner,resolution_method,delivery_json")
+                   "created_at,updated_at,cancel_requested,owner,resolution_method,delivery_json,pre_work_stop")
 RESULT_LIMIT = 64_000
 ROUTE_LIMIT = 2_000
 ROUTING_INTERVAL_SECONDS = 2
@@ -48,11 +49,11 @@ TABLE = """CREATE TABLE IF NOT EXISTS external_work (
     cancel_requested INTEGER DEFAULT 0, result_json TEXT, error TEXT, created_at REAL NOT NULL,
     updated_at REAL NOT NULL, evidence_state TEXT, evidence_result_json TEXT, evidence_error TEXT,
     resolution_digest TEXT, resolution_method TEXT, route_json TEXT, delivery_json TEXT,
-    holder_policy INTEGER, ask_floor INTEGER, submission_id TEXT, PRIMARY KEY(source, request_id))"""
+    holder_policy INTEGER, ask_floor INTEGER, submission_id TEXT, pre_work_stop TEXT, PRIMARY KEY(source, request_id))"""
 ADDED_COLUMNS = {"evidence_state": "TEXT", "evidence_result_json": "TEXT", "evidence_error": "TEXT",
                  "resolution_digest": "TEXT", "resolution_method": "TEXT", "route_json": "TEXT",
                  "delivery_json": "TEXT", "holder_policy": "INTEGER", "ask_floor": "INTEGER",
-                 "submission_id": "TEXT"}
+                 "submission_id": "TEXT", "pre_work_stop": "TEXT"}
 # A reused browser request ID is evidence only for the same literal assignment.
 ACKNOWLEDGED_TURN = """(SELECT json_extract(r.result_json,'$.turn.id') FROM browser_submission_receipts r
     WHERE w.attempted=1 AND r.thread_id=w.thread_id AND r.request_id=COALESCE(w.submission_id,w.request_id)
@@ -194,6 +195,8 @@ class ExternalWorkRuntime:
                                      "created_at", "updated_at")}
         value["result"] = json.loads(row["result_json"]) if row["result_json"] else None
         value["cancel_requested"] = bool(row["cancel_requested"])
+        if row["pre_work_stop"]:
+            value["pre_work_stop"] = row["pre_work_stop"]
         if row["resolution_method"]:
             value["resolution_method"] = row["resolution_method"]
         if row["delivery_json"]:
@@ -249,7 +252,7 @@ class ExternalWorkRuntime:
             self.delivery_checks[identifier(source)] = check
 
     def submit(self, source, request_id, settings, prompt, name=None, *, request_text=None, route=None,
-               holder_policy=None, quiet=False, prepared_binding=None):
+               holder_policy=None, quiet=False, prepared_binding=None, start_before=None):
         key = identifier(source), identifier(request_id)
         holder_only = settings is None and route is not None
         if not holder_only and (not isinstance(settings, dict) or set(settings) - SETTING_NAMES):
@@ -266,6 +269,10 @@ class ExternalWorkRuntime:
         inputs = {"settings": settings, "prompt": prompt, "name": name}
         # Only a trusted local adapter can supply a binding. It is deliberately
         # absent from the public provider settings and external-work protocol.
+        if start_before is not None:
+            if route is not None:
+                raise CoordinationError("A launch deadline requires a new conversation.")
+            inputs["start_before"] = start_before
         if prepared_binding is not None:
             if route is not None or prepared_binding.client != settings.get("client", "codex"):
                 raise CoordinationError("System instructions require a new conversation on the selected provider.")
@@ -303,7 +310,7 @@ class ExternalWorkRuntime:
                     raise BrowserBusyError("This source and request ID were already used with different input.")
             if inserted and route is None:
                 self._launch(key, {**settings, "permission_mode": mode, "name": name}, prompt, request_text,
-                             quiet=quiet, prepared_binding=prepared_binding)
+                             quiet=quiet, prepared_binding=prepared_binding, start_before=start_before)
             elif inserted:
                 self._route(key)
         return self.get(*key)
@@ -621,7 +628,7 @@ class ExternalWorkRuntime:
         if worker is not None and worker is not threading.current_thread():
             worker.join(timeout=5)
 
-    def _launch(self, key, settings, prompt, request_text, *, quiet=False, prepared_binding=None):
+    def _launch(self, key, settings, prompt, request_text, *, quiet=False, prepared_binding=None, start_before=None):
         thread_id = None
         stage = "validate"
         expected = {}
@@ -677,9 +684,13 @@ class ExternalWorkRuntime:
                 with self.lock:
                     self.observers[thread_id] = {"turn": None, "final": None, "early": {}}
                 body = {"message": prompt, "requestId": key[1]}
+                def send():
+                    if start_before is not None and self.store.clock() >= start_before:
+                        raise BrowserNotSubmittedError("The assignment launch deadline passed.")
+                    return self.sessions.send(thread_id, body, start_only=True, literal=True, input_origin="external_work")
+
                 stage = "submit"
-                receipt = self.sessions.submissions.run(thread_id, body, lambda: self.sessions.send(
-                    thread_id, body, start_only=True, literal=True, input_origin="external_work"))
+                receipt = self.sessions.submissions.run(thread_id, body, send)
                 turn_id = (receipt.get("turn") or {}).get("id")
                 if not isinstance(turn_id, str) or not turn_id:
                     raise CoordinationError("The provider did not return an assignment turn ID.")
@@ -750,7 +761,18 @@ class ExternalWorkRuntime:
                 elif (error or turn.get("status") != "completed"
                         or any(r["params"].get("threadId") == thread for r in pending_requests)):
                     message = error.get("message") if isinstance(error, dict) else error
-                    outcome = ("failed", None, str(message or "The assigned turn stopped before successful completion.")[:1000])
+                    # A diagnostic after a tool still fails the run. Only the full
+                    # original input plus a lone provider diagnostic proves no work.
+                    stop = None
+                    if (turn.get("status") == "failed" and (turn.get("termination") or {}).get("origin") == "provider"
+                            and len(items) == 2 and items[0].get("type") == "userMessage"
+                            and items[1].get("type") == "agentMessage" and isinstance(message, str)
+                            and str(items[1].get("text")).strip() == message
+                            and not any(r["params"].get("threadId") == thread for r in pending_requests)):
+                        category = provider_notice(message)
+                        if category in {"ProviderQuotaExceeded", "ProviderUnavailable"}:
+                            stop = category
+                    outcome = ("failed", None, str(message or "The assigned turn stopped before successful completion.")[:1000], stop)
                 else:
                     # Parsing/encoding happens outside the provider's lock.
                     outcome = ("succeeded", text[:RESULT_LIMIT+1] if isinstance(text, str) else None, None)
@@ -761,7 +783,7 @@ class ExternalWorkRuntime:
                 return
         self.sessions.persistence.submit(lambda: self._finish(thread, identity, *outcome), key=thread)
 
-    def _finish(self, thread, turn, state, text, error):
+    def _finish(self, thread, turn, state, text, error, pre_work_stop=None):
         result = None
         if state == "succeeded":
             try:
@@ -773,8 +795,9 @@ class ExternalWorkRuntime:
                 WHERE thread_id=? AND turn_id=?""", (thread, turn)).fetchone()
             if row and row["state"] == "running":
                 state, result, error = self._guard_outcome(db, row, thread, turn, state, result, error)
-                db.execute("""UPDATE external_work SET state=?,result_json=?,error=?,updated_at=?
-                    WHERE thread_id=? AND turn_id=?""", (state, result, error, self.store.clock(), thread, turn))
+                db.execute("""UPDATE external_work SET state=?,result_json=?,error=?,pre_work_stop=?,updated_at=?
+                    WHERE thread_id=? AND turn_id=?""", (state, result, error, pre_work_stop if state == "failed" else None,
+                                                         self.store.clock(), thread, turn))
             elif row and row["state"] == "uncertain" and state != "uncertain":
                 # A late native completion supplies evidence. It takes a deliberate
                 # resolution request to publish a terminal outcome for uncertain work.
