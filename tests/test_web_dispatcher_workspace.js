@@ -514,3 +514,188 @@ test("Escape dismisses mobile options with focus return but does not intercept d
   assert.equal(workspace.document.activeElement, trigger);
   assert.equal(prevented, 1);
 });
+
+test("plain text previews prioritize the real decision and preserve literal source", () => {
+  const question = "Approve **Thursday** for [route A](/plan) with `a_b_c` and `**literal**`?";
+  const item = completed("review", {response_state: "action", open_ask: {question},
+    checkpoint: {next_actor: "user", next_action: "Review the summary."}});
+  const original = JSON.stringify(item);
+  assert.equal(describe(item).summary, "Approve Thursday for route A with a_b_c and **literal**?");
+  assert.equal(JSON.stringify(item), original);
+  assert.equal(describe(completed("source", {checkpoint: {summary:
+    "## Outcome\n```js\nlet __name__ = '**A**';\n```\n<img src=x> **ready**"}})).summary,
+    "Outcome let __name__ = '**A**'; <img src=x> ready");
+  assert.equal(describe(completed("failure", {response_state: "failed",
+    turn_completion: {id: 5, status: "failed", error: {message: "Export **expired**."}}})).summary, "Export expired.");
+});
+
+test("plain phone restoration suppresses saved panes and the router can open the exact fragment", async () => {
+  for (const hash of ["", "#b"]) {
+    const {workspace, storage, focused} = workspaceLifecycle({width: 390});
+    workspace.view.location = {hash, search: "?dispatcher=dispatcher"};
+    storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({ids: ["a", "b"], visible: ["a"], manual: ["a"]}));
+    workspace.show("dispatcher", "/work");
+    workspace.update([completed("a"), completed("b")], {work_thread: {thread_id: "dispatcher"}});
+    assert.deepEqual(workspace.model.visible, []);
+    if (hash) {
+      await workspace.open(hash.slice(1));
+      assert.deepEqual(workspace.model.visible, ["b"]);
+      assert.deepEqual(focused, ["b"]);
+    }
+  }
+});
+
+test("a delayed desktop inventory restores a result without opening a neighbour on the way to a URL target", async () => {
+  for (const hash of ["", "#b"]) {
+    const {workspace, storage, panes} = workspaceLifecycle();
+    workspace.view.location = {hash, search: "?dispatcher=dispatcher"};
+    storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({ids: ["a"], visible: ["a"], manual: ["a"]}));
+    workspace.show("dispatcher", "/work");
+    workspace.update([completed("a"), thread("b")], {work_thread: {thread_id: "dispatcher"},
+      dispatchRequests: [{dispatcher_id: "dispatcher", target_id: "b", id: 2, state: "accepted"}]});
+    if (hash) {
+      assert.deepEqual(panes.layout.order, []);
+      await workspace.open("b");
+      assert.deepEqual(panes.layout.order, ["b"]);
+    } else assert.deepEqual(panes.layout.order, ["a", "b"]);
+  }
+});
+
+test("live version changes invalidate a retained Dismiss and Open even after an in-place mutation", async () => {
+  const {workspace, lists} = renderedWorkspace();
+  const item = completed("a", {can_handle_response: true, checkpoint: {id: 1}});
+  workspace.model.ids.add("a");
+  let writes = 0;
+  workspace.dismissThread = () => { writes++; };
+  workspace.update([item]);
+  const [open, dismiss] = lists["dispatcher-results"].children[0].children;
+  item.checkpoint.id++;
+  workspace.update([item]);
+  await dismiss.onclick();
+  await open.onclick();
+  assert.equal(writes, 0);
+  assert.deepEqual(workspace.model.visible, []);
+  await lists["dispatcher-results"].children[0].children[1].onclick();
+  assert.equal(writes, 1);
+});
+
+test("pane command identity includes the indirect recipient, receipt version and selection", () => {
+  const {workspace, panes} = workspaceLifecycle();
+  workspace.show("dispatcher", "/work");
+  const inventory = [completed("a"), completed("b"), completed("c")];
+  workspace.update(inventory);
+  Object.assign(panes.layout, {selected: "a", tabs: ["a", "b"], order: ["a", "b"]});
+  const target = () => JSON.stringify(workspace.destination({closest: () => true}));
+  const before = target();
+  inventory[1].turn_completion.id++;
+  assert.notEqual(target(), before, "Closing A could acknowledge a newer B");
+  const updated = target();
+  panes.layout.selected = "b";
+  assert.notEqual(target(), updated);
+  const selected = target();
+  panes.layout.order = ["a", "c"];
+  assert.notEqual(target(), selected);
+});
+
+test("a previous asynchronous lookup cannot displace the later choice", async () => {
+  const {workspace, focused} = workspaceLifecycle({width: 390});
+  workspace.show("dispatcher", "/work");
+  let resolve;
+  workspace.fetchThread = () => new Promise(done => { resolve = done; });
+  const pending = workspace.open("slow");
+  workspace.update([thread("chosen")]);
+  await workspace.open("chosen");
+  resolve(thread("slow"));
+  await pending;
+  assert.deepEqual(focused, ["chosen"]);
+  assert.deepEqual(workspace.model.visible, ["chosen"]);
+});
+
+test("a result beyond the first page remains listed on restore, reordering and close", async () => {
+  const {workspace, lists} = renderedWorkspace();
+  const inventory = Array.from({length: 20}, (_, i) => completed(String(i), {unread_result: false}));
+  inventory.forEach(t => workspace.model.ids.add(t.thread_id));
+  workspace.update(inventory, {work_thread: {thread_id: "dispatcher"}});
+  const rows = () => lists["dispatcher-results"].children.map(card => card.children[0]?.dataset.dispatchThread);
+  assert.equal(rows().includes("19"), false);
+  await workspace.open("19");
+  assert.ok(rows().includes("19"));
+  inventory[2].unread_result = true;
+  workspace.update(inventory);
+  assert.ok(rows().includes("19"));
+  workspace.remove("19");
+  assert.ok(rows().includes("19"));
+});
+
+test("receipt-only rows open dispatcher chat and never become routed work", () => {
+  const {workspace, lists} = renderedWorkspace();
+  let opened = 0;
+  workspace.openDispatcher = () => opened++;
+  workspace.update([thread("other")], {work_thread: {thread_id: "dispatcher"}, dispatchRequests: [
+    {dispatcher_id: "dispatcher", id: 1, state: "failed", error: "The queue is **full**."},
+    {dispatcher_id: "foreign", id: 2, state: "accepted", target_id: "other"},
+  ]});
+  const button = lists["dispatcher-attention"].children[0].children[0];
+  assert.equal(button.attributes["aria-description"], "The queue is full.");
+  button.onclick();
+  assert.equal(opened, 1);
+  assert.deepEqual(workspace.model.items, []);
+  assert.deepEqual(workspace.model.visible, []);
+});
+
+test("draft protection does not keep a conversation after project reassignment", () => {
+  const {workspace, panes} = workspaceLifecycle();
+  workspace.show("dispatcher", "/work");
+  workspace.update([thread("a", {workspace_project_id: "project"})], {work_thread: {thread_id: "dispatcher", workspace_project_id: "project"},
+    dispatchRequests: [{dispatcher_id: "dispatcher", id: 1, state: "accepted", target_id: "a"}]});
+  panes.records.get("a").api = {exportDraft: () => ({text: "Keep me"})};
+  workspace.update([thread("a", {workspace_project_id: "another"})]);
+  assert.deepEqual(workspace.model.visible, []);
+  assert.deepEqual(workspace.model.items, []);
+  assert.equal(panes.records.get("a").api.exportDraft().text, "Keep me");
+});
+
+test("a receipt delivered before the first inventory does not erase restored desktop results", () => {
+  const {workspace, storage, panes} = workspaceLifecycle();
+  storage.set("ribbon-field.dispatcher-workspace:dispatcher", JSON.stringify({ids: ["late"], visible: ["late"], manual: ["late"]}));
+  workspace.show("dispatcher", "/work");
+  workspace.update(null, {work_thread: {thread_id: "dispatcher"}, dispatchRequests: []});
+  assert.deepEqual(panes.layout.order, []);
+  workspace.update([completed("late")]);
+  assert.deepEqual(panes.layout.order, ["late"]);
+});
+
+test("held commands reject a changed response and require a fresh keyboard or pointer press", () => {
+  const {workspace, callbacks} = workspaceLifecycle();
+  workspace.show("dispatcher", "/work");
+  workspace.update([completed("a", {checkpoint: {id: 1}})]);
+  const document = workspace.document;
+  let clicks = 0;
+  const button = {dataset: {dispatchThread: "a"}, contains: target => target === button,
+    closest: selector => selector === ".pane-header" ? null : button,
+    getBoundingClientRect: () => ({x: 0, y: 0, width: 44, height: 44}), click: () => clicks++};
+  document.activeElement = button;
+  document.elementFromPoint = () => button;
+  // Register the capture listeners separately from the fixture's Escape listener.
+  workspace.bindCommands();
+  for (const key of ["Enter", " "]) {
+    const event = {target: button, key, preventDefault() {}, stopImmediatePropagation() {}};
+    callbacks.keydown(event);
+    assert.equal(clicks, 0);
+    workspace.threads[0].checkpoint.id++;
+    callbacks.keyup(event);
+    assert.equal(clicks, 0);
+    callbacks.keydown(event); callbacks.keyup(event);
+    assert.equal(clicks, 1);
+    clicks = 0;
+  }
+  const pointer = {target: button, detail: 1, clientX: 22, clientY: 22,
+    preventDefault() { this.prevented = true; }, stopImmediatePropagation() {}};
+  callbacks.pointerdown(pointer);
+  workspace.threads[0].turn_completion.id++;
+  callbacks.click(pointer);
+  assert.equal(pointer.prevented, true);
+  pointer.prevented = false;
+  callbacks.pointerdown(pointer); callbacks.click(pointer);
+  assert.equal(pointer.prevented, false);
+});

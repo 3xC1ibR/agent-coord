@@ -18655,6 +18655,37 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
 (function(root) {
   "use strict";
   const routed = /* @__PURE__ */ new Set(["queued", "sending", "accepted"]);
+  const markdown = typeof module !== "undefined" ? require("./markdown.js") : root.messageMarkdown;
+  function preview(source) {
+    if (!source) return "";
+    if (!/[\`*_#>\[\]~<\n]/.test(source) && !/^[-+]\s/.test(source)) return String(source).trim();
+    let fence;
+    return String(source).split(/\r?\n/).map((line) => {
+      if (fence) {
+        if (!fence.test(line)) return line;
+        fence = null;
+        return "";
+      }
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (marker) {
+        fence = new RegExp("^ {0,3}" + marker[0] + "{" + marker.length + ",}\\s*$");
+        return "";
+      }
+      const text = line.replace(/^ {0,3}(?:#{1,6}|>|[-*+])\s+/, "");
+      return markdown?.inlineText(text) ?? text;
+    }).filter(Boolean).join(" ").trim();
+  }
+  function version(thread) {
+    return [
+      thread?.thread_id,
+      thread?.checkpoint?.id || 0,
+      thread?.turn_completion?.id || 0,
+      thread?.attention_key,
+      thread?.open_ask?.id,
+      thread?.can_handle_response
+    ];
+  }
+  const resultOrder = (a, b) => Number(b.unread) - Number(a.unread) || b.time - a.time;
   function describe(thread, handoff) {
     const state2 = thread.response_state, checkpoint = !thread.checkpoint_stale && thread.checkpoint;
     const completion = thread.turn_completion;
@@ -18676,12 +18707,16 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       kind = "running";
       label = "Waiting";
     }
+    const question = kind === "needs" && thread.open_ask?.question;
+    const decision = (kind === "needs" || acknowledged) && checkpoint?.next_actor === "user" && checkpoint.next_action;
+    const failure = state2 === "failed" && (completion?.error?.message || typeof completion?.error === "string" && completion.error);
+    const summary = preview(question || decision || failure || checkpoint?.summary) || (kind === "running" ? preview(handoff?.receipt?.body?.message || thread.original_request) : "");
     return {
       thread,
       kind,
       label,
       unread: !!thread.unread_result,
-      summary: (kind === "needs" || acknowledged) && checkpoint?.next_actor === "user" && checkpoint.next_action ? checkpoint.next_action : checkpoint?.summary || (kind === "running" ? "Waiting for the next update." : "Open the conversation to read the response."),
+      summary,
       time: completion?.completed_at || thread.last_work_at || 0
     };
   }
@@ -18698,7 +18733,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.handoffs = /* @__PURE__ */ new Map();
       this.receipts = [];
     }
-    update(threads, entries, { capacity = 1, protectedIds = [], autoOpen = true } = {}) {
+    update(threads, entries, { capacity = 1, protectedIds = [], autoOpen = true, loading = false } = {}) {
       for (const entry of entries) {
         if (!entry.target || !routed.has(entry.state)) continue;
         this.ids.add(entry.target);
@@ -18714,8 +18749,9 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       const available = new Map(threads.filter((t) => this.ids.has(t.thread_id) && t.attention !== "archived").map((t) => [t.thread_id, t]));
       this.items = [...available.values()].map((t) => describe(t, this.handoffs.get(t.thread_id)));
       const byId = new Map(this.items.map((item) => [item.thread.thread_id, item]));
-      if (!protectedIds.length) {
-        this.visible = this.visible.filter((id) => byId.has(id) && (byId.get(id).kind !== "results" || this.manual.has(id)));
+      if (!loading) this.visible = this.visible.filter((id) => byId.has(id));
+      if (!loading && !protectedIds.length) {
+        this.visible = this.visible.filter((id) => byId.get(id).kind !== "results" || this.manual.has(id));
         this.visible = this.visible.slice(0, capacity);
         for (const id of this.pending) {
           const item = byId.get(id);
@@ -18762,7 +18798,12 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.entries = [];
       this.active = false;
       this.resultLimit = 8;
+      this.inventoryReady = false;
       this.dismissing = /* @__PURE__ */ new Set();
+      this.bindCommands();
+      view.addEventListener("agent-coord-pane-state", () => {
+        if (this.active && !this.syncing && panes.viewId === "dispatcher:" + this.id) this.identifyPanes();
+      });
       panes.onResize = () => this.sync();
       this.$("dispatcher-options-toggle").onclick = () => this.options(!this.optionsOpen);
       this.$("dispatcher-projects-toggle").onclick = () => this.projects(!this.projectsOpen);
@@ -18780,8 +18821,10 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         }
       });
       view.addEventListener("resize", () => this.sync());
-      document2.addEventListener("focusin", () => {
-        if (this.active) view.setTimeout(() => this.sync(), 0);
+      document2.addEventListener("focusin", (event) => {
+        if (!this.active || this.syncing) return;
+        if (this.$("dispatcher-workspace").contains(event.target)) this.reveal(event.target);
+        view.setTimeout(() => this.sync(), 0);
       });
     }
     options(value) {
@@ -18812,6 +18855,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       this.signature = null;
       this.activation = {};
       this.receiptsReady = false;
+      this.saved = null;
       this.restored = /* @__PURE__ */ new Set();
       this.geometry = null;
       this.key = "ribbon-field.dispatcher-workspace:" + id;
@@ -18824,6 +18868,17 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.models.set(id, new Model(saved || {}));
       }
       this.model = this.models.get(id);
+      this.resultLimit = 8;
+      this.openRequest = null;
+      this.dispatcherThread = null;
+      this.receiptOrder = [];
+      this.selected = null;
+      const fragment = this.view.location?.hash;
+      this.awaitingTarget = !!fragment && new URLSearchParams(this.view.location.search).get("dispatcher") === id && fragment !== "#" + encodeURIComponent(id);
+      if (this.mobile || this.awaitingTarget) this.model.visible = [];
+      const empty = this.$("dispatcher-empty");
+      const description = empty.querySelector?.("p");
+      if (description) description.textContent = "Questions, progress and results will appear here.";
       this.document.body.classList.add("dispatcher-workspace");
       this.$("dispatcher-workspace").hidden = false;
       this.$("dispatcher-empty").hidden = false;
@@ -18845,14 +18900,21 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
     }
     save() {
       try {
-        this.storage?.setItem(this.key, JSON.stringify(this.model.snapshot()));
+        const value = JSON.stringify(this.model.snapshot());
+        if (this.saved !== value) this.storage?.setItem(this.key, value);
+        this.saved = value;
       } catch {
       }
     }
     update(threads, detail) {
-      this.threads = threads || this.threads;
+      if (threads) {
+        this.threads = threads;
+        this.inventoryReady = true;
+      }
       if (this.id && detail?.work_thread?.thread_id === this.id) {
-        this.entries = root.DispatchUI.handoffs(detail);
+        this.dispatcherThread = detail.work_thread;
+        this.entries = root.DispatchUI.handoffs(detail).filter((entry) => !entry.receipt || entry.receipt.dispatcher_id === this.id);
+        this.receiptOrder = [...detail.dispatchRequests || []].sort((a, b) => a.created_at - b.created_at).map((r) => r.id);
         this.receiptsReady = true;
       }
       this.sync();
@@ -18868,7 +18930,8 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       if (!this.active || this.syncing) return;
       this.syncing = true;
       try {
-        const threads = this.threads.filter((t) => (t.project_cwd || t.cwd) === this.cwd && t.thread_id !== this.id);
+        const threads = this.threads.filter((t) => this.belongs(t) && t.attention !== "archived");
+        if (this.entries.length || this.model.visible.length) this.document.body.classList.add("dispatcher-has-activity");
         const rect = this.panes.container.getBoundingClientRect();
         const geometry = this.mobile ? "mobile" : [Math.max(1, Math.min(3, Math.floor(rect.width / 360))), Math.max(1, Math.min(2, Math.floor(rect.height / 300)))].join(":");
         const resized = this.geometry !== geometry, protectedIds = this.protectedIds();
@@ -18881,10 +18944,13 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.geometry = geometry;
         const items = this.model.update(threads, this.entries, {
           capacity: this.capacity,
-          autoOpen: !this.mobile,
-          protectedIds: this.receiptsReady ? protectedIds : ["loading"]
+          autoOpen: !this.mobile && !this.awaitingTarget,
+          protectedIds,
+          loading: !this.receiptsReady || !this.inventoryReady
         });
         const visible = this.model.visible.map((id) => threads.find((t) => t.thread_id === id)).filter(Boolean);
+        const paneFocus = this.document.activeElement;
+        const hadPaneFocus = this.panes.container.contains?.(paneFocus);
         const ids = visible.map((t) => t.thread_id), current = this.panes.viewId === "dispatcher:" + this.id ? this.panes.layout?.order || [] : [];
         if (resized || this.panes.viewId !== "dispatcher:" + this.id || JSON.stringify(ids) !== JSON.stringify(current) || !this.panes.active) {
           if (visible.length) {
@@ -18899,7 +18965,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           }
         }
         this.document.body.classList.toggle("panes-visible", !!visible.length);
-        this.$("dispatcher-empty").hidden = !!visible.length;
+        this.$("dispatcher-empty").hidden = !!visible.length || !!items.length || !!this.model.receipts.length;
         this.panes.container.hidden = false;
         for (const id of ids) {
           if (this.restored.has(id)) continue;
@@ -18910,49 +18976,69 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
           } else record.initialDraft = draft;
           this.restored.add(id);
         }
-        for (const item of items) {
-          const record = this.panes.records.get(item.thread.thread_id);
+        for (const thread of visible) {
+          const record = this.panes.records.get(thread.thread_id);
           const source = record?.source || record?.frame?.contentWindow;
-          if (source) this.panes.changed(source, item.thread);
+          if (source && record.thread !== thread) this.panes.changed(source, thread);
         }
         this.document.body.classList.toggle("dispatcher-has-activity", !!items.length || !!this.model.receipts.length);
         this.render(items);
+        this.identifyPanes();
+        if (hadPaneFocus && !paneFocus.isConnected && ids.length) {
+          const replacement = this.panes.focusedRecord?.input || this.$("dispatcher-workspace").querySelector(".dispatch-work-item");
+          (replacement || this.$("message")).focus({ preventScroll: true });
+        }
         this.save();
       } finally {
         this.syncing = false;
       }
     }
+    belongs(thread) {
+      const project = this.dispatcherThread?.workspace_project_id;
+      return thread.thread_id !== this.id && (thread.project_cwd || thread.cwd) === this.cwd && (!project || !thread.workspace_project_id || project === thread.workspace_project_id);
+    }
     async open(id) {
-      const dispatcher = this.id, activation = this.activation;
+      if (!this.active) return;
+      const request = this.openRequest = {};
+      this.awaitingTarget = false;
       try {
-        let thread = this.threads.find((t) => t.thread_id === id);
-        if (!thread) thread = await this.fetchThread(id);
-        if (!this.active || dispatcher !== this.id || activation !== this.activation) return;
-        if (thread.dispatcher && id === this.id) {
+        if (id === this.id) {
           this.openDispatcher();
           return;
         }
+        const known = this.threads.find((t) => t.thread_id === id);
+        const fetched = known || await this.fetchThread(id);
+        if (!this.active || request !== this.openRequest) return;
+        const thread = this.threads.find((t) => t.thread_id === id) || fetched;
+        if (thread.thread_id !== id || !this.belongs(thread)) throw new Error("Open this conversation from its project overview.");
         if (thread.attention === "archived") throw new Error("This conversation is closed. Reopen it from the overview or send a new request through the dispatcher.");
-        if ((thread.project_cwd || thread.cwd) !== this.cwd) throw new Error("Open this conversation from its project overview.");
-        this.threads = [...this.threads.filter((t) => t.thread_id !== id), thread];
+        if (!this.threads.includes(thread)) this.threads = [...this.threads, thread];
         this.model.open(id, this.capacity);
+        const layout = this.panes.layout;
+        if (layout && !layout.order.includes(id)) layout.selected = id;
         this.sync();
         this.panes.focus(id);
+        this.identifyPanes();
+        this.reveal(this.source(id));
       } catch (error) {
-        this.onError(error);
+        if (this.active && request === this.openRequest) this.onError(error);
       }
     }
     remove(id) {
+      if (!this.active || !this.model.visible.includes(id)) return;
+      this.openRequest = null;
+      const index = this.model.items.filter((item) => item.kind === "results").sort(resultOrder).findIndex((item) => item.thread.thread_id === id);
+      this.resultLimit = Math.max(this.resultLimit, index + 1);
       this.model.remove(id);
       this.sync();
-      if (!this.model.visible.length) {
-        const target = this.mobile && this.$("dispatcher-workspace").querySelector('[data-dispatch-thread="' + root.CSS.escape(id) + '"]');
-        (target || this.$("message")).focus({ preventScroll: true });
-      }
+      const target = this.source(id) || this.$("message");
+      target.focus({ preventScroll: true });
+      this.reveal(target);
     }
     async dismiss(thread) {
       const id = thread.thread_id;
-      if (!thread.can_handle_response || !this.dismissThread || this.dismissing.has(id)) return;
+      const current = this.model.items.find((item) => item.thread.thread_id === id)?.thread;
+      if (!this.active || !thread.can_handle_response || !this.dismissThread || this.dismissing.has(id) || JSON.stringify(version(thread)) !== JSON.stringify(version(current))) return;
       this.dismissing.add(id);
       this.sync();
       try {
@@ -18964,78 +19050,295 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.sync();
       }
     }
+    source(id, action2 = "open") {
+      if (!id || !root.CSS?.escape) return null;
+      return this.$("dispatcher-workspace").querySelector(
+        '[data-dispatch-thread="' + root.CSS.escape(id) + '"][data-dispatch-action="' + action2 + '"]'
+      );
+    }
+    reachable(element) {
+      if (!element?.getBoundingClientRect) return false;
+      const rect = element.getBoundingClientRect();
+      return !!rect.width && !!rect.height && element.contains(this.document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }
+    reveal(element) {
+      if (!element?.scrollIntoView) return;
+      const row = element.closest(".dispatch-work-card") || element;
+      row.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      if (!this.reachable(element)) element.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+    identifyPanes() {
+      const { panes } = this;
+      const changed = this.selected !== panes.selected;
+      this.selected = panes.selected;
+      for (const { pane, id } of panes.slots || []) {
+        const number = Number(pane.dataset.slot) + 1;
+        const tab = pane.querySelector('[data-pane-thread][aria-selected="true"]');
+        const thread = panes.records.get(id)?.thread;
+        if (tab && thread) {
+          if (tab.dataset.number !== String(number)) tab.dataset.number = String(number);
+          if (tab.getAttribute("aria-label") !== (thread.title || id)) tab.setAttribute("aria-label", thread.title || id);
+        }
+        const close = pane.querySelector(".pane-header > button:last-child");
+        if (close && this.mobile && close.textContent !== "‹ Back") {
+          close.textContent = "‹ Back";
+          close.setAttribute("aria-label", "Back to activity");
+          close.title = "Back to activity";
+        }
+        const source = this.source(id);
+        if (!source) continue;
+        const selected = String(id === this.selected);
+        if (source.dataset.selected !== selected) source.dataset.selected = selected;
+        const label = source.querySelector(".dispatch-item-action");
+        const text = "Pane " + number;
+        if (label.textContent !== text) label.textContent = text;
+      }
+      if (changed && !this.$("dispatcher-workspace").contains(this.document.activeElement)) this.reveal(this.source(this.selected));
+    }
+    // A pane command can also select another thread. Include the resulting
+    // layout and its receipt versions, even when the pressed node survives.
+    destination(button) {
+      const byId = (id2) => this.threads.find((t) => t.thread_id === id2);
+      const pane = button.closest(".pane-header");
+      if (pane) {
+        const layout = this.panes.layout;
+        return [
+          layout.selected,
+          layout.maximized,
+          layout.tabs,
+          layout.order.map((id2) => [version(byId(id2)), version(this.panes.records.get(id2)?.thread)]),
+          [...this.model.pending].map((id2) => [id2, version(byId(id2))])
+        ];
+      }
+      const id = button.dataset.dispatchThread;
+      if (id) return version(byId(id));
+      const link = button.getAttribute("href");
+      const target = link?.startsWith("/#") ? decodeURIComponent(link.slice(2)) : null;
+      return [
+        version(this.dispatcherThread),
+        version(byId(this.id)),
+        version(byId(target)),
+        button.getAttribute("aria-expanded"),
+        button.dataset.receipt,
+        this.entries.at(-1)?.key
+      ];
+    }
+    bindCommands() {
+      const { document: document2, view } = this;
+      const command = (event) => this.active && event.target?.closest?.(
+        "#dispatcher-workspace button, .thread-pane > .pane-header button, #dispatcher-mobile-conversation, #dispatcher-open, #dispatcher-expand, #dispatcher-receipt a, .dispatch-receipt a, .dispatch-receipt button"
+      );
+      const capture = (button, key) => ({
+        button,
+        key,
+        activation: this.activation,
+        destination: JSON.stringify(this.destination(button))
+      });
+      const matches = (press, button) => button && press?.button === button && !button.disabled && press.activation === this.activation && press.destination === JSON.stringify(this.destination(button));
+      const cancel = (event) => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      let pointer, keyboard;
+      view.addEventListener("blur", () => {
+        pointer = keyboard = null;
+      });
+      document2.addEventListener("pointerdown", (event) => {
+        const button = command(event);
+        pointer = button ? capture(button) : null;
+      }, true);
+      document2.addEventListener("pointercancel", () => {
+        pointer = null;
+      }, true);
+      document2.addEventListener("click", (event) => {
+        const button = command(event);
+        if (!button || !event.detail) return;
+        const press = pointer;
+        pointer = null;
+        if (!matches(press, button) || !button.contains(document2.elementFromPoint(event.clientX, event.clientY))) cancel(event);
+      }, true);
+      document2.addEventListener("keydown", (event) => {
+        if (this.active && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key) && this.$("dispatcher-workspace").contains(event.target)) {
+          const rows = [...this.$("dispatcher-workspace").querySelectorAll(".dispatch-work-item, .dispatch-more")];
+          const row = event.target.closest(".dispatch-work-card")?.querySelector(".dispatch-work-item") || event.target;
+          const index = rows.indexOf(row);
+          if (index < 0) return;
+          cancel(event);
+          const next = { Home: 0, End: rows.length - 1, ArrowUp: index - 1, ArrowDown: index + 1 }[event.key];
+          const target = rows[Math.max(0, Math.min(rows.length - 1, next))];
+          target.focus({ preventScroll: true });
+          this.reveal(target);
+          return;
+        }
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const button = command(event);
+        if (!button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing) return;
+        cancel(event);
+        if (event.repeat) return;
+        keyboard = null;
+        if (!this.reachable(button)) {
+          this.reveal(button);
+          return;
+        }
+        keyboard = capture(button, event.key);
+      }, true);
+      document2.addEventListener("keyup", (event) => {
+        if (keyboard?.key !== event.key) return;
+        const button = command(event), press = keyboard;
+        keyboard = null;
+        cancel(event);
+        if (matches(press, button) && document2.activeElement === button && this.reachable(button)) button.click();
+      }, true);
+      document2.addEventListener("focusout", (event) => {
+        if (keyboard?.button === event.target) keyboard = null;
+      });
+    }
+    showReceipt(entry) {
+      this.openDispatcher();
+      const index = this.receiptOrder.indexOf(entry.receipt.id);
+      const cards = this.$("timeline").querySelectorAll?.(".dispatch-receipt");
+      if (!cards || this.receiptOrder.length !== cards.length || index < 0) return;
+      const card = cards[index];
+      card.tabIndex = -1;
+      card.focus({ preventScroll: true });
+      this.reveal(card);
+    }
+    row({ title, label, summary, unread, kind, thread, receipt }) {
+      const button = this.document.createElement("button");
+      button.type = "button";
+      button.className = "dispatch-work-item" + (unread ? " is-unread" : "");
+      button.dataset.kind = kind;
+      const id = thread?.thread_id;
+      const open = this.model.visible.includes(id);
+      const index = this.panes.layout?.tabs?.indexOf(id);
+      const action2 = receipt ? "View chat" : open && index >= 0 ? "Pane " + (index + 1) : "Open";
+      const state2 = label + (unread ? " · Unread" : "");
+      const name = thread?.title || title || id || label;
+      const activation = this.activation, shown = JSON.stringify(version(thread));
+      const current = () => this.active && this.activation === activation && button.isConnected !== false && shown === JSON.stringify(version(this.threads.find((t) => t.thread_id === id)));
+      if (id) {
+        button.dataset.dispatchThread = id;
+        button.dataset.dispatchAction = "open";
+        button.setAttribute("aria-current", String(open));
+        button.onclick = () => current() && this.open(id);
+      } else {
+        button.dataset.receipt = receipt.key;
+        button.onclick = () => current() && this.showReceipt(receipt);
+      }
+      const command = open ? "Focus conversation" : action2;
+      button.setAttribute("aria-label", command + " · " + name + (name !== state2 ? " · " + state2 : ""));
+      if (summary) button.setAttribute("aria-description", summary);
+      button.title = [name, summary].filter(Boolean).join("\n");
+      const detail = this.document.createElement("span");
+      detail.className = "dispatch-item-detail";
+      for (const [text, cls] of [[name, "title"], [action2, "action"], [name !== state2 && state2, "state"], [summary, "summary"]]) {
+        if (!text) continue;
+        const span = this.document.createElement("span");
+        span.className = "dispatch-item-" + cls;
+        span.textContent = text;
+        (cls === "state" || cls === "summary" ? detail : button).append(span);
+      }
+      button.append(detail);
+      const card = this.document.createElement("div");
+      card.className = "dispatch-work-card";
+      card.append(button);
+      if (thread?.can_handle_response && this.dismissThread) {
+        const dismiss = this.document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "quiet dispatch-dismiss";
+        dismiss.textContent = "Dismiss";
+        dismiss.dataset.dispatchThread = id;
+        dismiss.dataset.dispatchAction = "dismiss";
+        dismiss.setAttribute("aria-label", "Dismiss · " + name);
+        dismiss.disabled = this.dismissing.has(id);
+        dismiss.onclick = () => current() && this.dismiss(thread);
+        card.append(dismiss);
+      }
+      return card;
+    }
     render(items) {
-      const signature = JSON.stringify([items, this.model.receipts, this.model.visible, this.resultLimit, [...this.dismissing]]);
+      const receiptsVersion = this.model.receipts.map((entry) => [
+        entry.key,
+        entry.target,
+        entry.title,
+        entry.state,
+        entry.receipt?.error,
+        entry.receipt?.body?.message
+      ]);
+      const signature = JSON.stringify([items.map((item) => [
+        version(item.thread),
+        item.thread.title,
+        item.kind,
+        item.label,
+        item.summary,
+        item.time,
+        item.unread
+      ]), receiptsVersion, this.model.visible, this.resultLimit, [...this.dismissing]]);
       if (signature === this.signature) return;
       this.signature = signature;
-      const focused = this.document.activeElement?.dataset?.dispatchThread;
-      const focusedAction = this.document.activeElement?.dataset?.dispatchAction;
+      const rail = this.$("dispatcher-workspace"), focus = this.document.activeElement;
+      const focused = rail.contains(focus) && focus?.dataset;
+      const wasVisible = focused && this.reachable(focus);
+      const selectedVisible = this.reachable(this.source(this.selected));
+      const top = rail.scrollTop;
       for (const [kind, sectionId] of [["needs", "dispatcher-attention"], ["running", "dispatcher-running"], ["results", "dispatcher-results"]]) {
         const section = this.$(sectionId), list = section.querySelector(".dispatch-items");
-        const entries = items.filter((item) => item.kind === kind).sort((a, b) => Number(b.unread) - Number(a.unread) || b.time - a.time);
+        const entries = items.filter((item) => item.kind === kind).sort(resultOrder);
         const receipts = kind === "needs" ? this.model.receipts.filter((e) => ["failed", "uncertain", "paused"].includes(e.state)) : kind === "running" ? this.model.receipts.filter((e) => ["pending", "routing", "creating"].includes(e.state)) : [];
         section.hidden = !entries.length && !receipts.length;
         section.querySelector("small").textContent = String(entries.length + receipts.length);
-        list.replaceChildren();
-        const displayed = kind === "results" ? entries.slice(0, entries.filter((item) => item.unread).length + this.resultLimit) : entries;
-        for (const item of displayed) {
-          const button = this.document.createElement("button");
-          button.type = "button";
-          button.className = "dispatch-work-item" + (item.unread ? " is-unread" : "");
-          button.dataset.kind = kind;
-          button.dataset.dispatchThread = item.thread.thread_id;
-          button.setAttribute("aria-current", String(this.model.visible.includes(item.thread.thread_id)));
-          button.onclick = () => this.open(item.thread.thread_id);
-          for (const [text, cls] of [[item.thread.title, "title"], [item.label + (item.unread ? " · Unread" : ""), "state"], [item.summary, "summary"]]) {
-            const span = this.document.createElement("span");
-            span.className = "dispatch-item-" + cls;
-            span.textContent = text;
-            button.append(span);
-          }
-          const card = this.document.createElement("div");
-          card.className = "dispatch-work-card";
-          card.append(button);
-          if (item.thread.can_handle_response && this.dismissThread) {
-            const dismiss = this.document.createElement("button");
-            dismiss.type = "button";
-            dismiss.className = "quiet dispatch-dismiss";
-            dismiss.textContent = "Dismiss";
-            dismiss.dataset.dispatchThread = item.thread.thread_id;
-            dismiss.dataset.dispatchAction = "dismiss";
-            dismiss.setAttribute("aria-label", "Dismiss · " + item.thread.title);
-            dismiss.disabled = this.dismissing.has(item.thread.thread_id);
-            dismiss.onclick = () => this.dismiss(item.thread);
-            card.append(dismiss);
-          }
-          list.append(card);
+        const rows = [];
+        const limit = entries.filter((item) => item.unread).length + this.resultLimit;
+        let remaining = 0;
+        for (const [index, item] of entries.entries()) {
+          const id = item.thread.thread_id;
+          if (kind === "results" && index >= limit && !this.model.visible.includes(id) && id !== focused?.dispatchThread) {
+            remaining++;
+          } else rows.push(this.row(item));
         }
-        if (displayed.length < entries.length) {
+        if (remaining) {
           const more = this.document.createElement("button");
           more.type = "button";
-          more.className = "quiet";
-          more.textContent = "Earlier results (" + (entries.length - displayed.length) + ")";
+          more.className = "quiet dispatch-more";
+          more.dataset.dispatchAction = "more";
+          more.textContent = "Earlier results (" + remaining + ")";
           more.onclick = () => {
+            const first = entries.slice(limit).find((item) => !this.model.visible.includes(item.thread.thread_id));
             this.resultLimit += 8;
-            this.render(items);
+            this.render(this.model.items);
+            this.identifyPanes();
+            this.source(first?.thread.thread_id)?.focus();
           };
-          list.append(more);
+          rows.push(more);
         }
-        for (const entry of receipts) {
-          const button = this.document.createElement("button");
-          button.type = "button";
-          button.className = "dispatch-work-item";
-          button.dataset.kind = kind;
-          button.textContent = { failed: "Routing failed", uncertain: "Delivery needs review", paused: "Delivery paused", creating: "Creating a conversation…" }[entry.state] || "Finding a conversation…";
-          button.onclick = () => this.openDispatcher();
-          list.append(button);
+        for (const receipt of receipts) {
+          const label = {
+            failed: "Routing failed",
+            uncertain: "Delivery needs review",
+            paused: "Delivery paused",
+            creating: "Creating a conversation…"
+          }[receipt.state] || "Finding a conversation…";
+          rows.push(this.row({
+            kind,
+            receipt,
+            label,
+            title: receipt.title,
+            summary: preview(receipt.receipt?.error || receipt.receipt?.body?.message)
+          }));
         }
+        const scroll = list.scrollTop;
+        list.replaceChildren(...rows);
+        list.scrollTop = scroll;
       }
-      this.$("dispatcher-rail-empty").hidden = !!items.length || !!this.model.receipts.length;
+      rail.scrollTop = top;
+      this.$("dispatcher-rail-empty").hidden = true;
       if (focused) {
-        const selector = '[data-dispatch-thread="' + root.CSS.escape(focused) + '"]';
-        const action2 = focusedAction && this.$("dispatcher-workspace").querySelector(selector + '[data-dispatch-action="dismiss"]');
-        (action2 && !action2.disabled ? action2 : this.$("dispatcher-workspace").querySelector(selector))?.focus({ preventScroll: true });
-      }
+        const { dispatchThread: id, dispatchAction, receipt } = focused;
+        const action2 = this.source(id, dispatchAction);
+        const target = (action2 && !action2.disabled ? action2 : this.source(id)) || receipt && rail.querySelector('[data-receipt="' + root.CSS.escape(receipt) + '"]') || dispatchAction === "more" && rail.querySelector(".dispatch-more") || rail.querySelector(".dispatch-work-item") || this.$("message");
+        target.focus({ preventScroll: true });
+        if (wasVisible) this.reveal(target);
+      } else if (selectedVisible) this.reveal(this.source(this.selected));
     }
   }
   root.DispatcherWorkspace = { Model, Workspace, describe };
