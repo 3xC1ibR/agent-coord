@@ -330,6 +330,8 @@
         this.reveal(rows[next], true);
       };
       this.jumps = new Map();
+      // Keep section IDs discoverable by document lookup throughout setup.
+      rail.prepend(this.navigation, this.list);
       for (const [kind, id, name] of sections) {
         const section = this.$(id);
         this.list.append(section);
@@ -345,7 +347,6 @@
       }
       this.next = this.element("button", "quiet dispatch-next", "Open next");
       this.$("dispatcher-attention").querySelector("h2").append(this.next);
-      rail.prepend(this.navigation, this.list);
     }
     threadButton(id) { return this.buttons?.get("thread:" + id); }
     reveal(button, focus = false) {

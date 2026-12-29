@@ -19044,6 +19044,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         this.reveal(rows[next], true);
       };
       this.jumps = /* @__PURE__ */ new Map();
+      rail.prepend(this.navigation, this.list);
       for (const [kind, id, name] of sections) {
         const section = this.$(id);
         this.list.append(section);
@@ -19059,7 +19060,6 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
       }
       this.next = this.element("button", "quiet dispatch-next", "Open next");
       this.$("dispatcher-attention").querySelector("h2").append(this.next);
-      rail.prepend(this.navigation, this.list);
     }
     threadButton(id) {
       return this.buttons?.get("thread:" + id);

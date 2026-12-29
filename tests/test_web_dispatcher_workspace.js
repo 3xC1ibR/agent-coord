@@ -20,13 +20,22 @@ function workspaceLifecycle({width = 1080, height = 600} = {}) {
     activeElement: null, querySelector: () => null,
     addEventListener: (name, callback) => { callbacks[name] = callback; },
     getElementById: id => {
-      if (!elements.has(id)) elements.set(id, {hidden: true,
+      if (!elements.has(id)) elements.set(id, {hidden: true, children: [],
         classList: {toggle() {}, contains: () => false}, setAttribute() {}, focus() { document.activeElement = this; },
-        addEventListener() {}, prepend() {}, replaceChildren(...children) { this.children = children; },
+        addEventListener() {}, prepend(...children) {
+          this.children.unshift(...children);
+          for (const child of children) child.parentElement = this;
+        },
+        replaceChildren(...children) { this.children = children; },
         append(...children) { this.children.push(...children); },
         contains(element) { return this === element; },
       });
-      return elements.get(id);
+      // Document lookup only sees nodes rooted in the original page. A
+      // section moved inside a detached wrapper is absent until insertion.
+      const node = elements.get(id);
+      let root = node;
+      while (root.parentElement) root = root.parentElement;
+      return [...elements.values()].includes(root) ? node : null;
     },
     body: {classList: {add() {}, remove() {}, toggle() {}}},
   };
@@ -104,6 +113,27 @@ function renderedWorkspace() {
   workspace.show("dispatcher", "/work");
   return {...fixture, lists};
 }
+
+test("empty and repeated workspace entry keep sections connected and attach Open next once", () => {
+  const {workspace} = renderedWorkspace();
+  const rail = workspace.$("dispatcher-workspace");
+  const sections = ["dispatcher-attention", "dispatcher-running", "dispatcher-results"].map(id => workspace.$(id));
+  assert.equal(workspace.buttons.size, 0);
+  assert.ok(sections.every(section => section.hidden));
+  assert.equal(workspace.$("dispatcher-empty").hidden, false);
+  workspace.hide();
+  workspace.show("dispatcher", "/work");
+  workspace.model.ids.add("question");
+  workspace.update([thread("question", {response_state: "input"})]);
+  assert.equal(workspace.next.hidden, false);
+  workspace.hide();
+  workspace.show("empty", "/other");
+  assert.equal(workspace.buttons.size, 0);
+  assert.equal(workspace.next.hidden, true);
+  assert.deepEqual(rail.children, [workspace.navigation, workspace.list]);
+  assert.deepEqual(workspace.list.children, sections);
+  assert.deepEqual(workspace.$("dispatcher-attention").querySelector("h2").children, [workspace.next]);
+});
 
 test("dispatcher result Dismiss handles the displayed response without opening or removing its conversation", async () => {
   const {workspace, lists, panes} = renderedWorkspace();
