@@ -20845,6 +20845,11 @@ body.dispatcher-workspace .dispatch-dismiss:is(:hover, :focus-visible):not(:disa
     padding-block: 0 var(--space-1);
     line-height: var(--leading-snug);
   }
+  @media (min-width: 801px) and (any-pointer: coarse) {
+    body.dispatcher-workspace .dispatch-dismiss {
+      padding-block-end: var(--space-0-5);
+    }
+  }
 }
 body.dispatcher-workspace .dispatch-more {
   margin-top: var(--space-2);
