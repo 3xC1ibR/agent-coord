@@ -12508,6 +12508,16 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   font-size: var(--text-base);
   font-weight: 600;
 }
+.live-atlas .overview-caption .territory-count {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  fill: var(--atlas-meta);
+  stroke: none;
+}
+.live-atlas .territory-count .needs-count {
+  fill: var(--atlas-attention);
+  font-weight: 600;
+}
 .live-atlas .overview-hull:is(:hover, :focus-visible) .cluster-label,
 .live-atlas .indexed .cluster-label {
   fill: var(--atlas-action);
@@ -12659,7 +12669,11 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas .node-caption .label-paper {
   stroke: none;
-  fill: var(--paper);
+  fill: none;
+}
+.live-atlas .node-caption .label-leader {
+  stroke: var(--atlas-meta);
+  stroke-width: var(--rule-width);
 }
 .live-atlas .node-caption text {
   paint-order: stroke;
@@ -13091,9 +13105,12 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   .live-atlas :is(.overview-hit, .caption-hit, .node-hit) {
     fill: transparent;
   }
-  .live-atlas .atlas text {
+  .live-atlas .atlas :is(text, tspan) {
     fill: CanvasText;
     stroke: Canvas;
+  }
+  .live-atlas .atlas .label-leader {
+    stroke: CanvasText;
   }
   .live-atlas :is(button, select):focus-visible,
   .live-atlas button[aria-current=true] {

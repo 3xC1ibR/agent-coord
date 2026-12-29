@@ -146,6 +146,13 @@
 }
 .live-atlas .detail-caption, .live-atlas .detail-caption .caption-hit { pointer-events: none; }
 .live-atlas .cluster-label { font-size: var(--text-base); font-weight: 600; }
+.live-atlas .overview-caption .territory-count {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  fill: var(--atlas-meta);
+  stroke: none;
+}
+.live-atlas .territory-count .needs-count { fill: var(--atlas-attention); font-weight: 600; }
 .live-atlas .overview-hull:is(:hover, :focus-visible) .cluster-label, .live-atlas .indexed .cluster-label {
   fill: var(--atlas-action);
   text-decoration: underline;
@@ -202,7 +209,8 @@
 .live-atlas .node.label-hidden .node-caption { display: none; }
 .live-atlas .pin-mark, .live-atlas .tie-label { font-size: var(--text-xs); }
 .live-atlas .node-caption { font-size: var(--text-sm); font-weight: 500; }
-.live-atlas .node-caption .label-paper { stroke: none; fill: var(--paper); }
+.live-atlas .node-caption .label-paper { stroke: none; fill: none; }
+.live-atlas .node-caption .label-leader { stroke: var(--atlas-meta); stroke-width: var(--rule-width); }
 .live-atlas .node-caption text { paint-order: stroke; }
 .live-atlas .node-label.hub-label, .live-atlas .peeked .node-label { font-weight: 600; }
 .live-atlas .node-doing { fill: var(--atlas-meta); font-weight: 400; }
@@ -405,7 +413,8 @@
   .live-atlas :is(.core, .upstream-symbol) { fill: CanvasText; }
   .live-atlas :is(.parent-center, .overview-hit, .caption-hit, .node-hit) { fill: Canvas; }
   .live-atlas :is(.overview-hit, .caption-hit, .node-hit) { fill: transparent; }
-  .live-atlas .atlas text { fill: CanvasText; stroke: Canvas; }
+  .live-atlas .atlas :is(text, tspan) { fill: CanvasText; stroke: Canvas; }
+  .live-atlas .atlas .label-leader { stroke: CanvasText; }
   .live-atlas :is(button, select):focus-visible, .live-atlas button[aria-current="true"] { outline: var(--marker-width) solid Highlight; }
   .live-atlas .node:is(:focus, .peeked, .highlight) .mark, .live-atlas .phase-guide.phase-match { stroke: Highlight; }
 }

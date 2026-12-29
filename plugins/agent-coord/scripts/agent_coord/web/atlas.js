@@ -241,6 +241,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       c.roots = [...c.members];
       if (!byGroup) c.members = c.roots.flatMap(a => [a, ...field.descendants(a.id)]);
       c.needs = c.members.filter(field.needsUser).length;
+      c.totalLabel = c.members.length + (c.members.length === 1 ? " thread" : " threads");
+      c.needsLabel = c.needs ? c.needs + (c.needs === 1 ? " needs you" : " need you") : "";
       c.working = c.members.filter(a => a.status === "working").length;
       c.lastActivity = Math.max(...c.members.map(field.lastActivity));
       // Six-hour half-life, with a visible 30% floor after two dormant days.
@@ -267,17 +269,20 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         const score = Math.min(W() / (n * width), H() / (Math.ceil(ordered.length / n) * height));
         if (score > best) { columns = n; best = score; }
       }
-      // In a shallow, single-row overview the available height sets the
-      // scale. Space the centers one caption column apart at that scale.
-      let pitch = width;
-      if (shallowMap() && columns === ordered.length && columns > 1) {
-        const edges = ordered.map(c => overviewBounds({...c, x: 0, y: 0}));
-        const extent = Math.max(...edges.map(b => b.bottom)) - Math.min(...edges.map(b => b.top));
-        pitch = Math.max(width, W() / columns * extent / overviewHeight());
+      // Align a single row by the actual tops of its irregular contours.
+      // Reserve one caption column per center at the height-limited scale.
+      let pitch = width, edges;
+      if (state.panel === "bottom" && columns === ordered.length && columns > 1) {
+        edges = ordered.map(c => overviewBounds({...c, x: 0, y: 0}));
+        const extent = Math.max(...edges.map(b => b.bottom - b.top));
+        const available = shallowMap() ? overviewHeight() : Math.max(40, H() - captionMetrics().height - targetSize() - 10);
+        const clearance = edges.map((b, i) => Math.max(-b.left, b.right) * Math.max(1, ordered[i].r / ordered[i].overviewRadius));
+        pitch = Math.max(width, (W() - targetSize() / 2) / columns * extent / available, 2 * Math.max(...clearance) + 40);
       }
       ordered.forEach((c, i) => {
         const row = Math.floor(i / columns), length = Math.min(columns, ordered.length - row * columns);
-        clusterPos.set(c.key, {x: 800 + (i % columns - (length - 1) / 2) * pitch, y: 500 + row * height});
+        clusterPos.set(c.key, {x: 800 + (i % columns - (length - 1) / 2) * pitch,
+          y: 500 + row * height + (edges ? edges[0].top - edges[i].top : 0)});
       });
     }
     const seeded = AtlasLayout.seedCenters([...map.values()].map(c => ({key: c.key, r: Math.max(c.r, c.overviewRadius) * 1.39})), clusterPos);
@@ -329,7 +334,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   // A screen-space key stays legible independently of the zoom level.
   const shallowMap = () => state.panel === "bottom" && H() < 200 && W() > 3 * H();
-  const shallowSize = () => shallowMap() ? W() + "x" + H() : null;
+  const shallowSize = () => state.panel === "bottom" && W() > 3 * H() ? W() + "x" + H() : null;
   const canArrange = () => automaticArrangement && !state.level && state.fitted &&
     clusterPos.size === clusters.size && !radial.snapshot().pins.length;
   // Keep space for a full caption and make the focused contour visibly
@@ -368,12 +373,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
 
   function viewFor(list) {
     if (!list.length) return {x: 0, y: 0, w: 1600, h: 1000};
+    let aligned = !state.focus && state.panel === "bottom" && list.length > 1;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const c of list) {
       const b = state.focus === c.key ? territoryBounds(c) : overviewBounds(c);
+      if (y0 !== Infinity && Math.abs(b.top - y0) > .01) aligned = false;
       x0 = Math.min(x0, b.left); y0 = Math.min(y0, b.top);
       x1 = Math.max(x1, b.right); y1 = Math.max(y1, b.bottom);
       for (const a of c.members.filter(a => a._pinned)) {
+        aligned = false;
         const scale = state.focus === c.key ? 1 : c.overviewRadius / c.r;
         const x = c.x + (a._x - c.x) * scale, y = c.y + (a._y - c.y) * scale;
         x0 = Math.min(x0, x - 12); y0 = Math.min(y0, y - 12); x1 = Math.max(x1, x + 12); y1 = Math.max(y1, y + 12);
@@ -385,9 +393,18 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const side = phaseWidth(), width = W(), height = H();
     // In detail the phase key and territory caption use lateral space so
     // the contour can grow to the full height of a short viewport.
-    const bottom = shallowMap() && !side ? (height - overviewHeight() - targetSize()) / 2 : margin;
-    const top = side ? margin : shallowMap() ? bottom + targetSize() : phaseHeight() + margin + targetSize();
-    const scale = Math.min(3, Math.max(40, width - side - margin * 2) / Math.max(1, x1 - x0),
+    const heading = state.focus ? targetSize() : captionMetrics().height;
+    const bottom = shallowMap() && !side ? (height - overviewHeight() - heading) / 2 : margin;
+    const top = side ? margin : phaseHeight() + bottom + heading;
+    let spacingLimit = Infinity;
+    if (aligned) {
+      // Keep the same half-column at both ends even for asymmetric shapes.
+      const first = Math.min(...list.map(c => c.x)), last = Math.max(...list.map(c => c.x));
+      const middle = (first + last) / 2, radius = Math.max(middle - x0, x1 - middle);
+      x0 = middle - radius; x1 = middle + radius;
+      spacingLimit = (width - targetSize() / 2) * (list.length - 1) / (list.length * (last - first));
+    }
+    const scale = Math.min(3, spacingLimit, Math.max(40, width - side - margin * 2) / Math.max(1, x1 - x0),
       Math.max(40, height - top - bottom) / Math.max(1, y1 - y0));
     // Leave room for the name on the left without pushing a distant
     // pinned member under the phase key on the right.
@@ -816,13 +833,13 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const focused = state.focus === c.key;
       const g = svgEl("g", {class: "cluster" + (focused ? " focused" : state.level ? " dim" : "") + (c.needs ? " needs" : ""), "data-domain": c.key, "data-activity": c.activity.toFixed(3), "data-threads": c.members.length, style: `--hull-activity:${c.activity}`}, gBlobs);
       const overview = svgEl("g", {class: "overview-hull", role: "button", tabindex: 0,
-        "aria-label": `${c.label}. ${c.members.length} threads. ${c.needs ? c.needs + " need you. " : ""}Zoom into ${state.grouping === "group" ? "group" : "domain"}.`}, g);
+        "aria-label": `${c.label}. ${c.totalLabel}. ${c.needsLabel ? c.needsLabel + ". " : ""}Zoom into ${state.grouping === "group" ? "group" : "domain"}.`}, g);
       identify(overview, "territory", c.key);
       svgEl("path", {class: "overview-hit", d: overviewPath(c)}, overview);
       for (const ring of overviewRings(c).reverse()) svgEl("path", {class: "overview-contour hull-surface", "data-band": ring.name, "data-radius": ring.radius, d: overviewPath(c, ring.radius)}, overview);
       const title = svgEl("title", {}, overview);
-      title.textContent = `${c.label} · ${c.members.length} threads · last activity ${field.relativeTime(c.lastActivity)}`
-        + (c.working ? ` · ${c.working} working` : "") + (c.needs ? ` · ${c.needs} need you` : "") + (c.source ? "\n" + c.source : "");
+      title.textContent = `${c.label} · ${c.totalLabel} · last activity ${field.relativeTime(c.lastActivity)}`
+        + (c.working ? ` · ${c.working} working` : "") + (c.needsLabel ? " · " + c.needsLabel : "") + (c.source ? "\n" + c.source : "");
       const activate = () => focusCluster(c.key);
       overview.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
       overview.addEventListener("pointerdown", e => e.stopPropagation());
@@ -1063,13 +1080,26 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   // Solve in screen coordinates, reserving the printed names before placing
   // individual thread labels. Never let a low priority name cover a mark.
   const measureContext = document.createElement("canvas").getContext?.("2d");
-  function resolveLabels(field) {
-    const view = state.destination || state.view, k = px(), width = W(), height = H();
-    const x = n => (n - view.x) / k, y = n => (n - view.y) / k;
+  function captionMetrics() {
     const style = window.getComputedStyle?.(svg);
     const font = style?.fontFamily || "system-ui";
     const textSize = parseFloat(style?.getPropertyValue("--text-sm")) || 12;
     const nameSize = parseFloat(style?.getPropertyValue("--text-base")) || 14;
+    function line(size) {
+      if (measureContext) measureContext.font = "600 " + size + "px " + font;
+      const sample = measureContext?.measureText("Ag");
+      const descent = sample?.fontBoundingBoxDescent ?? Math.ceil(size * .22);
+      return {descent, height: (sample?.fontBoundingBoxAscent ?? Math.ceil(size * .93)) + descent};
+    }
+    const name = line(nameSize), count = line(textSize);
+    const height = Math.max(targetSize(), name.height + count.height + 4);
+    return {font, textSize, nameSize, height, nameY: height - count.height - name.descent - 2, countY: height - count.descent - 1};
+  }
+  function resolveLabels(field) {
+    const view = state.destination || state.view, k = px(), width = W(), height = H();
+    const x = n => (n - view.x) / k, y = n => (n - view.y) / k;
+    const metrics = captionMetrics();
+    const {font, textSize, nameSize} = metrics;
     function measure(value, size = textSize) {
       if (!measureContext) return value.length * size * .6;
       measureContext.font = "600 " + size + "px " + font;
@@ -1098,39 +1128,70 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const point = far ? a._overview : {x: a._x, y: a._y};
       const cx = x(point.x), cy = y(point.y);
       const radius = radiusFor(a, far, k) / k + (a._pinned || field.children(a.id).length && a.parentId ? 10 : 5);
-      positions.set(a.id, {cx, cy, radius});
-      occupied.push({x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2});
+      const mark = {x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2};
+      positions.set(a.id, {cx, cy, radius, mark});
+      occupied.push(mark);
     }
-    const captionHeight = Math.max(targetSize(), nameSize * 1.6);
+    const singleHeight = Math.max(targetSize(), nameSize * 1.6);
+    const regions = far ? new Map([...clusters.values()].map(c => [c, overviewBounds(c)])) : null;
     for (const c of focused ? [focused] : indexOrder()) {
-      const bounds = focused ? territoryBounds(c) : overviewBounds(c);
-      const cx = x(c.x), cy = y(c.y), above = y(bounds.top) - captionHeight - 2;
+      const bounds = focused ? territoryBounds(c) : regions.get(c);
+      const cx = x(c.x), cy = y(c.y);
       const parent = focused ? svg : c.hull;
       let caption = parent.querySelector(".domain-caption");
       if (!caption) {
         caption = svgEl("g", {class: "domain-caption " + (focused ? "detail-caption" : "overview-caption"), "data-domain": c.key}, parent);
-        svgEl("rect", {class: "caption-hit", height: captionHeight}, caption);
-        svgEl("text", {class: "cluster-label", "text-anchor": "middle", y: captionHeight / 2 + nameSize * .34}, caption);
+        svgEl("rect", {class: "caption-hit"}, caption);
+        svgEl("text", {class: "cluster-label", "text-anchor": "middle"}, caption);
+        if (far) {
+          const counts = svgEl("text", {class: "territory-count", "text-anchor": "middle"}, caption);
+          svgEl("tspan", {class: "thread-total"}, counts).textContent = c.totalLabel;
+          if (c.needsLabel) svgEl("tspan", {class: "needs-count"}, counts).textContent = " · " + c.needsLabel;
+        }
       }
-      const label = caption.querySelector(".cluster-label");
+      const label = caption.querySelector(".cluster-label"), counts = caption.querySelector(".territory-count");
       const prefix = c.reference + " · ";
+      const countWidth = far ? measure(c.totalLabel + (c.needsLabel ? " · " + c.needsLabel : "")) : 0;
       let placed = null;
-      for (const max of [Math.min(260, width - 24), 148, 98, 0]) {
-        const text = max ? prefix + shorten(c.label, max - measure(prefix, nameSize), nameSize) : c.reference;
-        const w = Math.max(targetSize(), measure(text, nameSize) + 12);
+      // Prefer the complete two-line heading. In tight quarters keep the
+      // name intact before giving space to counts also present in the index.
+      const limit = Math.min(260, width - 24);
+      for (const max of far ? [null, limit, 148, 98, 0] : [limit, 148, 98, 0]) {
+        const includeCounts = max === null;
+        const text = includeCounts ? prefix + c.label : max ? prefix + shorten(c.label, max - measure(prefix, nameSize), nameSize) : c.reference;
+        const w = Math.max(targetSize(), Math.max(measure(text, nameSize), includeCounts ? countWidth : 0) + 12);
+        const h = includeCounts ? metrics.height : singleHeight;
         const left = Math.max(3, Math.min(width - w - 3, cx - w / 2));
-        const before = [x(bounds.left) - w - 2, cy - captionHeight / 2], after = [x(bounds.right) + 2, cy - captionHeight / 2];
-        const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + captionHeight]];
-        const candidates = side ? [before, after, ...vertical] : [...vertical, after, before];
-        placed = candidates.map(([x, y]) => ({x, y, w, h: captionHeight})).find(clear);
+        const above = y(bounds.top) - h - (includeCounts ? 1 : 2);
+        // Avoid a second line if it would put the name closer to a
+        // neighboring contour than its own, especially after manual drags.
+        if (includeCounts) {
+          if (left + w / 2 < x(bounds.left) || left + w / 2 > x(bounds.right)) continue;
+          const baseline = above + metrics.nameY, clearance = y(bounds.top) - baseline;
+          let crowded = false;
+          for (const [other, b] of regions) {
+            if (other === c) continue;
+            const dx = Math.max(0, x(b.left) - left - w, left - x(b.right));
+            const dy = Math.max(0, y(b.top) - baseline, above - y(b.bottom));
+            if (Math.hypot(dx, dy) < clearance - .5) { crowded = true; break; }
+          }
+          if (crowded) continue;
+        }
+        const before = [x(bounds.left) - w - 2, cy - h / 2], after = [x(bounds.right) + 2, cy - h / 2];
+        const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + h]];
+        const candidates = includeCounts ? [[left, above]] : side ? [before, after, ...vertical] : [...vertical, after, before];
+        placed = candidates.map(([x, y]) => ({x, y, w, h})).find(clear);
         if (!placed) continue;
         occupied.push(placed);
         label.textContent = text;
+        label.setAttribute("y", includeCounts ? metrics.nameY : h / 2 + nameSize * .34);
+        counts?.classList.toggle("unplaced", !includeCounts);
+        if (includeCounts) counts.setAttribute("y", metrics.countY);
         const offset = {x: (placed.x + w / 2 - cx) * k, y: (placed.y - cy) * k};
         c.captionOffset = offset;
         caption.setAttribute("transform", "translate(" + (c.x + offset.x) + " " + (c.y + offset.y) + ") scale(" + k + ")");
         const hit = caption.querySelector("rect");
-        hit.setAttribute("x", -w / 2); hit.setAttribute("width", w);
+        hit.setAttribute("x", -w / 2); hit.setAttribute("width", w); hit.setAttribute("height", h);
         break;
       }
       caption.classList.toggle("unplaced", !placed);
@@ -1167,6 +1228,17 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         return Math.max(y0, y1) >= top && Math.min(y0, y1) <= bottom;
       });
     }
+    function balancedLines(name) {
+      let result, shortest = Infinity;
+      for (const space of name.matchAll(/\s+/g)) {
+        const split = space.index + space[0].length;
+        if (!space.index || split === name.length) continue;
+        const lines = [name.slice(0, split), name.slice(split)];
+        const length = Math.max(...lines.map(line => measure(line)));
+        if (length < shortest) { result = lines; shortest = length; }
+      }
+      return result;
+    }
     for (const a of [...members].sort((a, b) => rank(a) - rank(b))) {
       const el = nodeEls.get(a.id), caption = el?.querySelector(".node-caption");
       if (!caption) continue;
@@ -1174,7 +1246,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const eligible = state.labels === "on" || state.labels === "needs" && field.needsUser(a)
         || state.labels === "auto" && (field.needsUser(a) || focused && (a._band !== "finished" || a._family === state.hub));
       if (state.labels === "off" || (!eligible && !active(a)) || (foldedFinished(field, a) && !phaseMatches(a))) continue;
-      const {cx, cy, radius} = positions.get(a.id), gap = radius + 2;
+      const {cx, cy, radius, mark} = positions.get(a.id), gap = radius + 2;
       const lineHeight = Math.ceil(textSize * 1.4);
       const doing = active(a) ? shorten(nodeDoing(a, field), 185, textSize) : "";
       const limit = Math.min(active(a) ? 320 : 225, width * .48);
@@ -1183,19 +1255,37 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       for (const maximum of lengths) {
         const name = shorten(a.title, maximum, textSize);
         if (automatic && name !== a.title) continue;
-        let box, second, best = Infinity;
-        // Try the full title alone before shortening it for a status line.
-        for (const detail of doing && maximum === limit ? [doing, ""] : [""]) {
-          const w = Math.max(measure(name), measure(detail)) + 8, h = (detail ? 2 : 1) * lineHeight + 4;
+        let box, second, titleLines, best = Infinity;
+        // Compare complete titles on one and two lines before abbreviating.
+        const options = [];
+        if (focused && maximum === limit && measure(a.title) <= 2 * limit) {
+          const lines = balancedLines(a.title);
+          if (lines && lines.every(line => measure(line) <= limit)) options.push({lines, detail: ""});
+        }
+        options.push({lines: [name], detail: ""});
+        if (doing && maximum === limit) options.push({lines: [name], detail: doing});
+        for (const {lines, detail} of options) {
+          if (box && name !== a.title && titleLines.length > 1) break;
+          const w = Math.max(...lines.map(line => measure(line)), measure(detail)) + 8;
+          const h = (lines.length + Number(!!detail)) * lineHeight + 4;
           const consider = (left, top) => {
             const candidate = {x: left, y: top, w, h};
-            const dx = Math.max(0, left - cx, cx - left - w), dy = Math.max(0, top - cy, cy - top - h);
-            let score = Math.hypot(dx, dy) + Math.hypot(left + w / 2 - cx, top + h / 2 - cy) * .08 - (detail ? 3 : 0);
+            const dx = Math.min(left + w, Math.max(left, cx)) - cx, dy = Math.min(top + h, Math.max(top, cy)) - cy;
+            const distance = Math.hypot(dx, dy);
+            let score = distance + Math.hypot(left + w / 2 - cx, top + h / 2 - cy) * .08
+              + (lines.length - 1) * lineHeight * .45 - (detail ? 3 : 0);
             if (score >= best || !clear(candidate) || crosses(candidate, edges, 4)) return;
             const boundary = outline(territory);
             if (crosses(candidate, boundary, 2)) {
-              if (automatic || (!active(a) && state.labels === "auto")) return;
+              if (automatic) return;
               score += lineHeight;
+            }
+            if (score >= best) return;
+            if (focused && distance > radius + 7) {
+              // Stop just outside both the mark and the padded text box.
+              const along = d => ({cx: cx + dx * d / distance, cy: cy + dy * d / distance});
+              candidate.leader = [along(radius), along(distance - 3)];
+              if (occupied.some(other => other !== mark && crosses(other, [candidate.leader], 3))) return;
             }
             if (automatic) {
               const u = left + w / 2, v = top + h / 2;
@@ -1205,10 +1295,11 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
               }
               if (!inside) return;
             }
-            if (score < best) { best = score; box = candidate; second = detail; }
+            best = score; box = candidate; second = detail; titleLines = lines;
           };
-          const shifts = active(a) ? [0, -.5, .5, -1, 1, -1.5, 1.5, -2, 2] : [0, -.5, .5];
-          const distances = active(a) ? [gap, gap + lineHeight / 2, gap + lineHeight, gap + 1.5 * lineHeight, gap + 2 * lineHeight] : [gap];
+          const shifts = focused || active(a) ? [0, -.5, .5, -1, 1, -1.5, 1.5, -2, 2] : [0, -.5, .5];
+          const distances = active(a) ? [gap, gap + lineHeight / 2, gap + lineHeight, gap + 1.5 * lineHeight, gap + 2 * lineHeight]
+            : focused ? [gap, gap + lineHeight / 2, gap + lineHeight] : [gap];
           for (const distance of distances) for (const shift of shifts) {
             const top = cy - h / 2 + shift * lineHeight, left = cx - w / 2 + shift * w / 4;
             consider(cx + distance, top); consider(cx - distance - w, top);
@@ -1221,7 +1312,18 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         paper.setAttribute("width", box.w); paper.setAttribute("height", box.h);
         occupied.push(box);
         caption.setAttribute("transform", "translate(" + (box.x - cx + 4) * k + " " + (box.y - cy + lineHeight * .8) * k + ") scale(" + k + ")");
-        caption.querySelector(".node-label").textContent = name;
+        const label = caption.querySelector(".node-label");
+        if (titleLines.length === 1) label.textContent = name;
+        else {
+          label.replaceChildren();
+          titleLines.forEach((line, i) => { svgEl("tspan", {x: 0, y: i * lineHeight}, label).textContent = line; });
+        }
+        caption.querySelector(".label-leader")?.remove();
+        if (box.leader) {
+          const [p, q] = box.leader, left = box.x + 4, top = box.y + lineHeight * .8;
+          svgEl("line", {class: "label-leader", x1: p.cx - left, y1: p.cy - top, x2: q.cx - left, y2: q.cy - top}, caption);
+          edges.push(box.leader);
+        }
         const detail = caption.querySelector(".node-doing");
         detail.setAttribute("y", lineHeight); detail.textContent = second;
         el.classList.remove("label-hidden");

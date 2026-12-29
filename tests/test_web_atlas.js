@@ -8,6 +8,8 @@ function setup(coarse=true, measure=null) {
   class Element {
     constructor(tag) { this.tagName=tag; this.children=[]; this.attrs={}; this.dataset={}; this.style={}; this.events={}; this.isConnected=true; this.clientWidth=1000; this.clientHeight=700; this.offsetHeight=30; }
     get className() {return this.attrs.class || ''; } set className(value) {this.attrs.class=value;}
+    get textContent() {return this.children.map(c=>c instanceof Element?c.textContent:String(c)).join("");}
+    set textContent(value) {this.children=[String(value)];}
     get classList() { const read=()=>new Set(this.className.split(/\s+/).filter(Boolean)); return {
       contains:n=>read().has(n), toggle:(n,on)=>{const s=read(); if(on ?? !s.has(n))s.add(n);else s.delete(n);this.className=[...s].join(' ');},
       add:n=>{const s=read();s.add(n);this.className=[...s].join(' ');},remove:n=>{const s=read();s.delete(n);this.className=[...s].join(' ');}}; }
@@ -245,6 +247,55 @@ test("a visible place or member anchors the panel across request growth, sorting
   }
 });
 
+test("territory counts include folded members and track the current inventory and requests",()=>{
+  const c=setup(false),rows=family().concat(sample()[1]);
+  const counts=domain=>c.host.querySelectorAll(".cluster").find(e=>e.dataset.domain===domain).querySelector(".territory-count");
+  c.render(rows);
+  assert.ok(byAgent(c.host,"old")[0].classList.contains("folded-finished"));
+  assert.equal(counts("web").textContent,"3 threads · 1 needs you");
+  assert.equal(counts("storage").textContent,"1 thread");
+  assert.equal(counts("storage").querySelector(".needs-count"),null);
+  assert.equal(counts("web").classList.contains("unplaced"),false);
+  Object.assign(rows[0],{needs_attention:true,attention_reason:"blocked"});
+  c.render(rows.slice(0,2));
+  assert.equal(counts("web").textContent,"2 threads · 2 need you");
+  c.render([rows[0]]);
+  assert.equal(counts("web").textContent,"1 thread · 1 needs you");
+  assert.equal(c.host.querySelector(".cluster-label").textContent,"A · Web");
+  assert.match(c.host.querySelector(".overview-hull").getAttribute("aria-label"),/1 thread\. 1 needs you\./);
+});
+
+test("domain and family display complete names for current and revealed members",()=>{
+  const c=setup(false);
+  const source=[
+    thread("demo-chat",{title:"Library migration checklist",needs_attention:true,attention_reason:"blocked"}),
+    thread("demo-snake",{title:"Weekend opening hours",needs_attention:true,attention_reason:"review"}),
+    thread("demo-pong",{title:"Catalog import",work_phase:"implementation"}),
+    thread("library-7",{title:"Newspapers and maps",work_phase:"finished",updated_at:now/1000-14*86400}),
+    thread("library-8",{title:"Branch keys",work_phase:"investigation"})
+  ];
+  for(const [i,t] of source.entries()){
+    t.domain="Catalog";
+    if(i)Object.assign(t,{creation_mode:"orchestration",created_by_thread_id:i===3?"demo-pong":"demo-chat"});
+  }
+  c.render(source);
+  const canvas=c.host.querySelector(".canvas"),visible=t=>{
+    const mark=byAgent(c.host,t.thread_id).at(-1);
+    assert.ok(!mark.classList.contains("label-hidden"),t.title);
+    assert.equal(mark.querySelector(".node-label").textContent,t.title);
+  };
+  canvas.clientWidth=603;canvas.clientHeight=489;c.observers[0].fn();
+  press(c.host.querySelector(".index-place"));
+  assert.ok(byAgent(c.host,"library-7").at(-1).classList.contains("folded-finished"));
+  source.filter(t=>t.thread_id!=="library-7").forEach(visible);
+  canvas.clientWidth=722;canvas.clientHeight=594;c.observers[0].fn();
+  enter(byAgent(c.host,"demo-chat").at(-1));
+  press(c.host.querySelectorAll(".family-member").find(e=>e.dataset.agentId==="demo-snake"));
+  source.forEach(visible);
+  assert.equal(c.host.querySelectorAll(".lineage").length,4);
+  assert.equal(c.host.querySelectorAll(".node.peeked").at(-1).dataset.agentId,"demo-snake");
+});
+
 test("a selected family title keeps its full text clear of branch lines and respects Off",()=>{
   const c=setup(false),source=family().slice(0,2);
   const child=(id,parent,work_phase)=>thread(id,{work_phase,creation_mode:"orchestration",created_by_thread_id:parent});
@@ -340,7 +391,7 @@ test("shallow bottom maps retain full references, enlarged territories and a sep
   const names=["Branch operations","Collection care","Public programs","Reader services"];
   const source=names.flatMap((project_name,i)=>["planning","implementation","validation"].map(work_phase=>
     thread(i+"-"+work_phase,{project_name,project_id:"team-"+i,work_phase})));
-  for(const [width,height,target] of [[966,132,32],[762,137,44]]){
+  for(const [width,height,target] of [[966,132,32],[762,137,44],[870,205,32]]){
     const c=setup(target===44);c.render(source);
     const svg=c.host.querySelector("svg"),canvas=c.host.querySelector(".canvas");
     const scale=()=>width/Number(svg.getAttribute("viewBox").split(" ")[2]);
@@ -352,7 +403,7 @@ test("shallow bottom maps retain full references, enlarged territories and a sep
     selectValue(control(c.host,"Panel position"),"bottom");
     canvas.clientWidth=width;canvas.clientHeight=height;c.observers[0].fn();
     const overview=scale();
-    let right=0;
+    let right=0,baseline,previous,pitch;
     for(const [i,name] of names.entries()){
       const row=c.host.querySelectorAll(".index-place")[i];
       const place=svg.querySelectorAll(".cluster").find(e=>e.dataset.domain===row.dataset.domain);
@@ -360,7 +411,18 @@ test("shallow bottom maps retain full references, enlarged territories and a sep
       const expected=row.querySelector(".reference").textContent+" · "+name;
       assert.equal(caption.querySelector("text").textContent,expected);
       assert.ok(!caption.classList.contains("unplaced")&&Number(rect.getAttribute("height"))>=target);
+      const counts=caption.querySelector(".territory-count");
+      assert.ok(!counts.classList.contains("unplaced"));
+      assert.equal(counts.textContent,"3 threads");
+      const y=Number(caption.getAttribute("transform").split(")")[0].split(" ")[1])*overview;
+      baseline??=y;
+      assert.ok(Math.abs(y-baseline)<.01);
       const center=(Number(caption.getAttribute("transform").slice(10).split(" ")[0])-Number(svg.getAttribute("viewBox").split(" ")[0]))*overview;
+      if(i){
+        pitch??=center-previous;
+        assert.ok(Math.abs(center-previous-pitch)<1,`Uneven spacing at group ${i+1} in a ${width}px map`);
+      }
+      previous=center;
       const half=Number(rect.getAttribute("width"))/2;
       assert.ok(center-half>=right&&center+half<=width);
       right=center+half;
@@ -369,8 +431,10 @@ test("shallow bottom maps retain full references, enlarged territories and a sep
       const detail=svg.querySelector(".detail-caption"),key=svg.querySelector(".phase-ruler");
       assert.equal(detail.querySelector("text").textContent,expected);
       assert.ok(!detail.classList.contains("unplaced"));
-      assert.ok(contourHeight(svg.querySelector(".blob"))>initial*1.25);
-      assert.ok(Number(key.getAttribute("x"))>0&&Number(key.getAttribute("height"))===height);
+      if(height<200){
+        assert.ok(contourHeight(svg.querySelector(".blob"))>initial*1.25);
+        assert.ok(Number(key.getAttribute("x"))>0&&Number(key.getAttribute("height"))===height);
+      }else assert.equal(Number(key.getAttribute("x")),0);
       assert.ok(key.querySelectorAll(".phase-entry").length>1);
       for(const hit of svg.querySelector(".nodes").querySelectorAll(".node-hit"))
         assert.ok(Number(hit.getAttribute("r"))*scale()*2>=target-.01);
