@@ -220,6 +220,7 @@
       if (!this.active) return;
       this.options(false); this.projects(false);
       for (const status of this.panes.container.querySelectorAll?.(".dispatch-pane-status") || []) status.remove();
+      for (const icon of this.panes.container.querySelectorAll?.(".dispatch-pane-icon") || []) icon.remove();
       for (const tab of this.panes.container.querySelectorAll?.("[data-pane-thread]") || []) {
         delete tab.dataset.dispatchOrdinal;
         if (tab.getAttribute("aria-description")?.startsWith("Phase · ")) tab.removeAttribute("aria-description");
@@ -424,13 +425,37 @@
       catch (error) { this.onError(error); }
       finally { this.dismissing.delete(id); this.sync(); }
     }
+    // The shared shell recreates both controls when the layout changes.
+    // Keep its buttons, names, shortcuts and click handlers intact.
+    decoratePaneControls(header, maximized) {
+      const controls = [...header.children].filter(child => child.localName === "button");
+      if (controls.length !== 2) return;
+      const paths = [
+        maximized ? "M4 9h5V4 M15 4v5h5 M4 15h5v5 M15 20v-5h5"
+          : "M4 9V4h5 M15 4h5v5 M4 15v5h5 M15 20h5v-5",
+        "M5 5l14 14 M19 5L5 19",
+      ];
+      const ns = "http://www.w3.org/2000/svg";
+      controls.forEach((button, index) => {
+        const svg = this.document.createElementNS(ns, "svg");
+        svg.setAttribute("class", "dispatch-pane-icon");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("focusable", "false");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        const path = this.document.createElementNS(ns, "path");
+        path.setAttribute("d", paths[index]);
+        svg.append(path);
+        button.append(svg);
+      });
+    }
     // The conversation renderer owns its status and may rewrite it as detail
     // arrives. Keep our response label in the slot header, beside its tabs.
-    labelPaneStatus(tab, item) {
+    labelPaneStatus(tab, item, number) {
       const header = tab.closest?.(".pane-header");
       if (!header || !item) return;
       let status = header.querySelector(".dispatch-pane-status");
       if (!status) {
+        if (number) this.decoratePaneControls(header, this.panes.layout.maximized === number - 1);
         status = this.document.createElement("span");
         status.className = "dispatch-pane-status";
         status.setAttribute("role", "status");
@@ -456,7 +481,7 @@
         if (!number) delete tab.dataset.dispatchOrdinal;
         else if (tab.dataset.dispatchOrdinal !== String(number)) tab.dataset.dispatchOrdinal = String(number);
         if (tab.getAttribute("aria-selected") === "true") {
-          this.labelPaneStatus(tab, this.model.items.find(item => item.thread.thread_id === tab.dataset.paneThread));
+          this.labelPaneStatus(tab, this.model.items.find(item => item.thread.thread_id === tab.dataset.paneThread), number);
         }
       }
       return slots;

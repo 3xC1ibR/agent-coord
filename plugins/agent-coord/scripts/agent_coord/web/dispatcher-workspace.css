@@ -6,7 +6,7 @@ body.dispatcher-workspace {
   --dispatch-meta: color-mix(in srgb, var(--muted) 75%, var(--ink));
   --dispatch-inset: var(--space-4);
   --dispatch-column: clamp(var(--dispatcher-rail-w), 25vw, var(--dialog-xs));
-  --dispatch-measure: var(--content-lg);
+  --dispatch-measure: var(--dialog-2xl);
   --dispatch-header: calc(max(var(--dispatch-target), 2 * var(--text-sm)) + var(--space-2));
   --dispatch-dismiss-width: calc(5 * var(--text-sm));
   --dispatch-actions: calc(var(--dispatch-dismiss-width) + var(--space-2));
@@ -140,7 +140,9 @@ body.dispatcher-workspace .dispatch-work-item {
   line-height: var(--leading-snug);
 }
 body.dispatcher-workspace .dispatch-work-item:hover:not(:disabled) { background: transparent; }
-body.dispatcher-workspace .dispatch-work-card:has(> .dispatch-work-item:hover) { background: var(--hover-bg); }
+body.dispatcher-workspace .dispatch-work-card:is(:hover, :has(> button:focus-visible)) {
+  background: color-mix(in srgb, var(--hover-bg) 65%, var(--surface));
+}
 body.dispatcher-workspace .dispatch-work-card:has(> .dispatch-work-item[data-selected=true]) {
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   box-shadow: inset var(--space-1) 0 var(--accent);
@@ -154,8 +156,9 @@ body.dispatcher-workspace .dispatch-item-title {
 body.dispatcher-workspace .dispatch-item-action {
   grid-column: 2;
   grid-row: 1;
-  font-size: var(--text-sm);
-  font-weight: 500;
+  font-size: var(--text-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--accent);
 }
 body.dispatcher-workspace .dispatch-work-item[data-selected=true] .dispatch-item-action {
@@ -213,6 +216,10 @@ body.dispatcher-workspace [data-kind=needs] .dispatch-item-summary {
   color: var(--ink);
   -webkit-line-clamp: 5;
 }
+body.dispatcher-workspace .dispatch-work-item[data-kind=results] .dispatch-item-summary {
+  display: block;
+  -webkit-line-clamp: unset;
+}
 body.dispatcher-workspace .dispatch-dismiss,
 body.dispatcher-workspace .dispatch-more {
   min-width: var(--dispatch-target);
@@ -229,48 +236,55 @@ body.dispatcher-workspace .dispatch-dismiss {
   border: var(--rule-width) solid transparent;
   border-radius: var(--radius-md);
 }
-body.dispatcher-workspace .dispatch-dismiss:hover:not(:disabled) {
+body.dispatcher-workspace .dispatch-dismiss:is(:hover, :focus-visible):not(:disabled) {
   background: var(--hover-bg);
   border-color: var(--hover-line);
   color: var(--ink);
 }
 @container (width < 700px) {
   body.dispatcher-workspace .dispatch-section h2 { margin-inline: var(--space-2); }
+  /* Use the same whole-pixel line heights for layout and target clearance.
+     WebKit rounds the two lines separately. Keep the extra space above
+     both kinds of row so the summary always follows the status directly. */
+  body.dispatcher-workspace .dispatch-work-card {
+    --dispatch-title-line: round(up, var(--dispatch-title-height), var(--rule-width));
+    --dispatch-status-line: round(up, var(--text-sm) * var(--leading-snug), var(--rule-width));
+    --dispatch-stack-height: calc(var(--dispatch-title-line) + var(--dispatch-status-line) + var(--space-1));
+  }
   body.dispatcher-workspace .dispatch-work-card:not(:has(.dispatch-dismiss)) {
     grid-template-columns: minmax(0, 1fr);
   }
   body.dispatcher-workspace .dispatch-work-item {
     align-items: start;
     padding: 0 var(--space-2);
+    padding-block-start: max(0%, (var(--dispatch-target) - var(--dispatch-title-line) - var(--space-1)) / 2,
+      var(--dispatch-target) + var(--space-2) - var(--dispatch-stack-height));
     row-gap: 0;
     overflow: visible;
   }
-  body.dispatcher-workspace .dispatch-item-title { grid-area: 1 / 1; }
-  body.dispatcher-workspace .dispatch-item-state { grid-area: 2 / 1 / auto / -1; }
+  body.dispatcher-workspace .dispatch-item-title { grid-area: 1 / 1; line-height: var(--dispatch-title-line); }
+  body.dispatcher-workspace .dispatch-item-state { grid-area: 2 / 1 / auto / -1; line-height: var(--dispatch-status-line); }
   body.dispatcher-workspace .dispatch-item-action {
     grid-area: 1 / 2;
-    line-height: var(--dispatch-title-height);
+    line-height: var(--dispatch-title-line);
     white-space: nowrap;
   }
   body.dispatcher-workspace .dispatch-work-item[data-dispatch-thread]:only-child .dispatch-item-action {
     margin-inline-end: var(--dispatch-actions);
   }
-  body.dispatcher-workspace .dispatch-item-summary { margin-top: var(--space-0-5); }
+  body.dispatcher-workspace .dispatch-item-summary { margin-top: var(--space-1); }
   /* Keep the summary in the primary button. Only the final grid row
      extends under Dismiss, with a full gap below its target. */
-  body.dispatcher-workspace .dispatch-work-item:has(+ .dispatch-dismiss) {
-    grid-template-rows: auto minmax(calc(var(--dispatch-target) + var(--space-2) - var(--dispatch-title-height)), auto) auto;
-  }
   body.dispatcher-workspace .dispatch-work-item:has(+ .dispatch-dismiss) .dispatch-item-summary {
-    margin-top: 0;
     margin-inline-end: calc(-1 * var(--dispatch-actions));
   }
   body.dispatcher-workspace .dispatch-dismiss {
     align-self: start;
     display: flex;
+    align-items: center;
     justify-content: center;
-    padding-block: 0;
-    line-height: var(--dispatch-title-height);
+    padding-block: 0 var(--space-1);
+    line-height: var(--leading-snug);
   }
 }
 body.dispatcher-workspace .dispatch-more {
@@ -309,6 +323,20 @@ body.dispatcher-workspace .dispatch-work-item:focus-visible .dispatch-item-actio
   body.dispatcher-workspace .dispatch-item-state { grid-area: 2 / 1; }
   body.dispatcher-workspace .dispatch-item-summary { grid-area: 1 / 2 / 3; font-size: var(--text-base); }
   body.dispatcher-workspace .dispatch-item-action { grid-area: 1 / 3 / 3; font-size: var(--text-md); }
+  body.dispatcher-workspace .dispatch-work-item[data-kind=results] {
+    grid-template-columns: var(--panel-md) minmax(0, 1fr) auto;
+    row-gap: 0;
+    padding-block: 0;
+  }
+  body.dispatcher-workspace .dispatch-work-item[data-kind=results]:not(.is-unread) .dispatch-item-title { font-weight: 500; }
+  body.dispatcher-workspace .dispatch-work-item[data-kind=results].is-unread { padding-block: var(--space-2); }
+  body.dispatcher-workspace .dispatch-work-item[data-kind=results].is-unread .dispatch-item-summary {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  body.dispatcher-workspace #dispatcher-results .dispatch-work-card:has(> .is-unread) + .dispatch-work-card:not(:has(> .is-unread)) {
+    margin-top: var(--space-2);
+  }
 }
 
 /* First use puts the actual project editor directly under its invitation. */
@@ -381,6 +409,29 @@ body.dispatcher-workspace .dispatcher-dock-actions button {
   color: var(--dispatch-meta);
 }
 body.dispatcher-workspace .pane-header > button { font-size: var(--text-lg); padding: 0; }
+body.dispatcher-workspace .pane-header > button:has(> .dispatch-pane-icon) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+body.dispatcher-workspace .pane-header > button + button:has(> .dispatch-pane-icon) {
+  margin-inline-start: var(--space-1);
+}
+body.dispatcher-workspace .pane-header > button:has(> .dispatch-pane-icon):is(:hover, :focus-visible) {
+  color: var(--ink);
+  background: var(--hover-bg);
+}
+body.dispatcher-workspace .dispatch-pane-icon {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
 body.dispatcher-workspace .pane-header .pane-tabs button[data-pane-thread] {
   max-width: 100%;
   min-width: min(100%, var(--dispatch-target));
@@ -680,7 +731,15 @@ body.dispatcher-workspace #dispatcher-dock #dispatcher-receipt {
   body.dispatcher-workspace.panes-visible .pane-layout { padding: 0; }
   body.dispatcher-workspace.panes-visible .thread-pane { border: 0; border-radius: 0; box-shadow: none; }
   body.dispatcher-workspace .dispatch-section:not([hidden]) ~ .dispatch-section { margin-top: var(--space-4); }
-  body.dispatcher-workspace .dispatch-section h2 { margin: 0 var(--space-1); }
+  body.dispatcher-workspace .dispatch-section h2 {
+    margin: 0 var(--space-1);
+    font-size: var(--text-xl);
+    line-height: var(--leading-none);
+  }
+  @container (width < 700px) {
+    body.dispatcher-workspace .dispatch-work-card:first-child { padding-block-start: 0; }
+    body.dispatcher-workspace .dispatch-item-summary { line-height: var(--leading-snug); }
+  }
   body.dispatcher-workspace .dispatch-work-item { padding-inline: var(--space-1); }
   body.dispatcher-workspace .dispatch-item-title { font-size: var(--text-lg); }
   body.dispatcher-workspace .dispatch-item-summary { font-size: var(--text-base); display: block; }

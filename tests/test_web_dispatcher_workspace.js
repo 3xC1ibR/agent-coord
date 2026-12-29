@@ -208,8 +208,14 @@ function dispatcherPanes() {
   media.matches = false;
   const {document, view} = fixture, create = document.createElement;
   const reads = [], seen = new Set();
+  document.createElementNS = (namespace, tag) => {
+    const node = document.createElement(tag);
+    node.namespaceURI = namespace;
+    return node;
+  };
   document.createElement = tag => {
     const node = create(tag), classes = new Set();
+    node.localName = tag;
     node.style = {};
     node.classList = {add: name => classes.add(name), contains: name => classes.has(name),
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name)};
@@ -232,7 +238,7 @@ function dispatcherPanes() {
     node.querySelector = query => node.querySelectorAll(query)[0];
     node.querySelectorAll = query => node.children.flatMap(child => [
       ...(query === "[data-pane-thread]" ? (child.dataset.paneThread ? [child] : []) :
-        child.className === query.slice(1) ? [child] : []),
+        (child.attributes.class || child.className) === query.slice(1) ? [child] : []),
       ...child.querySelectorAll(query),
     ]);
     return node;
@@ -273,6 +279,47 @@ function dispatcherPanes() {
   };
   return {workspace, panes, reads, cycle, document, inventory};
 }
+
+test("Dispatcher decorates native pane actions once, tracks maximize and restores plain controls on exit", () => {
+  const {workspace, panes, reads, inventory} = dispatcherPanes();
+  const original = panes.selected;
+  const controls = maximized => {
+    const header = panes.slots.find(slot => slot.id === original).pane.querySelector(".pane-header");
+    const buttons = header.children.filter(child => child.localName === "button");
+    assert.deepEqual(buttons.map(b => b.title), [maximized ? "Restore panes" : "Maximize pane (Ctrl+Alt+Enter)",
+      "Close pane — keep thread and draft"]);
+    for (const button of buttons) {
+      assert.equal(button.title, button.getAttribute("aria-label"));
+      const icons = button.querySelectorAll(".dispatch-pane-icon");
+      assert.equal(icons.length, 1);
+      assert.equal(icons[0].namespaceURI, "http://www.w3.org/2000/svg");
+      assert.equal(icons[0].getAttribute("aria-hidden"), "true");
+      assert.equal(icons[0].getAttribute("focusable"), "false");
+    }
+    return buttons;
+  };
+  const initial = controls(false);
+  const shape = button => button.children[0].children[0].getAttribute("d");
+  assert.notEqual(shape(initial[0]), shape(initial[1]));
+  workspace.update(inventory);
+  assert.equal(controls(false)[0], initial[0]);
+  initial[0].onclick();
+  const expanded = controls(true);
+  assert.equal(panes.layout.maximized, 0);
+  assert.notEqual(shape(expanded[0]), shape(initial[0]));
+  assert.equal(shape(expanded[1]), shape(initial[1]));
+  expanded[0].onclick();
+  assert.equal(panes.layout.maximized, null);
+  const restored = controls(false);
+  assert.equal(shape(restored[0]), shape(initial[0]));
+  assert.equal(reads.length, 1);
+  restored[1].onclick();
+  assert.ok(!panes.layout.order.includes(original));
+  assert.equal(workspace.actions.get("open:" + original).children.at(-1).textContent, "Open");
+  assert.ok(panes.container.querySelectorAll(".dispatch-pane-icon").length > 0);
+  workspace.hide();
+  assert.equal(panes.container.querySelectorAll(".dispatch-pane-icon").length, 0);
+});
 
 test("pane and row share attention, failure and unread states without overwriting live conversation metadata", () => {
   const {workspace, panes, reads, inventory, document} = dispatcherPanes();
@@ -568,6 +615,23 @@ function desktopHistory() {
   return {workspace, list, editor, items, row};
 }
 
+test("unread results precede eight history entries and pagination retains the full response and accessible state", () => {
+  const {workspace, items, row} = desktopHistory();
+  const text = "The catalogue has been reconciled. ".repeat(12).trim();
+  items[12].checkpoint.summary = text;
+  workspace.update(items);
+  const order = () => [...workspace.actions.values()].map(button => button.dataset.dispatchThread).filter(Boolean);
+  assert.deepEqual(order(), ["12", "0", "1", "2", "3", "4", "5", "6", "7"]);
+  assert.equal(row("12").children[2].textContent, text);
+  assert.equal(row("12").attributes["aria-description"], "Findings · Unread · " + text);
+  assert.equal(row("0").children[1].textContent, "Findings");
+  workspace.actions.get("more").onclick();
+  assert.equal(order().length, items.length);
+  assert.equal(order().at(-1), "14");
+  assert.equal(row("12").children[2].textContent, text);
+  assert.equal(workspace.actions.has("more"), false);
+});
+
 test("opening the last result reveals its replacement in the narrow list without taking editor focus", async () => {
   const {workspace, list, editor, items, row} = desktopHistory();
   workspace.actions.get("more").onclick();
@@ -617,8 +681,13 @@ test("dispatcher result Dismiss handles the displayed response without opening o
   const card = () => lists["dispatcher-results"].children[0];
   const dismiss = () => card().children.find(child => child.dataset.dispatchAction === "dismiss");
   assert.equal(dismiss().textContent, "Dismiss");
+  assert.equal(dismiss().title, "Mark this response handled and keep the conversation");
   assert.equal(dismiss().attributes["aria-label"], "Dismiss · Work a");
   assert.equal(card().tag, "div", "The two buttons are siblings, never nested");
+  assert.deepEqual(card().children.map(child => child.tag), ["button","button"]);
+  assert.deepEqual(card().children[0].children.map(child => child.className),
+    ["dispatch-item-title","dispatch-item-state","dispatch-item-summary","dispatch-item-action"]);
+  assert.equal(card().children[1], dismiss());
   const saving = dismiss().onclick();
   assert.equal(dismiss().disabled, true);
   await dismiss().onclick();
