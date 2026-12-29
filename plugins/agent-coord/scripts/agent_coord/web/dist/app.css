@@ -12351,13 +12351,26 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   flex-shrink: 3;
 }
 .live-atlas .crumb .ancestors {
+  flex: none;
   max-width: var(--panel-xs);
+  white-space: nowrap;
+}
+.live-atlas .crumb:has(.ancestors) .family-name {
+  flex: 1 1 0;
+  min-width: var(--panel-2xs);
 }
 .live-atlas .toolbar:has(.family-name) {
   flex-wrap: wrap;
 }
 .live-atlas .toolbar .crumb:has(.family-name) {
   min-width: min(100%, var(--popover-md));
+}
+.live-atlas .toolbar .crumb:has(.ancestors) {
+  min-width: min(100%, var(--popover-lg));
+  gap: var(--space-1);
+}
+.live-atlas .crumb:has(.ancestors) button {
+  padding-inline: var(--space-1);
 }
 .live-atlas .history {
   flex: none;
@@ -13130,7 +13143,7 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
     display: none;
   }
   .live-atlas[data-panel=bottom] {
-    grid-template-rows: auto minmax(0, 1fr) clamp(calc(2 * var(--atlas-target)), calc(50% - var(--atlas-target) - var(--space-3)), 40%) auto;
+    grid-template-rows: auto minmax(0, 1fr) clamp(calc(2 * var(--atlas-target)), calc(50% - var(--atlas-target) - var(--space-4)), 40%) auto;
   }
   .live-atlas .toolbar:has(.family-name),
   .live-atlas[data-panel=bottom] :is(.toolbar, .atlas-footer) {
