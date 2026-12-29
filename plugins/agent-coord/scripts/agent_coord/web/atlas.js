@@ -111,7 +111,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   let phaseKey, painting = false;
   // An untouched, newly seeded map can use the wider bottom dock. Never
   // reinterpret loaded coordinates or a manually moved territory.
-  let automaticArrangement = false;
+  let automaticArrangement = false, arrangementSize = null;
   const indexOrder = () => [...clusters.values()].sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
   function reference(index) {
     let value = "";
@@ -258,6 +258,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     // repair on subsequent visits and when territories arrive incrementally.
     if (!clusterPos.size && map.size) {
       automaticArrangement = true;
+      arrangementSize = shallowSize();
       const ordered = indexOrder();
       const width = Math.max(...ordered.map(c => c.overviewRadius)) * 2.6 + 32;
       const height = width + 52;
@@ -266,9 +267,17 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         const score = Math.min(W() / (n * width), H() / (Math.ceil(ordered.length / n) * height));
         if (score > best) { columns = n; best = score; }
       }
+      // In a shallow, single-row overview the available height sets the
+      // scale. Space the centers one caption column apart at that scale.
+      let pitch = width;
+      if (shallowMap() && columns === ordered.length && columns > 1) {
+        const edges = ordered.map(c => overviewBounds({...c, x: 0, y: 0}));
+        const extent = Math.max(...edges.map(b => b.bottom)) - Math.min(...edges.map(b => b.top));
+        pitch = Math.max(width, W() / columns * extent / overviewHeight());
+      }
       ordered.forEach((c, i) => {
         const row = Math.floor(i / columns), length = Math.min(columns, ordered.length - row * columns);
-        clusterPos.set(c.key, {x: 800 + (i % columns - (length - 1) / 2) * width, y: 500 + row * height});
+        clusterPos.set(c.key, {x: 800 + (i % columns - (length - 1) / 2) * pitch, y: 500 + row * height});
       });
     }
     const seeded = AtlasLayout.seedCenters([...map.values()].map(c => ({key: c.key, r: Math.max(c.r, c.overviewRadius) * 1.39})), clusterPos);
@@ -319,7 +328,15 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     return [{name: "core", radius: core}, {name: "in-progress", radius: work || (core + c.r) / 2}, {name: "rim", radius: c.r}];
   }
   // A screen-space key stays legible independently of the zoom level.
-  const phaseHeight = () => state.focus ? targetSize() + 12 : 0;
+  const shallowMap = () => state.panel === "bottom" && H() < 200 && W() > 3 * H();
+  const shallowSize = () => shallowMap() ? W() + "x" + H() : null;
+  const canArrange = () => automaticArrangement && !state.level && state.fitted &&
+    clusterPos.size === clusters.size && !radial.snapshot().pins.length;
+  // Keep space for a full caption and make the focused contour visibly
+  // larger even when the map has substantially more width than height.
+  const overviewHeight = () => Math.max(40, Math.min(H() - targetSize() * 1.5 - 18, (H() - targetSize() - 10) * .6));
+  const phaseWidth = () => state.focus && shallowMap() ? Math.round(W() * .41) : 0;
+  const phaseHeight = () => state.focus && !phaseWidth() ? targetSize() + 12 : 0;
   function layout(field) {
     clusters = buildClusters(field);
     territoryByAgent.clear();
@@ -365,11 +382,17 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     // Reserve screen pixels, not a world-space estimate of floating controls.
     // Captions and the largest touch radius must remain inside the fitted map.
     const margin = targetSize() / 2 + 5;
-    const top = phaseHeight() + margin + targetSize(), bottom = margin;
-    const width = W(), height = H();
-    const scale = Math.min(3, Math.max(40, width - margin * 2) / Math.max(1, x1 - x0),
+    const side = phaseWidth(), width = W(), height = H();
+    // In detail the phase key and territory caption use lateral space so
+    // the contour can grow to the full height of a short viewport.
+    const bottom = shallowMap() && !side ? (height - overviewHeight() - targetSize()) / 2 : margin;
+    const top = side ? margin : shallowMap() ? bottom + targetSize() : phaseHeight() + margin + targetSize();
+    const scale = Math.min(3, Math.max(40, width - side - margin * 2) / Math.max(1, x1 - x0),
       Math.max(40, height - top - bottom) / Math.max(1, y1 - y0));
-    return {x: (x0 + x1 - width / scale) / 2, y: (y0 + y1 - (height + top - bottom) / scale) / 2,
+    // Leave room for the name on the left without pushing a distant
+    // pinned member under the phase key on the right.
+    const center = side ? Math.min((width - side) * .62, width - side - margin - (x1 - x0) * scale / 2) : width / 2;
+    return {x: (x0 + x1) / 2 - center / scale, y: (y0 + y1 - (height + top - bottom) / scale) / 2,
       w: width / scale, h: height / scale};
   }
   const allBounds = () => viewFor([...clusters.values()]);
@@ -398,7 +421,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   function nodeInView(id) {
     const a = currentField.byId(id), v = state.view, padding = targetSize() * px() / 2;
-    return a._x >= v.x + padding && a._x <= v.x + v.w - padding &&
+    return a._x >= v.x + padding && a._x <= v.x + v.w - phaseWidth() * px() - padding &&
       a._y >= v.y + phaseHeight() * px() + padding && a._y <= v.y + v.h - padding;
   }
   function inspectAgent(id, locate = false) {
@@ -444,7 +467,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     toolbar = $("div", "toolbar");
     legend = $("div", "legend");
     controls = $("div", "controls");
-    panel = $("aside", "panel"); panel.setAttribute("aria-label", "Agent family and needs you"); stage.append(toolbar, canvas, panel, controls);
+    panel = $("aside", "panel"); panel.setAttribute("aria-label", "Agent family and needs you");
+    const footer = $("div", "atlas-footer");
+    footer.append(legend, controls);
+    stage.append(toolbar, canvas, panel, footer);
     drag(svg, {onStart: () => svg.classList.add("dragging"), onMove: ({mx, my}) => { state.fitted = false; const {dx, dy} = toCanvas(mx, my); cancelAnimationFrame(state.anim); state.destination = null; state.view = {...state.view, x: state.view.x - dx, y: state.view.y - dy}; applyView(); }, onEnd: ({dragged, event}) => { svg.classList.remove("dragging"); if (dragged) resolveLabels(currentField); if (!dragged && event.target === svg) back(); }});
     svg.addEventListener("wheel", e => {
       e.preventDefault(); state.fitted = false;
@@ -555,10 +581,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     });
     const position = selector("Panel position", [["right", "Panel: right"], ["bottom", "Panel: bottom"]], state.panel, value => {
       state.panel = value; stageRoot.dataset.panel = value;
-      if (automaticArrangement && !state.level && state.fitted && !radial.snapshot().pins.length && clusterPos.size === clusters.size) clusterPos.clear();
+      if (canArrange()) clusterPos.clear();
       fitCurrent(false);
     });
-    controls.replaceChildren(legend, labels, position,
+    controls.replaceChildren(labels, position,
       button("Fit", "fit", () => fitCurrent(), "fit"),
       button("Reset layout", "reset", () => {
         clusterPos.clear(); radial = AtlasLayout.create(); lastDraw.clear(); fitAll();
@@ -780,7 +806,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     }
   }
   function drawPhaseKey(c) {
-    phaseKey = svgEl("foreignObject", {class: "phase-ruler", width: W(), height: phaseHeight()}, svg);
+    const side = phaseWidth();
+    phaseKey = svgEl("foreignObject", {class: side ? "phase-ruler side" : "phase-ruler",
+      x: side ? W() - side : 0, width: side || W(), height: side ? H() : phaseHeight()}, svg);
     const ruler = $("div", "phase-list");
     ruler.setAttribute("role", "group");
     ruler.setAttribute("aria-label", "Checkpoint phases from center to rim");
@@ -982,6 +1010,8 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       return chars.slice(0, lo).join("") + "…";
     }
     const occupied = [], top = phaseHeight() + 2;
+    const side = phaseWidth();
+    if (side) occupied.push({x: width - side, y: 0, w: side, h: height});
     const clear = box => box.x >= 2 && box.y >= top && box.x + box.w <= width - 2 && box.y + box.h <= height - 2 &&
       !occupied.some(other => other.x < box.x + box.w && box.x < other.x + other.w && other.y < box.y + box.h && box.y < other.y + other.h);
     const focused = clusters.get(state.focus), far = !focused;
@@ -1012,8 +1042,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
         const text = max ? prefix + shorten(c.label, max - measure(prefix, nameSize), nameSize) : c.reference;
         const w = Math.max(targetSize(), measure(text, nameSize) + 12);
         const left = Math.max(3, Math.min(width - w - 3, cx - w / 2));
-        const candidates = [[left, above], [left, y(bounds.bottom) + 2], [left, above + captionHeight],
-          [x(bounds.right) + 2, cy - captionHeight / 2], [x(bounds.left) - w - 2, cy - captionHeight / 2]];
+        const before = [x(bounds.left) - w - 2, cy - captionHeight / 2], after = [x(bounds.right) + 2, cy - captionHeight / 2];
+        const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + captionHeight]];
+        const candidates = side ? [before, after, ...vertical] : [...vertical, after, before];
         placed = candidates.map(([x, y]) => ({x, y, w, h: captionHeight})).find(clear);
         if (!placed) continue;
         occupied.push(placed);
@@ -1101,9 +1132,14 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const active = document.activeElement;
     const key = active && stageRoot.contains(active) ? active.dataset.atlasFocus : null;
     const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
-    const previousPhaseOffset = phaseKey?.querySelector(".phase-list")?.scrollLeft;
+    const previousPhases = phaseKey?.querySelector(".phase-list");
+    const phaseScroll = [previousPhases?.scrollLeft, previousPhases?.scrollTop];
     painting = true;
     try {
+      if (arrangementSize !== shallowSize() && canArrange()) {
+        clusterPos.clear();
+        rebuild = true;
+      }
       if (rebuild) layout(field);
       for (const id of ["selected", "highlight", "hovered"]) if (!field.byId(state[id])) state[id] = null;
       if (state.hub && (!field.byId(state.hub) || !field.children(state.hub).length)) {
@@ -1136,7 +1172,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       panel.scrollTop = scroll[0] || 0;
       panel.querySelector(".directory").scrollTop = scroll[1] || 0;
       panel.querySelector(".requests-list").scrollTop = scroll[2] || 0;
-      if (phaseKey && previousPhaseOffset) phaseKey.querySelector(".phase-list").scrollLeft = previousPhaseOffset;
+      if (phaseKey && phaseScroll.some(Boolean)) {
+        const list = phaseKey.querySelector(".phase-list");
+        list.scrollLeft = phaseScroll[0]; list.scrollTop = phaseScroll[1];
+      }
     } finally { painting = false; }
     restoreFocus(key);
   }

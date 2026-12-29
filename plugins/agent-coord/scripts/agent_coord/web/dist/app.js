@@ -1757,7 +1757,7 @@ const LiveAtlas = (() => {
     };
     const targetSize = () => matchMedia2("(any-pointer: coarse)").matches ? 44 : 32;
     let phaseKey, painting = false;
-    let automaticArrangement = false;
+    let automaticArrangement = false, arrangementSize = null;
     const indexOrder = () => [...clusters.values()].sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
     function reference(index) {
       let value = "";
@@ -1923,6 +1923,7 @@ const LiveAtlas = (() => {
     function placeClusters(map, anchor = null) {
       if (!clusterPos.size && map.size) {
         automaticArrangement = true;
+        arrangementSize = shallowSize();
         const ordered = indexOrder();
         const width = Math.max(...ordered.map((c) => c.overviewRadius)) * 2.6 + 32;
         const height = width + 52;
@@ -1934,9 +1935,15 @@ const LiveAtlas = (() => {
             best = score;
           }
         }
+        let pitch = width;
+        if (shallowMap() && columns === ordered.length && columns > 1) {
+          const edges = ordered.map((c) => overviewBounds({ ...c, x: 0, y: 0 }));
+          const extent = Math.max(...edges.map((b) => b.bottom)) - Math.min(...edges.map((b) => b.top));
+          pitch = Math.max(width, W() / columns * extent / overviewHeight());
+        }
         ordered.forEach((c, i) => {
           const row = Math.floor(i / columns), length = Math.min(columns, ordered.length - row * columns);
-          clusterPos.set(c.key, { x: 800 + (i % columns - (length - 1) / 2) * width, y: 500 + row * height });
+          clusterPos.set(c.key, { x: 800 + (i % columns - (length - 1) / 2) * pitch, y: 500 + row * height });
         });
       }
       const seeded = AtlasLayout2.seedCenters([...map.values()].map((c) => ({ key: c.key, r: Math.max(c.r, c.overviewRadius) * 1.39 })), clusterPos);
@@ -1994,7 +2001,12 @@ const LiveAtlas = (() => {
       const work = c.geometry.bands.filter((b) => b.name !== "needs" && b.name !== "finished").at(-1)?.outer;
       return [{ name: "core", radius: core }, { name: "in-progress", radius: work || (core + c.r) / 2 }, { name: "rim", radius: c.r }];
     }
-    const phaseHeight = () => state2.focus ? targetSize() + 12 : 0;
+    const shallowMap = () => state2.panel === "bottom" && H() < 200 && W() > 3 * H();
+    const shallowSize = () => shallowMap() ? W() + "x" + H() : null;
+    const canArrange = () => automaticArrangement && !state2.level && state2.fitted && clusterPos.size === clusters.size && !radial.snapshot().pins.length;
+    const overviewHeight = () => Math.max(40, Math.min(H() - targetSize() * 1.5 - 18, (H() - targetSize() - 10) * 0.6));
+    const phaseWidth = () => state2.focus && shallowMap() ? Math.round(W() * 0.41) : 0;
+    const phaseHeight = () => state2.focus && !phaseWidth() ? targetSize() + 12 : 0;
     function layout(field) {
       clusters = buildClusters(field);
       territoryByAgent.clear();
@@ -2055,15 +2067,17 @@ const LiveAtlas = (() => {
         }
       }
       const margin = targetSize() / 2 + 5;
-      const top = phaseHeight() + margin + targetSize(), bottom = margin;
-      const width = W(), height = H();
+      const side = phaseWidth(), width = W(), height = H();
+      const bottom = shallowMap() && !side ? (height - overviewHeight() - targetSize()) / 2 : margin;
+      const top = side ? margin : shallowMap() ? bottom + targetSize() : phaseHeight() + margin + targetSize();
       const scale = Math.min(
         3,
-        Math.max(40, width - margin * 2) / Math.max(1, x1 - x0),
+        Math.max(40, width - side - margin * 2) / Math.max(1, x1 - x0),
         Math.max(40, height - top - bottom) / Math.max(1, y1 - y0)
       );
+      const center = side ? Math.min((width - side) * 0.62, width - side - margin - (x1 - x0) * scale / 2) : width / 2;
       return {
-        x: (x0 + x1 - width / scale) / 2,
+        x: (x0 + x1) / 2 - center / scale,
         y: (y0 + y1 - (height + top - bottom) / scale) / 2,
         w: width / scale,
         h: height / scale
@@ -2095,7 +2109,7 @@ const LiveAtlas = (() => {
     }
     function nodeInView(id) {
       const a = currentField.byId(id), v = state2.view, padding = targetSize() * px() / 2;
-      return a._x >= v.x + padding && a._x <= v.x + v.w - padding && a._y >= v.y + phaseHeight() * px() + padding && a._y <= v.y + v.h - padding;
+      return a._x >= v.x + padding && a._x <= v.x + v.w - phaseWidth() * px() - padding && a._y >= v.y + phaseHeight() * px() + padding && a._y <= v.y + v.h - padding;
     }
     function inspectAgent(id, locate = false) {
       const c = clusterOf(id);
@@ -2170,7 +2184,9 @@ const LiveAtlas = (() => {
       controls = $2("div", "controls");
       panel = $2("aside", "panel");
       panel.setAttribute("aria-label", "Agent family and needs you");
-      stage.append(toolbar, canvas, panel, controls);
+      const footer = $2("div", "atlas-footer");
+      footer.append(legend, controls);
+      stage.append(toolbar, canvas, panel, footer);
       drag(svg, { onStart: () => svg.classList.add("dragging"), onMove: ({ mx, my }) => {
         state2.fitted = false;
         const { dx, dy } = toCanvas(mx, my);
@@ -2305,11 +2321,10 @@ const LiveAtlas = (() => {
       const position = selector("Panel position", [["right", "Panel: right"], ["bottom", "Panel: bottom"]], state2.panel, (value) => {
         state2.panel = value;
         stageRoot.dataset.panel = value;
-        if (automaticArrangement && !state2.level && state2.fitted && !radial.snapshot().pins.length && clusterPos.size === clusters.size) clusterPos.clear();
+        if (canArrange()) clusterPos.clear();
         fitCurrent(false);
       });
       controls.replaceChildren(
-        legend,
         labels,
         position,
         button("Fit", "fit", () => fitCurrent(), "fit"),
@@ -2581,7 +2596,13 @@ const LiveAtlas = (() => {
       }
     }
     function drawPhaseKey(c) {
-      phaseKey = svgEl("foreignObject", { class: "phase-ruler", width: W(), height: phaseHeight() }, svg);
+      const side = phaseWidth();
+      phaseKey = svgEl("foreignObject", {
+        class: side ? "phase-ruler side" : "phase-ruler",
+        x: side ? W() - side : 0,
+        width: side || W(),
+        height: side ? H() : phaseHeight()
+      }, svg);
       const ruler = $2("div", "phase-list");
       ruler.setAttribute("role", "group");
       ruler.setAttribute("aria-label", "Checkpoint phases from center to rim");
@@ -2814,6 +2835,8 @@ const LiveAtlas = (() => {
         return chars.slice(0, lo).join("") + "…";
       }
       const occupied = [], top = phaseHeight() + 2;
+      const side = phaseWidth();
+      if (side) occupied.push({ x: width - side, y: 0, w: side, h: height });
       const clear = (box) => box.x >= 2 && box.y >= top && box.x + box.w <= width - 2 && box.y + box.h <= height - 2 && !occupied.some((other) => other.x < box.x + box.w && box.x < other.x + other.w && other.y < box.y + box.h && box.y < other.y + other.h);
       const focused = clusters.get(state2.focus), far = !focused;
       const members = focused ? focused.members : field.agents;
@@ -2843,13 +2866,9 @@ const LiveAtlas = (() => {
           const text = max ? prefix + shorten(c.label, max - measure(prefix, nameSize), nameSize) : c.reference;
           const w = Math.max(targetSize(), measure(text, nameSize) + 12);
           const left = Math.max(3, Math.min(width - w - 3, cx - w / 2));
-          const candidates = [
-            [left, above],
-            [left, y(bounds.bottom) + 2],
-            [left, above + captionHeight],
-            [x(bounds.right) + 2, cy - captionHeight / 2],
-            [x(bounds.left) - w - 2, cy - captionHeight / 2]
-          ];
+          const before = [x(bounds.left) - w - 2, cy - captionHeight / 2], after = [x(bounds.right) + 2, cy - captionHeight / 2];
+          const vertical = [[left, above], [left, y(bounds.bottom) + 2], [left, above + captionHeight]];
+          const candidates = side ? [before, after, ...vertical] : [...vertical, after, before];
           placed = candidates.map(([x2, y2]) => ({ x: x2, y: y2, w, h: captionHeight })).find(clear);
           if (!placed) continue;
           occupied.push(placed);
@@ -2958,9 +2977,14 @@ const LiveAtlas = (() => {
       const active = document2.activeElement;
       const key = active && stageRoot.contains(active) ? active.dataset.atlasFocus : null;
       const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
-      const previousPhaseOffset = phaseKey?.querySelector(".phase-list")?.scrollLeft;
+      const previousPhases = phaseKey?.querySelector(".phase-list");
+      const phaseScroll = [previousPhases?.scrollLeft, previousPhases?.scrollTop];
       painting = true;
       try {
+        if (arrangementSize !== shallowSize() && canArrange()) {
+          clusterPos.clear();
+          rebuild = true;
+        }
         if (rebuild) layout(field);
         for (const id of ["selected", "highlight", "hovered"]) if (!field.byId(state2[id])) state2[id] = null;
         if (state2.hub && (!field.byId(state2.hub) || !field.children(state2.hub).length)) {
@@ -2996,7 +3020,11 @@ const LiveAtlas = (() => {
         panel.scrollTop = scroll[0] || 0;
         panel.querySelector(".directory").scrollTop = scroll[1] || 0;
         panel.querySelector(".requests-list").scrollTop = scroll[2] || 0;
-        if (phaseKey && previousPhaseOffset) phaseKey.querySelector(".phase-list").scrollLeft = previousPhaseOffset;
+        if (phaseKey && phaseScroll.some(Boolean)) {
+          const list = phaseKey.querySelector(".phase-list");
+          list.scrollLeft = phaseScroll[0];
+          list.scrollTop = phaseScroll[1];
+        }
       } finally {
         painting = false;
       }

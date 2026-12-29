@@ -3,7 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const {fieldFromThreads, create} = require('../plugins/agent-coord/scripts/agent_coord/web/atlas.js');
 const now = 1800000000000;
 const thread = (id, extra = {}) => ({thread_id:id, title:'Thread '+id, project_cwd:'/work', cwd:'/work', attention:'now', status:'idle', response_state:'available', work_phase:'validation', domain:'web', created_at:now/1000-10000, updated_at:now/1000-100, ...extra});
-function setup() {
+function setup(coarse=true) {
   const doc = {activeElement:null, events:{}, addEventListener(type, fn) {this.events[type]=fn;}, removeEventListener(type) {delete this.events[type];}};
   class Element {
     constructor(tag) { this.tagName=tag; this.children=[]; this.attrs={}; this.dataset={}; this.style={}; this.events={}; this.isConnected=true; this.clientWidth=1000; this.clientHeight=700; this.offsetHeight=30; }
@@ -40,7 +40,7 @@ function setup() {
   }
   doc.createElement = tag => new Element(tag); doc.createElementNS = (_,tag) => new Element(tag);
   const observers = [];
-  const win = {performance:{now:()=>0},matchMedia:()=>({matches:true}),requestAnimationFrame:fn=>{fn(1000);return 1;},cancelAnimationFrame(){},
+  const win = {performance:{now:()=>0},matchMedia:query=>({matches:coarse||query.includes("reduced-motion")}),requestAnimationFrame:fn=>{fn(1000);return 1;},cancelAnimationFrame(){},
     ResizeObserver:class{constructor(fn){this.fn=fn;observers.push(this);}observe(){}disconnect(){this.disconnected=true;}}};
   const data=new Map(), storage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
   const host=new Element('section'), opened=[];
@@ -196,6 +196,59 @@ test("fitted territory captions and mark hit areas stay within the map and label
   selectValue(control(c.host,"Panel position"),"bottom");
   assert.equal(c.host.dataset.panel,"bottom");
   assert.equal(c.doc.activeElement,control(c.host,"Panel position"));
+});
+
+test("shallow bottom maps retain full references, enlarged territories and a separate phase key",()=>{
+  const names=["Branch operations","Collection care","Public programs","Reader services"];
+  const source=names.flatMap((project_name,i)=>["planning","implementation","validation"].map(work_phase=>
+    thread(i+"-"+work_phase,{project_name,project_id:"team-"+i,work_phase})));
+  for(const [width,height,target] of [[966,132,32],[762,137,44]]){
+    const c=setup(target===44);c.render(source);
+    const svg=c.host.querySelector("svg"),canvas=c.host.querySelector(".canvas");
+    const scale=()=>width/Number(svg.getAttribute("viewBox").split(" ")[2]);
+    const contourHeight=el=>{
+      const points=el.getAttribute("d").match(/[ML][^MLZ]+/g).map(p=>Number(p.trim().split(" ")[1]));
+      return (Math.max(...points)-Math.min(...points))*scale();
+    };
+    selectValue(control(c.host,"Cluster by"),"group");
+    selectValue(control(c.host,"Panel position"),"bottom");
+    canvas.clientWidth=width;canvas.clientHeight=height;c.observers[0].fn();
+    const overview=scale();
+    let right=0;
+    for(const [i,name] of names.entries()){
+      const row=c.host.querySelectorAll(".index-place")[i];
+      const place=svg.querySelectorAll(".cluster").find(e=>e.dataset.domain===row.dataset.domain);
+      const caption=place.querySelector(".overview-caption"),rect=caption.querySelector("rect");
+      const expected=row.querySelector(".reference").textContent+" · "+name;
+      assert.equal(caption.querySelector("text").textContent,expected);
+      assert.ok(!caption.classList.contains("unplaced")&&Number(rect.getAttribute("height"))>=target);
+      const center=(Number(caption.getAttribute("transform").slice(10).split(" ")[0])-Number(svg.getAttribute("viewBox").split(" ")[0]))*overview;
+      const half=Number(rect.getAttribute("width"))/2;
+      assert.ok(center-half>=right&&center+half<=width);
+      right=center+half;
+      const initial=contourHeight(place.querySelector(".overview-hit"));
+      press(row);
+      const detail=svg.querySelector(".detail-caption"),key=svg.querySelector(".phase-ruler");
+      assert.equal(detail.querySelector("text").textContent,expected);
+      assert.ok(!detail.classList.contains("unplaced"));
+      assert.ok(contourHeight(svg.querySelector(".blob"))>initial*1.25);
+      assert.ok(Number(key.getAttribute("x"))>0&&Number(key.getAttribute("height"))===height);
+      assert.ok(key.querySelectorAll(".phase-entry").length>1);
+      for(const hit of svg.querySelector(".nodes").querySelectorAll(".node-hit"))
+        assert.ok(Number(hit.getAttribute("r"))*scale()*2>=target-.01);
+      press(c.host.querySelector(".all-territories"));
+      assert.equal(scale(),overview);
+    }
+    const hull=svg.querySelector(".overview-hull");
+    hull.emit("pointerdown",{button:0,clientX:0,clientY:0});
+    hull.emit("pointermove",{buttons:1,clientX:24,clientY:3});hull.emit("pointerup");
+    const outline=()=>svg.querySelector(".overview-hit").getAttribute("d");
+    const moved=outline();
+    press(c.host.querySelector(".fit"));
+    canvas.clientHeight=400;c.observers[0].fn();
+    selectValue(control(c.host,"Panel position"),"right");
+    assert.equal(outline(),moved);
+  }
 });
 
 test("camera, territory drag and free pins are isolated by workspace and grouping",()=>{
