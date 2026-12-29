@@ -19,6 +19,7 @@ from . import instruction_bindings
 from .store import CoordinationError
 from .codex_app_server import BrowserBusyError
 from .external_work import FALLBACK, UNAVAILABLE
+from .provider_limits import ProviderLimits
 
 DEFAULT_ORIGIN = "https://tryblume.ai"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -139,6 +140,7 @@ class StoicIntegration:
         self.sessions = external_work.sessions
         self.store = self.sessions.store
         self.client_factory = client_factory
+        self.provider_limits = ProviderLimits(self.sessions)
         self.stopped = threading.Event()
         self.worker = None
         self.processing = threading.Lock()
@@ -562,6 +564,33 @@ class StoicIntegration:
         self.preflights[disposition] += 1
         return None if disposition == "deliver" else (disposition, reason.strip())
 
+    def _available_client(self, config, candidates):
+        """Resolve only server-offered, locally permitted settings. No trial turns."""
+        for settings in candidates:
+            try:
+                self._authorize_settings(config, settings)
+                client, model = settings["client"], settings["model"]
+                snapshot = self.provider_limits.refresh(client)
+                account = next(row for row in snapshot["providers"] if row["provider"] == client)
+                if account["state"] != "ready" or account["stale"]:
+                    continue
+                windows = {row["id"]: row["used_percent"] for row in account["windows"]}
+                if client == "antigravity":
+                    if not model.startswith(("claude-", "gpt-")):
+                        continue
+                    usage = [windows.get(key) for key in ("3p-weekly", "3p-5h")]
+                else:
+                    usage = list(windows.values())
+                if not usage or not all(type(n) in (int, float) and 0 <= n < 100 for n in usage):
+                    continue
+                if any(model in (entry.get("id"), entry.get("model")) for entry in self.sessions.models(client)):
+                    return client
+            except Exception:
+                # An unavailable catalogue or quota service cannot veto publication
+                # of the original failure. Never include provider exceptions in a receipt.
+                continue
+        return None
+
     def _synchronize(self, client, config, binding):
         run_id = binding["run_id"]
         path = self._run_path(run_id)
@@ -657,6 +686,16 @@ class StoicIntegration:
                 # Stoic's notify="failures" means the user wants to hear only
                 # about failures; RF expresses that as a quiet conversation.
                 presentation = {"quiet": True} if run.get("notify") == "failures" else {}
+                if run.get("start_before") is not None:
+                    try:
+                        deadline = datetime.fromisoformat(run["start_before"].replace("Z", "+00:00"))
+                        if deadline.tzinfo is None:
+                            raise ValueError
+                        presentation["start_before"] = deadline.timestamp()
+                    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+                        raise CoordinationError("Invalid Stoic launch deadline.") from None
+                    if self.store.clock() >= presentation["start_before"]:
+                        raise CoordinationError("The Stoic launch deadline passed.")
                 entry = _job_entry(config, run)
                 if run.get("local_instructions") != _instruction_summary(entry):
                     raise CoordinationError("Local Stoic job instructions changed after claim. Request a new run.")
@@ -683,6 +722,11 @@ class StoicIntegration:
                 local = self.external_work.get(source, run_id)
                 if local is None:
                     local = {"state": "failed", "result": None, "error": str(exc)[:1000]}
+            # A refusal may arrive synchronously inside submit(). Bind the
+            # exact thread and turn on the next renewal before reporting it.
+            if local.get("pre_work_stop"):
+                self._save(run_id, state="submitted")
+                return
         state = local["state"]
         delivery = local.get("delivery") if routed else None
         if delivery:
@@ -692,6 +736,11 @@ class StoicIntegration:
             receipt = {**auth, "receipt_id": "result:" + binding["claim_id"] + ":" + status,
                        "status": status,
                        "result": local.get("result"), "error": local.get("error")}
+            if (state == "failed" and local.get("pre_work_stop") and remote_status == "running"
+                    and not routed and config["enabled"] and not self.stopped.is_set()):
+                candidates = json.loads(binding["run_json"]).get("retry_candidates")
+                if candidates and (alternate := self._available_client(config, candidates)):
+                    receipt["pre_work_stop"] = {"category": local["pre_work_stop"], "retry_client": alternate}
             if delivery:
                 # Stoic records how a routed run was delivered, including a fallback and its reason.
                 receipt["delivery"] = {key: delivery[key][:1000] if key == "reason" else delivery[key]

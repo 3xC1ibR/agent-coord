@@ -755,6 +755,27 @@ class AntigravityTests(unittest.TestCase):
                 outcome = self.sessions.external_work.get("stoic", name)
                 self.assertEqual((outcome["state"], outcome["error"], outcome["result"]), ("failed", notice.strip(), None))
 
+                self.assertEqual(outcome.get("pre_work_stop"), None if tools else "ProviderQuotaExceeded")
+
+    def test_only_an_unambiguous_initial_provider_stop_is_retryable(self):
+        notice = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 21h51m43s."
+        for name, message, expected in (
+                ("quota", notice, "ProviderQuotaExceeded"),
+                ("outage", "Service unavailable. Try again later.", "ProviderUnavailable"),
+                ("auth", "Invalid API key", None),
+                ("after-tool", notice, None)):
+            with self.subTest(name=name):
+                row = self.sessions.external_work.submit("stoic", name, {"client": "antigravity"}, "Prepare the brief.")
+                thread = row["thread_id"]
+                if name == "after-tool":
+                    self.update(thread, sessionUpdate="tool_call", toolCallId="tool", status="completed", rawOutput="saved")
+                self.update(thread, sessionUpdate="agent_message_chunk", content={"type": "text", "text": message})
+                self.sessions.antigravity.connections[thread].future.set_result({"stopReason": "end_turn"})
+                self.assertTrue(self.sessions.persistence.flush(key=thread))
+                outcome = self.sessions.external_work.get("stoic", name)
+                self.assertEqual((outcome["state"], outcome["error"]), ("failed", message))
+                self.assertEqual(outcome.get("pre_work_stop"), expected)
+
     def test_reply_that_discusses_exhausted_ai_credits_completes(self):
         for name, text in (("quoted", 'The 08:00 run printed "⚠ Your AI credits balance is too low to continue." and stopped.'),
                            ("followed", "⚠ Your AI credits balance is too low to continue. That is the text the 08:00 run saved.")):

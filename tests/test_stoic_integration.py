@@ -301,6 +301,37 @@ class StoicIntegrationTests(unittest.TestCase):
         self.assertEqual(claims[0], claims[1])
         self.assertEqual(self.engine.launches, 1)
 
+    def test_failed_turn_selects_one_available_allowance_and_pins_the_receipt(self):
+        run = self.remote.runs["run-1"]
+        run.update(source="job", source_id="job", settings=dict(client="antigravity", model="gemini-test",
+                   permission_mode="yolo", cwd="/workspace"), retry_candidates=[
+                       dict(client="antigravity", model="claude-test", permission_mode="yolo", cwd="/workspace"),
+                       dict(client="codex", model="alternate", permission_mode="full-access", cwd="/workspace")])
+        self.enable(allowed_permission_modes={"antigravity": ["yolo"], "codex": ["full-access"]})
+        self.connector.process_once()
+        self.connector.process_once()
+        row = next(iter(self.engine.rows.values()))
+        row.update(state="failed", error="Individual quota reached", pre_work_stop="ProviderQuotaExceeded")
+        self.remote.lose_result_response = True
+        self.engine.sessions.models = lambda client: [{"id": "claude-test"}, {"id": "alternate"}]
+        self.connector.provider_limits = SimpleNamespace(refresh=lambda client: {"providers": [
+            dict(provider=client, state="ready", stale=False, windows=[
+                dict(id="3p-weekly", used_percent=100), dict(id="3p-5h", used_percent=0)
+            ] if client == "antigravity" else [dict(id="codex:primary", used_percent=7)])]})
+        self.connector.process_once()
+        receipt = self.remote.results["run-1"]
+        self.assertEqual(receipt["pre_work_stop"], {"category":"ProviderQuotaExceeded", "retry_client":"codex"})
+        self.connector = self.restart()
+        self.connector.process_once()
+        self.assertEqual(self.remote.results["run-1"], receipt)
+        self.assertEqual(self.engine.launches, 1)
+
+    def test_expired_assignment_never_enters_external_work(self):
+        self.remote.runs["run-1"]["start_before"] = "2020-01-01T00:00:00Z"
+        self.launch()
+        self.assertEqual(self.engine.launches, 0)
+        self.assertEqual(self.remote.results["run-1"]["status"], "failed")
+
     def test_lost_result_response_reuses_exact_receipt_after_restart(self):
         self.launch()
         self.complete()
