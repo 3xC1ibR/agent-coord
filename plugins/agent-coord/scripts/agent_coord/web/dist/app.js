@@ -18656,6 +18656,7 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
   "use strict";
   const routed = /* @__PURE__ */ new Set(["queued", "sending", "accepted"]);
   const markdown = typeof module !== "undefined" ? require("./markdown.js") : root.messageMarkdown;
+  const { shortcut: paneShortcut } = typeof module !== "undefined" ? require("./thread-panes.js").paneLayout : paneLayout;
   function preview(source) {
     if (!source) return "";
     if (!/[\`*_#>\[\]~<\n]/.test(source) && !/^[-+]\s/.test(source)) return String(source).trim();
@@ -19017,11 +19018,28 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         const layout = this.panes.layout;
         if (layout && !layout.order.includes(id)) layout.selected = id;
         this.sync();
-        this.panes.focus(id);
+        this.focusPane(id);
         this.identifyPanes();
         this.reveal(this.source(id));
       } catch (error) {
         if (this.active && request === this.openRequest) this.onError(error);
+      }
+    }
+    focusPane(id) {
+      const { panes } = this, { layout } = panes;
+      if (layout?.maximized == null || layout.tabs[layout.maximized] === id) return panes.focus(id);
+      const index = layout.groups.findIndex((group) => group.includes(id));
+      if (index < 0) return;
+      layout.maximized = index;
+      layout.tabs[index] = id;
+      panes.render();
+      layout.selected = id;
+      this.identifyPanes();
+      const record = panes.records.get(id);
+      record.api?.focus();
+      if (!record.element?.contains(this.document.activeElement)) {
+        panes.slots.find((slot) => slot.id === id)?.pane.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+        panes.focus(id, false);
       }
     }
     remove(id) {
@@ -19158,6 +19176,15 @@ if (typeof module !== "undefined") module.exports = { SendWorkPalette };
         if (!matches(press, button) || !button.contains(document2.elementFromPoint(event.clientX, event.clientY))) cancel(event);
       }, true);
       document2.addEventListener("keydown", (event) => {
+        if (this.active && this.panes.active && this.panes.viewId === "dispatcher:" + this.id && this.panes.layout?.maximized != null && !event.defaultPrevented) {
+          const command2 = paneShortcut(event);
+          if ((command2 === "previous" || command2 === "next") && !document2.querySelector("dialog[open]")) {
+            const { tabs, maximized } = this.panes.layout;
+            cancel(event);
+            this.focusPane(tabs[(maximized + (command2 === "next" ? 1 : -1) + tabs.length) % tabs.length]);
+            return;
+          }
+        }
         if (this.active && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key) && this.$("dispatcher-workspace").contains(event.target)) {
           const rows = [...this.$("dispatcher-workspace").querySelectorAll(".dispatch-work-item, .dispatch-more")];
           const row = event.target.closest(".dispatch-work-card")?.querySelector(".dispatch-work-item") || event.target;

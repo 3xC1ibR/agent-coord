@@ -699,3 +699,91 @@ test("held commands reject a changed response and require a fresh keyboard or po
   callbacks.pointerdown(pointer); callbacks.click(pointer);
   assert.equal(pointer.prevented, false);
 });
+
+test("maximized activation and cycling mount and number the focused conversation before a read", async () => {
+  const {ThreadPanes} = require("../plugins/agent-coord/scripts/agent_coord/web/thread-panes.js");
+  const {workspace, callbacks} = workspaceLifecycle(), {document} = workspace;
+  // Exercise the shared render, position and focus paths. In particular, a
+  // hidden slot can retain a tab without having a conversation in its body.
+  function element() {
+    const attributes = new Map(), classes = new Set();
+    return {style: {}, dataset: {}, children: [], hidden: false, isConnected: true,
+      classList: {add: name => classes.add(name), contains: name => classes.has(name),
+        toggle: (name, value) => value ? classes.add(name) : classes.delete(name)},
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      contains(node) { return this === node || this.children.some(child => child.contains(node)); },
+      setAttribute: (key, value) => attributes.set(key, value), getAttribute: key => attributes.get(key),
+      querySelector(selector) {
+        return selector.includes("aria-selected") ? this.children[0].children[0].children[0] : null;
+      },
+      querySelectorAll() { return []; }, getBoundingClientRect: () => ({width: 1080, height: 600})};
+  }
+  document.createElement = element;
+  const reads = new Set(), activations = [];
+  let observing = false;
+  const panes = workspace.panes = new ThreadPanes({document, container: element(), getDraft: () => ({}),
+    createPane({id, onFocus}) {
+      const root = element();
+      return {element: root, api: {
+        exportDraft: () => ({text: root.text}), restoreDraft() {},
+        focus() { if (!root.hidden) { document.activeElement = root; onFocus(); } },
+        setActive(active) {
+          if (!active || !observing) return;
+          const visible = panes.slots.filter(slot => !slot.pane.hidden);
+          assert.deepEqual(visible.map(slot => slot.id), [id]);
+          const [{pane, body}] = visible;
+          assert.equal(body.contains(root), true);
+          assert.equal(document.activeElement, root);
+          assert.equal(pane.classList.contains("pane-focused"), true);
+          assert.equal(pane.querySelector('[aria-selected="true"]').dataset.number, String(panes.layout.maximized + 1));
+          if (!reads.has(id)) activations.push(id);
+          reads.add(id);
+        },
+      }};
+    }});
+  workspace.bindCommands();
+  workspace.show("dispatcher", "/work");
+  const ids = ["a", "b", "c"];
+  workspace.update(ids.map(id => thread(id)), {work_thread: {thread_id: "dispatcher"},
+    dispatchRequests: ids.map((target_id, i) => ({id: i + 1, target_id, dispatcher_id: "dispatcher", state: "accepted", created_at: i + 1}))});
+  const [first, second, last] = panes.layout.tabs;
+  assert.equal(panes.layout.tabs.length, 3);
+  panes.records.get(first).element.text = "Keep draft";
+  panes.maximize(0);
+  observing = true;
+  await workspace.open(second);
+  assert.equal(panes.selected, second);
+  const slots = panes.slots;
+  await workspace.open(second);
+  assert.equal(panes.slots, slots, "same-target activation keeps the mounted pane");
+  function cycle(key, extra = {}) {
+    const event = {key, ctrlKey: true, altKey: true, preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() {}, ...extra};
+    callbacks.keydown(event);
+    if (!event.defaultPrevented) panes.keydown(event);
+  }
+  cycle("ArrowRight", {isComposing: true});
+  assert.equal(panes.selected, second);
+  cycle("ArrowRight"); assert.equal(panes.selected, last);
+  cycle("ArrowRight"); assert.equal(panes.selected, first);
+  cycle("ArrowLeft"); assert.equal(panes.selected, last);
+  assert.deepEqual(activations, [second, last, first]);
+  observing = false;
+  panes.keydown({key: "Escape", preventDefault() {}});
+  assert.equal(panes.layout.maximized, null);
+  assert.equal(panes.slots.filter(slot => !slot.pane.hidden).length, 3);
+  assert.equal(panes.exportDraft(first).text, "Keep draft");
+});
+
+test("short desktop chat and options reserve separate space for reading, typing and sending", () => {
+  const css = require("node:fs").readFileSync(require.resolve(
+    "../plugins/agent-coord/scripts/agent_coord/web/dispatcher-workspace.css"), "utf8");
+  const short = css.match(/@media \(max-height: 640px\) and \(min-width: 801px\) \{([\s\S]*?)\n\}/)[1];
+  // Guard the layout contract here. Browser checks measure the resulting hit
+  // targets at both sides of the breakpoint, including enlarged text.
+  assert.match(short, /#dispatcher-dock\.expanded \.conversation-main\s*\{[^}]*display: grid;[^}]*grid-template-columns: minmax\([^)]+\) minmax\([^)]+\)/);
+  assert.match(short, /#dispatcher-dock\.expanded #dispatcher-receipt\s*\{[^}]*grid-area: 1 \/ 2/);
+  assert.match(short, /#composer:is\(\.dispatcher-options-open,[^{}]+\.composer-toolbar\s*\{[^}]*display: flex;[^}]*grid-column: 1 \/ -1/);
+  assert.match(short, /\.dispatcher-options-open \.composer-model\s*\{[^}]*flex-basis: 0/);
+});
