@@ -350,3 +350,41 @@ test("overview render cache rebuilds when a close or Undo changes button availab
   c.state.closing.delete("one");
   assert.throws(() => c.renderList(), error => error === rebuilding);
 });
+
+test("toggleThreadClosed resolveTarget guards both pre-plan and post-plan stale targets without leaking state", async () => {
+  const c = setup(), plans = [], posts = [];
+  const target = {thread_id: "one", attention: "now", status: "idle", title: "One"};
+  let releasePlan, resolved = null;
+  c.state.threadActions = {
+    captureClose() {}, closed() {}, notify() {},
+    prepareClose: async id => { plans.push(id); await new Promise(r => { releasePlan = r; }); return {body: {}, subagents: []}; },
+  };
+  c.api = async path => { posts.push(path); return {}; };
+
+  // 1. Pre-plan rejection: zero prepareClose calls, zero posts, zero pending/closing state
+  await c.toggleThreadClosed(target, () => {}, {resolveTarget: () => null});
+  assert.deepEqual(plans, []);
+  assert.deepEqual(posts, []);
+  assert.equal(c.state.closing.size, 0);
+  assert.equal(c.state.pendingCloses?.size || 0, 0);
+
+  // 2. Post-plan rejection: prepareClose runs, then target becomes stale before plan resolves -> zero posts, zero stranded state
+  resolved = target;
+  const pending = c.toggleThreadClosed(target, () => {}, {resolveTarget: () => resolved});
+  assert.deepEqual(plans, ["one"]);
+  assert.equal(c.state.confirmingCloses.has("one"), true);
+  resolved = null;
+  releasePlan();
+  await pending;
+  assert.deepEqual(posts, []);
+  assert.equal(c.state.confirmingCloses.size, 0);
+  assert.equal(c.state.closing.size, 0);
+  assert.equal(c.state.pendingCloses?.size || 0, 0);
+
+  // 3. Stable target resolves through both checks and posts once
+  resolved = {...target, updated_at: 999};
+  const stable = c.toggleThreadClosed(target, () => {}, {resolveTarget: () => resolved});
+  releasePlan();
+  await stable;
+  assert.deepEqual(posts, ["threads/one/close"]);
+});

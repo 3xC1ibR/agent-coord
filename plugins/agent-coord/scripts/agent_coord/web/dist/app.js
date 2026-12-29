@@ -2991,8 +2991,27 @@ const WorkingSet = (() => {
   const LEVELS = ["Attention", "Replies to read", "Idle"];
   const PHASES = ["new", "investigation", "planning", "orchestrating", "implementation", "validation", "deployment", "finished"];
   const GROUPINGS = ["group", "domain", "workspace"], ALL = "overview:all", CAP = 12;
+  const GROUPING_LABELS = { group: "Group", domain: "Domain", workspace: "Workspace" };
+  const DIMENSION_HEADINGS = { group: "Groups", domain: "Domains", workspace: "Workspaces" };
+  const AGGREGATE_LABELS = { group: "All groups", domain: "All domains", workspace: "All workspaces" };
+  const EMPTY_SCOPE_PHRASES = {
+    group: ["across these groups.", "in this group."],
+    domain: ["across these domains.", "in this domain."],
+    workspace: ["across these workspaces.", "in this workspace."]
+  };
   const parked = (t) => t.attention === "archived" || t.snoozed || t.attention === "later" && !grouping.awaitsUser(t);
   const running = (t) => t.attention !== "archived" && grouping.status(t).key === "running";
+  const isUnread = (t) => Boolean(t && t.attention !== "archived" && (t.unread_result || t.unread));
+  function closeOperation(t) {
+    if (!t || t.attention === "archived") return null;
+    return ["running", "needs input"].includes(t.status) && !t.native_subagent ? "stop-and-close" : "close";
+  }
+  function cleanPreviewText(text) {
+    const markdown = typeof module !== "undefined" ? require("./markdown.js") : globalThis.messageMarkdown;
+    if (typeof text !== "string" || !markdown?.inlineText || !/[`*]|(?:^|\s)_|\]\(|<https?:/.test(text)) return text;
+    const cleaned = markdown.inlineText(text);
+    return cleaned.trim() ? cleaned : text;
+  }
   function needsReply(t) {
     return !parked(t) && !grouping.acknowledgedRequest(t) && (t.status === "needs input" || t.response_state === "input" || !t.checkpoint_stale && t.checkpoint?.next_actor === "user" && !!t.checkpoint.next_action);
   }
@@ -3014,6 +3033,17 @@ const WorkingSet = (() => {
   function levelOf(t) {
     const column = columnOf(t);
     return column === "replies" ? 1 : column ? 0 : 2;
+  }
+  function focusTier(t, levelIndex) {
+    if (levelIndex === 2) return { tier: "idle", label: "" };
+    if (!running(t) && (t.response_state === "failed" || t.turn_completion?.status === "failed")) return { tier: "failed", label: "Failed" };
+    if (running(t)) return { tier: "working", label: grouping.status(t).label || "Working" };
+    if (t.status === "stalled") return { tier: "urgent", label: "Stalled" };
+    if (t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed)) return { tier: "urgent", label: "Blocked" };
+    const col = columnOf(t), r = grouping.reason(t);
+    if (col === "blocked") return { tier: "urgent", label: r.label || "Blocked" };
+    if (col === "attention") return { tier: "review", label: r.label || "Review requested" };
+    return { tier: "update", label: t.unread_result ? "Unread update" : "Update" };
   }
   const workspaceOf = (t) => t.project_cwd || t.cwd || "unknown";
   const folder = (path) => path.split("/").filter(Boolean).pop() || path;
@@ -3039,7 +3069,7 @@ const WorkingSet = (() => {
   }
   function derive(threads, { dimension = "group", workspace = "all", order = [] } = {}) {
     const byId = new Map(threads.map((t) => [t.thread_id, t])), map = /* @__PURE__ */ new Map();
-    const all = { key: ALL, name: "All groups", aggregate: true, levels: LEVELS.map(() => []) };
+    const all = { key: ALL, name: AGGREGATE_LABELS[dimension] || "All groups", aggregate: true, levels: LEVELS.map(() => []) };
     for (const t of threads) {
       const descriptor = groupFor(t, byId, dimension, workspace);
       if (!map.has(descriptor.key)) map.set(descriptor.key, { ...descriptor, levels: LEVELS.map(() => []) });
@@ -3073,9 +3103,18 @@ const WorkingSet = (() => {
     let workspace = "all", context = "", positionKey = "", dimension = "group", level = 0, pageKey = ALL, pageIdx = 0, order = [], signature = "";
     let emptyState = null, placement = "active", emptyHost = null;
     let selectedGroup;
-    const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set();
-    let wheelTimer, touch, observer, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
+    const positions = /* @__PURE__ */ new Map(), scroll = /* @__PURE__ */ new Map(), expanded = /* @__PURE__ */ new Set(), inerted = /* @__PURE__ */ new Set();
+    let wheelTimer, touch, observer, visibilityObserver, horizontal = 0, vertical = 0, cooldown = -Infinity, lastNative = -Infinity;
+    let pressedPointer = null, restoringFocus = false, clearKeyTimer = null, chooserOpen = false;
+    let lastCompact = null, renderedCompact = null, lastNavFocus = null;
+    let keyState = { active: false, key: null, sig: null, control: null, blocked: false };
     const active = () => host && !host.hidden && host.isConnected && isActive();
+    const isCompact = () => {
+      const w = typeof window2.innerWidth === "number" ? window2.innerWidth : host?.clientWidth || 1100;
+      const h = typeof window2.innerHeight === "number" ? window2.innerHeight : host?.clientHeight || 700;
+      return w <= 720 || h <= 460;
+    };
+    const isModalOpen = () => Boolean(chooserOpen && active() && isCompact());
     const button = (text, cls, fn, label) => {
       const b = el("button", cls, text);
       b.type = "button";
@@ -3083,6 +3122,159 @@ const WorkingSet = (() => {
       if (label) b.setAttribute("aria-label", label);
       return b;
     };
+    const needPhrase = (n) => n + (n === 1 ? " needs you" : " need you");
+    const countPhrase = (n) => n ? n + (n === 1 ? " conversation" : " conversations") : "Empty";
+    function groupStats(g) {
+      const attn = g?.levels?.[0] || [], replies = g?.levels?.[1] || [], idle = g?.levels?.[2] || [];
+      const action2 = attn.filter((t) => ["blocked", "attention"].includes(columnOf(t))).length;
+      const attnUnread = attn.filter(isUnread).length;
+      const repliesAction = replies.filter((t) => ["blocked", "attention"].includes(columnOf(t))).length;
+      const repliesUnread = replies.filter(isUnread).length;
+      const idleUnread = idle.filter(isUnread).length;
+      const unreadIds = /* @__PURE__ */ new Set(), allIds = /* @__PURE__ */ new Set();
+      for (const list of [attn, replies, idle]) {
+        for (const t of list) {
+          allIds.add(t.thread_id);
+          if (isUnread(t)) unreadIds.add(t.thread_id);
+        }
+      }
+      return {
+        attn: attn.length,
+        replies: replies.length,
+        idle: idle.length,
+        action: action2,
+        attnUnread,
+        repliesAction,
+        repliesUnread,
+        idleUnread,
+        unreadTotal: unreadIds.size,
+        total: allIds.size
+      };
+    }
+    function resetKeyState() {
+      if (clearKeyTimer) {
+        window2.clearTimeout?.(clearKeyTimer);
+        clearKeyTimer = null;
+      }
+      keyState = { active: false, key: null, sig: null, control: null, blocked: false };
+    }
+    function controlSignature(target) {
+      const control = target?.closest?.("button, select, a[href], summary");
+      if (!control || !host?.contains?.(control)) return null;
+      if (control.dataset?.thread) return "thread:" + control.dataset.thread + ":" + (control.dataset.action || "open");
+      if (control.classList?.contains("ws-cell")) return "cell:" + control.dataset.group + ":" + control.dataset.level;
+      if (control.classList?.contains("ws-level")) return "level:" + control.dataset.level;
+      if (control.classList?.contains("ws-group-toggle")) return "group-toggle";
+      if (control.classList?.contains("ws-chooser-close")) return "chooser-close";
+      if (control.classList?.contains("ws-more")) return "more:" + (control.closest?.("[data-section]")?.dataset?.section || "");
+      if (control.closest?.(".ws-empty-links")) return "empty:" + control.dataset.targetLevel;
+      if (control.tagName === "SELECT" || control.tagName === "select") return "grouping";
+      const card = control.closest?.("[data-card-thread]");
+      if (card) return "card:" + card.dataset.cardThread + ":" + (control.className || control.tagName);
+      return "control:" + (control.className || control.tagName);
+    }
+    function isControlReachable(control) {
+      if (!control || !control.isConnected || !host?.contains?.(control)) return false;
+      if (typeof control.getBoundingClientRect !== "function" || typeof document2.elementFromPoint !== "function") return true;
+      const b = control.getBoundingClientRect();
+      if (!b || b.width <= 0 || b.height <= 0) return false;
+      const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+      if (typeof window2.innerWidth === "number" && (cx < 0 || cx > window2.innerWidth)) return false;
+      if (typeof window2.innerHeight === "number" && (cy < 0 || cy > window2.innerHeight)) return false;
+      const hit = document2.elementFromPoint(cx, cy);
+      return Boolean(hit && control.contains(hit));
+    }
+    function revealControl(control) {
+      if (!control || !control.isConnected) return;
+      const cell = control.closest?.(".ws-cell");
+      const matrix = cell && minimap?.querySelector?.(".ws-matrix");
+      if (cell && matrix && typeof cell.getBoundingClientRect === "function" && typeof matrix.getBoundingClientRect === "function") {
+        const cb = cell.getBoundingClientRect(), mb = matrix.getBoundingClientRect();
+        if (cb.right > mb.right) matrix.scrollLeft += Math.ceil(cb.right - mb.right + 4);
+        else if (cb.left < mb.left) matrix.scrollLeft -= Math.ceil(mb.left - cb.left + 4);
+        const headH = matrix.querySelector?.(".ws-matrix-head")?.getBoundingClientRect?.().height || 0;
+        if (cb.bottom > mb.bottom) matrix.scrollTop += Math.ceil(cb.bottom - mb.bottom + 4);
+        else if (cb.top < mb.top + headH) matrix.scrollTop -= Math.ceil(mb.top + headH - cb.top + 4);
+      }
+      if (typeof control.scrollIntoView === "function") {
+        try {
+          control.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        } catch {
+          control.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+      }
+      if (!isControlReachable(control) && typeof control.getBoundingClientRect === "function") {
+        const outer = host?.closest?.("#welcome, .welcome");
+        const page = control.closest?.(".ws-page");
+        const wb = outer?.getBoundingClientRect?.();
+        const visTop = Math.max(0, wb ? wb.top : 0);
+        const visBottom = Math.min(typeof window2.innerHeight === "number" ? window2.innerHeight : Infinity, wb ? wb.bottom : Infinity);
+        if (visBottom > visTop) {
+          const targetMid = (visTop + visBottom) / 2;
+          const b = control.getBoundingClientRect();
+          const delta = b.top + b.height / 2 - targetMid;
+          if (page && page.scrollHeight > page.clientHeight + 1) page.scrollTop += delta;
+          if (!isControlReachable(control) && outer && outer.scrollHeight > outer.clientHeight + 1) {
+            const b2 = control.getBoundingClientRect();
+            outer.scrollTop += b2.top + b2.height / 2 - targetMid;
+          }
+        }
+      }
+      rememberScroll();
+      if (document2.activeElement !== control) {
+        restoringFocus = true;
+        try {
+          control.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      }
+    }
+    function captureFocus(focused) {
+      if (!focused || !host?.contains?.(focused)) return null;
+      if (focused.dataset?.thread) return { kind: "thread", thread: focused.dataset.thread, action: focused.dataset.action || "" };
+      if (focused.classList?.contains("ws-cell")) return { kind: "cell", group: focused.dataset.group, level: focused.dataset.level };
+      if (focused.classList?.contains("ws-level")) return { kind: "level", level: focused.dataset.level };
+      if (focused.classList?.contains("ws-group-toggle")) return { kind: "toggle" };
+      if (focused.classList?.contains("ws-chooser-close")) return { kind: "chooser-close" };
+      if (focused.tagName === "SELECT" || focused.tagName === "select") return { kind: "grouping" };
+      if (focused.classList?.contains("ws-more")) return { kind: "more", section: focused.closest?.("[data-section]")?.dataset?.section || "" };
+      if (focused.closest?.(".ws-empty-links")) return { kind: "empty", targetLevel: focused.dataset.targetLevel };
+      if (focused.closest?.(".ws-minimap")) return { kind: "map" };
+      return null;
+    }
+    function restoreFocus(saved) {
+      if (!saved) return;
+      const page = tracks[level]?.children[pageIdx === 0 ? 0 : 1];
+      const compact = isCompact();
+      let target = null;
+      if (saved.kind === "thread") {
+        target = [...page?.querySelectorAll("[data-thread]") || []].find((e) => e.dataset.thread === saved.thread && (e.dataset.action || "") === saved.action) || page?.querySelector(".ws-page-title");
+      } else if (saved.kind === "cell") {
+        if (compact && !chooserOpen) target = minimap?.querySelector(".ws-group-toggle");
+        else target = [...minimap?.querySelectorAll(".ws-cell") || []].find((e) => e.dataset.group === saved.group && e.dataset.level === saved.level) || minimap?.querySelector('.ws-cell[aria-current="true"]') || minimap?.querySelector(".ws-chooser-close");
+      } else if (saved.kind === "level") {
+        target = [...minimap?.querySelectorAll(".ws-level") || []].find((e) => e.dataset.level === saved.level) || minimap?.querySelector('.ws-level[aria-pressed="true"]');
+      } else if (saved.kind === "toggle") {
+        target = compact ? minimap?.querySelector(".ws-group-toggle") : minimap?.querySelector('.ws-cell[aria-current="true"]');
+      } else if (saved.kind === "chooser-close") {
+        target = compact && chooserOpen ? minimap?.querySelector(".ws-chooser-close") : minimap?.querySelector('.ws-cell[aria-current="true"]');
+      } else if (saved.kind === "grouping") {
+        target = compact && !chooserOpen ? minimap?.querySelector(".ws-group-toggle") : minimap?.querySelector("select");
+      } else if (saved.kind === "more") {
+        target = [...page?.querySelectorAll(".ws-more") || []].find((e) => (e.closest?.("[data-section]")?.dataset?.section || "") === saved.section) || page?.querySelector(".ws-page-title");
+      } else if (saved.kind === "empty") {
+        target = [...page?.querySelectorAll(".ws-empty-links button") || []].find((e) => e.dataset.targetLevel === saved.targetLevel) || page?.querySelector(".ws-page-title");
+      } else if (saved.kind === "map") {
+        target = minimap?.querySelector('.ws-level[aria-pressed="true"]');
+      }
+      restoringFocus = true;
+      try {
+        target?.focus?.({ preventScroll: true });
+      } finally {
+        restoringFocus = false;
+      }
+    }
     function save() {
       const value = { dimension, level, pageKey };
       positions.set(positionKey, value);
@@ -3114,13 +3306,106 @@ const WorkingSet = (() => {
     function rememberScroll() {
       for (const track of tracks) for (const page of track.children) scroll.set(page.dataset.level + ":" + page.dataset.key, page.scrollTop);
     }
-    function section(page, g, items, title, key, empty = "") {
+    function sanitizeCard(card, t, g, title, levelIndex) {
+      const summary = card.querySelector?.(".work-summary");
+      if (summary) {
+        const cleaned = cleanPreviewText(summary.textContent);
+        if (cleaned !== summary.textContent) summary.textContent = cleaned;
+        if (summary.title) summary.title = cleanPreviewText(summary.title);
+      }
+      const nextAction = card.querySelector?.(".next-action");
+      if (nextAction) {
+        if (nextAction.title) nextAction.title = cleanPreviewText(nextAction.title);
+        const copy = nextAction.querySelector?.(".next-copy");
+        if (copy?.childNodes) {
+          for (const node2 of copy.childNodes) {
+            if (node2.nodeType === 3 && typeof node2.textContent === "string") {
+              const cleaned = cleanPreviewText(node2.textContent);
+              if (cleaned !== node2.textContent) node2.textContent = cleaned;
+            }
+          }
+        }
+      }
+      const tierInfo = focusTier(t, levelIndex);
+      const unread = isUnread(t);
+      const titleRow = card.querySelector?.(".session-title");
+      if (unread && titleRow) {
+        const unreadMark = el("span", "ws-unread-mark");
+        unreadMark.setAttribute("role", "img");
+        unreadMark.setAttribute("aria-label", "Unread");
+        unreadMark.title = "Unread";
+        const stateNode = titleRow.querySelector?.(".card-state, .sr-only");
+        if (stateNode && titleRow.insertBefore) titleRow.insertBefore(unreadMark, stateNode);
+        else titleRow.append(unreadMark);
+      }
+      const stateBadge = card.querySelector?.(".card-state");
+      const meta = card.querySelector?.(".card-meta");
+      if (levelIndex === 2) {
+        if (stateBadge && title && stateBadge.textContent?.trim() === title) {
+          stateBadge.classList?.add("ws-state-redundant");
+          stateBadge.setAttribute?.("aria-hidden", "true");
+          stateBadge.hidden = true;
+        }
+      } else if (tierInfo.tier === "update") {
+        const stage = grouping.phaseLabel(t);
+        if (stateBadge) {
+          stateBadge.textContent = tierInfo.label;
+          stateBadge.className = "card-state ws-state-update";
+        }
+        if (meta && stage && stage !== "New") {
+          const phaseMeta = el("span", "ws-meta-phase", stage);
+          const time = meta.querySelector?.(".card-time");
+          if (time && meta.insertBefore) meta.insertBefore(phaseMeta, time);
+          else meta.append(phaseMeta);
+        }
+      } else if (tierInfo.tier === "working") {
+        const hiddenState = !stateBadge && card.querySelector?.(".session-title")?.querySelector?.(".sr-only");
+        if (hiddenState) {
+          hiddenState.className = "card-state ws-state-working";
+          hiddenState.textContent = tierInfo.label;
+        } else if (stateBadge) {
+          stateBadge.classList?.add("ws-state-working");
+        }
+      } else if (stateBadge) {
+        stateBadge.classList?.add("ws-state-" + tierInfo.tier);
+      }
+      if (g.aggregate && meta) {
+        const origin = groupFor(t, byId, dimension, workspace);
+        if (origin?.name) {
+          const originNode = el("span", "ws-card-group", origin.name);
+          const time = meta.querySelector?.(".card-time");
+          if (time && meta.insertBefore) meta.insertBefore(originNode, time);
+          else meta.append(originNode);
+        }
+      }
+      if (levelIndex !== 2 && t.attention !== "archived" && (tierInfo.tier === "urgent" || tierInfo.tier === "review")) {
+        const copyHost = card.querySelector?.(".attention-copy") || card.querySelector?.(".session");
+        if (copyHost && !copyHost.querySelector?.(".ws-open-cue")) {
+          const openCue = el("span", "ws-open-cue", "Open conversation");
+          const arrow = el("span", "ws-open-cue-arrow", " →");
+          arrow.setAttribute("aria-hidden", "true");
+          openCue.append(arrow);
+          const nextCopy = copyHost.querySelector?.(".next-copy");
+          const nextNode = copyHost.querySelector?.(".next-action");
+          const metaNode = copyHost.querySelector?.(".card-meta");
+          if (nextCopy) nextCopy.append(el("span", "ws-open-sep", " "), openCue);
+          else if (nextNode) nextNode.append(el("span", "ws-open-sep", " "), openCue);
+          else if (metaNode && copyHost.insertBefore) copyHost.insertBefore(openCue, metaNode);
+          else copyHost.append(openCue);
+        }
+      }
+      return tierInfo;
+    }
+    function section(page, g, items, title, key, empty = "", levelIndex = 0) {
       if (!items.length && !empty) return;
       const section2 = el("section", "ws-section");
       section2.dataset.section = key;
       if (title) {
         const heading = el("header", "ws-section-title");
         heading.append(el("h4", "", title));
+        const count = el("span", "ws-section-count tabular-nums", String(items.length));
+        count.setAttribute("aria-hidden", "true");
+        heading.append(count);
         section2.append(heading);
       }
       const cards = el("div", "thread-cards"), expansionKey = g.key + ":" + key;
@@ -3128,35 +3413,84 @@ const WorkingSet = (() => {
         const wrap = el("div", "ws-card"), card = renderCard(t, needsReply(t));
         wrap.dataset.cardThread = t.thread_id;
         if (t.attention === "later") wrap.classList.add("ws-parked");
+        const tierInfo = sanitizeCard(card, t, g, title, levelIndex);
+        const unread = isUnread(t);
+        wrap.dataset.wsTier = tierInfo.tier;
+        wrap.dataset.wsLevel = String(levelIndex);
+        wrap.dataset.wsUnread = String(unread);
         wrap.append(card);
-        const links = el("div", "ws-card-links");
-        if (t.pinned) links.append(el("span", "ws-pin", "Pinned"));
+        if (t.pinned) {
+          const existingPin = [...card.querySelectorAll?.(".placement-label") || []].find((n) => n.textContent?.trim() === "Pinned");
+          if (existingPin) {
+            existingPin.classList?.add("ws-pin");
+          } else {
+            const pin = el("span", "ws-pin", "Pinned");
+            const meta = card.querySelector?.(".card-meta");
+            if (meta) {
+              const time = meta.querySelector?.(".card-time");
+              if (time && meta.insertBefore) meta.insertBefore(pin, time);
+              else meta.append(pin);
+            } else {
+              wrap.append(pin);
+            }
+          }
+        }
         const livePrompt2 = t.status === "needs input" || Boolean(t.open_ask && !t.open_ask.snoozed);
         const stickyReason = ["blocked", "review"].includes(grouping.reason(t).key) || t.response_state === "failed";
         const canDismiss = Boolean(onDismiss && (t.can_handle_response ?? (t.unhandled_response || t.response_state === "failed")) && !running(t) && t.attention !== "archived" && !livePrompt2);
         const canRead = Boolean(onRead && t.unread_result && !running(t) && t.attention !== "archived" && !livePrompt2);
         const showDismiss = canDismiss && (stickyReason || !canRead);
         const showRead = canRead && !showDismiss;
-        if (showDismiss) {
-          const dismiss = button("Dismiss", "quiet ws-dismiss", (event) => {
-            event?.stopPropagation();
-            onDismiss(t);
-          }, "Dismiss response · " + t.title);
-          dismiss.dataset.thread = t.thread_id;
-          dismiss.dataset.action = "dismiss";
-          const actions = card.querySelector(".card-actions") || el("div", "card-actions");
-          const end = el("div", "card-end-actions");
-          end.append(dismiss);
-          actions.append(end);
-          if (!card.contains(actions)) card.append(actions);
+        let actions = card.querySelector?.(".card-actions");
+        if (showDismiss || showRead) {
+          actions ||= el("div", "card-actions");
+          const end = actions.querySelector?.(".card-end-actions") || el("div", "card-end-actions");
+          if (showDismiss) {
+            const dismiss = button("Dismiss", "quiet ws-dismiss", (event) => {
+              event?.stopPropagation?.();
+              onDismiss(t);
+            }, "Dismiss response · " + t.title);
+            dismiss.dataset.thread = t.thread_id;
+            dismiss.dataset.action = "dismiss";
+            end.append(dismiss);
+          }
+          if (showRead) {
+            const read = button("Mark read", "quiet ws-read", (event) => {
+              event?.stopPropagation?.();
+              onRead(t);
+            }, "Mark response read · " + t.title);
+            read.dataset.thread = t.thread_id;
+            read.dataset.action = "read";
+            end.append(read);
+          }
+          if (!actions.contains?.(end)) actions.append(end);
+          if (!card.contains?.(actions)) card.append(actions);
         }
-        if (showRead) {
-          const read = button("Mark read", "quiet ws-read", () => onRead(t), "Mark response read · " + t.title);
-          read.dataset.thread = t.thread_id;
-          read.dataset.action = "read";
-          links.append(read);
+        const peekBtn = actions?.querySelector?.(".card-peek");
+        if (peekBtn) {
+          const end = actions.querySelector?.(".card-end-actions") || el("div", "card-end-actions");
+          peekBtn.remove?.();
+          end.append(peekBtn);
+          if (!actions.contains?.(end)) actions.append(end);
         }
-        if (links.children.length) wrap.append(links);
+        if (levelIndex !== 2 && card.classList?.contains("thread-card")) {
+          const meta = card.querySelector?.(".card-meta");
+          if (meta || actions) {
+            const foot = el("div", "ws-card-foot");
+            foot.onclick = (event) => {
+              if (!event?.target?.closest?.("button, a, select, input")) card.querySelector?.(".session")?.click?.();
+            };
+            if (meta) {
+              meta.remove?.();
+              foot.append(meta);
+            }
+            if (actions) {
+              actions.remove?.();
+              foot.append(actions);
+            }
+            card.append(foot);
+          }
+        }
         cards.append(wrap);
       }
       section2.append(cards);
@@ -3174,28 +3508,60 @@ const WorkingSet = (() => {
       page.dataset.index = String(i);
       const title = el("h2", "ws-page-title sr-only", g.name);
       title.tabIndex = -1;
+      const stats = groupStats(g);
       const heading = el("div", "ws-level-title");
       heading.append(el("h3", "", LEVELS[n]));
+      const scope = el("span", "ws-level-scope", g.name);
+      scope.setAttribute("aria-hidden", "true");
+      const summary = el("div", "ws-level-summary");
+      const total = el("span", "ws-level-total tabular-nums", countPhrase(g.levels[n].length));
+      summary.append(total);
+      if (n === 0) {
+        if (stats.action) summary.append(el("span", "ws-need-text", needPhrase(stats.action)));
+        if (stats.attnUnread) summary.append(el("span", "ws-unread-text", stats.attnUnread + " unread"));
+      } else if (n === 1) {
+        if (stats.repliesAction) summary.append(el("span", "ws-need-text", needPhrase(stats.repliesAction)));
+      } else if (stats.idleUnread) {
+        summary.append(el("span", "ws-unread-text", stats.idleUnread + " unread"));
+      }
+      heading.append(scope, summary);
       const items = g.levels[n];
       page.append(title, heading);
       if (!items.length) {
-        page.append(el("p", "ws-empty", ["Nothing needs attention", "No replies to read", "No idle threads"][n] + (g.aggregate ? " across these groups." : " in this group.")));
+        const [aggPhrase, singlePhrase] = EMPTY_SCOPE_PHRASES[dimension] || EMPTY_SCOPE_PHRASES.group;
+        page.append(el("p", "ws-empty", ["Nothing needs attention", "No replies to read", "No idle threads"][n] + " " + (g.aggregate ? aggPhrase : singlePhrase)));
         const links = el("div", "ws-empty-links");
+        let primaryUsed = false;
         g.levels.forEach((list, other) => {
-          if (other !== n && list.length) links.append(button(LEVELS[other], "quiet", () => go(i, other)));
+          if (other === n || !list.length) return;
+          let labelText = LEVELS[other];
+          let isPrimary = false;
+          if (other === 0 && stats.action > 0) {
+            labelText = "Review " + stats.action + (stats.action === 1 ? " request" : " requests") + " in Attention";
+            isPrimary = !primaryUsed;
+          } else if (n === 1 && !primaryUsed) {
+            labelText = "Open " + LEVELS[other] + " (" + list.length + ")";
+            isPrimary = true;
+          } else if (n === 1) {
+            labelText = LEVELS[other] + " (" + list.length + ")";
+          }
+          if (isPrimary) primaryUsed = true;
+          const link = button(labelText, isPrimary ? "quiet ws-empty-primary" : "quiet", () => go(i, other));
+          link.dataset.targetLevel = String(other);
+          links.append(link);
         });
         page.append(links);
       }
       if (n === 0) {
-        section(page, g, items, "", "attention");
+        section(page, g, items, "", "attention", "", n);
       } else if (n === 1) {
-        section(page, g, items, "", "replies");
+        section(page, g, items, "", "replies", "", n);
       } else {
         const board = el("div", "ws-phase-board");
         board.setAttribute("aria-label", "Idle threads by phase");
         for (const phase of PHASES) {
           const list = items.filter((t) => grouping.phase(t) === phase);
-          if (list.length) section(board, g, list, grouping.phaseLabel(list[0]), "phase-" + phase);
+          if (list.length) section(board, g, list, grouping.phaseLabel(list[0]), "phase-" + phase, "", n);
         }
         page.append(board);
       }
@@ -3208,108 +3574,442 @@ const WorkingSet = (() => {
       }, true);
       return page;
     }
-    function drawMinimap() {
-      const previousScroll = minimap.querySelector(".ws-matrix")?.scrollLeft || 0;
+    function syncMatrixToCurrent() {
+      const matrix = minimap?.querySelector?.(".ws-matrix");
+      const matrixHead = matrix?.querySelector?.(".ws-matrix-head");
+      const currentRow = matrix?.querySelector?.('.ws-group-row[data-current-group="true"]');
+      if (!matrix || !currentRow) return;
+      if (typeof currentRow.offsetLeft === "number" && typeof matrix.clientWidth === "number" && matrix.scrollWidth > matrix.clientWidth) {
+        const left = currentRow.offsetLeft, right = left + currentRow.offsetWidth;
+        if (left < matrix.scrollLeft) matrix.scrollLeft = left;
+        else if (right > matrix.scrollLeft + matrix.clientWidth) matrix.scrollLeft = right - matrix.clientWidth;
+      }
+      if (typeof currentRow.offsetTop === "number" && typeof matrix.clientHeight === "number" && matrix.scrollHeight > matrix.clientHeight) {
+        const headH = matrixHead?.offsetHeight || 0;
+        const top = currentRow.offsetTop - headH, bottom = currentRow.offsetTop + currentRow.offsetHeight;
+        if (top < matrix.scrollTop) matrix.scrollTop = Math.max(0, top);
+        else if (bottom > matrix.scrollTop + matrix.clientHeight) matrix.scrollTop = bottom - matrix.clientHeight;
+      }
+    }
+    function syncInert(open, chooser, backdrop) {
+      const next = /* @__PURE__ */ new Set();
+      if (open && chooser) {
+        for (let cur = chooser; cur && cur !== document2.body; cur = cur.parentNode || cur.parent) {
+          const parent = cur.parentNode || cur.parent;
+          if (!parent?.children) break;
+          for (const sib of parent.children) {
+            if (!sib || typeof sib !== "object" || sib === cur || sib === backdrop) continue;
+            if (!sib.inert || inerted.has(sib)) next.add(sib);
+          }
+        }
+      }
+      for (const node2 of [...inerted]) {
+        if (!next.has(node2)) {
+          node2.inert = false;
+          inerted.delete(node2);
+        }
+      }
+      for (const node2 of next) {
+        if (!inerted.has(node2)) {
+          node2.inert = true;
+          inerted.add(node2);
+        }
+      }
+    }
+    function focusChooserEntry(chooser) {
+      const target = chooser?.querySelector?.('.ws-cell[aria-current="true"]') || chooser?.querySelector?.(".ws-chooser-close") || chooser?.querySelector?.("button, select");
+      if (!target) return;
+      restoringFocus = true;
+      try {
+        target.focus?.({ preventScroll: true });
+      } finally {
+        restoringFocus = false;
+      }
+      if (!isControlReachable(target)) revealControl(target);
+    }
+    function focusToggle() {
+      const toggleBtn = minimap?.querySelector?.(".ws-group-toggle");
+      if (!toggleBtn) return;
+      restoringFocus = true;
+      try {
+        toggleBtn.focus?.({ preventScroll: true });
+      } finally {
+        restoringFocus = false;
+      }
+      if (!isControlReachable(toggleBtn)) revealControl(toggleBtn);
+    }
+    function syncChooserState() {
+      if (!host || !minimap) {
+        syncInert(false);
+        return;
+      }
+      if (!active()) {
+        chooserOpen = false;
+        host.classList.toggle("ws-chooser-open", false);
+        const chooser2 = minimap.querySelector?.(".ws-chooser");
+        const backdrop2 = minimap.querySelector?.(".ws-chooser-backdrop");
+        const toggleBtn2 = minimap.querySelector?.(".ws-group-toggle");
+        syncInert(false);
+        if (backdrop2) backdrop2.hidden = true;
+        if (toggleBtn2) toggleBtn2.setAttribute("aria-expanded", "false");
+        if (chooser2) {
+          chooser2.removeAttribute?.("role");
+          chooser2.removeAttribute?.("aria-modal");
+          chooser2.removeAttribute?.("aria-label");
+        }
+        return;
+      }
+      const compact = isCompact();
+      const prevCompact = lastCompact;
+      lastCompact = compact;
+      const wasOpen = chooserOpen;
+      if (!compact && chooserOpen) chooserOpen = false;
+      if (renderedCompact !== null && renderedCompact !== compact && groups.length) {
+        const activeEl2 = document2.activeElement;
+        const droppedToBody2 = !activeEl2 || activeEl2 === document2.body;
+        const savedFocus = captureFocus(host.contains(activeEl2) ? activeEl2 : null) || (wasOpen && !compact && droppedToBody2 ? { kind: "toggle" } : droppedToBody2 && lastNavFocus === "level" ? { kind: "level", level: String(level) } : droppedToBody2 && (lastNavFocus === "toggle" || lastNavFocus === "chooser-close") ? { kind: "toggle" } : droppedToBody2 && (lastNavFocus === "cell" || lastNavFocus === "grouping") ? { kind: "cell", group: groups[pageIdx]?.key, level: String(level) } : null);
+        drawMinimap(true);
+        if (savedFocus) restoreFocus(savedFocus);
+        return;
+      }
+      const modalOpen = compact && chooserOpen;
+      host.classList.toggle("ws-chooser-open", modalOpen);
+      const toggleBtn = minimap.querySelector?.(".ws-group-toggle");
+      const closeBtn = minimap.querySelector?.(".ws-chooser-close");
+      const chooser = minimap.querySelector?.(".ws-chooser");
+      const backdrop = minimap.querySelector?.(".ws-chooser-backdrop");
+      const labels = minimap.querySelector?.(".ws-labels");
+      syncInert(modalOpen, chooser, backdrop);
+      if (toggleBtn) {
+        toggleBtn.setAttribute("aria-expanded", String(modalOpen));
+        toggleBtn.inert = modalOpen || !compact;
+      }
+      if (labels) labels.inert = modalOpen;
+      if (viewport) viewport.inert = modalOpen;
+      if (backdrop) backdrop.hidden = !modalOpen;
+      if (chooser) {
+        chooser.inert = compact && !modalOpen;
+        chooser.setAttribute("aria-hidden", String(compact && !modalOpen));
+        if (modalOpen) {
+          chooser.setAttribute("role", "dialog");
+          chooser.setAttribute("aria-modal", "true");
+          chooser.setAttribute("aria-label", (DIMENSION_HEADINGS[dimension] || "Groups") + " and states");
+        } else {
+          chooser.removeAttribute?.("role");
+          chooser.removeAttribute?.("aria-modal");
+          chooser.removeAttribute?.("aria-label");
+        }
+      }
+      const activeEl = document2.activeElement;
+      const droppedToBody = !activeEl || activeEl === document2.body;
+      if (compact && !modalOpen && (chooser?.contains?.(activeEl) || prevCompact === false && droppedToBody && ["cell", "grouping", "chooser-close"].includes(lastNavFocus))) {
+        focusToggle();
+      } else if (!compact && (wasOpen && (activeEl === closeBtn || droppedToBody) || activeEl === toggleBtn || activeEl === closeBtn || prevCompact === true && droppedToBody && ["toggle", "chooser-close"].includes(lastNavFocus))) {
+        const fallback = minimap.querySelector?.('.ws-cell[aria-current="true"]') || minimap.querySelector?.('.ws-level[aria-pressed="true"]');
+        restoringFocus = true;
+        try {
+          fallback?.focus?.({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
+      }
+    }
+    function openChooser() {
+      if (!active() || !isCompact() || chooserOpen) return;
+      chooserOpen = true;
+      syncChooserState();
+      syncMatrixToCurrent();
+      focusChooserEntry(minimap.querySelector?.(".ws-chooser"));
+    }
+    function closeChooser(restoreTrigger = true) {
+      if (!chooserOpen) return;
+      chooserOpen = false;
+      syncChooserState();
+      if (restoreTrigger && active()) focusToggle();
+    }
+    function chooseFromMap(i, n) {
+      const wasOpen = chooserOpen;
+      if (wasOpen) chooserOpen = false;
+      const changed = i !== pageIdx || n !== level;
+      if (changed) go(i, n);
+      else syncChooserState();
+      if (wasOpen && active()) focusToggle();
+    }
+    function drawMinimap(syncScroll = false) {
+      const existingMatrix = minimap.querySelector(".ws-matrix");
+      const previousScrollLeft = existingMatrix?.scrollLeft || 0;
+      const previousScrollTop = existingMatrix?.scrollTop || 0;
+      const compact = isCompact();
+      renderedCompact = compact;
       minimap.replaceChildren();
-      const body = el("div", "ws-map-body"), labels = el("div", "ws-labels"), matrix = el("div", "ws-matrix");
-      LEVELS.forEach((label2, n) => {
-        const b = button(label2, "ws-level", () => go(pageIdx, n));
+      const body = el("div", "ws-map-body");
+      const currentGroup = groups[pageIdx];
+      const currentStats = groupStats(currentGroup);
+      function makeLevelButton(label, n, isHeader = false) {
+        const count = [currentStats.attn, currentStats.replies, currentStats.idle][n];
+        const b = button("", isHeader ? "ws-level ws-matrix-col-state" : "ws-level", () => go(pageIdx, n));
+        b.dataset.level = String(n);
         b.setAttribute("aria-pressed", String(n === level));
-        labels.append(b);
+        const head = el("span", "ws-level-head");
+        const nameEl = el("span", "ws-level-name");
+        if (n === 1) {
+          nameEl.append(el("span", "ws-level-main", "Replies "), el("span", "ws-level-sub", "to read"));
+        } else {
+          nameEl.textContent = label;
+        }
+        const badge = el("span", "ws-level-count tabular-nums", String(count));
+        badge.setAttribute("aria-hidden", "true");
+        head.append(nameEl, badge);
+        b.append(head);
+        const labelParts = [label, countPhrase(count)];
+        if (n === 0) {
+          if (currentStats.action) labelParts.push(needPhrase(currentStats.action));
+          if (currentStats.attnUnread) labelParts.push(currentStats.attnUnread + " unread");
+        } else if (n === 1) {
+          if (currentStats.repliesAction) labelParts.push(needPhrase(currentStats.repliesAction));
+        } else if (currentStats.idleUnread) {
+          labelParts.push(currentStats.idleUnread + " unread");
+        }
+        b.setAttribute("aria-label", labelParts.join(" · "));
+        return b;
+      }
+      let labels = null;
+      if (compact) {
+        labels = el("div", "ws-labels");
+        LEVELS.forEach((label, n) => {
+          labels.append(makeLevelButton(label, n, false));
+        });
+      }
+      const toggleBtn = button("", "ws-group-toggle", () => chooserOpen ? closeChooser(true) : openChooser());
+      toggleBtn.setAttribute("aria-haspopup", "dialog");
+      toggleBtn.setAttribute("aria-controls", "ws-group-chooser");
+      toggleBtn.setAttribute("aria-expanded", String(compact && chooserOpen));
+      const aggFallback = AGGREGATE_LABELS[dimension] || "All groups";
+      const toggleName = el("span", "ws-group-toggle-name", currentGroup?.name || aggFallback);
+      const toggleSummary = el("span", "ws-group-toggle-summary");
+      const summaryParts = [];
+      if (level === 0) {
+        if (currentStats.action) {
+          toggleSummary.append(el("span", "ws-need-text", needPhrase(currentStats.action)));
+          summaryParts.push(needPhrase(currentStats.action));
+        }
+        if (currentStats.attnUnread) {
+          toggleSummary.append(el("span", "ws-unread-text", currentStats.attnUnread + " unread"));
+          summaryParts.push(currentStats.attnUnread + " unread");
+        }
+        if (!currentStats.action && !currentStats.attnUnread) {
+          const neutral = countPhrase(currentStats.attn);
+          toggleSummary.append(el("span", "ws-neutral-text", neutral));
+          summaryParts.push(neutral);
+        }
+      } else if (level === 1) {
+        if (!currentStats.replies) {
+          toggleSummary.append(el("span", "ws-neutral-text", "0 replies"));
+          summaryParts.push("0 replies");
+        } else {
+          if (currentStats.repliesAction) {
+            toggleSummary.append(el("span", "ws-need-text", needPhrase(currentStats.repliesAction)));
+            summaryParts.push(needPhrase(currentStats.repliesAction));
+          }
+          if (currentStats.repliesUnread) {
+            toggleSummary.append(el("span", "ws-unread-text", currentStats.repliesUnread + " unread"));
+            summaryParts.push(currentStats.repliesUnread + " unread");
+          } else {
+            const neutral = countPhrase(currentStats.replies);
+            toggleSummary.append(el("span", "ws-neutral-text", neutral));
+            summaryParts.push(neutral);
+          }
+        }
+      } else if (!currentStats.idle) {
+        toggleSummary.append(el("span", "ws-neutral-text", "0 idle"));
+        summaryParts.push("0 idle");
+      } else {
+        const neutral = countPhrase(currentStats.idle);
+        toggleSummary.append(el("span", "ws-neutral-text", neutral));
+        summaryParts.push(neutral);
+        if (currentStats.idleUnread) {
+          toggleSummary.append(el("span", "ws-unread-text", currentStats.idleUnread + " unread"));
+          summaryParts.push(currentStats.idleUnread + " unread");
+        }
+      }
+      if (dimension !== "group") summaryParts.push("Grouped by " + (GROUPING_LABELS[dimension] || dimension));
+      const chevron = el("span", "ws-group-toggle-chevron", "▾");
+      chevron.setAttribute("aria-hidden", "true");
+      toggleBtn.append(toggleName, toggleSummary, chevron);
+      toggleBtn.setAttribute("aria-label", [currentGroup?.name || aggFallback, ...summaryParts, "Switch " + (GROUPING_LABELS[dimension] || "group").toLowerCase() + " or grouping"].join(" · "));
+      const backdrop = el("div", "ws-chooser-backdrop");
+      backdrop.hidden = !(compact && chooserOpen);
+      backdrop.onclick = () => closeChooser(true);
+      const chooser = el("div", "ws-chooser");
+      chooser.id = "ws-group-chooser";
+      chooser.addEventListener?.("keydown", (event) => {
+        if (!isModalOpen()) return;
+        const nativeControl = Boolean(event.target?.closest?.("select, input, textarea, [contenteditable]"));
+        if (!nativeControl && event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) event.preventDefault();
+        event.stopPropagation();
+      });
+      const chooserHead = el("div", "ws-chooser-head");
+      chooserHead.append(el("span", "ws-chooser-title", "Switch " + (GROUPING_LABELS[dimension] || "group").toLowerCase()));
+      const closeBtn = button("Done", "quiet ws-chooser-close", () => closeChooser(true), "Close group chooser");
+      chooserHead.append(closeBtn);
+      function makeGroupingSelect(usePlural) {
+        const dimensionSelect = el("select", usePlural ? "ws-group-select" : "");
+        dimensionSelect.setAttribute("aria-label", "Focus grouping");
+        for (const value of GROUPINGS) {
+          const o = el("option", "", usePlural ? DIMENSION_HEADINGS[value] || value : GROUPING_LABELS[value] || value);
+          o.value = value;
+          o.selected = value === dimension;
+          dimensionSelect.append(o);
+        }
+        dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value);
+        return dimensionSelect;
+      }
+      const matrix = el("div", "ws-matrix");
+      matrix.dataset.selectedLevel = String(level);
+      const matrixHead = el("div", "ws-matrix-head");
+      if (compact) {
+        matrixHead.setAttribute("aria-hidden", "true");
+        matrixHead.append(
+          el("span", "ws-matrix-col-group", DIMENSION_HEADINGS[dimension] || "Groups"),
+          el("span", "ws-matrix-col-state", "Attention"),
+          el("span", "ws-matrix-col-state", "Replies to read"),
+          el("span", "ws-matrix-col-state", "Idle")
+        );
+      } else {
+        const groupHeading2 = el("div", "ws-matrix-col-group");
+        groupHeading2.append(makeGroupingSelect(true));
+        matrixHead.append(groupHeading2);
+        LEVELS.forEach((label, n) => {
+          matrixHead.append(makeLevelButton(label, n, true));
+        });
+      }
+      matrix.append(matrixHead);
+      let hasOverlap = false;
+      groups.forEach((g, i) => {
+        const row = el("div", "ws-group-row");
+        row.dataset.group = g.key;
+        row.dataset.currentGroup = String(i === pageIdx);
+        const groupLabel = el("span", "ws-group-label", g.name);
+        groupLabel.title = g.name;
+        groupLabel.onclick = () => chooseFromMap(i, level);
         const cells = el("div", "ws-cells");
-        groups.forEach((g, i) => {
+        LEVELS.forEach((label, n) => {
           const items = g.levels[n], count = items.length;
-          const unread = items.filter((t) => t.unread_result || t.unread).length;
+          const unread = items.filter(isUnread).length;
           const blocked = items.filter((t) => columnOf(t) === "blocked").length;
           const attention = items.filter((t) => columnOf(t) === "attention").length;
-          const cell = button("", "ws-cell", () => go(i, n));
-          cell.append(el("span", "ws-cell-count", count ? String(count) : ""));
+          const actionCount = blocked + attention;
+          if (n === 1 && actionCount > 0) hasOverlap = true;
+          const cell = button("", "ws-cell", () => chooseFromMap(i, n));
+          const main = el("span", "ws-cell-main");
           if (unread) {
             const dot = el("span", "ws-cell-unread");
             dot.setAttribute("aria-hidden", "true");
-            cell.append(dot);
+            main.append(dot);
           }
-          if (blocked || attention) {
-            const marker = el("span", "ws-cell-action", "!");
-            marker.setAttribute("aria-hidden", "true");
-            cell.append(marker);
+          main.append(el("span", "ws-cell-count", count ? String(count) : ""));
+          cell.append(main);
+          if (n === 0 && actionCount) {
+            const need = el("span", "ws-cell-need", needPhrase(actionCount));
+            need.setAttribute("aria-hidden", "true");
+            cell.append(need);
+          } else if (unread && (n === 1 || n === 2 || n === 0 && g.levels[1].length === 0)) {
+            const unreadWord = el("span", "ws-cell-unread-text", unread + " unread");
+            unreadWord.setAttribute("aria-hidden", "true");
+            cell.append(unreadWord);
           }
           cell.dataset.group = g.key;
           cell.dataset.level = String(n);
+          if (n === 0 && unread > 0 && g.levels[1].length === 0) cell.dataset.attnOnlyUnread = "true";
           cell.classList.toggle("ws-here", i === pageIdx);
           cell.classList.toggle("ws-selected", i === pageIdx && n === level);
-          const details = [count ? count + (count === 1 ? " conversation" : " conversations") : "Empty"];
+          cell.classList.toggle("ws-cell-empty", !count);
+          cell.classList.toggle("ws-has-action", Boolean(actionCount));
+          cell.classList.toggle("ws-has-unread", Boolean(unread));
+          const details = [countPhrase(count)];
           if (unread) details.push(unread + " unread");
           if (blocked) details.push(blocked + " blocked");
           if (attention) details.push(attention + " needing attention");
-          cell.title = [g.name, label2, ...details].join(" · ");
+          cell.title = [g.name, label, ...details].join(" · ");
           cell.setAttribute("aria-label", cell.title);
           cell.setAttribute("aria-current", String(i === pageIdx && n === level));
           cells.append(cell);
         });
-        matrix.append(cells);
+        row.append(groupLabel, cells);
+        matrix.append(row);
       });
-      body.append(labels, matrix);
-      minimap.append(body);
-      const foot = el("div", "ws-map-foot"), label = el("label", "", "Group by "), dimensionSelect = el("select");
-      dimensionSelect.setAttribute("aria-label", "Focus grouping");
-      for (const value of GROUPINGS) {
-        const o = el("option", "", value);
-        o.value = value;
-        o.selected = value === dimension;
-        dimensionSelect.append(o);
+      const legend = el("div", "ws-map-legend");
+      const legendKeys = el("div", "ws-legend-keys");
+      legendKeys.setAttribute("aria-hidden", "true");
+      const unreadKey = el("span", "ws-legend-item");
+      unreadKey.append(el("span", "ws-legend-unread"), el("span", "", "Unread"));
+      const needKey = el("span", "ws-legend-item");
+      needKey.append(el("span", "ws-legend-need-text", "Need you"));
+      legendKeys.append(unreadKey, needKey);
+      legend.append(legendKeys);
+      if (hasOverlap) legend.append(el("p", "ws-legend-note", "Some unread replies also need you."));
+      const foot = el("div", "ws-map-foot");
+      if (compact) {
+        const label = el("label", "", "Group by ");
+        label.append(makeGroupingSelect(false));
+        foot.append(label);
+      } else {
+        const shortcuts = el("p", "ws-map-shortcuts", "↑↓ states · ←→ groups · g group by · / search");
+        shortcuts.setAttribute("aria-hidden", "true");
+        foot.append(shortcuts);
       }
-      dimensionSelect.onchange = () => changeGrouping(dimensionSelect.value);
-      label.append(dimensionSelect);
-      foot.append(el("span", "", "← → groups · ↑ ↓ state"), label);
-      minimap.append(foot);
-      matrix.scrollLeft = previousScroll;
-      const left = pageIdx * 32;
-      if (left < matrix.scrollLeft) matrix.scrollLeft = left;
-      else if (left + 28 > matrix.scrollLeft + matrix.clientWidth) matrix.scrollLeft = left + 28 - matrix.clientWidth;
+      chooser.append(chooserHead, matrix, legend, foot);
+      if (labels) body.append(labels);
+      body.append(toggleBtn, backdrop, chooser);
+      minimap.append(body);
+      matrix.scrollLeft = previousScrollLeft;
+      matrix.scrollTop = previousScrollTop;
+      syncChooserState();
+      if (syncScroll) syncMatrixToCurrent();
     }
     function layout() {
-      if (!active()) return;
-      const width = viewport.clientWidth, peek = width < 900 ? 12 : 52, gap = width < 900 ? 10 : 22, pageWidth = Math.max(180, width - 2 * (peek + gap));
+      if (!active()) {
+        if (chooserOpen || inerted.size) syncChooserState();
+        return;
+      }
+      const width = viewport.clientWidth, pageWidth = Math.max(180, width);
       vtrack.style.transform = "translateY(" + -level * 100 + "%)";
       tracks.forEach((track, n) => {
         for (const page of track.children) {
           const i = Number(page.dataset.index), current = i === pageIdx && n === level;
-          page.style.left = peek + gap + i * (pageWidth + gap) + "px";
+          page.style.left = i * pageWidth + "px";
           page.style.width = pageWidth + "px";
           page.classList.toggle("ws-neighbor", i !== pageIdx);
           page.setAttribute("aria-hidden", String(!current));
+          page.inert = !current;
           for (const child of page.children) child.inert = !current;
         }
-        track.style.transform = "translateX(" + -pageIdx * (pageWidth + gap) + "px)";
+        track.style.transform = "translateX(" + -pageIdx * pageWidth + "px)";
         panes[n].inert = n !== level;
         panes[n].setAttribute("aria-hidden", String(n !== level));
       });
+      syncChooserState();
     }
-    function paint(remember = true) {
+    function paint(remember = true, syncMapScroll = false) {
       if (remember) rememberScroll();
+      if (keyState.active) keyState.blocked = true;
       const nothingOpen = !!emptyState && !["later", "archived"].includes(placement) && groups.every((g) => g.levels.every((items) => !items.length));
+      if (nothingOpen) chooserOpen = false;
       host.classList.toggle("ws-nothing-open", nothingOpen);
       if (nothingOpen) {
         emptyHost ||= el("div", "ws-overview-empty");
         emptyHost.replaceChildren(emptyState());
         if (emptyHost.parentNode !== host) host.append(emptyHost);
       } else emptyHost?.remove();
-      const focused = host.contains(document2.activeElement) ? document2.activeElement : null;
-      const focusThread = focused?.dataset.thread, focusAction = focused?.dataset.action;
-      const focusMap = !!focused?.closest?.(".ws-minimap");
+      const savedFocus = captureFocus(host.contains(document2.activeElement) ? document2.activeElement : null);
       tracks.forEach((track, n) => {
         const pages = groups.flatMap((g, i) => Math.abs(i - pageIdx) <= 1 ? [makePage(g, i, n)] : []);
         track.replaceChildren(...pages);
         for (const page of pages) page.scrollTop = scroll.get(n + ":" + page.dataset.key) || 0;
       });
-      drawMinimap();
+      drawMinimap(syncMapScroll);
       layout();
-      if (focusThread) {
-        const page = tracks[level].children[pageIdx === 0 ? 0 : 1];
-        const target = [...page?.querySelectorAll("[data-thread]") || []].find((e) => e.dataset.thread === focusThread && e.dataset.action === focusAction);
-        (target || page?.querySelector(".ws-page-title"))?.focus({ preventScroll: true });
-      } else if (focusMap) minimap.querySelector('.ws-level[aria-pressed="true"]')?.focus({ preventScroll: true });
+      restoreFocus(savedFocus);
     }
     function go(i, n) {
       if (!groups.length) return;
@@ -3320,7 +4020,7 @@ const WorkingSet = (() => {
       level = nextLevel;
       pageKey = groups[pageIdx].key;
       save();
-      paint();
+      paint(true, true);
       if (changedGroup) {
         const nextGroup = pageKey.startsWith("group:") ? pageKey.slice(6) : null;
         if (selectedGroup !== void 0) selectedGroup = nextGroup;
@@ -3338,20 +4038,105 @@ const WorkingSet = (() => {
       groups = derive(source, { dimension, workspace });
       order = groups.slice(1).map((g) => g.key);
       save();
-      paint(false);
+      paint(false, true);
       if (selectedGroup != null) onGroupChange?.(null);
     }
     function stepLevel(direction) {
       const next = level + direction;
       go(pageIdx, next === 1 && groups[pageIdx]?.levels[1].length === 0 ? next + direction : next);
     }
+    function handleModalKeydown(event, inCapture) {
+      if (event.defaultPrevented || event.isComposing) return false;
+      if (!active()) {
+        if (chooserOpen || inerted.size) syncChooserState();
+        return false;
+      }
+      if (!isModalOpen()) return false;
+      const chooser = minimap?.querySelector?.(".ws-chooser");
+      if (!chooser) return false;
+      const inChooser = Boolean(event.target && chooser.contains(event.target));
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        closeChooser(true);
+        return true;
+      }
+      if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const focusables = [...chooser.querySelectorAll?.("button, select, a[href], input, summary") || []].filter((n) => !n.disabled);
+        if (focusables.length) {
+          const first = focusables[0], last = focusables[focusables.length - 1];
+          if (event.shiftKey && (document2.activeElement === first || !chooser.contains(document2.activeElement))) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            last.focus?.();
+            return true;
+          }
+          if (!event.shiftKey && (document2.activeElement === last || !chooser.contains(document2.activeElement))) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            first.focus?.();
+            return true;
+          }
+        }
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return true;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      const lower = (event.key || "").toLowerCase();
+      const appShortcut = mod && !event.altKey && (event.shiftKey && (lower === "k" || lower === "s") || !event.shiftKey && lower === "f");
+      if (appShortcut) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return true;
+      }
+      if (!inChooser) {
+        if (!mod && !event.altKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation?.();
+          focusChooserEntry(chooser);
+          return true;
+        }
+        return false;
+      }
+      const nativeControl = Boolean(event.target?.closest?.("select, input, textarea, [contenteditable]"));
+      if (!inCapture) {
+        if (!nativeControl && event.key === "/" && !mod && !event.altKey) event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return true;
+      }
+      return false;
+    }
+    const modalCaptureKeydown = (event) => {
+      handleModalKeydown(event, true);
+    };
     function keydown(event) {
-      if (!active() || event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.target?.closest?.("input, textarea, select, button, a, summary, [contenteditable], [role=menu], [role=tablist]") || document2.querySelector("dialog[open], .thread-action-menu, .overview-layout-menu") || document2.body.classList.contains("navigation-open")) return;
+      if (!active()) {
+        if (chooserOpen || inerted.size) syncChooserState();
+        return;
+      }
+      if (event.defaultPrevented || event.isComposing) return;
+      if (isModalOpen()) {
+        handleModalKeydown(event, false);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.target?.closest?.("input, textarea, select, button, a, summary, [contenteditable], [role=menu], [role=tablist]") || document2.querySelector("dialog[open], .thread-action-menu, .overview-layout-menu") || document2.body.classList.contains("navigation-open")) return;
       const actions = { ArrowUp: () => stepLevel(-1), ArrowDown: () => stepLevel(1), ArrowLeft: () => go(pageIdx - 1, level), ArrowRight: () => go(pageIdx + 1, level), g: () => changeGrouping(GROUPINGS[(GROUPINGS.indexOf(dimension) + 1) % GROUPINGS.length]) };
       if (actions[event.key]) {
         event.preventDefault();
         actions[event.key]();
       }
+    }
+    function ancestorCanScroll(direction) {
+      const outer = host?.closest?.("#welcome, .welcome");
+      if (!outer || outer.scrollHeight <= outer.clientHeight + 1) return false;
+      return direction > 0 ? outer.scrollTop + outer.clientHeight < outer.scrollHeight - 1 : outer.scrollTop > 0;
     }
     function wheel(event) {
       if (!active() || event.ctrlKey || event.metaKey) return;
@@ -3374,6 +4159,10 @@ const WorkingSet = (() => {
       const page = event.target.closest?.(".ws-page"), direction = Math.sign(event.deltaY);
       if (page && (direction > 0 ? page.scrollTop + page.clientHeight < page.scrollHeight - 1 : page.scrollTop > 0)) {
         lastNative = now;
+        vertical = 0;
+        return;
+      }
+      if (!direction || ancestorCanScroll(direction) || level + direction < 0 || level + direction >= LEVELS.length) {
         vertical = 0;
         return;
       }
@@ -3406,30 +4195,166 @@ const WorkingSet = (() => {
       viewport.addEventListener("wheel", wheel, { passive: false });
       viewport.addEventListener("touchstart", (event) => {
         const t = event.touches[0], page = event.target.closest?.(".ws-page");
+        const outer = host?.closest?.("#welcome, .welcome");
         touch = event.touches.length === 1 ? {
           x: t.clientX,
           y: t.clientY,
           page,
           top: !page || page.scrollTop <= 0,
           bottom: !page || page.scrollTop + page.clientHeight >= page.scrollHeight - 1,
-          scroll: page?.scrollTop || 0
+          scroll: page?.scrollTop || 0,
+          outerScroll: outer?.scrollTop || 0
         } : null;
       }, { passive: true });
       viewport.addEventListener("touchend", (event) => {
         if (!touch || !active()) return;
         const t = event.changedTouches[0], dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+        const outer = host?.closest?.("#welcome, .welcome");
+        const outerMoved = outer && Math.abs((outer.scrollTop || 0) - touch.outerScroll) > 2;
         if (Math.abs(dx) > 60 && Math.abs(dx) > 1.4 * Math.abs(dy)) {
           go(pageIdx - Math.sign(dx), level);
-        } else if (Math.abs(dy) > 80 && Math.abs(dy) > 1.4 * Math.abs(dx) && (dy > 0 ? touch.top : touch.bottom) && (!touch.page || Math.abs(touch.page.scrollTop - touch.scroll) < 2)) go(pageIdx, level - Math.sign(dy));
+        } else if (!outerMoved && Math.abs(dy) > 80 && Math.abs(dy) > 1.4 * Math.abs(dx) && (dy > 0 ? touch.top : touch.bottom) && (!touch.page || Math.abs(touch.page.scrollTop - touch.scroll) < 2)) {
+          const dir = -Math.sign(dy);
+          if (!ancestorCanScroll(dir)) go(pageIdx, level + dir);
+        }
         touch = null;
       }, { passive: true });
       viewport.addEventListener("touchcancel", () => {
         touch = null;
       });
+      host.addEventListener("focusin", (event) => {
+        const targetEl = event.target;
+        const captured = captureFocus(targetEl);
+        lastNavFocus = captured && ["cell", "level", "toggle", "chooser-close", "grouping", "map"].includes(captured.kind) ? captured.kind : null;
+        const hover = window2.threadHover;
+        if (hover && !hover.isPinned?.() && (targetEl?.closest?.(".ws-minimap") || targetEl?.closest?.(".ws-card") && !targetEl.closest?.(".session[data-thread]"))) {
+          hover.hide();
+        }
+        const cell = targetEl?.closest?.(".ws-cell");
+        const matrix = cell && minimap?.querySelector?.(".ws-matrix");
+        if (!restoringFocus && cell && matrix && typeof cell.getBoundingClientRect === "function" && typeof matrix.getBoundingClientRect === "function") {
+          const cb = cell.getBoundingClientRect(), mb = matrix.getBoundingClientRect();
+          if (cb.right > mb.right) matrix.scrollLeft += Math.ceil(cb.right - mb.right + 4);
+          else if (cb.left < mb.left) matrix.scrollLeft -= Math.ceil(mb.left - cb.left + 4);
+          const headH = matrix.querySelector?.(".ws-matrix-head")?.getBoundingClientRect?.().height || 0;
+          if (cb.bottom > mb.bottom) matrix.scrollTop += Math.ceil(cb.bottom - mb.bottom + 4);
+          else if (cb.top < mb.top + headH) matrix.scrollTop -= Math.ceil(mb.top + headH - cb.top + 4);
+        } else if (!restoringFocus && targetEl?.closest?.(".ws-page") && targetEl.matches?.("button, a[href], select, summary") && !isControlReachable(targetEl)) {
+          revealControl(targetEl);
+        }
+      });
+      host.addEventListener("pointerdown", (event) => {
+        resetKeyState();
+        pressedPointer = controlSignature(event.target);
+      });
+      host.addEventListener("pointercancel", () => {
+        pressedPointer = null;
+      });
+      const activationKey = (event) => event.key === "Enter" ? "Enter" : event.key === " " || event.code === "Space" ? " " : null;
+      host.addEventListener("keydown", (event) => {
+        const k = activationKey(event);
+        if (!k) {
+          if (keyState.active) keyState.blocked = true;
+          return;
+        }
+        if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+        const control = event.target?.closest?.("button, a[href], summary");
+        if (!control || !host.contains(control)) return;
+        const sig = controlSignature(control);
+        if (event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (keyState.active) keyState.blocked = true;
+          else keyState = { active: true, key: k, sig, control, blocked: true };
+          return;
+        }
+        if (clearKeyTimer) {
+          window2.clearTimeout?.(clearKeyTimer);
+          clearKeyTimer = null;
+        }
+        if (!isControlReachable(control)) {
+          event.preventDefault();
+          event.stopPropagation();
+          revealControl(control);
+          keyState = { active: true, key: k, sig, control, blocked: true };
+          return;
+        }
+        keyState = { active: true, key: k, sig, control, blocked: false };
+      }, true);
+      host.addEventListener("keyup", (event) => {
+        const k = activationKey(event);
+        if (!k || !keyState.active) return;
+        const control = event.target?.closest?.("button, a[href], summary");
+        const sig = controlSignature(control);
+        const sameTarget = Boolean(control && control === keyState.control && sig === keyState.sig);
+        const invalid = keyState.blocked || keyState.key !== k || !sameTarget || !isControlReachable(control);
+        if (invalid) {
+          event.preventDefault();
+          event.stopPropagation();
+          keyState.blocked = true;
+          if (sameTarget && host.contains(control) && !isControlReachable(control)) revealControl(control);
+        }
+        if (clearKeyTimer) window2.clearTimeout?.(clearKeyTimer);
+        clearKeyTimer = window2.setTimeout ? window2.setTimeout(resetKeyState, 0) : null;
+        if (!clearKeyTimer) resetKeyState();
+      }, true);
+      host.addEventListener("focusout", () => {
+        if (keyState.active) keyState.blocked = true;
+      });
+      host.addEventListener("click", (event) => {
+        const control = event.target?.closest?.("button, select, a[href], summary");
+        const currentSig = controlSignature(control);
+        if (event.detail > 0 && pressedPointer && currentSig && pressedPointer !== currentSig) {
+          pressedPointer = null;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (event.detail === 0 && keyState.active) {
+          const invalid = keyState.blocked || !control || control !== keyState.control || !currentSig || currentSig !== keyState.sig || !isControlReachable(control);
+          keyState.blocked = true;
+          if (invalid) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (control && host.contains(control) && !isControlReachable(control)) revealControl(control);
+            return;
+          }
+          if (clearKeyTimer) window2.clearTimeout?.(clearKeyTimer);
+          clearKeyTimer = window2.setTimeout ? window2.setTimeout(resetKeyState, 0) : null;
+          if (!clearKeyTimer) resetKeyState();
+        }
+        pressedPointer = null;
+      }, true);
+      const trackOutsideFocus = (event) => {
+        if (!active()) {
+          lastNavFocus = null;
+          if (chooserOpen || inerted.size) syncChooserState();
+          return;
+        }
+        if (!host?.contains?.(event.target)) lastNavFocus = null;
+        if (!restoringFocus && isModalOpen()) {
+          const chooser = minimap?.querySelector?.(".ws-chooser");
+          if (chooser && !chooser.contains(event.target)) {
+            if (event.target?.closest?.("dialog[open]")) closeChooser(false);
+            else focusChooserEntry(chooser);
+          }
+        }
+      };
+      document2.addEventListener?.("focusin", trackOutsideFocus, true);
+      window2.addEventListener?.("keydown", modalCaptureKeydown, true);
+      window2.addEventListener?.("blur", resetKeyState);
+      window2.addEventListener?.("resize", layout);
       host.replaceChildren(viewport, minimap);
       document2.addEventListener("keydown", keydown);
       observer = new window2.ResizeObserver(layout);
       observer.observe(host);
+      if (typeof window2.MutationObserver === "function") {
+        visibilityObserver = new window2.MutationObserver(() => {
+          if (!active() && (chooserOpen || inerted.size)) syncChooserState();
+        });
+        visibilityObserver.observe(host, { attributes: true, attributeFilter: ["hidden"] });
+      }
+      host._cleanupOutsideFocus = trackOutsideFocus;
     }
     return {
       render(threads, target, options = {}) {
@@ -3443,10 +4368,12 @@ const WorkingSet = (() => {
         }
         const changedContext = context !== nextContext;
         if (changedContext) {
+          chooserOpen = false;
           rememberScroll();
           context = nextContext;
           restore("agent-coord.working-set:v3:" + context, options.placement);
         }
+        const prevPageKey = pageKey, prevLevel = level;
         if (controlled && (changedContext || selectedGroup !== options.selectedGroup)) {
           if (options.selectedGroup != null) dimension = "group";
           if (dimension === "group") pageKey = options.selectedGroup == null ? ALL : "group:" + options.selectedGroup;
@@ -3466,12 +4393,31 @@ const WorkingSet = (() => {
         pageKey = groups[pageIdx].key;
         signature = nextSignature;
         save();
-        paint(!changedContext);
+        paint(!changedContext, changedContext || pageKey !== prevPageKey || level !== prevLevel);
+      },
+      currentThread(id) {
+        if (!active() || !id) return null;
+        const t = byId.get(id);
+        if (!t) return null;
+        const currentGroup = groups[pageIdx];
+        if (currentGroup && !currentGroup.aggregate && !currentGroup.levels.some((list) => list.some((item) => item.thread_id === id))) return null;
+        return t;
+      },
+      contextKey() {
+        return context;
       },
       destroy() {
+        chooserOpen = false;
+        syncInert(false);
         document2.removeEventListener("keydown", keydown);
+        if (host?._cleanupOutsideFocus) document2.removeEventListener?.("focusin", host._cleanupOutsideFocus, true);
+        window2.removeEventListener?.("keydown", modalCaptureKeydown, true);
+        window2.removeEventListener?.("blur", resetKeyState);
+        window2.removeEventListener?.("resize", layout);
         window2.clearTimeout(wheelTimer);
+        resetKeyState();
         observer?.disconnect();
+        visibilityObserver?.disconnect();
         host?.replaceChildren();
       }
     };
@@ -4081,6 +5027,8 @@ const WorkingSet = (() => {
     derive,
     levelOf,
     columnOf,
+    closeOperation,
+    isUnread,
     needsReply,
     groupFor,
     createList,
@@ -23156,7 +24104,7 @@ async function respondFromList(thread) {
   const id = thread.open_ask?.id;
   if (thread.status !== "needs input" && id != null && inspector.openItems?.some((ask) => ask.id === id && !ask.snoozed)) inspector.open(id);
 }
-function threadMenuItems(thread, { inbox = false, response = null } = {}) {
+function threadMenuItems(thread, { inbox = false, response = null, includeClose = false, onClose = null } = {}) {
   thread = { ...thread };
   const revision = state.navigationRevision;
   const selection = state.selected;
@@ -23194,13 +24142,15 @@ function threadMenuItems(thread, { inbox = false, response = null } = {}) {
     if (WorkingSet.dismissible(thread))
       items.unshift({ label: "Dismiss from Attention", run: () => action(() => markThreadHandled(thread)) });
     if (response) items.unshift({ label: response, run: () => action(() => respondFromList(thread)) });
+  }
+  if ((inbox || includeClose) && thread.attention !== "archived") {
     const interruptStatus = thread.native_subagent ? "" : thread.status === "running" ? "Working" : thread.status === "needs input" ? "Needs input" : "";
     items.push({
       section: "closure",
       wide: true,
       interruptStatus,
       label: interruptStatus ? "Stop and close" : "Close thread",
-      run: () => action(() => toggleThreadClosed(thread))
+      run: () => action(() => onClose ? onClose(thread) : toggleThreadClosed(thread))
     });
   }
   return items.map(({ run, ...item }) => ({ ...item, run: () => {
@@ -23514,12 +24464,80 @@ function renderOverviewLayout(threads, upcoming = [], workingThreads = threads, 
   host.hidden = !atlas;
   if (workingHost) workingHost.hidden = !workingSet;
   if (workingSet && workingHost && !$("welcome").hidden) {
+    const snapshotFocusClose = (thread) => ({
+      id: thread?.thread_id || null,
+      expectedOp: WorkingSet.closeOperation(thread),
+      expectedNav: state.navigationRevision,
+      expectedSelected: state.selected,
+      expectedWorkspace: state.projectCwd || "all",
+      expectedPlacement: $("view").value,
+      expectedContext: state.workingSet?.contextKey?.()
+    });
+    const makeFocusCloseValidator = (snapshot) => {
+      let notified = false;
+      return () => {
+        const { id, expectedOp, expectedNav, expectedSelected, expectedWorkspace, expectedPlacement, expectedContext } = snapshot;
+        const reject = (reason) => {
+          if (!notified) {
+            notified = true;
+            state.threadActions?.notify("close-stale:" + id, reason);
+          }
+          return null;
+        };
+        if (!id || !expectedOp) return null;
+        if (state.overviewLayout?.mode !== "working-set" || $("welcome").hidden || state.navigationRevision !== expectedNav || state.selected !== expectedSelected || (state.projectCwd || "all") !== expectedWorkspace || $("view").value !== expectedPlacement || state.workingSet?.contextKey?.() !== expectedContext) {
+          return reject("Conversation view changed; close cancelled.");
+        }
+        if (state.closing.has(id) || state.pendingCloses?.has(id)) return null;
+        const focusThread = state.workingSet?.currentThread?.(id);
+        const sessionThread = (state.sessions || []).find((item) => item.thread_id === id);
+        if (!focusThread || !sessionThread) return reject("Conversation is no longer in this view.");
+        const currentOp = WorkingSet.closeOperation(sessionThread);
+        if (!currentOp) return reject("Conversation is already closed.");
+        if (currentOp !== expectedOp) {
+          return reject(currentOp === "stop-and-close" ? "Conversation started running; choose Stop and close to interrupt and close it." : "Conversation status changed; choose Close thread to confirm.");
+        }
+        return sessionThread;
+      };
+    };
     state.workingSet ||= WorkingSet.create({
       document,
       window,
       storage: state.overviewPreferences,
       isActive: () => state.overviewLayout?.mode === "working-set" && !$("welcome").hidden,
-      renderCard: (thread, needsReply) => threadCard({ ...thread, attention_target_thread_id: null, can_handle_response: false }, false, needsReply),
+      renderCard: (thread, needsReply) => {
+        const card = threadCard({ ...thread, attention_target_thread_id: null, can_handle_response: false }, false, needsReply);
+        const close = card.querySelector?.('[data-action="close"]');
+        if (close) {
+          const cardSnapshot = snapshotFocusClose(thread);
+          close.onclick = (event) => {
+            event.stopPropagation();
+            const resolveTarget = makeFocusCloseValidator(cardSnapshot);
+            action(() => toggleThreadClosed(thread, () => {
+            }, { resolveTarget }), close);
+          };
+        }
+        const more = card.querySelector?.('[data-action="more"]');
+        if (more) {
+          more.onclick = (event) => {
+            const live = state.workingSet?.currentThread?.(thread.thread_id);
+            const session = (state.sessions || []).find((item) => item.thread_id === thread.thread_id);
+            const current = live && session ? session : null;
+            if (!current || current.attention === "archived") {
+              event.stopPropagation();
+              state.threadActions?.notify("close-stale:" + thread.thread_id, "Conversation is no longer in this view.");
+              return;
+            }
+            const menuSnapshot = snapshotFocusClose(current);
+            state.threadActions.showMenu(more, current.title, threadMenuItems(current, {
+              includeClose: true,
+              onClose: () => toggleThreadClosed(current, () => {
+              }, { resolveTarget: makeFocusCloseValidator(menuSnapshot) })
+            }), event);
+          };
+        }
+        return card;
+      },
       onOpen: (id) => action(() => select(id)),
       onGroupChange: (id) => action(() => savedViews.openGroup(id)),
       onDismiss: (thread) => action(() => markThreadHandled(thread)),
@@ -28914,7 +29932,13 @@ async function threadClosedWhenDone(id) {
 }
 $("close-when-done").onclick = () => action(onHeaderThread((thread) => toggleCloseWhenDone(thread.thread_id)));
 async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess = () => {
-}) {
+}, options = {}) {
+  const resolveTarget = options?.resolveTarget;
+  if (resolveTarget) {
+    const live = resolveTarget();
+    if (!live) return;
+    thread = live;
+  }
   const id = thread?.thread_id || state.selected;
   if (!id || !thread || state.closing.has(id) || state.confirmingCloses?.has(id)) return;
   const reopening = thread.attention === "archived";
@@ -28928,6 +29952,11 @@ async function toggleThreadClosed(thread = state.detail?.work_thread, onSuccess 
       state.confirmingCloses.delete(id);
     }
     if (!closeOptions) return;
+  }
+  if (resolveTarget) {
+    const live = resolveTarget();
+    if (!live) return;
+    thread = live;
   }
   const previous = { ...thread, thread_id: id };
   const snapshot = reopening ? null : state.threadActions?.captureClose(id);
