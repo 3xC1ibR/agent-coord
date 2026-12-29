@@ -591,9 +591,12 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     toolbar.replaceChildren(clustering, crumb);
     const older = c?.members.filter(a => foldableFinished(field, a)).length;
     if (older) {
-      const history = button(state.historyExpanded ? "Fold older finished" : "Show " + older + " older finished", "history", () => {
+      const history = button(state.historyExpanded ? "Fold" : "Show " + older, "history", () => {
         state.historyExpanded = !state.historyExpanded; draw();
       }, "history", c.key);
+      history.append($("span", "history-detail", " older finished"));
+      history.title = history.textContent;
+      history.setAttribute("aria-label", history.textContent);
       history.setAttribute("aria-expanded", String(state.historyExpanded));
       history.setAttribute("aria-describedby", "atlas-finished-status");
       toolbar.append(history);

@@ -2328,10 +2328,13 @@ const LiveAtlas = (() => {
       toolbar.replaceChildren(clustering, crumb);
       const older = c?.members.filter((a) => foldableFinished(field, a)).length;
       if (older) {
-        const history2 = button(state2.historyExpanded ? "Fold older finished" : "Show " + older + " older finished", "history", () => {
+        const history2 = button(state2.historyExpanded ? "Fold" : "Show " + older, "history", () => {
           state2.historyExpanded = !state2.historyExpanded;
           draw();
         }, "history", c.key);
+        history2.append($2("span", "history-detail", " older finished"));
+        history2.title = history2.textContent;
+        history2.setAttribute("aria-label", history2.textContent);
         history2.setAttribute("aria-expanded", String(state2.historyExpanded));
         history2.setAttribute("aria-describedby", "atlas-finished-status");
         toolbar.append(history2);

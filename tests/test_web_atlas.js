@@ -571,6 +571,47 @@ test("shallow bottom maps retain full references, enlarged territories and a sep
   }
 });
 
+test("short family paths retain the selected map target and exact destinations as the dock resizes",()=>{
+  for(const [width,height,target] of [[663,84,44],[762,122,44],[966,105,32]]){
+    const c=setup(target===44);
+    const source=["first","second","third","fourth"].map((id,i,ids)=>thread(id,{
+      title:id+" subject".repeat(30),creation_mode:"orchestration",created_by_thread_id:ids[i-1],
+      work_phase:i===3?"finished":"investigation",updated_at:now/1000-(i===3?14*86400:10)}));
+    source.push(thread("archive",{work_phase:"finished",updated_at:now/1000-14*86400}));
+    c.render(source);
+    const svg=c.host.querySelector("svg"),canvas=c.host.querySelector(".canvas");
+    selectValue(control(c.host,"Panel position"),"bottom");
+    canvas.clientWidth=width;canvas.clientHeight=height;c.observers[0].fn();
+    const inspect=id=>enter(byAgent(c.host,id).at(-1));
+    const selected=id=>{
+      const mark=svg.querySelector(".nodes").querySelector(".peeked");
+      const [x,y,w,h]=svg.getAttribute("viewBox").split(" ").map(Number);
+      const [cx,cy]=mark.getAttribute("transform").slice(10,-1).split(" ").map(Number);
+      const radius=Number(mark.querySelector(".node-hit").getAttribute("r"));
+      const right=x+Number(svg.querySelector(".phase-ruler").getAttribute("x"))*w/width;
+      assert.equal(mark.dataset.agentId,id);
+      assert.ok(cx-radius>=x&&cx+radius<=right&&cy-radius>=y&&cy+radius<=y+h);
+      assert.ok(2*radius*width/w>=target-.01);
+      assert.equal(c.host.querySelector(".family-name").dataset.agentId,id);
+      assert.equal(c.host.querySelector(".history").getAttribute("aria-label"),"Show 1 older finished");
+      assert.equal(c.host.dataset.panel,"bottom");
+    };
+    inspect("first");selected("first");
+    for(const id of ["second","third","fourth"]){
+      press(c.host.querySelectorAll(".family-member").find(e=>e.dataset.agentId===id));selected(id);
+    }
+    const menu=()=>control(c.host,"Family ancestors");
+    menu().focus();c.render(source);assert.equal(c.doc.activeElement,menu());
+    assert.deepEqual(menu().children.map(e=>e.value),["","first","second","third"]);
+    selectValue(menu(),"third");selected("third");
+    press(c.host.querySelector(".ancestor"));selected("first");
+    press(c.host.querySelector(".place"));
+    assert.equal(c.host.querySelector(".family-name"),null);
+    assert.equal(c.host.querySelector(".history").textContent,"Show 2 older finished");
+    assert.deepEqual(c.opened,[]);
+  }
+});
+
 test("camera, territory drag and free pins are isolated by workspace and grouping",()=>{
   const c=setup(), source=family();c.render(source);
   const view=()=>c.host.querySelector("svg").getAttribute("viewBox");

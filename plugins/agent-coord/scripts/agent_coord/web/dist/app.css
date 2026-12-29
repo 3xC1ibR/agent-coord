@@ -13129,41 +13129,67 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   .live-atlas .legend .scale-key {
     display: none;
   }
-  @container (min-width: 700px) {
-    .live-atlas[data-panel=bottom] {
+  .live-atlas[data-panel=bottom] {
+    grid-template-rows: auto minmax(0, 1fr) clamp(calc(2 * var(--atlas-target)), calc(50% - var(--atlas-target) - var(--space-3)), 40%) auto;
+  }
+  .live-atlas .toolbar:has(.family-name),
+  .live-atlas[data-panel=bottom] :is(.toolbar, .atlas-footer) {
+    flex-wrap: nowrap;
+    gap: var(--space-1);
+    padding: var(--space-0-5) var(--space-2);
+  }
+  .live-atlas .toolbar .crumb:has(.family-name),
+  .live-atlas[data-panel=bottom] .crumb {
+    min-width: 0;
+    gap: var(--space-1);
+  }
+  .live-atlas .toolbar:has(.family-name) .clustering > span,
+  .live-atlas[data-panel=bottom] .clustering > span,
+  .live-atlas[data-panel=bottom] .crumb :is(.project-name, small) {
+    display: none;
+  }
+  .live-atlas .toolbar:has(.family-name) button {
+    padding-inline: var(--space-1);
+  }
+  .live-atlas .toolbar:has(.family-name) .history-detail {
+    display: none;
+  }
+  .live-atlas[data-panel=bottom] .controls {
+    flex-wrap: nowrap;
+    gap: var(--space-1);
+  }
+  .live-atlas[data-panel=bottom] .history {
+    max-width: 30%;
+  }
+  .live-atlas[data-panel=bottom]:has(.place) .legend :is(.symbol-key, .rim-key) {
+    display: none;
+  }
+  @container (width < 50em) {
+    .live-atlas[data-panel=bottom] .legend :is(.symbol-key, .progress-key, .rim-key) {
+      display: none;
+    }
+  }
+  @container (min-width: 50em) {
+    .live-atlas[data-panel=bottom]:not(:has(.place)) {
       grid-template-areas: "tools controls" "map map" "panel panel" "key key";
       grid-template-columns: minmax(0, 1fr) auto;
       grid-template-rows: auto minmax(0, 1fr) max(35%, calc(3 * var(--atlas-target))) auto;
     }
-    .live-atlas[data-panel=bottom] .atlas-footer {
+    .live-atlas[data-panel=bottom]:not(:has(.place)) .atlas-footer {
       display: contents;
     }
-    .live-atlas[data-panel=bottom] .controls {
+    .live-atlas[data-panel=bottom]:not(:has(.place)) .controls {
       grid-area: controls;
+      flex-wrap: wrap;
       max-width: 62cqi;
-      gap: var(--space-1);
       border-bottom: var(--rule-width) solid var(--line);
       padding: var(--space-1) var(--space-2);
     }
-    .live-atlas[data-panel=bottom] .legend {
+    .live-atlas[data-panel=bottom]:not(:has(.place)) .legend {
       grid-area: key;
       padding: var(--space-1) var(--space-3);
       border-top: var(--rule-width) solid var(--line);
       justify-content: center;
-    }
-    .live-atlas[data-panel=bottom] .clustering > span,
-    .live-atlas[data-panel=bottom] .crumb :is(.project-name, small) {
-      display: none;
-    }
-    .live-atlas[data-panel=bottom] :is(.toolbar, .crumb) {
-      min-width: 0;
-      gap: var(--space-1);
-    }
-    .live-atlas[data-panel=bottom] .crumb:has(.family-name) {
-      flex-wrap: wrap;
-    }
-    .live-atlas[data-panel=bottom] .history {
-      max-width: 30%;
     }
   }
 }
