@@ -397,6 +397,10 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
   }
   const allBounds = () => viewFor([...clusters.values()]);
   const clusterOf = id => territoryByAgent.get(id);
+  function resetDirectory() {
+    panel.querySelector(".directory").scrollTop = 0;
+    if (state.panel === "right" && !requestPosition) panel.scrollTop = 0;
+  }
   function fitCurrent(animate = true) {
     state.fitted = true;
     state.fitKey = null;
@@ -407,8 +411,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     Object.assign(state, {level: 0, focus: null, hub: null, selected: null, highlight: null, hovered: null});
     fitCurrent(animate);
     if (previous && clusters.has(previous)) focusControl("territory", previous);
-    panel.scrollTop = 0;
-    panel.querySelector(".directory").scrollTop = 0;
+    resetDirectory();
   }
   function focusCluster(key, animate = true) {
     if (!clusters.has(key)) return;
@@ -416,8 +419,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     Object.assign(state, {level: 1, focus: key, hub: null, selected: null, highlight: null, hovered: null});
     fitCurrent(animate);
     focusControl("all");
-    panel.scrollTop = 0;
-    panel.querySelector(".directory").scrollTop = 0;
+    resetDirectory();
   }
   function nodeInView(id) {
     const a = currentField.byId(id), v = state.view, padding = targetSize() * px() / 2;
@@ -580,7 +582,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       state.labels = value; resolveLabels(field); applyView();
     });
     const position = selector("Panel position", [["right", "Panel: right"], ["bottom", "Panel: bottom"]], state.panel, value => {
-      state.panel = value; stageRoot.dataset.panel = value;
+      state.panel = value;
       if (canArrange()) clusterPos.clear();
       fitCurrent(false);
     });
@@ -673,14 +675,59 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     detail.append(actions);
     return detail;
   }
+  // A request may move between the panel's scroll frame and its own frame.
+  // Remember the visible conversation and offset, even if incoming work
+  // changes its ordinal position or the row wraps differently after docking.
+  let requestPosition = null;
+  function rememberRequest(active) {
+    requestPosition = null;
+    const list = panel.querySelector(".requests-list");
+    if (!list) return;
+    const frame = stageRoot.dataset.panel === "right" ? panel : list;
+    const {top, bottom} = frame.getBoundingClientRect();
+    if (active && list.contains(active) && active.dataset.atlasFocus) {
+      const box = active.getBoundingClientRect();
+      if (box.top >= top && box.bottom <= bottom) {
+        requestPosition = {action: active.dataset.atlasFocus, offset: box.top - top};
+        return;
+      }
+    }
+    if (!frame.scrollTop || list.getBoundingClientRect().top > top + 1) return;
+    const rows = [...list.querySelectorAll(".ask-item")];
+    const visible = rows.find(item => item.getBoundingClientRect().bottom > top);
+    if (visible) requestPosition = {id: visible.dataset.agentId, offset: visible.getBoundingClientRect().top - top};
+  }
+  function restoreRequest() {
+    const list = panel.querySelector(".requests-list");
+    const frame = state.panel === "right" ? panel : list;
+    if (!requestPosition || (frame === panel && (state.selected || state.hub))) return;
+    const item = requestPosition.action
+      ? [...list.querySelectorAll("button")].find(button => button.dataset.atlasFocus === requestPosition.action)
+      : [...list.querySelectorAll(".ask-item")].find(row => row.dataset.agentId === requestPosition.id);
+    if (!item) { requestPosition = null; return; }
+    const box = item.getBoundingClientRect();
+    const offset = Math.max(-box.height + targetSize(), Math.min(requestPosition.offset, frame.clientHeight - targetSize()));
+    frame.scrollTop += box.top - frame.getBoundingClientRect().top - offset;
+  }
   function drawPanel(field) {
     const directory = $("div", "directory"), selected = field.byId(state.selected);
     const requests = $("section", "requests-list");
+    const requestsFirst = state.panel === "right" && !selected && !state.hub;
     if (selected) directory.append(drawInspector(field, selected));
     if (state.hub) directory.append(drawFamilyPanel(field));
     else if (field.agents.length) directory.append(drawIndex(field));
     const asks = field.asks(), head = $("h2", "panel-head");
     head.append($("i"), "Needs you", $("span", "total", asks.length));
+    if (requestsFirst && asks.length) {
+      const destination = state.focus ? "Members" : state.grouping === "group" ? "Groups" : "Domains";
+      const jump = button(destination + " ↓", "jump-index", () => {
+        const first = directory.querySelector(".index-place, .index-member");
+        first?.focus({preventScroll: true});
+        panel.scrollTop += directory.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+      }, "jump-index");
+      jump.setAttribute("aria-label", "Jump to " + destination.toLowerCase());
+      head.append(jump);
+    }
     requests.append(head);
     if (!asks.length) requests.append($("p", "calm", "Nothing needs you."));
     for (const a of asks) {
@@ -692,18 +739,18 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       const title = $("b", null, a.title);
       title.title = a.id;
       top.append(familySymbol(a), title, $("small", null, field.relativeTime(a.ask?.askedAt || a.updatedAt)));
-      const source = $("div", "from");
-      source.append($("span", "kind", a.ask ? grouping.reason(a.source).label : "Needs you"));
+      const source = $("span", "from"), reason = $("span", "kind", a.ask ? grouping.reason(a.source).label : "Needs you");
       if (a.client) source.append(AgentField.providerLogo(a.client));
       source.append(c.reference + " · " + c.label + (parent ? " · From " + parent.title : ""));
-      const identity = $("div", "identity"); identity.append(top, source);
+      const identity = $("div", "identity"); identity.append(top, reason, source);
       const actions = $("div", "act");
       actions.append(button("Open conversation", "open", () => onOpen(a.id), "open-request", a.id),
         button(state.highlight === a.id ? "Inspect" : "Show on map", "locate", locate, "locate", a.id));
       item.append(identity, $("p", "q", preview(a.ask?.question || a.next.action)), actions);
       requests.append(item);
     }
-    panel.replaceChildren(directory, requests);
+    if (requestsFirst) panel.replaceChildren(requests, directory);
+    else panel.replaceChildren(directory, requests);
   }
   function drawFamilyPanel(field) {
     const root = rootOf(state.hub);
@@ -953,6 +1000,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const title = svgEl("title", {}, g); title.textContent = a.title + "\n" + doing + "\n" + "last activity " + field.relativeTime(field.lastActivity(a)) + " · started " + new Date(a.createdAt).toLocaleDateString() + (parentAgent ? "\nFrom " + (parentAgent.name || parentAgent.title) : "") + (kids.length ? "\n" + kids.length + " children" : "") + (a._pinned ? "\nPinned freely: position overrides phase" : "") + (a.domains?.length ? "\nReported domain: " + a.domains.join(", ") : "") + (a.workspace ? "\n" + a.workspace : "");
     if (!far || !state.focus) {
       const label = svgEl("g", {class: "node-caption"}, g);
+      svgEl("rect", {class: "label-paper"}, label);
       svgEl("text", {class: "node-label" + (hubView ? " hub-label" : "")}, label);
       svgEl("text", {class: "node-doing"}, label);
     }
@@ -1059,43 +1107,89 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       caption.classList.toggle("unplaced", !placed);
     }
     const active = a => a.id === state.hovered || a.id === state.selected || a.id === state.highlight;
-    const rank = a => a.id === state.hovered ? 0 : active(a) ? 1 : field.needsUser(a) ? 2 : a.id === state.hub ? 3 : a._family === state.hub ? 4 : 5;
-    const edges = [];
+    const rank = a => a.id === state.selected ? 0 : active(a) ? 1 : field.needsUser(a) ? 2 : a.id === state.hub ? 3 : a._family === state.hub ? 4 : 5;
+    const edges = [], outlines = new Map();
     if (focused) for (const a of members) {
       const parent = positions.get(a.parentId);
-      if (parent && !foldedFinished(field, a)) edges.push([parent, positions.get(a.id)]);
+      if (parent && (!foldedFinished(field, a) || phaseMatches(a))) edges.push([parent, positions.get(a.id)]);
+      if (a._pinned) edges.push([{cx: x(a._home.x), cy: y(a._home.y)}, positions.get(a.id)]);
     }
-    const crosses = box => edges.some(([p, q]) => {
-      // Clip a lineage segment against both axes of the candidate rectangle.
-      let start = 0, end = 1;
-      for (const [u, v, min, max] of [[p.cx, q.cx, box.x, box.x + box.w], [p.cy, q.cy, box.y, box.y + box.h]]) {
-        if (u === v) { if (u < min || u > max) return false; continue; }
-        const a = (min - u) / (v - u), b = (max - u) / (v - u);
-        start = Math.max(start, Math.min(a, b)); end = Math.min(end, Math.max(a, b));
+    // Use the same sampled boundary as the painted territory. With no
+    // boundary crossing, one interior point establishes ownership.
+    function outline(c) {
+      if (!outlines.has(c)) {
+        const scale = far ? c.overviewRadius / c.r : 1;
+        const points = AtlasLayout.contour(c.geometry).map(p => ({cx: x(c.x + p.x * scale), cy: y(c.y + p.y * scale)}));
+        outlines.set(c, points.slice(1).map((point, i) => [points[i], point]));
       }
-      return start <= end;
-    });
+      return outlines.get(c);
+    }
+    function crosses(box, segments, margin) {
+      const left = box.x - margin, right = box.x + box.w + margin;
+      const top = box.y - margin, bottom = box.y + box.h + margin;
+      return segments.some(([p, q]) => {
+        if (Math.max(p.cx, q.cx) < left || Math.min(p.cx, q.cx) > right ||
+            Math.max(p.cy, q.cy) < top || Math.min(p.cy, q.cy) > bottom) return false;
+        // Clip the line to the horizontal extent, then test its vertical span.
+        if (p.cx === q.cx) return true;
+        const slope = (q.cy - p.cy) / (q.cx - p.cx);
+        const y0 = p.cy + (Math.max(left, Math.min(p.cx, q.cx)) - p.cx) * slope;
+        const y1 = p.cy + (Math.min(right, Math.max(p.cx, q.cx)) - p.cx) * slope;
+        return Math.max(y0, y1) >= top && Math.min(y0, y1) <= bottom;
+      });
+    }
     for (const a of [...members].sort((a, b) => rank(a) - rank(b))) {
       const el = nodeEls.get(a.id), caption = el?.querySelector(".node-caption");
       if (!caption) continue;
       el.classList.add("label-hidden");
       const eligible = state.labels === "on" || state.labels === "needs" && field.needsUser(a)
         || state.labels === "auto" && (field.needsUser(a) || focused && (a._band !== "finished" || a._family === state.hub));
-      if ((!eligible && !active(a)) || (foldedFinished(field, a) && !phaseMatches(a))) continue;
+      if (state.labels === "off" || (!eligible && !active(a)) || (foldedFinished(field, a) && !phaseMatches(a))) continue;
       const {cx, cy, radius} = positions.get(a.id), gap = radius + 2;
       const lineHeight = Math.ceil(textSize * 1.4);
       const doing = active(a) ? shorten(nodeDoing(a, field), 185, textSize) : "";
-      const limit = Math.min(225, width * .48);
-      for (const maximum of [limit, 120, 78]) {
+      const limit = Math.min(active(a) ? 320 : 225, width * .48);
+      const territory = clusterOf(a.id), automatic = far && state.labels === "auto" && !active(a);
+      const lengths = automatic ? [limit] : [limit, 120, 78];
+      for (const maximum of lengths) {
         const name = shorten(a.title, maximum, textSize);
-        const second = maximum === limit ? doing : "";
-        const w = Math.max(measure(name), measure(second)) + 8, h = (second ? 2 : 1) * lineHeight + 2;
-        const right = cx + gap, left = cx - gap - w, center = cy - h / 2;
-        const candidates = [[right, center], [left, center], [cx - w / 2, cy - gap - h], [cx - w / 2, cy + gap],
-          [right, cy - h], [left, cy - h], [right, cy], [left, cy]];
-        const choices = candidates.map(([x, y]) => ({x, y, w, h})).filter(clear);
-        const box = choices.find(b => !crosses(b)) || (active(a) && maximum === 78 ? choices[0] : null);
+        if (automatic && name !== a.title) continue;
+        let box, second, best = Infinity;
+        // Try the full title alone before shortening it for a status line.
+        for (const detail of doing && maximum === limit ? [doing, ""] : [""]) {
+          const w = Math.max(measure(name), measure(detail)) + 8, h = (detail ? 2 : 1) * lineHeight + 4;
+          const consider = (left, top) => {
+            const candidate = {x: left, y: top, w, h};
+            const dx = Math.max(0, left - cx, cx - left - w), dy = Math.max(0, top - cy, cy - top - h);
+            let score = Math.hypot(dx, dy) + Math.hypot(left + w / 2 - cx, top + h / 2 - cy) * .08 - (detail ? 3 : 0);
+            if (score >= best || !clear(candidate) || crosses(candidate, edges, 4)) return;
+            const boundary = outline(territory);
+            if (crosses(candidate, boundary, 2)) {
+              if (automatic || (!active(a) && state.labels === "auto")) return;
+              score += lineHeight;
+            }
+            if (automatic) {
+              const u = left + w / 2, v = top + h / 2;
+              let inside = false;
+              for (const [p, q] of boundary) {
+                if ((p.cy > v) !== (q.cy > v) && u < p.cx + (v - p.cy) * (q.cx - p.cx) / (q.cy - p.cy)) inside = !inside;
+              }
+              if (!inside) return;
+            }
+            if (score < best) { best = score; box = candidate; second = detail; }
+          };
+          const shifts = active(a) ? [0, -.5, .5, -1, 1, -1.5, 1.5, -2, 2] : [0, -.5, .5];
+          const distances = active(a) ? [gap, gap + lineHeight / 2, gap + lineHeight, gap + 1.5 * lineHeight, gap + 2 * lineHeight] : [gap];
+          for (const distance of distances) for (const shift of shifts) {
+            const top = cy - h / 2 + shift * lineHeight, left = cx - w / 2 + shift * w / 4;
+            consider(cx + distance, top); consider(cx - distance - w, top);
+            consider(left, cy - distance - h); consider(left, cy + distance);
+          }
+        }
         if (!box) continue;
+        const paper = caption.querySelector(".label-paper");
+        paper.setAttribute("x", -4); paper.setAttribute("y", -lineHeight * .8);
+        paper.setAttribute("width", box.w); paper.setAttribute("height", box.h);
         occupied.push(box);
         caption.setAttribute("transform", "translate(" + (box.x - cx + 4) * k + " " + (box.y - cy + lineHeight * .8) * k + ") scale(" + k + ")");
         caption.querySelector(".node-label").textContent = name;
@@ -1131,7 +1225,9 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
     const field = currentField;
     const active = document.activeElement;
     const key = active && stageRoot.contains(active) ? active.dataset.atlasFocus : null;
+    rememberRequest(active);
     const scroll = [panel.scrollTop, panel.querySelector(".directory")?.scrollTop, panel.querySelector(".requests-list")?.scrollTop];
+    stageRoot.dataset.panel = state.panel;
     const previousPhases = phaseKey?.querySelector(".phase-list");
     const phaseScroll = [previousPhases?.scrollLeft, previousPhases?.scrollTop];
     painting = true;
@@ -1172,6 +1268,7 @@ function create({document, window, storage, onOpen, onInspect, providerLogo, emp
       panel.scrollTop = scroll[0] || 0;
       panel.querySelector(".directory").scrollTop = scroll[1] || 0;
       panel.querySelector(".requests-list").scrollTop = scroll[2] || 0;
+      restoreRequest();
       if (phaseKey && phaseScroll.some(Boolean)) {
         const list = phaseKey.querySelector(".phase-list");
         list.scrollLeft = phaseScroll[0]; list.scrollTop = phaseScroll[1];

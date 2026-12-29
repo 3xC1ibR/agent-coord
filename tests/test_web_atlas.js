@@ -143,6 +143,75 @@ test("index, map and requests preserve exact identities and independent keyboard
   assert.deepEqual(c.opened,["reviewer","reviewer"]);
 });
 
+test("requests precede the side index and keep their focused action through reorder and dock changes",()=>{
+  const c=setup(false), source=family();
+  const additional=["second","third"].map(id=>thread(id,{title:"Release review",needs_attention:true,attention_reason:"review",
+    checkpoint:{next_actor:"user",next_action:"Confirm "+id+"?"}}));
+  c.render([...source,...additional]);
+  const panel=c.host.querySelector(".panel"),first=()=>panel.children[0].className;
+  assert.equal(first(),"requests-list");
+  assert.equal(panel.querySelectorAll(".ask-item").length,3);
+  press(panel.querySelector(".jump-index"));
+  assert.equal(c.doc.activeElement,panel.querySelector(".index-place"));
+  press(panel.querySelectorAll(".index-place")[1]);
+  assert.equal(first(),"requests-list");
+  press(panel.querySelector(".jump-index"));
+  assert.equal(c.doc.activeElement,panel.querySelector(".index-member"));
+  const request=()=>panel.querySelectorAll(".ask-item").find(e=>e.dataset.agentId==="third");
+  request().querySelector(".open").focus();
+  c.render([additional[1],...source,additional[0]]);
+  assert.equal(c.doc.activeElement,request().querySelector(".open"));
+  press(c.doc.activeElement);
+  assert.deepEqual(c.opened,["third"]);
+  selectValue(control(c.host,"Panel position"),"bottom");
+  assert.equal(first(),"directory");
+  assert.equal(c.doc.activeElement,control(c.host,"Panel position"));
+  selectValue(control(c.host,"Panel position"),"right");
+  assert.equal(first(),"requests-list");
+  press(panel.querySelectorAll(".ask-item").find(e=>e.dataset.agentId==="reviewer").querySelector(".locate"));
+  assert.equal(first(),"directory");
+  assert.ok(panel.querySelector(".family-panel"));
+  press(panel.querySelectorAll(".family-member")[1]);
+  assert.equal(panel.children[0].children[0].className,"atlas-inspector");
+  assert.deepEqual(c.opened,["third"]);
+});
+
+test("a selected family title keeps its full text clear of branch lines and respects Off",()=>{
+  const c=setup(false),source=family().slice(0,2);
+  const child=(id,parent,work_phase)=>thread(id,{work_phase,creation_mode:"orchestration",created_by_thread_id:parent});
+  Object.assign(source[0],{title:"Migration plan",needs_attention:true,attention_reason:"blocked"});
+  source[1].title="Weekend opening hours";
+  source.push(child("import","supervisor","implementation"),child("archive","import","finished"),child("keys","supervisor","investigation"));
+  c.render(source);
+  const canvas=c.host.querySelector(".canvas"),svg=c.host.querySelector("svg");
+  canvas.clientWidth=722;canvas.clientHeight=594;c.observers[0].fn();
+  enter(byAgent(c.host,"supervisor")[0]);
+  press(c.host.querySelectorAll(".family-member").find(e=>e.dataset.agentId==="reviewer"));
+  const selected=byAgent(c.host,"reviewer").at(-1);
+  const caption=selected.querySelector(".node-caption"),paper=caption.querySelector(".label-paper");
+  assert.ok(!selected.classList.contains("label-hidden"));
+  assert.equal(caption.querySelector(".node-label").textContent,source[1].title);
+  const origin=e=>e.getAttribute("transform").split(")")[0].slice(10).split(" ").map(Number);
+  const scale=canvas.clientWidth/Number(svg.getAttribute("viewBox").split(" ")[2]);
+  const [x,y]=origin(selected).map((n,i)=>(n+origin(caption)[i])*scale);
+  const left=x+Number(paper.getAttribute("x")),top=y+Number(paper.getAttribute("y"));
+  const right=left+Number(paper.getAttribute("width")),bottom=top+Number(paper.getAttribute("height"));
+  assert.equal(svg.querySelectorAll(".lineage").length,4);
+  for(const line of svg.querySelectorAll(".lineage")){
+    const [x1,y1,x2,y2]=["x1","y1","x2","y2"].map(k=>Number(line.getAttribute(k))*scale);
+    const steps=Math.ceil(Math.hypot(x2-x1,y2-y1));
+    for(let i=0;i<=steps;i++){
+      const px=x1+(x2-x1)*i/steps,py=y1+(y2-y1)*i/steps;
+      assert.ok(px<left-3||px>right+3||py<top-3||py>bottom+3);
+    }
+  }
+  const labels=control(c.host,"Thread labels");
+  selectValue(labels,"off");selected.focus();
+  assert.ok(selected.classList.contains("label-hidden"));
+  assert.ok(selected.getAttribute("aria-label").includes(source[1].title));
+  selectValue(labels,"auto");assert.equal(caption.querySelector(".node-label").textContent,source[1].title);
+});
+
 test("zoom, phase, member and pin focus survive synchronous blur and inventory replacement",()=>{
   const c=setup(), source=family();c.render(source);
   press(c.host.querySelectorAll(".index-place")[1]);

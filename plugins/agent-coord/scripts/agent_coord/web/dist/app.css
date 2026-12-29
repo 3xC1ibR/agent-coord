@@ -12332,7 +12332,8 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 }
 .live-atlas .crumb button,
 .live-atlas .close,
-.live-atlas .locate {
+.live-atlas .locate,
+.live-atlas .jump-index {
   background: transparent;
   border-color: transparent;
   color: var(--atlas-action);
@@ -12656,6 +12657,10 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
   font-size: var(--text-sm);
   font-weight: 500;
 }
+.live-atlas .node-caption .label-paper {
+  stroke: none;
+  fill: var(--paper);
+}
 .live-atlas .node-caption text {
   paint-order: stroke;
 }
@@ -12698,6 +12703,18 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas .panel-head .close {
   margin-left: auto;
   font-size: var(--text-sm);
+}
+.live-atlas .jump-index {
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+.live-atlas .requests-list:first-child {
+  border-bottom: var(--rule-width) solid var(--line-strong);
+}
+.live-atlas .requests-list > .panel-head,
+.live-atlas .place-index > h2.panel-head {
+  min-height: var(--control-sm);
+  padding-block: var(--space-1);
 }
 .live-atlas .panel .total {
   color: var(--atlas-meta);
@@ -12849,8 +12866,8 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas .ask-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-3);
   border-top: var(--rule-width) solid var(--line);
   cursor: pointer;
 }
@@ -12860,18 +12877,21 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas .ask-item.located {
   background: var(--atlas-active);
 }
+.live-atlas .identity {
+  font-size: var(--text-sm);
+}
 .live-atlas .ask-item .top {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--space-2);
+  font-size: var(--text-md);
+  margin-bottom: var(--space-0-5);
 }
 .live-atlas .ask-item b {
   font-weight: 600;
 }
-.live-atlas .from {
-  margin-top: var(--space-1);
-}
+.live-atlas .kind::after,
 .live-atlas .from > span::after {
   content: " · ";
   color: var(--atlas-meta);
@@ -12920,16 +12940,9 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
 .live-atlas[data-panel=bottom] .requests-list {
   border-left: var(--rule-width) solid var(--line-strong);
 }
-.live-atlas[data-panel=bottom] .requests-list > .panel-head {
-  min-height: var(--control-sm);
-  padding-block: var(--space-1);
-}
 .live-atlas[data-panel=bottom] .ask-item {
   padding-block: var(--space-2);
   row-gap: var(--space-1);
-}
-.live-atlas[data-panel=bottom] .from {
-  margin-top: var(--space-0-5);
 }
 @container (min-width: 460px) {
   .live-atlas .ask-item {
@@ -12943,16 +12956,41 @@ main:has(> #welcome:not([hidden])) > .conversation-tab-strip #conversation-tabs 
     grid-row: span 2;
   }
 }
-@container (min-width: 740px) {
-  .live-atlas .ask-item {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
-    align-items: center;
+@media (min-height: 700px) and (any-pointer: fine) {
+  @container (min-width: 840px) {
+    .live-atlas[data-panel=bottom] {
+      grid-template-rows: auto minmax(0, 1fr) clamp(calc(7 * var(--control-sm) + var(--space-5)), 40%, var(--panel-lg)) auto;
+    }
+    .live-atlas[data-panel=bottom] .panel {
+      grid-template-columns: clamp(var(--panel-lg), 32%, var(--popover-md)) minmax(0, 1fr);
+    }
   }
-  .live-atlas .ask-item .act {
-    grid-column: auto;
-  }
-  .live-atlas .identity {
-    grid-row: auto;
+  @container (min-width: 42em) {
+    .live-atlas[data-panel=bottom] .ask-item {
+      grid-template-columns: minmax(0, 1fr) var(--panel-xs);
+      padding: var(--space-0-5) var(--space-2) var(--space-0-5) var(--space-3);
+      gap: var(--space-0-5) var(--space-2);
+    }
+    .live-atlas[data-panel=bottom] .identity {
+      grid-row: 1;
+      align-self: end;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: var(--space-3);
+    }
+    .live-atlas[data-panel=bottom] .kind::after {
+      content: none;
+    }
+    .live-atlas[data-panel=bottom] .from {
+      grid-column: 1 / -1;
+    }
+    .live-atlas[data-panel=bottom] .ask-item .act {
+      grid-row: 1 / 3;
+      grid-column: 2;
+      display: grid;
+      gap: 0;
+      align-self: end;
+    }
   }
 }
 @container (max-width: 900px) {
