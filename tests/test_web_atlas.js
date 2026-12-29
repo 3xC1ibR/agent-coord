@@ -286,6 +286,60 @@ test("queue navigation restores a selected child's reading position through refr
   assert.deepEqual(c.opened,[]);
 });
 
+test("fractional queue edges retain the focused action on reflow without undoing a deliberate scroll",()=>{
+  const c=setup(true,(element,host)=>{
+    const panel=host.querySelector(".panel");
+    if(!panel||!panel.querySelector(".family-panel"))return;
+    const rect=(top,height)=>({top,height,bottom:top+height});
+    if(element===panel)return rect(20,142);
+    const list=panel.querySelector(".requests-list"),row=list.querySelector(".ask-item");
+    const start=21+649.90625-panel.scrollTop;
+    if(element===list)return rect(start,900);
+    const growth=row.querySelector("b").textContent.length>40?145.625:0;
+    if(element===row)return rect(start+70,118+growth);
+    if(row.contains(element))return rect(start+131.484375+growth,44);
+  });
+  const source=family();
+  Object.assign(source[0],{needs_attention:true,attention_reason:"blocked"});
+  c.render(source);enter(byAgent(c.host,"reviewer").at(-1));
+  const panel=c.host.querySelector(".panel"),jump=()=>c.host.querySelector(".jump-requests");
+  const open=()=>panel.querySelector(".ask-item").querySelector(".open");
+  let scroll=80;
+  Object.defineProperties(panel,{
+    clientTop:{value:1},clientHeight:{value:140},
+    scrollTop:{get:()=>scroll,set:value=>{scroll=Math.round(value);}}
+  });
+  press(jump());
+  const key=open().dataset.atlasFocus;
+  const visible=()=>{
+    assert.equal(c.doc.activeElement,open());
+    assert.equal(open().dataset.atlasFocus,key);
+    const box=open().getBoundingClientRect();
+    assert.ok(box.top>=21&&box.bottom<=161,JSON.stringify(box));
+  };
+  visible();
+  // A previously rounded scroll can leave the bottom 0.39px beyond the frame.
+  panel.scrollTop=685;
+  assert.equal(open().getBoundingClientRect().bottom,161.390625);
+  source[0].title="Long title ".repeat(20);c.render(source);
+  visible();
+  assert.equal(panel.scrollTop,832);
+  const restored=panel.scrollTop;c.render(source);assert.equal(panel.scrollTop,restored);
+  // Scroll the action just above the top edge and shrink the title again.
+  panel.scrollTop=928;
+  assert.equal(open().getBoundingClientRect().top,20.015625);
+  source[0].title="Dispatch";c.render(source);
+  visible();
+  panel.scrollTop=620;panel.onscroll();
+  assert.ok(open().getBoundingClientRect().top>161);
+  source[0].title="Long title ".repeat(20);c.render(source);
+  assert.equal(panel.scrollTop,620);
+  assert.equal(c.doc.activeElement,open());
+  assert.ok(open().getBoundingClientRect().top>161);
+  press(jump());assert.equal(panel.scrollTop,80);
+  assert.deepEqual(c.opened,[]);
+});
+
 test("empty selected queues return to the family and discard the shortcut on removal",()=>{
   const c=setup(true,(element,host)=>{
     if(element.classList.contains("requests-list"))return {top:850-host.querySelector(".panel").scrollTop};

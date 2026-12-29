@@ -2485,6 +2485,17 @@ const LiveAtlas = (() => {
       return detail;
     }
     let panelFrame, requestPosition = null, returnPosition = null;
+    function requestViewport(frame) {
+      const bounds = frame.getBoundingClientRect(), top = bounds.top + frame.clientTop;
+      return { top, bottom: Math.min(bounds.bottom, top + frame.clientHeight) };
+    }
+    function positionRequestAction(frame, action2, offset) {
+      const { top, bottom } = requestViewport(frame), box = action2.getBoundingClientRect();
+      const start = frame.scrollTop + box.top - top;
+      const minimum = Math.ceil(frame.scrollTop + box.bottom - bottom);
+      const preferred = offset == null ? frame.scrollTop : start - offset;
+      frame.scrollTop = Math.min(Math.floor(start), Math.max(minimum, preferred));
+    }
     function rememberRequest(active, indexPosition) {
       requestPosition = null;
       if (indexPosition && stageRoot.dataset.panel === "right") return;
@@ -2493,11 +2504,14 @@ const LiveAtlas = (() => {
       const frame = stageRoot.dataset.panel === "right" ? panel : list;
       const changed = list.dataset.region !== (state2.focus || "");
       if (changed && frame === panel) return;
-      const { top, bottom } = frame.getBoundingClientRect();
+      const { top, bottom } = requestViewport(frame);
+      const visibleAction = (button2) => {
+        const box = button2.getBoundingClientRect();
+        return box.top >= top - 1 && box.bottom <= bottom + 1;
+      };
       if (active && list.contains(active) && active.dataset.atlasFocus) {
-        const box = active.getBoundingClientRect();
-        if (box.top >= top && box.bottom <= bottom) {
-          requestPosition = { action: active.dataset.atlasFocus, offset: box.top - top };
+        if (visibleAction(active)) {
+          requestPosition = { action: active.dataset.atlasFocus, offset: active.getBoundingClientRect().top - top };
           return;
         }
       }
@@ -2506,10 +2520,7 @@ const LiveAtlas = (() => {
       if (changed) {
         const actions = rows.map((row) => row.querySelector(".open"));
         if (frame.scrollTop + frame.clientHeight >= frame.scrollHeight - 1) actions.reverse();
-        const action2 = actions.find((button2) => {
-          const box = button2.getBoundingClientRect();
-          return box.top >= top && box.bottom <= bottom;
-        });
+        const action2 = actions.find(visibleAction);
         if (action2) {
           requestPosition = { action: action2.dataset.atlasFocus, offset: action2.getBoundingClientRect().top - top };
           return;
@@ -2527,9 +2538,10 @@ const LiveAtlas = (() => {
         requestPosition = null;
         return;
       }
+      if (requestPosition.action) return positionRequestAction(frame, item, requestPosition.offset);
       const box = item.getBoundingClientRect();
-      const current = box.top - frame.getBoundingClientRect().top;
-      if (!requestPosition.action && Math.abs(current - requestPosition.offset) < 0.5 && current < frame.clientHeight && current + box.height > 0) return;
+      const current = box.top - requestViewport(frame).top;
+      if (Math.abs(current - requestPosition.offset) < 0.5 && current < frame.clientHeight && current + box.height > 0) return;
       const offset = Math.max(-box.height + targetSize(), Math.min(requestPosition.offset, frame.clientHeight - targetSize()));
       frame.scrollTop += current - offset;
     }
@@ -2562,13 +2574,11 @@ const LiveAtlas = (() => {
           jump.focus({ preventScroll: true });
         } else {
           returnPosition = { subject, offset: panel.scrollTop };
-          const frame = panel.getBoundingClientRect();
-          panel.scrollTop += requests.getBoundingClientRect().top - frame.top;
+          panel.scrollTop += requests.getBoundingClientRect().top - requestViewport(panel).top;
           const first = requests.querySelector(".open");
           if (first) {
             first.focus({ preventScroll: true });
-            const box = first.getBoundingClientRect();
-            panel.scrollTop += Math.max(0, Math.min(box.top - frame.top, box.bottom - frame.bottom));
+            positionRequestAction(panel, first);
           } else jump.focus({ preventScroll: true });
         }
         panel.onscroll();
