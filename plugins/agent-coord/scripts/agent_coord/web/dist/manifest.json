@@ -22,7 +22,7 @@
     "send-work.css": "93fe0a36a1623e1af5f67cfcc6b4968b76e432b593d2fcaf2b5893441a47e498",
     "sidecars.css": "ce600123a12f193d768b689479166c5fcaaf5aa648a8d162c01bc33e273877d6",
     "speech.css": "450a9144e8e7c6cf24c1bd5754e59d41623acd71f04bfaa8dc14c74e2b333981",
-    "styles.css": "d272edd4b3a99fa886bd4a4209f995291b130bb1b31f9d47a19c2d70d6ed29ea",
+    "styles.css": "f8334a85a29192996c703d2b1da9fc510e2bd5aca567ec0d39ae329a4c1f5edc",
     "theme.css": "22ed5b90db70714d6434d1f752d6bb1fa7978e76a430f0de9fdda4293e7acc7d",
     "thread-hover.css": "a59d55e910f55c84d70d2ca69a21c42746b1d8600a51234c8b36c164fccc89d9",
     "thread-mentions.css": "46f69e0d888cec17343d6a00baeebd161bff422d72f636be7390e96d0b129fb1",
@@ -104,7 +104,7 @@
     "schedules.js": "0504c867f83dd609a55b8f90f72a75fb2087024b8fc4c1609a4be8b68572cac8",
     "scratchpad.js": "2a9963161443787893ae87dcdb612703281f5a043c1039cdf95c538b1738b5e6",
     "send-work.js": "709e04a40b752b546fc3b3f2f7a20be1c45d97e47550677b8d395ef720221c46",
-    "settings.js": "811ec2f57fd6397e71fb7de2c50294e697b03850a01f6d7c13d9c9c03564e82f",
+    "settings.js": "9d7b9668796e5d1a0903bdd6c4cf8ff9fbe81fbefcfa73022f89603b28178434",
     "sidecars.js": "e0edf420f85b6a240350a951f2f85e377c15ddbf725b7352c0c5aa8537403411",
     "slash-commands.js": "7c5c57e0dba27b43fed03ee2073a826e8cedb78ef3fdc164a999353a52652996",
     "speech.js": "fff304e8bbdf3ab496dc00beeabe0dfe022ab25564b21e2c415b200db759bfa5",
@@ -182,12 +182,12 @@
   ],
   "outputs": {
     "dist/app.css": {
-      "bytes": 581096,
-      "sha256": "4569824bd07e1bcd4b50522330e461f9076178338d661128d31ea0512ce9e7b2"
+      "bytes": 581283,
+      "sha256": "5302859fd917555e3a730b9b85001cc98ae550b1531e4ae614391835d06a2d64"
     },
     "dist/app.js": {
-      "bytes": 1457294,
-      "sha256": "b9d62faa7d83046ab6dd8ed1a519973ceb3db01cc8c039d135b3059c9a5a1d28"
+      "bytes": 1498378,
+      "sha256": "7d47ea7d477ba34545c8dc3e9cb5ea5ef05029d43b4349f83040ecfc6f8196a1"
     }
   },
   "version": 1

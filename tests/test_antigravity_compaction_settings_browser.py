@@ -119,6 +119,7 @@ class AntigravityCompactionSettingsBrowserTests(unittest.TestCase):
 
         # Turning it off disables the field and persists.
         toggle.uncheck()
+        page.locator("#antigravity-compaction-status", has_text="Off.").wait_for()
         page.wait_for_selector("#antigravity-compaction-tokens:disabled")
         self.assertEqual(auto_compact_threshold(self.store), 0)
         self.reload(page)
@@ -139,6 +140,7 @@ class AntigravityCompactionSettingsBrowserTests(unittest.TestCase):
 
         # Use default returns to 750,000 and turns compaction back on.
         reset.click()
+        page.locator("#antigravity-compaction-status", has_text="Saved.").wait_for()
         page.wait_for_selector("#antigravity-compaction-default:disabled")
         self.assertEqual(saves[-1], {"enabled": True, "threshold_tokens": None})
         self.assertEqual(auto_compact_threshold(self.store), 750_000)
