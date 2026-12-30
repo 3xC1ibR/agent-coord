@@ -170,6 +170,46 @@ class ClaudePermissionTests(unittest.TestCase):
         answer = self.sessions.claude.connections[thread].writes[-1]["response"]["response"]
         self.assertEqual(answer["behavior"], "deny")
 
+    def start_external(self):
+        row = self.sessions.external_work.submit("scheduler", str(uuid.uuid4()),
+            {"client": "claude", "permission_mode": "bypassPermissions"}, "Run a review")
+        self.assertEqual(row["state"], "running", row)
+        thread = row["thread_id"]
+        self.emit(thread, {"type": "system", "subtype": "init"})
+        self.assertTrue(self.sessions.persistence.flush())
+        return thread
+
+    def test_external_assignment_refuses_retained_confirmation_and_can_finish(self):
+        thread = self.start_external()
+        with self.assertLogs("agent_coord.claude_code", "WARNING"):
+            self.request(thread, **WORKING_DIRECTORY_REQUEST)
+        self.assertEqual(self.sessions.pending_requests(thread), [])
+        answer = self.sessions.claude.connections[thread].writes[-1]["response"]["response"]
+        self.assertEqual(answer["behavior"], "deny")
+        self.assertFalse(answer["interrupt"])
+        self.assertIn(WORKING_DIRECTORY_REQUEST["decision_reason"], answer["message"])
+        self.assertTrue(self.sessions.read(thread)["running"])
+        self.emit(thread, {"type": "result", "subtype": "success", "is_error": False, "result": "Done"})
+        self.assertTrue(self.sessions.persistence.flush())
+        self.assertFalse(self.sessions.read(thread)["running"])
+
+    def test_external_assignment_keeps_configured_ask_rules(self):
+        thread = self.start_external()
+        self.assert_pending(thread, self.request(thread, decision_reason_type="rule"))
+
+    def test_external_assignment_keeps_approvals_after_human_steering(self):
+        thread = self.start_external()
+        self.sessions.send(thread, {"message": "Let me review this"})
+        self.assert_pending(thread, self.request(thread))
+
+    def test_external_assignment_cannot_change_approvals_on_other_turns_or_routes(self):
+        for field, value in (("turn_id", "different"), ("route_json", '{"role":"reviewer"}')):
+            with self.subTest(field=field):
+                thread = self.start_external()
+                with self.store._connection() as db:
+                    db.execute(f"UPDATE external_work SET {field}=? WHERE thread_id=?", (value, thread))
+                self.assert_pending(thread, self.request(thread))
+
     def test_scheduled_yolo_thread_is_refused_instead_of_waiting_for_nobody(self):
         # 2026-12-24 04:06: an hourly run waited on this request until an update ended it.
         for recurrence in (None, {"frequency": "interval", "minutes": 60}):

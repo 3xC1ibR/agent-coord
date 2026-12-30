@@ -1300,9 +1300,12 @@ and asks for restricted tool actions; it is not Codex's workspace sandbox.
 YOLO explicitly selects Claude's bypass-permissions mode. Claude still asks a
 person before some commands in that mode, such as `rm -rf "$(command)"` or a
 removal of its own working directory. A conversation you started shows the
-request. An agent created by another agent, or by a schedule in a new thread you
-have not messaged, has nobody to answer it, so Ribbon Field refuses the command, gives the agent Claude's reason and a safe way to
-proceed, and logs the refusal. Ask rules, hooks and questions still wait for you.
+request. Ribbon Field refuses the command for an agent created by another agent
+or a schedule in a new thread you have never messaged. The same protection applies
+during the assigned turn of a direct external job in a new thread until you send
+a message. A role route alone does not qualify. Ribbon Field logs the refusal
+and gives the agent Claude's reason and a safe way to proceed. Ask rules, hooks
+and questions still wait for you.
 Model and effort
 choices come from the installed Claude CLI. Claude retains its native transcript
 for resume; Agent Coord retains the display history across restarts. While Claude

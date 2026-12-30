@@ -1051,8 +1051,8 @@ class ClaudeRPC:
         """Whether to refuse a retained confirmation that nobody will answer.
 
         Claude never auto-allows these commands. A thread created by another
-        agent, or by a schedule and never addressed by a person, has nobody at
-        its approval controls, so waiting only stalls the turn. Ask rules,
+        agent, or a fresh unattended schedule or external assignment, has
+        nobody at its approval controls, so waiting only stalls the turn. Ask rules,
         hooks, questions and other conversations keep their pending request,
         as does one whose origin cannot be read.
         """
@@ -1066,8 +1066,17 @@ class ClaudeRPC:
             return False
         try:
             with self.store.reading(), self.store._connection() as db:
-                return (thread_id in app_agent_creators(db, thread_id)
-                        or unattended_scheduled_thread(db, thread_id))
+                if thread_id in app_agent_creators(db, thread_id) or unattended_scheduled_thread(db, thread_id):
+                    return True
+                # Direct external assignments create a new conversation. A role
+                # route can reuse an attended one. Limit refusal to the assigned
+                # turn itself, and preserve approvals after any human steering.
+                turn_id = self.turns.get(thread_id, {}).get("id")
+                return bool(db.execute("""SELECT 1 FROM external_work
+                    WHERE thread_id=:thread AND turn_id=:turn AND state='running' AND route_json IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM turn_notification_context
+                        WHERE thread_id=:thread AND origin='user')""",
+                    {"thread": thread_id, "turn": turn_id}).fetchone())
         except (sqlite3.Error, CoordinationError):
             logging.getLogger(__name__).exception("Cannot read the origin of Claude thread %s", thread_id)
             return False
