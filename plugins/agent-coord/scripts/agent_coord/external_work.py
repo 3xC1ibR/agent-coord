@@ -72,6 +72,38 @@ def identifier(value):
     return value
 
 
+TOOL_ITEMS = frozenset({"mcpToolCall", "toolCall", "commandExecution", "dynamicToolCall",
+                        "fileChange", "webSearch", "collabAgentToolCall"})
+UNSUCCESSFUL_TOOL = object()
+
+
+def completed_tool(item):
+    result = item.get("result")
+    return (item.get("status") == "completed" and item.get("exitCode") in (None, 0)
+            and not item.get("error") and not item.get("isError") and item.get("success") is not False
+            and not (isinstance(result, dict) and result.get("isError")))
+
+
+def response_text(item):
+    if (item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer")
+            and item.get("status") in (None, "completed")):
+        return item.get("text")
+    return None
+
+
+def final_response(items, streamed):
+    # Some native completions omit the items or repeat only the original input.
+    if not items or (len(items) == 1 and items[0].get("type") == "userMessage"):
+        return streamed
+    for item in reversed(items):
+        if item.get("type") in TOOL_ITEMS:
+            if not completed_tool(item):
+                return UNSUCCESSFUL_TOOL
+            continue
+        return response_text(item)
+    return None
+
+
 def terminal_result(text):
     if not isinstance(text, str) or not text.strip():
         raise CoordinationError("The assigned turn ended without a final assistant response. Inspect the conversation.")
@@ -733,12 +765,12 @@ class ExternalWorkRuntime:
                     return
             if method == "item/completed":
                 item = params.get("item") or {}
-                # A later tool or commentary item invalidates a previous
-                # candidate when the provider omits its terminal item list.
-                if item.get("type") != "userMessage":
-                    watch["final"] = None
-                if item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
-                    text = item.get("text")
+                # Keep only a bounded explicit final answer when the terminal list is absent.
+                if item.get("type") in TOOL_ITEMS:
+                    if not completed_tool(item):
+                        watch["final"] = (identity, UNSUCCESSFUL_TOOL)
+                elif item.get("type") != "userMessage":
+                    text = response_text(item) if item.get("phase") == "final_answer" else None
                     watch["final"] = (identity, text[:RESULT_LIMIT+1]) if isinstance(text, str) else None
                 return
             if method == "disconnect":
@@ -747,15 +779,7 @@ class ExternalWorkRuntime:
                 final = watch["final"]
                 text = final[1] if final and final[0] == identity else None
                 items = turn.get("items") or []
-                if items:
-                    last = items[-1]
-                    text = None
-                    if (last.get("type") == "agentMessage" and last.get("phase") in (None, "final_answer")
-                            and last.get("status") in (None, "completed")):
-                        text = last.get("text")
-                    elif len(items) == 1 and last.get("type") == "userMessage" and final and final[0] == identity:
-                        # Some native completions repeat only the initial input.
-                        text = final[1]
+                text = final_response(items, text)
                 error = turn.get("error")
                 if (turn.get("termination") or {}).get("origin") == "user" or turn.get("status") in {"cancelled", "canceled"}:
                     outcome = ("cancelled", None, "The assigned turn was stopped.")
@@ -774,6 +798,8 @@ class ExternalWorkRuntime:
                         if category in {"ProviderQuotaExceeded", "ProviderUnavailable"}:
                             stop = category
                     outcome = ("failed", None, str(message or "The assigned turn stopped before successful completion.")[:1000], stop)
+                elif text is UNSUCCESSFUL_TOOL:
+                    outcome = ("failed", None, "A trailing tool did not complete successfully. Inspect the assigned turn.")
                 else:
                     # Parsing/encoding happens outside the provider's lock.
                     outcome = ("succeeded", text[:RESULT_LIMIT+1] if isinstance(text, str) else None, None)
