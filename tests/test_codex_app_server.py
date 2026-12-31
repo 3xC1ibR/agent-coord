@@ -1382,6 +1382,8 @@ class BrowserSessionTests(unittest.TestCase):
 
         quoted = {"type": "text", "text": context.LABEL + '\n{"quoted":true}'}
         self.assertEqual(context.authored_parts([quoted]), [quoted])
+        quoted_title = context.encoded({"applicationContext": {"title": context.LABEL}})
+        self.assertEqual(context.authored_parts([quoted, context.provider_part(quoted_title)]), [quoted])
         block = context.provider_part('{"title":"Test"}')
         combined = {"type": "text", "text": "Explain this.\n" + block["text"]}
         self.assertEqual(context.authored_parts([combined]), [{"type": "text", "text": "Explain this."}])

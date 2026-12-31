@@ -41,9 +41,11 @@ def authored_item(item):
     for part in content:
         text = part.get("text") if isinstance(part, dict) else None
         if isinstance(text, str) and LABEL in text:
-            original, _, suffix = text.rpartition(LABEL)
-            identifier, _, suffix = suffix.partition("\n")
-            if not re.fullmatch(" [0-9a-f]{32}", identifier):
+            # A document title may itself quote the label. JSON escapes newlines,
+            # so only examine the line preceding the serialized observation.
+            header, _, suffix = text.rstrip("\r\n").rpartition("\n")
+            original, separator, identifier = header.rpartition(LABEL)
+            if not separator or not re.fullmatch(" [0-9a-f]{32}", identifier):
                 parts.append(part)
                 continue
             try:
