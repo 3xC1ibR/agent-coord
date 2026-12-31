@@ -91,17 +91,28 @@ def response_text(item):
     return None
 
 
-def final_response(items, streamed):
-    # Some native completions omit the items or repeat only the original input.
-    if not items or (len(items) == 1 and items[0].get("type") == "userMessage"):
-        return streamed
-    for item in reversed(items):
+def final_item(items):
+    """Return the item that ends the turn, ignoring completed tools after an answer.
+
+    Claude, Kimi and Antigravity do not mark commentary. Text without a phase
+    is an answer only when nothing follows it, otherwise a turn that stopped
+    after "Let me run the tests first." would be recorded as successful.
+    """
+    for position, item in enumerate(reversed(items)):
         if item.get("type") in TOOL_ITEMS:
             if not completed_tool(item):
                 return UNSUCCESSFUL_TOOL
             continue
-        return response_text(item)
+        return item if position == 0 or item.get("phase") == "final_answer" else None
     return None
+
+
+def final_response(items, streamed):
+    # Some native completions omit the items or repeat only the original input.
+    if not items or (len(items) == 1 and items[0].get("type") == "userMessage"):
+        return streamed
+    item = final_item(items)
+    return response_text(item) if isinstance(item, dict) else item
 
 
 def terminal_result(text):
@@ -769,7 +780,8 @@ class ExternalWorkRuntime:
                 if item.get("type") in TOOL_ITEMS:
                     if not completed_tool(item):
                         watch["final"] = (identity, UNSUCCESSFUL_TOOL)
-                elif item.get("type") != "userMessage":
+                else:
+                    # Later input supersedes an answer. The initial echo precedes any.
                     text = response_text(item) if item.get("phase") == "final_answer" else None
                     watch["final"] = (identity, text[:RESULT_LIMIT+1]) if isinstance(text, str) else None
                 return
@@ -888,10 +900,10 @@ class ExternalWorkRuntime:
             message = error.get("message") if isinstance(error, dict) else error
             return "failed", None, str(message or "The assigned turn ended unsuccessfully.")[:1000]
         items = record.get("items") or []
-        last = items[-1] if items else {}
+        last = final_item(items)
         # A legacy display mirror can contain partial deltas even after a
         # terminal event. Require a completed item for automatic recovery.
-        if (last.get("type") == "agentMessage" and last.get("status") == "completed"
+        if (isinstance(last, dict) and last.get("type") == "agentMessage" and last.get("status") == "completed"
                 and last.get("phase") in {None, "final_answer"}):
             try:
                 return "succeeded", json.dumps(terminal_result(last.get("text"))), None

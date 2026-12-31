@@ -304,7 +304,8 @@ class ExternalWorkTests(unittest.TestCase):
         for case, items, expected in [
             ("cleanup", [answer, tool], result),
             ("multiple", [{**self.answer("Earlier"), "id": "first"}, answer, command, tool], result),
-            ("unphased", [self.answer("Done", None), tool], {"text": "Done", "artifacts": []}),
+            ("unphased", [self.answer("I will inspect the logs first.", None), tool], None),
+            ("unphased-last", [tool, self.answer("Done", None)], {"text": "Done", "artifacts": []}),
             ("recovered", [{**command, "status": "failed"}, answer, tool], result),
             ("tool-only", [tool], None),
             ("unknown", [answer, {"id": "other", "type": "other", "status": "completed"}, tool], None),
@@ -336,6 +337,28 @@ class ExternalWorkTests(unittest.TestCase):
                 for item in (self.answer("Earlier"), tool):
                     self.sessions._event({"method": "item/completed", "params": {**params, "item": item}})
                 self.assertEqual(self.finish(row, [])["state"], expected)
+
+    def test_later_input_supersedes_a_streamed_answer(self):
+        row = self.submit()
+        params = {"threadId": row["thread_id"], "turnId": row["turn_id"]}
+        for item in (self.answer("First"), {"id": "steer", "type": "userMessage"},
+                     {"type": "commandExecution", "id": "cmd", "status": "completed", "exitCode": 0}):
+            self.sessions._event({"method": "item/completed", "params": {**params, "item": item}})
+        self.assertEqual(self.finish(row, [])["state"], "failed")
+
+    def test_saved_history_recovers_an_answer_before_completed_tools(self):
+        row = self.submit()
+        thread, turn = row["thread_id"], row["turn_id"]
+        tool = {"type": "mcpToolCall", "id": "cleanup", "status": "completed"}
+        for items, state in [
+            ([{**self.answer("Published"), "status": "completed"}, tool], "succeeded"),
+            ([{**self.answer("Published"), "status": "completed"}, {**tool, "status": "failed"}], None),
+            ([{**self.answer("I will check first.", None), "status": "completed"}, tool], None),
+        ]:
+            history = {"id": thread, "turns": [{"id": turn, "status": "completed", "items": items}]}
+            with self.subTest(items=items), patch("agent_coord.external_work.read_history", return_value=history):
+                outcome = self.work._archived_outcome(thread, turn)
+                self.assertEqual(outcome[0] if outcome else None, state)
 
     def test_quiet_ending_cannot_hide_a_failed_trailing_tool(self):
         row = self.submit()
