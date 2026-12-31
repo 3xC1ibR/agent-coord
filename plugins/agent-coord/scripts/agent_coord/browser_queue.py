@@ -16,6 +16,7 @@ from logging.handlers import RotatingFileHandler
 from .browser_persistence import database_busy, storage_full
 from .store import CoordinationError
 from .image_inputs import compact_command, message_images
+from . import application_context
 from .thread_mentions import thread_mentions
 from .navigation import window_id
 from .thread_control import cancel_pending
@@ -42,6 +43,8 @@ class BrowserMessageQueue:
             columns = {row[1] for row in db.execute("PRAGMA table_info(browser_message_queue)")}
             if "images_json" not in columns:
                 db.execute("ALTER TABLE browser_message_queue ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'")
+            if "application_context" not in columns:
+                db.execute("ALTER TABLE browser_message_queue ADD COLUMN application_context TEXT")
             if "mentions_json" not in columns:
                 db.execute("ALTER TABLE browser_message_queue ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'")
             if "window_id" not in columns:
@@ -67,13 +70,16 @@ class BrowserMessageQueue:
         self.failure_logger.addHandler(self.failure_log)
         self.last_failures = {}
 
-    def list(self, thread_id):
+    def list(self, thread_id, *, for_delivery=False):
         self.sessions._record(thread_id)
         with self.sessions.store._connection() as db:
             rows = db.execute("SELECT * FROM browser_message_queue WHERE thread_id = ? ORDER BY created_at, rowid", (thread_id,)).fetchall()
         result = []
         for row in rows:
             item = dict(row)
+            observation = item.pop("application_context")
+            if for_delivery and observation:
+                item["applicationContext"] = json.loads(observation)
             item["images"] = json.loads(item.pop("images_json"))
             item["mentions"] = json.loads(item.pop("mentions_json"))
             if item.pop("owner") != self.owner:
@@ -96,6 +102,7 @@ class BrowserMessageQueue:
         # Native compaction takes no input beyond its own instructions.
         mentions = [] if compact else thread_mentions(message, body, self.sessions)
         source_window = window_id(body.get("windowId"))
+        observation = application_context.encoded(body)
         if hasattr(self.sessions, "reviews") and self.sessions.reviews.active(thread_id):
             raise CoordinationError("Send an update or stop the current review before queueing another request.")
         with self.sessions._thread_lock(thread_id):
@@ -119,9 +126,9 @@ class BrowserMessageQueue:
                         return {"queued": bool(existing), "id": existing[0] if existing else None}
                 cancel_pending(db, thread_id, self.sessions.store.clock())
                 db.execute("""INSERT INTO browser_message_queue
-                           (id, thread_id, message, state, error, owner, created_at, images_json, window_id, mentions_json, dispatch_id)
-                           VALUES (?, ?, ?, 'queued', NULL, ?, ?, ?, ?, ?, ?)""",
-                           (item_id, thread_id, message, self.owner, time.time(), json.dumps(images), source_window, json.dumps(mentions), dispatch_id))
+                           (id, thread_id, message, state, error, owner, created_at, images_json, window_id, mentions_json, dispatch_id, application_context)
+                           VALUES (?, ?, ?, 'queued', NULL, ?, ?, ?, ?, ?, ?, ?)""",
+                           (item_id, thread_id, message, self.owner, time.time(), json.dumps(images), source_window, json.dumps(mentions), dispatch_id, observation))
                 if dispatch_id is not None:
                     self.sessions.dispatch.transition(db, dispatch_id, "queued", target_id=thread_id, error=None)
             self.sessions._publish("browser/changed", {"threadId": thread_id})
@@ -221,7 +228,7 @@ class BrowserMessageQueue:
         with sessions._thread_lock(thread_id):
             if hasattr(sessions, "reviews") and sessions.reviews.active(thread_id):
                 return
-            items = self.list(thread_id)
+            items = self.list(thread_id, for_delivery=True)
             if not items or items[0]["state"] != "queued":
                 return
             item = items[0]
@@ -259,8 +266,11 @@ class BrowserMessageQueue:
                     return  # Stop/disconnect may have paused it during the read.
                 if dispatch_id is not None:
                     sessions.dispatch.changed(receipt["dispatcher_id"])
-                result = sessions.send(thread_id, {"message": item["message"], "images": item["images"],
-                                          "windowId": item["window_id"], "mentions": item["mentions"]}, start_only=True)
+                body = {"message": item["message"], "images": item["images"],
+                        "windowId": item["window_id"], "mentions": item["mentions"]}
+                if "applicationContext" in item:
+                    body["applicationContext"] = item["applicationContext"]
+                result = sessions.send(thread_id, body, start_only=True)
             except Exception as exc:
                 if not claimed and isinstance(exc, sqlite3.OperationalError) and database_busy(exc):
                     raise  # No provider submission could have started.

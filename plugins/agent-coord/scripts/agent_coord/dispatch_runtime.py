@@ -22,6 +22,7 @@ def refresh_messages(store, *, cwd=None):
     return None
 from .image_inputs import message_images
 from .store import CoordinationError
+from . import application_context
 from .thread_mentions import thread_mentions
 from .workspaces import matches_workspace
 
@@ -117,6 +118,8 @@ class DispatchRuntime:
             raise CoordinationError("askDispatcher must be true or false.")
         saved = {"message": message, "images": images, "mentions": body.get("mentions", []),
                  "windowId": body.get("windowId"), "askDispatcher": body.get("askDispatcher", False)}
+        if application_context.encoded(body):
+            saved["applicationContext"] = body["applicationContext"]
         payload = json.dumps(saved, sort_keys=True)
         with self.sessions._thread_lock(thread_id):
             record = self.sessions._record(thread_id)

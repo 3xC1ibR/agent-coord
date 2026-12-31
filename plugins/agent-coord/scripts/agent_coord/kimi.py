@@ -6,6 +6,7 @@ its own identity, display history and pending user decisions.
 """
 from __future__ import annotations
 
+from . import application_context
 from .history_persistence import read_history
 
 import copy
@@ -734,7 +735,7 @@ class KimiRPC:
                 "input": blocks, "requestId": receipt})
             if result.get("accepted") is not True or result.get("promptRequestId") != request_id:
                 raise ProviderCommandRejected("Kimi declined steering on the selected turn.")
-            item = {"type": "userMessage", "id": receipt, "content": params["input"]}
+            item = {"type": "userMessage", "id": receipt, "content": application_context.authored_parts(params["input"])}
             with self.lock:
                 if not any(prior["id"] == receipt for prior in current["items"]):
                     current["items"].append(item)
@@ -773,7 +774,7 @@ class KimiRPC:
                     header, data = part["url"].split(",", 1)
                     prompt.append({"type": "image", "mimeType": header[5:].split(";")[0], "data": data})
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
-                {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
+                {"id": str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}]}
             if compact:
                 turn["trigger"] = {"kind": "contextCompaction"}
             request_id = str(uuid.uuid4())

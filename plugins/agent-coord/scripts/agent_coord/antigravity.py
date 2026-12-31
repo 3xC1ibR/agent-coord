@@ -5,6 +5,7 @@ behavior follows T3 Code's Antigravity adapter and the ACP v1 specification.
 """
 from __future__ import annotations
 
+from . import application_context
 from .history_persistence import read_history
 
 import copy
@@ -1319,7 +1320,7 @@ class AntigravityRPC:
                         prompt.append({"type": "text", "text": refresh_notice(skills)})
             prompt.extend(self._prompt_parts(params["input"]))
             turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": [
-                {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
+                {"id": str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}]}
             if compact:
                 turn["trigger"] = {"kind": "contextCompaction"}
                 self.compaction_started[turn["id"]] = time.time()
@@ -1327,7 +1328,7 @@ class AntigravityRPC:
             # A runtime origin (delivery, wake, schedule, external work) marks input no person typed.
             input_origin = params.get("_input_origin") or ("coordination_delivery" if delivery else None)
             notice = None if compact else self.conversation_sync.begin(thread_id, turn["id"],
-                "\n".join(part["text"] for part in params["input"] if part["type"] == "text"),
+                "\n".join(part["text"] for part in application_context.authored_parts(params["input"]) if part["type"] == "text"),
                 allow_consent=not input_origin, origin=input_origin)
             if notice:
                 prompt.insert(0, {"type": "text", "text": notice})
@@ -1424,7 +1425,7 @@ class AntigravityRPC:
             if state is None or previous is None:
                 raise ProviderCommandRejected("The Antigravity turn is starting. Wait a moment before steering.")
             turn_id = turn["id"]
-            user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
+            user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}
             request_id = str(uuid.uuid4())
             # Record before writing: the superseded response can arrive as
             # soon as the provider reads the new prompt.

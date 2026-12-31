@@ -71,6 +71,17 @@ class BrowserQueueTests(unittest.TestCase):
         diagnostics = self.store.database_path.with_suffix(".browser-queue-failures.log").read_text()
         self.assertIn(f"{operation} failed (OperationalError, SQLite code 5)", diagnostics)
 
+    def test_deferred_observation_is_private_and_survives_dispatch(self):
+        self.sessions.queue.enqueue(self.thread_id, {"message": "Read this",
+                                    "applicationContext": {"page": "Example report"}})
+        self.assertNotIn("Example report", str(self.pending()))
+        self.finish()
+        self.wait_for(lambda: not self.pending())
+        parts = self.sessions.rpc.threads[self.thread_id]["turns"][-1]["items"][0]["content"]
+        self.assertEqual(parts[0]["text"], "Read this")
+        self.assertIn("Example report", parts[1]["text"])
+        self.assertNotIn("Example report", str(self.sessions.read(self.thread_id)))
+
     def test_queue_scan_recovers_after_sqlite_contention(self):
         self.check_recovery_from_contention("SELECT DISTINCT thread_id FROM browser_message_queue", "scan")
 

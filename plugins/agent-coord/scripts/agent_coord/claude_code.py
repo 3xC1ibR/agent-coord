@@ -6,6 +6,7 @@ Each conversation owns its process; Claude owns the resumable native transcript.
 """
 from __future__ import annotations
 
+from . import application_context
 from . import history_persistence
 from .provider_transport import ProviderCommandRejected
 from .history_persistence import read_history
@@ -713,12 +714,12 @@ class ClaudeRPC:
                 connection = self.connections.get(thread_id)
                 if not connection:
                     raise CoordinationError("Claude Code disconnected. Stop the turn and send again.")
-                user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
+                user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}
                 # Record before writing: the reader can deliver a result as
                 # soon as stdin is flushed. Roll back a rejected write.
                 turn["items"].append(user)
             try:
-                self._send_user(connection, thread_id, user)
+                self._send_user(connection, thread_id, {**user, "content": params["input"]})
             except Exception:
                 with self.lock:
                     if user in turn["items"]:
@@ -731,7 +732,7 @@ class ClaudeRPC:
                 raise CoordinationError("A Claude turn is already running.")
             options = self._bound_options(thread_id, {**self.options.get(thread_id, {}), **self._options(params)})
             connection = self._connection(thread_id, options)
-            user = {"id": params.get("_coordination_input_id") or str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
+            user = {"id": params.get("_coordination_input_id") or str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}
             with self.lock:
                 turn = self.turns.get(thread_id)
                 # A resumed process can start queued background-task work
@@ -752,7 +753,7 @@ class ClaudeRPC:
                     self.confirmed_blocks[thread_id] = set()
                     self._emit("turn/started", thread_id, turn=copy.deepcopy(turn))
             try:
-                self._send_user(connection, thread_id, user)
+                self._send_user(connection, thread_id, {**user, "content": params["input"]})
             except Exception:
                 if joined:
                     # Publish a joined prompt only after Claude accepts it.

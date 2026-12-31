@@ -55,6 +55,7 @@ from .kimi_history import PREFIX as KIMI_EXTERNAL_PREFIX, read_external as read_
 from .thread_inventory import external_kimi_threads
 from .muse_code import MuseRPC
 from .attention import AttentionClassifier
+from . import application_context
 from .thread_mentions import thread_mentions, provider_message
 from .image_inputs import compact_command, message_images
 from .navigation import NavigationStore, window_id
@@ -1210,6 +1211,9 @@ class BrowserSessions:
 
     def _handle_event(self, message: dict) -> None:
         method, params = message["method"], message.get("params") or {}
+        if method.startswith(("turn/", "item/")) and ("item" in params or "turn" in params):
+            params = application_context.authored_event(params)
+            message = {**message, "params": params}
         if method != "turn/retry" and "retryDiagnostic" in params:
             params = {key: value for key, value in params.items() if key != "retryDiagnostic"}
         if method == "error" and params.get("willRetry") is True:
@@ -1992,6 +1996,9 @@ class BrowserSessions:
             known_turns = {turn.get("id") for turn in self.histories[thread_id].get("turns", [])}
         needs_timing = any(turn.get("id") not in known_turns for turn in thread.get("turns", []))
         working = copy.deepcopy(thread)
+        for turn in working.get("turns") or ():
+            if isinstance(turn.get("items"), list):
+                turn["items"] = [application_context.authored_item(item) for item in turn["items"]]
         if isinstance(working.get("turns"), list) and any(oversized(turn) for turn in working["turns"]):
             transcripts = self.store.transcripts
             store = lambda turn_id, item_id, text: transcripts.store_output(thread_id, turn_id, item_id, text)
@@ -5512,6 +5519,8 @@ class BrowserSessions:
                 # The provider text ends with the label, after any references.
                 text = label_automatic_prompt(text, provenance_label)
             inputs = ([{"type": "text", "text": text}] if message else [])
+            if observation := application_context.encoded(body):
+                inputs.append(application_context.provider_part(observation))
             inputs.extend({"type": "image", "url": image["url"]} for image in images)
             send_stage("dispatch_context")
             dispatch_context = self.dispatch.prepare_context(thread_id)
@@ -5584,7 +5593,7 @@ class BrowserSessions:
                     steer_cache[(thread_id, turn_id)] = (unsafe_epoch, dict(record))
                 if accepted_input is not None:
                     accepted_input["turnId"] = turn_id
-                return result
+                return application_context.authored_event(result) if observation else result
             if record["model"]:
                 params["model"] = record["model"]
             params["cwd"] = record["cwd"]
@@ -5673,7 +5682,7 @@ class BrowserSessions:
                                         publish_changed=True, quiet=mark_quiet)
             if accepted_input is not None:
                 accepted_input["turnId"] = result["turn"]["id"]
-            return result
+            return application_context.authored_event(result) if observation else result
 
     def _apply_accepted_input_db(
         self,

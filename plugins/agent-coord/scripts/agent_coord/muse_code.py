@@ -5,6 +5,7 @@ isolates cancellation and the host-wide sandbox. No model API or SDK dependency.
 """
 from __future__ import annotations
 
+from . import application_context
 from .output_retention import (RETAINED_CHARACTERS, RETENTION_FIELD, OutputAccumulator, apply_display,
                                bounded_display, finished_display, is_display, mark_stored, retain_item,
                                retention_record)
@@ -1363,7 +1364,7 @@ class MuseRPC:
                 if (result.get("commandId") != identity or result.get("turnId") != turn["id"]
                         or result.get("status") != "accepted"):
                     raise CoordinationError("Muse did not confirm steering the expected turn. Review the native session before retrying.")
-                user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}
+                user = {"id": str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}
                 turn["items"].append(user)
                 self._emit("item/completed", thread_id, turnId=turn["id"], item=copy.deepcopy(user))
                 return {"turnId": turn["id"]}
@@ -1454,7 +1455,7 @@ class MuseRPC:
             elif changes:
                 inputs.insert(0, {"type": "text", "text": "Updated coordination context: " + json.dumps(changes, sort_keys=True)})
             turn = {"id": command_id(), "status": "inProgress", "items": [
-                {"id": str(uuid.uuid4()), "type": "userMessage", "content": params["input"]}]}
+                {"id": str(uuid.uuid4()), "type": "userMessage", "content": application_context.authored_parts(params["input"])}]}
             request_id = str(uuid.uuid4())
             if not self._start_turn(thread_id, turn, request_id=request_id):
                 raise CoordinationError("Muse started another turn. Your message was not sent; send it again to steer that turn.")
@@ -1463,7 +1464,7 @@ class MuseRPC:
                     "commandId": turn["id"],
                     "sessionId": self.native[thread_id],
                     "input": inputs,
-                    "displayText": "\n".join(p.get("text", "[Image]") for p in params["input"]),
+                    "displayText": "\n".join(p.get("text", "[Image]") for p in application_context.authored_parts(params["input"])),
                 }
                 if hasattr(connection, "submit") and accepts_keyword(connection.submit, "request_id"):
                     future = connection.submit("turn/start", turn_params, request_id=request_id)

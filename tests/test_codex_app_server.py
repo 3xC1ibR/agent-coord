@@ -1377,6 +1377,31 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(turns[-1]["items"][0]["content"], [
             {"type": "text", "text": "Correction"}, {"type": "image", "url": body["images"][0]["url"]}])
 
+    def test_observation_echo_and_quoted_label(self):
+        from agent_coord import application_context as context
+
+        quoted = {"type": "text", "text": context.LABEL + '\n{"quoted":true}'}
+        self.assertEqual(context.authored_parts([quoted]), [quoted])
+        block = context.provider_part('{"title":"Test"}')
+        combined = {"type": "text", "text": "Explain this.\n" + block["text"]}
+        self.assertEqual(context.authored_parts([combined]), [{"type": "text", "text": "Explain this."}])
+
+    def test_application_observation_only_reaches_provider_on_start_and_steer(self):
+        thread = self.create()
+        cursor = self.sessions.sequence
+        for index in range(2):
+            body = {"requestId": str(index), "message": "Explain this " + str(index),
+                    "applicationContext": {"document": "Test document", "paragraph": index + 1}}
+            result = self.sessions.submit(thread, body)
+            self.assertEqual(result["acceptedMessage"]["message"], body["message"])
+            self.assertNotIn("Test document", json.dumps(result))
+            provider = self.sessions.rpc.threads[thread]["turns"][-1]["items"][-1]["content"]
+            self.assertEqual(provider[0]["text"], body["message"])
+            self.assertEqual(json.loads(provider[1]["text"].splitlines()[-1]), body["applicationContext"])
+            self.assertNotIn("Test document", json.dumps(self.sessions.read(thread)))
+            self.assertNotIn("Test document", json.dumps(self.sessions.events_after(cursor, timeout=0)))
+        self.assertNotIn("Test document", json.dumps(self.sessions.read(thread, snapshot=True)))
+
     def test_accepted_composer_visible_before_delayed_provider_item(self):
         thread_id = self.create()
         turn = self.sessions.send(thread_id, {"message": "Original task"})["turn"]["id"]
