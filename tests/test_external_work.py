@@ -296,14 +296,76 @@ class ExternalWorkTests(unittest.TestCase):
         self.sessions._event({"method": "item/completed", "params": {**params, "item": self.answer("Correct")}})
         self.assertEqual(self.finish(row, [])["result"]["text"], "Correct")
 
-    def test_final_message_followed_by_tool_output_is_not_a_terminal_result(self):
+    def test_final_answer_survives_only_successful_trailing_tools(self):
+        tool = {"id": "cleanup", "type": "mcpToolCall", "tool": "reminderChild", "status": "completed"}
+        command = {"id": "command", "type": "commandExecution", "status": "completed", "exitCode": 0}
+        answer = self.answer('{"text":"Published","artifacts":["guide.html"]}')
+        result = {"text": "Published", "artifacts": ["guide.html"]}
+        for case, items, expected in [
+            ("cleanup", [answer, tool], result),
+            ("multiple", [{**self.answer("Earlier"), "id": "first"}, answer, command, tool], result),
+            ("unphased", [self.answer("I will inspect the logs first.", None), tool], None),
+            ("unphased-last", [tool, self.answer("Done", None)], {"text": "Done", "artifacts": []}),
+            ("recovered", [{**command, "status": "failed"}, answer, tool], result),
+            ("tool-only", [tool], None),
+            ("unknown", [answer, {"id": "other", "type": "other", "status": "completed"}, tool], None),
+            ("unfinished", [answer, {**command, "status": "inProgress"}, tool], None),
+            ("failed", [answer, {**tool, "status": "failed"}, command], None),
+            ("error", [answer, {**tool, "error": {"message": "Denied"}}], None),
+            ("result-error", [answer, {**tool, "result": {"isError": True}}], None),
+            ("nonzero", [answer, {**command, "exitCode": 1}], None),
+            ("comment", [answer, {**self.answer("Wait", "commentary"), "id": "note"}, tool], None),
+            ("partial", [{**answer, "status": "inProgress"}, tool], None),
+            ("input", [answer, {"id": "followup", "type": "userMessage"}, tool], None),
+        ]:
+            with self.subTest(case=case):
+                actual = self.finish(self.submit(case), items)
+                self.assertEqual(actual["state"], "succeeded" if expected else "failed", actual)
+                self.assertEqual(actual["result"], expected)
+
+    def test_streamed_answer_and_trailing_tools_without_a_terminal_item_list(self):
         facade = ExternalWorkRuntime(self.sessions)
-        row = facade.submit("test", "job", {}, "Compute.")
+        for case, status, expected in [
+            ("success", "completed", "succeeded"),
+            ("failure", "failed", "failed"),
+            ("incomplete", "inProgress", "failed"),
+        ]:
+            with self.subTest(case=case):
+                row = facade.submit("test", case, {}, "Compute.")
+                params = {"threadId": row["thread_id"], "turnId": row["turn_id"]}
+                tool = {"type": "commandExecution", "id": "cmd", "command": "pwd", "status": status}
+                for item in (self.answer("Earlier"), tool):
+                    self.sessions._event({"method": "item/completed", "params": {**params, "item": item}})
+                self.assertEqual(self.finish(row, [])["state"], expected)
+
+    def test_later_input_supersedes_a_streamed_answer(self):
+        row = self.submit()
         params = {"threadId": row["thread_id"], "turnId": row["turn_id"]}
-        self.sessions._event({"method": "item/completed", "params": {**params, "item": self.answer("Earlier")}})
-        tool = {"type": "commandExecution", "id": "cmd", "command": "pwd", "status": "completed"}
-        self.sessions._event({"method": "item/completed", "params": {**params, "item": tool}})
+        for item in (self.answer("First"), {"id": "steer", "type": "userMessage"},
+                     {"type": "commandExecution", "id": "cmd", "status": "completed", "exitCode": 0}):
+            self.sessions._event({"method": "item/completed", "params": {**params, "item": item}})
         self.assertEqual(self.finish(row, [])["state"], "failed")
+
+    def test_saved_history_recovers_an_answer_before_completed_tools(self):
+        row = self.submit()
+        thread, turn = row["thread_id"], row["turn_id"]
+        tool = {"type": "mcpToolCall", "id": "cleanup", "status": "completed"}
+        for items, state in [
+            ([{**self.answer("Published"), "status": "completed"}, tool], "succeeded"),
+            ([{**self.answer("Published"), "status": "completed"}, {**tool, "status": "failed"}], None),
+            ([{**self.answer("I will check first.", None), "status": "completed"}, tool], None),
+        ]:
+            history = {"id": thread, "turns": [{"id": turn, "status": "completed", "items": items}]}
+            with self.subTest(items=items), patch("agent_coord.external_work.read_history", return_value=history):
+                outcome = self.work._archived_outcome(thread, turn)
+                self.assertEqual(outcome[0] if outcome else None, state)
+
+    def test_quiet_ending_cannot_hide_a_failed_trailing_tool(self):
+        row = self.submit()
+        self.assertTrue(self.sessions.persistence.flush(key=row["thread_id"]))
+        self.store.threads.request_silent_completion(row["thread_id"])
+        tool = {"type": "mcpToolCall", "id": "cleanup", "status": "failed"}
+        self.assertEqual(self.finish(row, [self.answer("Done"), tool])["state"], "failed")
 
     def test_lost_acknowledgement_never_replays(self):
         original = self.sessions.rpc.request
