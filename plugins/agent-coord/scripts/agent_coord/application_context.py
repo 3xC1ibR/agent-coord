@@ -63,12 +63,18 @@ def authored_item(item):
 def authored_turn(turn):
     if not isinstance(turn, dict) or not isinstance(turn.get("items"), list):
         return turn
-    return {**turn, "items": [authored_item(item) for item in turn["items"]]}
+    # The event recorder adds timestamps to the original provider turn.
+    # Preserve its identity unless we actually have an observation to hide.
+    items = [authored_item(item) for item in turn["items"]]
+    if all(old is new for old, new in zip(turn["items"], items)):
+        return turn
+    return {**turn, "items": items}
 
 
 def authored_event(params):
-    if "turn" in params:
-        params = {**params, "turn": authored_turn(params["turn"])}
-    if "item" in params:
-        params = {**params, "item": authored_item(params["item"])}
+    for key, filter_value in (("turn", authored_turn), ("item", authored_item)):
+        if key in params:
+            value = filter_value(params[key])
+            if value is not params[key]:
+                params = {**params, key: value}
     return params
