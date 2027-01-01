@@ -227,6 +227,112 @@ def antigravity_windows(payload):
 MUSE_NO_USAGE = "No usage recorded in the current window yet; limits appear after the first Muse turn."
 
 
+MUSE_NO_ALLOWANCE = "This Muse Code sign-in has no subscription allowance."
+MUSE_RETENTION_VERSION = 1
+MUSE_RETENTION_BYTES = 16 * 1024
+MUSE_WINDOW_IDS = ("current", "weekly")
+
+
+def _replace_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(value, stream, sort_keys=True, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class MuseWindowRecord:
+    """Durable copy of the last Muse windows this Mac observed.
+
+    Muse reports nothing between a window reset and the first turn of the new
+    window, so a restarted runtime would otherwise know nothing until someone
+    uses Muse. The record lives beside the coordination database, never in a
+    repository. Reading it never raises: a missing record is empty, and an
+    unreadable or malformed one is empty and counted in ``failures.json``.
+    Only unexpired windows are ever returned.
+    """
+    def __init__(self, database_path):
+        database = Path(database_path).expanduser()
+        self.directory = database.with_name("." + database.name + ".provider-limits")
+        self.path = self.directory / "muse_windows.json"
+        self.failures = self.directory / "failures.json"
+
+    def write(self, windows, observed_at):
+        try:
+            _replace_json(self.path, {"version": MUSE_RETENTION_VERSION, "observed_at": observed_at,
+                                      "windows": windows})
+        except (OSError, ValueError, TypeError):
+            self._failure("write_failed", observed_at)
+
+    def clear(self):
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            self._failure("clear_failed", time.time())
+
+    def unexpired(self, now):
+        """Return (windows, observed_at) for windows that still reset in the future."""
+        try:
+            with self.path.open("rb") as source:
+                raw = source.read(MUSE_RETENTION_BYTES + 1)
+        except FileNotFoundError:
+            return [], None
+        except OSError:
+            self._failure("record_unreadable", now)
+            return [], None
+        try:
+            if len(raw) > MUSE_RETENTION_BYTES:
+                raise ValueError("oversized")
+            record = json.loads(raw)
+            if not isinstance(record, dict) or record.get("version") != MUSE_RETENTION_VERSION:
+                raise ValueError("unrecognized")
+            observed_at = _number(record.get("observed_at"))
+            # A reading dated after this moment cannot be trusted to be this account's past.
+            if not observed_at or observed_at > now + 60 or not isinstance(record.get("windows"), list):
+                raise ValueError("unrecognized")
+            windows, seen = [], set()
+            for row in record["windows"]:
+                if (not isinstance(row, dict) or row.get("id") not in MUSE_WINDOW_IDS or row["id"] in seen
+                        or not isinstance(row.get("label"), str)
+                        or (row.get("used_percent") is not None and _number(row["used_percent"]) is None)
+                        or (row.get("resets_at") is not None and _number(row["resets_at"]) is None)):
+                    raise ValueError("unrecognized")
+                seen.add(row["id"])
+                if row.get("resets_at") is not None and row["resets_at"] > now:
+                    windows.append({"id": row["id"], "label": _text(row["label"], row["id"]),
+                                    "used_percent": row.get("used_percent"), "resets_at": row["resets_at"]})
+            return windows, observed_at
+        except (ValueError, RecursionError):
+            self._failure("record_invalid", now)
+            return [], None
+
+    def _failure(self, code, now):
+        # Fixed codes only; one counted row per code bounds the ledger.
+        try:
+            try:
+                with self.failures.open("rb") as source:
+                    ledger = json.loads(source.read(MUSE_RETENTION_BYTES))
+            except (OSError, ValueError, RecursionError):
+                ledger = {}
+            if not isinstance(ledger, dict):
+                ledger = {}
+            row = ledger.get(code) if isinstance(ledger.get(code), dict) else {}
+            count = row.get("count") if type(row.get("count")) is int else 0
+            ledger = {key: value for key, value in ledger.items()
+                      if key in ("write_failed", "clear_failed", "record_unreadable", "record_invalid")}
+            ledger[code] = {"operation": "muse_windows", "first": row.get("first") or now, "last": now,
+                            "count": count + 1}
+            _replace_json(self.failures, ledger)
+        except (OSError, ValueError, TypeError):
+            pass
+
+
 def _milliseconds(value):
     number = _number(value)
     return None if number is None else number / 1000
@@ -543,6 +649,9 @@ class ProviderLimits:
             "kimi": self._kimi}
         # Last observed Muse windows. Muse reports nothing between a window
         # reset and its first turn; an unexpired weekly block is still true.
+        # With a coordination database they also survive a runtime restart.
+        database = getattr(getattr(sessions, "store", None), "database_path", None)
+        self.muse_record = MuseWindowRecord(database) if isinstance(database, (str, os.PathLike)) else None
         self.native_kimi = collectors is None
         self.kimi_observation = None
         self.muse_observed = []
@@ -711,6 +820,18 @@ class ProviderLimits:
                 database_path=Path.home() / ".local/state/agent-coord/.state.sqlite3"))
         except CoordinationError:
             raise QuotaError("Install Muse Code to see its limits.", state="unavailable") from None
+        try:
+            return self._muse_usage(binary)
+        except QuotaError as error:
+            if error.state in ("sign_in_required", "unsupported") or str(error) == MUSE_NO_ALLOWANCE:
+                # The retained reading belongs to a sign-in that no longer applies.
+                with self.lock:
+                    self.muse_observed = []
+                if self.muse_record:
+                    self.muse_record.clear()
+            raise
+
+    def _muse_usage(self, binary):
         code, payload, text = _run_json([binary, "usage", "--json"],
                                         env={**_cli_environment(), "MUSE_NO_AUTO_UPDATE": "1"})
         if not isinstance(payload, dict):
@@ -722,6 +843,8 @@ class ProviderLimits:
             windows = muse_windows(allowance)
             with self.lock:
                 self.muse_observed = copy.deepcopy(windows)
+            if self.muse_record:
+                self.muse_record.write(windows, self.clock())
             return {"windows": windows, "plan": _text(allowance.get("tier")) or None,
                     "account": "Muse Code sign-in", "source": "Muse"}
         if reason == "server_sent_no_usage":
@@ -729,6 +852,11 @@ class ProviderLimits:
             with self.lock:
                 retained = [copy.deepcopy(w) for w in self.muse_observed
                             if isinstance(w.get("resets_at"), (int, float)) and w["resets_at"] > now]
+            if not retained and self.muse_record:
+                # Nothing in memory, as after a restart: use what this Mac last recorded.
+                retained, _ = self.muse_record.unexpired(now)
+                with self.lock:
+                    self.muse_observed = copy.deepcopy(retained)
             if retained:
                 return {"windows": retained, "account": "Muse Code sign-in", "source": "Muse",
                         "message": MUSE_NO_USAGE}
@@ -736,7 +864,7 @@ class ProviderLimits:
         if reason == "api_key":
             raise QuotaError("Subscription quotas are unavailable for an API-key connection.", state="unsupported")
         if reason == "no_allowance":
-            raise QuotaError("This Muse Code sign-in has no subscription allowance.", state="unavailable")
+            raise QuotaError(MUSE_NO_ALLOWANCE, state="unavailable")
         if _signed_out(text):
             raise QuotaError("Sign in to Muse Code on this Mac to see its limits.", state="sign_in_required")
         raise QuotaError("Muse could not report usage. Try again shortly.")

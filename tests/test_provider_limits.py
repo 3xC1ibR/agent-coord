@@ -439,6 +439,164 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(root_env["LOGNAME"], "root")
 
 
+class MuseRetentionTests(unittest.TestCase):
+    """The last observed Muse windows survive a runtime restart and never outlive their reset."""
+    POPULATED = {"allowance": {"tier": "power", "window": {"usedPercent": 20, "windowDurationMins": 300,
+                 "resetsAtMs": 5_000_000}, "weekly": {"usedPercent": 40, "resetsAtMs": 900_000_000}}}
+    EMPTY = {"allowance": None, "reason": "server_sent_no_usage", "schemaVersion": 1}
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.database = Path(self.directory.name) / "state.sqlite3"
+        self.state = Path(self.directory.name) / ".state.sqlite3.provider-limits"
+        self.record, self.failures = self.state / "muse_windows.json", self.state / "failures.json"
+        self.clock = SimpleNamespace(now=1000)
+
+    def runtime(self):
+        """A new runtime process: empty memory, same coordination database."""
+        return limits.ProviderLimits(SimpleNamespace(store=SimpleNamespace(database_path=self.database)),
+                                     clock=lambda: self.clock.now)
+
+    def refresh(self, service, payload, text="", code=0):
+        with patch.object(limits, "muse_runtime", return_value="/bin/muse"), \
+             patch.object(limits, "_run_json", return_value=(code, payload, text)):
+            return service.refresh("muse")["providers"][4]
+
+    def test_live_reading_is_saved_outside_memory(self):
+        row = self.refresh(self.runtime(), self.POPULATED)
+        self.assertEqual(row["state"], "ready")
+        saved = json.loads(self.record.read_text())
+        self.assertEqual((saved["version"], saved["observed_at"]), (1, 1000))
+        self.assertEqual([(w["id"], w["used_percent"], w["resets_at"]) for w in saved["windows"]],
+                         [("current", 20, 5000.0), ("weekly", 40, 900000.0)])
+        self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(path.name for path in self.state.iterdir()), ["muse_windows.json"])
+
+    def test_restart_without_usage_reloads_unexpired_windows(self):
+        self.refresh(self.runtime(), self.POPULATED)
+        self.clock.now = 2000
+        row = self.refresh(self.runtime(), self.EMPTY)
+        self.assertEqual((row["state"], row["message"], row["stale"]), ("ready", limits.MUSE_NO_USAGE, False))
+        self.assertEqual(row["observed_at"], 2000)
+        self.assertEqual([(w["id"], w["label"], w["used_percent"], w["resets_at"]) for w in row["windows"]],
+                         [("current", "Current · 5-hour", 20, 5000.0), ("weekly", "Weekly", 40, 900000.0)])
+        self.assertFalse(self.failures.exists())
+
+    def test_expired_windows_are_never_served(self):
+        self.refresh(self.runtime(), self.POPULATED)
+        self.clock.now = 5000  # the moment the current window resets
+        row = self.refresh(self.runtime(), self.EMPTY)
+        self.assertEqual(row["state"], "ready")
+        self.assertEqual([w["id"] for w in row["windows"]], ["weekly"])
+        self.clock.now = 900_000  # both windows have reset; nothing known is still true
+        for service in (self.runtime(), self.runtime()):
+            row = self.refresh(service, self.EMPTY)
+            self.assertEqual((row["state"], row["message"], row["windows"], row["observed_at"]),
+                             ("unavailable", limits.MUSE_NO_USAGE, [], None))
+        self.assertFalse(self.failures.exists())
+
+    def test_newer_live_reading_replaces_the_record(self):
+        service = self.runtime()
+        self.refresh(service, self.POPULATED)
+        self.clock.now = 2000
+        newer = {"allowance": {"window": {"usedPercent": 61, "resetsAtMs": 9_000_000},
+                               "weekly": {"usedPercent": 140, "resetsAtMs": 900_000_000}}}
+        self.refresh(service, newer)
+        self.clock.now = 3000
+        row = self.refresh(self.runtime(), self.EMPTY)
+        self.assertEqual([(w["id"], w["used_percent"]) for w in row["windows"]], [("current", 61), ("weekly", 140)])
+
+    def test_corrupt_records_fail_safe_and_are_counted(self):
+        self.state.mkdir()
+        valid = {"version": 1, "observed_at": 900, "windows": [
+            {"id": "weekly", "label": "Weekly", "used_percent": 40, "resets_at": 900000}]}
+        corrupt = [b"{not json", b"[]", b"\xff\xfe", b"x" * (limits.MUSE_RETENTION_BYTES + 1),
+                   json.dumps({**valid, "version": 2}).encode(),
+                   json.dumps({**valid, "observed_at": 99999}).encode(),  # dated after this moment
+                   json.dumps({**valid, "windows": "weekly"}).encode(),
+                   json.dumps({**valid, "windows": [{**valid["windows"][0], "resets_at": "soon"}]}).encode(),
+                   json.dumps({**valid, "windows": [{**valid["windows"][0], "used_percent": -5}]}).encode(),
+                   json.dumps({**valid, "windows": [{**valid["windows"][0], "id": "codex"}]}).encode(),
+                   json.dumps({**valid, "windows": valid["windows"] * 2}).encode(),
+                   b'{"version": 1, "observed_at": 900, "windows": [{"id": "weekly", "label": "Weekly", '
+                   b'"used_percent": NaN, "resets_at": Infinity}]}']
+        for count, raw in enumerate(corrupt, 1):
+            self.record.write_bytes(raw)
+            row = self.refresh(self.runtime(), self.EMPTY)
+            self.clock.now += limits.REFRESH_SECONDS
+            self.assertEqual((row["state"], row["message"], row["windows"]),
+                             ("unavailable", limits.MUSE_NO_USAGE, []), raw[:40])
+            ledger = json.loads(self.failures.read_text())
+            self.assertEqual(list(ledger), ["record_invalid"])
+            self.assertEqual((ledger["record_invalid"]["count"], ledger["record_invalid"]["operation"]),
+                             (count, "muse_windows"))
+        self.assertEqual(ledger["record_invalid"]["first"], 1000)
+        # The control: the same shape without a defect is served.
+        self.record.write_text(json.dumps(valid))
+        self.assertEqual(self.refresh(self.runtime(), self.EMPTY)["state"], "ready")
+        # A live reading repairs a corrupt record.
+        self.record.write_bytes(b"{not json")
+        self.clock.now += limits.REFRESH_SECONDS
+        self.refresh(self.runtime(), self.POPULATED)
+        self.assertEqual(json.loads(self.record.read_text())["version"], 1)
+
+    def test_unreadable_and_unwritable_storage_never_break_the_reading(self):
+        self.state.mkdir()
+        self.record.mkdir()  # neither readable as a record nor replaceable by one
+        row = self.refresh(self.runtime(), self.EMPTY)
+        self.assertEqual(row["state"], "unavailable")
+        self.clock.now += limits.REFRESH_SECONDS
+        row = self.refresh(self.runtime(), self.POPULATED)
+        self.assertEqual((row["state"], [w["used_percent"] for w in row["windows"]]), ("ready", [20, 40]))
+        ledger = json.loads(self.failures.read_text())
+        self.assertEqual({code: value["count"] for code, value in ledger.items()},
+                         {"record_unreadable": 1, "write_failed": 1})
+        # Even the failure ledger being unusable is not an error.
+        self.failures.unlink()
+        self.failures.mkdir()
+        self.clock.now += limits.REFRESH_SECONDS
+        self.assertEqual(self.refresh(self.runtime(), self.POPULATED)["state"], "ready")
+
+    def test_changed_sign_in_discards_the_record(self):
+        for payload, text, code, state in ((None, "error: not logged in: run `muse login` first", 1, "sign_in_required"),
+                                           ({"allowance": None, "reason": "api_key"}, "", 0, "unsupported"),
+                                           ({"allowance": None, "reason": "no_allowance"}, "", 0, "unavailable")):
+            service = self.runtime()
+            self.refresh(service, self.POPULATED)
+            self.assertTrue(self.record.exists())
+            self.clock.now += limits.REFRESH_SECONDS
+            self.assertEqual(self.refresh(service, payload, text, code)["state"], state)
+            self.assertFalse(self.record.exists())
+            self.clock.now += limits.REFRESH_SECONDS
+            for candidate in (service, self.runtime()):
+                self.assertEqual(self.refresh(candidate, self.EMPTY)["state"], "unavailable")
+                self.clock.now += limits.REFRESH_SECONDS
+        # A transient failure is not a changed sign-in: the record stays.
+        service = self.runtime()
+        self.refresh(service, self.POPULATED)
+        self.clock.now += limits.REFRESH_SECONDS
+        self.assertEqual(self.refresh(service, None, "connection reset", 1)["state"], "error")
+        self.assertTrue(self.record.exists())
+
+    def test_runtime_without_a_database_keeps_memory_only(self):
+        for sessions in (None, SimpleNamespace(store=object())):
+            service = limits.ProviderLimits(sessions, clock=lambda: self.clock.now)
+            self.assertIsNone(service.muse_record)
+        self.assertFalse(self.state.exists())
+
+    def test_reloaded_packet_carries_what_a_capacity_reader_requires(self):
+        self.refresh(self.runtime(), self.POPULATED)
+        self.clock.now = 2000
+        row = self.refresh(self.runtime(), self.EMPTY)
+        json.dumps(row, allow_nan=False)
+        self.assertEqual((row["provider"], row["state"], row["stale"], row["checked_at"]), ("muse", "ready", False, 2000))
+        for window in row["windows"]:
+            self.assertIn(window["id"], ("current", "weekly"))
+            self.assertGreater(window["resets_at"], self.clock.now)
+            self.assertTrue(0 <= window["used_percent"] <= 100)
+
+
 class UsageHTTPTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
