@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -95,6 +96,75 @@ class WindowTests(unittest.TestCase):
         self.assertIsInstance(rows["gemini-5h"]["resets_at"], float)
         self.assertEqual(rows["3p-5h"]["used_percent"], 0)
         self.assertEqual(rows["future-5h"]["label"], "Future models · 5-hour")
+
+    # `agy usage --json` groups recorded on 2027-01-01 after a mid-window refill:
+    # more than a full weekly Gemini allowance, and a 5-hour Claude and GPT
+    # limit the provider disabled while its weekly limit was exhausted.
+    REFILL = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+             "remaining_fraction": 1.0045195, "reset_time": "2027-01-02T21:52:21Z"},
+            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+             "remaining_fraction": 0.9667298, "reset_time": "2027-01-02T04:15:18Z"}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+             "remaining_fraction": 0, "reset_time": "2027-01-06T19:09:16Z"},
+            {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+             "disabled": True, "remaining_fraction": 0.8927053}]}]}}}
+
+    @staticmethod
+    def fraction(value, **bucket):
+        rejected = []
+        rows = limits.antigravity_windows({"groups": [{"buckets": [
+            {"id": "gemini-weekly", "remaining_fraction": value, **bucket}]}]},
+            lambda key, reason: rejected.append((key, reason)))
+        return rows[0], rejected
+
+    def test_antigravity_refill_above_a_full_allowance_is_full(self):
+        rejected = []
+        rows = {row["id"]: row for row in limits.antigravity_windows(
+            self.REFILL, lambda *failure: rejected.append(failure))}
+        self.assertEqual(rows["gemini-weekly"]["used_percent"], 0.0)
+        self.assertEqual(rows["gemini-weekly"]["resets_at"], 1798926741.0)
+        self.assertAlmostEqual(rows["gemini-5h"]["used_percent"], 3.327)
+        self.assertEqual(rows["3p-weekly"]["used_percent"], 100)
+        self.assertEqual(rejected, [])
+        self.assertTrue(all("disabled" not in rows[key] for key in ("gemini-weekly", "gemini-5h", "3p-weekly")))
+
+    def test_antigravity_fraction_boundaries(self):
+        for value, used in ((0, 100), (0.25, 75), (1, 0), (1.0, 0), (1.0045195, 0), (1.05, 0)):
+            row, rejected = self.fraction(value)
+            self.assertEqual((row["used_percent"], rejected), (used, []), value)
+        for value, reason in ((1.0501, "above_range"), (2.0, "above_range"), (2, "above_range"),
+                              (-0.01, "negative"), ("bad", "non_numeric"), ("1", "non_numeric"),
+                              (True, "non_numeric"), (float("nan"), "non_numeric"),
+                              (float("inf"), "non_numeric"), ([1], "non_numeric")):
+            row, rejected = self.fraction(value)
+            self.assertIsNone(row["used_percent"], value)
+            self.assertEqual(rejected, [("gemini-weekly", reason)], value)
+        # An omitted fraction is proto3's zero, not a rejection.
+        rows = limits.antigravity_windows({"groups": [{"buckets": [{"id": "gemini-5h"}]}]},
+                                          lambda *failure: self.fail(failure))
+        self.assertEqual(rows[0]["used_percent"], 100)
+        # Without a recorder a rejected fraction is still unknown usage.
+        self.assertIsNone(limits.antigravity_windows(
+            {"groups": [{"buckets": [{"id": "gemini-5h", "remaining_fraction": -1}]}]})[0]["used_percent"])
+
+    def test_antigravity_disabled_bucket_reports_no_usage(self):
+        rejected = []
+        rows = {row["id"]: row for row in limits.antigravity_windows(
+            self.REFILL, lambda *failure: rejected.append(failure))}
+        self.assertEqual(rows["3p-5h"], {"id": "3p-5h", "label": "Claude and GPT · 5-hour",
+                                         "used_percent": None, "resets_at": None, "disabled": True})
+        self.assertEqual(rejected, [])
+        # A disabled bucket's fraction is not read, so it cannot be rejected either.
+        row, rejected = self.fraction("bad", disabled=True)
+        self.assertEqual((row["used_percent"], row["disabled"], rejected), (None, True, []))
+        # Only the provider's boolean disables a bucket.
+        for value in (False, None, "true", 1):
+            row, _ = self.fraction(0.5, disabled=value)
+            self.assertEqual(row["used_percent"], 50)
+            self.assertNotIn("disabled", row)
 
     def test_muse_allowance_shapes(self):
         rows = limits.muse_windows({"tier": "power", "observedAtMs": 1, "window": {
@@ -292,6 +362,66 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaises(limits.QuotaError) as error:
                 service._antigravity()
         self.assertEqual(error.exception.state, "sign_in_required")
+
+    def test_rejected_antigravity_fractions_are_recorded_without_content(self):
+        runtime = SimpleNamespace(kind="cli", binary=Path("/bin/agy"))
+        secret = "private-bucket-name"
+        payload = {"status": "SUCCESS", "account": "private@example.com", "command": {"data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"id": "gemini-weekly", "remaining_fraction": 1.0501},
+                {"id": "gemini-5h", "remaining_fraction": -0.01},
+                {"id": "3p-weekly", "remaining_fraction": 1.0045195},
+                {"id": "3p-5h", "remaining_fraction": "bad", "disabled": True},
+                {"id": secret, "remaining_fraction": "bad"}]}]}}}
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / ".state.sqlite3"
+            path = Path(directory) / ".state.provider-limits-failures.jsonl"
+            now = [1798848944.0]
+            service = limits.ProviderLimits(SimpleNamespace(store=SimpleNamespace(database_path=database)),
+                                            clock=lambda: now[0])
+            with patch.object(limits, "antigravity_runtime", return_value=runtime), \
+                 patch.object(limits, "_run_json", return_value=(0, payload, "")):
+                windows = {row["id"]: row["used_percent"] for row in service._antigravity()["windows"]}
+                self.assertEqual(windows, {"gemini-weekly": None, "gemini-5h": None, "3p-weekly": 0,
+                                           "3p-5h": None, secret: None})
+                text = path.read_text()
+                rows = [json.loads(line) for line in text.splitlines()]
+                self.assertEqual([(row["bucket"], row["reason"]) for row in rows[:2]],
+                                 [("gemini-weekly", "above_range"), ("gemini-5h", "negative")])
+                self.assertEqual(rows[2]["reason"], "non_numeric")
+                self.assertRegex(rows[2]["bucket"], r"^sha256:[0-9a-f]{12}$")
+                self.assertEqual(len(rows), 3)
+                for row in rows:
+                    self.assertEqual(set(row), {"at", "surface", "operation", "provider", "bucket", "reason"})
+                    self.assertEqual(datetime.fromisoformat(row["at"]).timestamp(), now[0])
+                for private in (secret, "private@example.com", "1.0501", "0.01", "bad"):
+                    self.assertNotIn(private, text)
+                # The same rejection within the hour is one row; afterwards it is recorded again.
+                now[0] += limits.FRACTION_FAILURE_INTERVAL - 1
+                service._antigravity()
+                self.assertEqual(path.read_text(), text)
+                now[0] += 1
+                service._antigravity()
+                self.assertEqual(len(path.read_text().splitlines()), 6)
+            self.assertEqual(sorted(item.name for item in Path(directory).iterdir()), [path.name])
+
+    def test_rejected_fraction_log_is_bounded_and_never_blocks_a_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            now = [0.0]
+            log = limits.RejectedFractionLog(Path(directory) / ".state.sqlite3", clock=lambda: now[0])
+            with patch.object(limits, "FRACTION_FAILURE_BYTES", 400):
+                for _ in range(40):
+                    now[0] += limits.FRACTION_FAILURE_INTERVAL
+                    log.record("gemini-weekly", "above_range")
+            files = sorted(Path(directory).iterdir())
+            self.assertEqual([item.name for item in files], [log.path.name, log.path.name + ".1"])
+            self.assertTrue(all(item.stat().st_size < 600 for item in files))
+            missing = limits.RejectedFractionLog(Path(directory) / "absent/.state.sqlite3")
+            missing.record("gemini-weekly", "negative")
+            self.assertFalse(missing.path.parent.exists())
+        # A session without a coordination database has nowhere durable to write.
+        self.assertIsNone(limits.ProviderLimits(SimpleNamespace(store=None)).rejected_fraction)
+        self.assertIsNone(limits.ProviderLimits(SimpleNamespace(store=object())).rejected_fraction)
 
     def test_run_json_blocks_browser_openers_and_ignores_banner_text(self):
         with tempfile.TemporaryDirectory() as directory:

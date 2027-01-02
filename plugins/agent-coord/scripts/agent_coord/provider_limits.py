@@ -185,12 +185,73 @@ def _first(mapping, *keys):
     return next((mapping[key] for key in keys if key in mapping), None)
 
 
-def antigravity_windows(payload):
+# After a mid-window refill the provider briefly reports slightly more than a
+# full allowance (1.0045195 was observed). Up to this bound that means full.
+ANTIGRAVITY_FULL_TOLERANCE = 1.05
+FRACTION_FAILURE_INTERVAL = 3600
+FRACTION_FAILURE_BYTES = 256 * 1024
+
+
+def _antigravity_remaining(fraction):
+    """Return (remaining fraction, rejection reason); exactly one is None."""
+    if fraction is None:
+        return 0, None
+    if type(fraction) not in (float, int) or not math.isfinite(fraction):
+        return None, "non_numeric"
+    if fraction < 0:
+        return None, "negative"
+    if fraction > ANTIGRAVITY_FULL_TOLERANCE:
+        return None, "above_range"
+    return min(fraction, 1), None
+
+
+class RejectedFractionLog:
+    """Durable, bounded record of quota fractions the parser refused.
+
+    A refused fraction is displayed as unknown usage, which callers read as no
+    capacity, so it must be diagnosable afterwards. Rows hold a time, a bucket
+    and a reason: never the value, the payload or an account. The file sits
+    beside the coordination database and keeps one rotated predecessor.
+    """
+    def __init__(self, database_path, *, clock=time.time):
+        self.path = Path(database_path).with_suffix(".provider-limits-failures.jsonl")
+        self.clock, self.lock, self.recorded = clock, threading.Lock(), {}
+
+    def record(self, bucket, reason):
+        # Bucket identifiers are provider-supplied text; log only known ones.
+        bucket = bucket if bucket in ANTIGRAVITY_LABELS else "sha256:" + hashlib.sha256(
+            str(bucket).encode()).hexdigest()[:12]
+        now = self.clock()
+        with self.lock:
+            previous = self.recorded.get((bucket, reason))
+            if previous is not None and 0 <= now - previous < FRACTION_FAILURE_INTERVAL:
+                return
+            if len(self.recorded) >= 256:
+                self.recorded.clear()
+            self.recorded[(bucket, reason)] = now
+            row = {"at": datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds"),
+                   "surface": "provider-limits", "operation": "antigravity_windows",
+                   "provider": "antigravity", "bucket": bucket, "reason": reason}
+            try:
+                if self.path.exists() and self.path.stat().st_size >= FRACTION_FAILURE_BYTES:
+                    os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+                with self.path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+            except OSError:
+                pass  # Diagnostics never block a quota reading.
+
+
+def antigravity_windows(payload, rejected=None):
     """Normalize quota groups from `agy usage --json` or retrieveUserQuotaSummary.
 
     `agy usage --json` nests groups in command.data and uses snake_case keys;
     the REST response uses camelCase. Both omit a zero remaining fraction
     (proto3/omitempty), so a listed bucket without one is fully used.
+
+    A fraction just above 1 is a full allowance. Any other fraction outside
+    0..1 is unknown usage and is reported to `rejected(bucket, reason)`. A
+    bucket the provider marks disabled does not currently apply: it carries
+    `disabled: True` and no usage, whatever fraction accompanies it.
     """
     if not isinstance(payload, dict):
         raise QuotaError("Antigravity returned an unrecognized quota response.")
@@ -213,14 +274,20 @@ def antigravity_windows(payload):
             if not key or key in seen:
                 continue
             seen.add(key)
-            fraction = _first(bucket, "remainingFraction", "remaining_fraction")
-            remaining = 0 if fraction is None else _number(fraction, 1)
+            disabled = bucket.get("disabled") is True
+            remaining = None
+            if not disabled:
+                remaining, reason = _antigravity_remaining(_first(bucket, "remainingFraction", "remaining_fraction"))
+                if reason and rejected is not None:
+                    rejected(key, reason)
             label = ANTIGRAVITY_LABELS.get(key)
             if label is None:
                 window = {"5h": "5-hour", "weekly": "Weekly"}.get(_text(bucket.get("window")), "")
                 label = f"{pool} · {window}" if pool and window else _text(_first(bucket, "displayName", "name"), key)
             windows.append(_window(key, label, None if remaining is None else round((1 - remaining) * 100, 4),
                                    _first(bucket, "resetTime", "reset_time")))
+            if disabled:
+                windows[-1]["disabled"] = True
     return windows
 
 
@@ -534,6 +601,9 @@ class ProviderLimits:
         self.locks = {key: threading.Lock() for key in PROVIDERS}
         self.identities = {}
         self.google_access = None
+        database = getattr(getattr(sessions, "store", None), "database_path", None)
+        self.rejected_fraction = (RejectedFractionLog(database, clock=clock).record
+                                  if isinstance(database, (str, os.PathLike)) else None)
         self.cache = {key: {"provider": key, "name": name, "state": "not_loaded", "windows": [],
                            "plan": None, "account": None, "observed_at": None, "checked_at": None,
                            "next_refresh_at": 0, "message": "Refresh to load account limits."}
@@ -699,7 +769,7 @@ class ProviderLimits:
     def _antigravity_cli(self, binary):
         code, payload, text = _run_json([str(binary), "usage", "--json"], env=_cli_environment())
         if isinstance(payload, dict) and payload.get("status") == "SUCCESS":
-            return {"windows": antigravity_windows(payload), "account": AGY_ACCOUNT, "source": "Antigravity"}
+            return {"windows": antigravity_windows(payload, self.rejected_fraction), "account": AGY_ACCOUNT, "source": "Antigravity"}
         if _signed_out(text) or "authenticat" in text or "credential" in text:
             raise QuotaError("Sign in to agy on this Mac to see Antigravity limits.", state="sign_in_required")
         raise QuotaError("Antigravity could not report usage. Try again shortly.")
@@ -776,4 +846,4 @@ class ProviderLimits:
         except QuotaError:
             self.google_access = None
             raise
-        return {"windows": antigravity_windows(data), "account": "Ribbon Field sign-in", "source": "Antigravity"}
+        return {"windows": antigravity_windows(data, self.rejected_fraction), "account": "Ribbon Field sign-in", "source": "Antigravity"}

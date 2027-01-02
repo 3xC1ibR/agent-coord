@@ -21,6 +21,19 @@ test("remaining allowance distinguishes unknown, zero and over-limit usage", () 
   assert.equal(usage.remaining(100), 0);
   assert.equal(usage.remaining(120), 0);
 });
+test("a disabled window is not applicable, whatever usage accompanies it", () => {
+  assert.deepEqual(usage.allowance({used_percent: 25}), {left: 75, level: "normal", text: "75% remaining", note: null});
+  assert.equal(usage.allowance({used_percent: 100}).level, "empty");
+  assert.equal(usage.allowance({used_percent: 85}).level, "low");
+  assert.equal(usage.allowance({used_percent: null}).text, "Unknown");
+  for (const window of [{disabled: true, used_percent: null}, {disabled: true, used_percent: 10.7}]) {
+    const shown = usage.allowance(window);
+    assert.equal(shown.left, null);
+    assert.equal(shown.text, "Not applicable");
+    assert.match(shown.note, /does not currently apply/);
+  }
+  assert.equal(usage.allowance({disabled: "true", used_percent: 40}).text, "60% remaining");
+});
 test("countdowns never imply a successful reset when the reported time passes", () => {
   assert.equal(usage.countdown(null, 1000), "Reset time unavailable");
   assert.match(usage.countdown(999, 1000), /awaiting updated usage/);

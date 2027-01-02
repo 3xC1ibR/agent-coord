@@ -117,8 +117,17 @@ receipts can be checked with `thread request-status`.
   an in-memory Google access token, and `retrieveUserQuotaSummary` with the
   profile's project ID (`loadCodeAssist` supplies a missing project). Gemini and
   Claude/GPT pools stay separate. Both sources omit a zero remaining fraction
-  (proto3), so a listed bucket without one is reported as 100% used. The
-  collector never changes the runtime's credential file.
+  (proto3), so a listed bucket without one is reported as 100% used. After a
+  mid-window refill agy can briefly report slightly more than a full allowance;
+  a remaining fraction above 1 and up to 1.05 is reported as 0% used. Any other
+  fraction outside 0 to 1 is reported as unknown usage and recorded, at most
+  once an hour for each bucket and reason, in
+  `.state.provider-limits-failures.jsonl` beside the coordination database
+  (time, bucket and reason only). A bucket marked `disabled` does not currently
+  apply, such as the 5-hour Claude and GPT limit while its weekly limit is
+  exhausted: its window carries `disabled: true` and a null `used_percent`, and
+  the Usage page shows "Not applicable". The collector never changes the
+  runtime's credential file.
 
   The agy card also displays the last recorded Google AI credit balance and
   the local time it was recorded. Record a new balance from your terminal with
