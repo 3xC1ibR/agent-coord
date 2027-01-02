@@ -20,7 +20,16 @@
     return Number.isSafeInteger(balance?.remaining) && balance.remaining >= 0
       ? balance.remaining.toLocaleString() : "Not recorded";
   }
-  const api = {remaining, countdown, status, due, creditBalanceText};
+  // A disabled window does not currently apply: it has no allowance to show.
+  function allowance(window) {
+    if (window?.disabled === true) return {left: null, level: "normal", text: "Not applicable",
+      note: "The provider reports that this limit does not currently apply."};
+    const left = remaining(window?.used_percent);
+    return left === null
+      ? {left, level: "normal", text: "Unknown", note: "The provider did not report a usage percentage."}
+      : {left, level: left === 0 ? "empty" : left <= 20 ? "low" : "normal", text: `${Math.round(left)}% remaining`, note: null};
+  }
+  const api = {remaining, allowance, countdown, status, due, creditBalanceText};
   if (typeof module !== "undefined" && module.exports) { module.exports = api; return; }
   root.agentCoordProviderUsage = api;
   const $ = id => document.getElementById(id);
@@ -81,15 +90,15 @@
       }
       for (const window of row.windows || []) {
         const section = make("div", null, "quota-window"), label = make("div", null, "quota-label");
-        const left = remaining(window.used_percent);
-        section.dataset.level = left === 0 ? "empty" : left !== null && left <= 20 ? "low" : "normal";
-        label.append(make("span", window.label), make("strong", left === null ? "Unknown" : `${Math.round(left)}% remaining`));
+        const {left, level, text, note} = allowance(window);
+        section.dataset.level = level;
+        label.append(make("span", window.label), make("strong", text));
         section.append(label);
         if (left !== null) {
           const bar = make("progress", null, "quota-bar"); bar.max = 100; bar.value = left;
-          bar.setAttribute("aria-label", `${window.label}: ${Math.round(left)}% remaining`);
+          bar.setAttribute("aria-label", `${window.label}: ${text}`);
           section.append(bar);
-        } else section.append(make("p", "The provider did not report a usage percentage.", "quota-unknown"));
+        } else section.append(make("p", note, "quota-unknown"));
         const reset = make("p", null, "quota-reset"), relative = make("span");
         relative.dataset.reset = numeric(window.resets_at) ? String(window.resets_at) : "";
         reset.append(relative);
@@ -98,7 +107,9 @@
           const absolute = make("time", date.toLocaleString(undefined, {month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short"}));
           absolute.dateTime = date.toISOString(); reset.append(absolute);
         }
-        section.append(reset); card.append(section);
+        // A limit that does not apply has no reset of its own to wait for.
+        if (window.disabled !== true || numeric(window.resets_at)) section.append(reset);
+        card.append(section);
       }
       if (row.message) card.append(make("p", row.message, "usage-message"));
       const footer = make("footer"), checked = make("span"); checked.dataset.observed = row.provider;

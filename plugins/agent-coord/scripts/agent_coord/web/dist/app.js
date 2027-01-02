@@ -29,7 +29,17 @@
   function creditBalanceText(balance) {
     return Number.isSafeInteger(balance?.remaining) && balance.remaining >= 0 ? balance.remaining.toLocaleString() : "Not recorded";
   }
-  const api2 = { remaining, countdown, status, due, creditBalanceText };
+  function allowance(window2) {
+    if (window2?.disabled === true) return {
+      left: null,
+      level: "normal",
+      text: "Not applicable",
+      note: "The provider reports that this limit does not currently apply."
+    };
+    const left = remaining(window2?.used_percent);
+    return left === null ? { left, level: "normal", text: "Unknown", note: "The provider did not report a usage percentage." } : { left, level: left === 0 ? "empty" : left <= 20 ? "low" : "normal", text: `${Math.round(left)}% remaining`, note: null };
+  }
+  const api2 = { remaining, allowance, countdown, status, due, creditBalanceText };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api2;
     return;
@@ -102,17 +112,17 @@
       }
       for (const window2 of row.windows || []) {
         const section = make("div", null, "quota-window"), label = make("div", null, "quota-label");
-        const left = remaining(window2.used_percent);
-        section.dataset.level = left === 0 ? "empty" : left !== null && left <= 20 ? "low" : "normal";
-        label.append(make("span", window2.label), make("strong", left === null ? "Unknown" : `${Math.round(left)}% remaining`));
+        const { left, level, text, note } = allowance(window2);
+        section.dataset.level = level;
+        label.append(make("span", window2.label), make("strong", text));
         section.append(label);
         if (left !== null) {
           const bar = make("progress", null, "quota-bar");
           bar.max = 100;
           bar.value = left;
-          bar.setAttribute("aria-label", `${window2.label}: ${Math.round(left)}% remaining`);
+          bar.setAttribute("aria-label", `${window2.label}: ${text}`);
           section.append(bar);
-        } else section.append(make("p", "The provider did not report a usage percentage.", "quota-unknown"));
+        } else section.append(make("p", note, "quota-unknown"));
         const reset = make("p", null, "quota-reset"), relative = make("span");
         relative.dataset.reset = numeric(window2.resets_at) ? String(window2.resets_at) : "";
         reset.append(relative);
@@ -122,7 +132,7 @@
           absolute.dateTime = date.toISOString();
           reset.append(absolute);
         }
-        section.append(reset);
+        if (window2.disabled !== true || numeric(window2.resets_at)) section.append(reset);
         card.append(section);
       }
       if (row.message) card.append(make("p", row.message, "usage-message"));
