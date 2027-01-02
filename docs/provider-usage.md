@@ -153,8 +153,13 @@ receipts can be checked with `thread request-status`.
   `allowance` is MSP's `SubscriptionUsage`: `window` (shown as Current) and
   `weekly` blocks with `usedPercent`, which may exceed 100, and `resetsAtMs`, plus
   the plan `tier`. Between a window reset and the first turn of the new window
-  Muse reports `server_sent_no_usage`; RF then keeps an unexpired weekly reading
-  from this runtime, or reports that no usage is recorded yet. `api_key`
+  Muse reports `server_sent_no_usage`; RF then keeps the unexpired windows it
+  last observed, or reports that no usage is recorded yet. The last observed
+  windows are also saved beside the coordination database
+  (`.<database>.provider-limits/muse_windows.json`) so they survive a runtime
+  restart. A window past its reset time is never served, a malformed record is
+  ignored and counted in `failures.json` in the same directory, and the record
+  is removed when Muse reports a signed-out, API-key or no-allowance connection. `api_key`
   connections have no subscription quota; a signed-out CLI requires `muse login`.
 
 CLI collectors run without a browser opener, so a signed-out provider reports
